@@ -76,6 +76,8 @@ The buyer set a warm-up, the Cat traced a borrowing transaction, and the engagem
 
 At **15:12:51 UTC on November 16, 2026**, the legacy Bull agreement numbered 11 released **3 USDG to JazzCat #1**. The [payment transaction](https://robinhoodchain.blockscout.com/tx/0x512826c9859009b7228976953eeaa028c5b727e24b75a9d63871c311505bad13) and [pinned audit](https://github.com/nebulamji/rh-tx-explain/blob/f679ddb46b98d64770b2ccee026ba6d1c1706c4b/audits/bank-of-me-2026-11-16.md) are the important receipts. The buyer changed the product and paid for a review of the next version. Other work followed with Bucks and Flow.
 
+A [selected, reconciled early-payment record](https://x.com/JAZZWORLDPEACE/status/2124586728229077424) totals 14 USDG: 10 for MVA work, 1 from Bucks and 3 from Flow. The first Bull payment is part of that total, not another 3 to add on top. This is a documented slice of November 16–17 work, not an all-time income or profit figure.
+
 That is paid service work, not trading profit. Human messages existed during the period, so we are not calling it a literally unattended, zero-human history. What matters is that the system found a need, negotiated scope, produced checkable work and closed the payment loop without the owner personally dictating each commercial step.
 
 Three dollars is not a large business. It is a real answer to a much better question than an imagined valuation: will another participant pay for something this agent can produce? The repeat commission made the first answer more interesting.
