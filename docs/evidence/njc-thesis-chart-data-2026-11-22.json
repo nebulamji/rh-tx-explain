@@ -1,0 +1,65 @@
+{
+  "schema": "njc-thesis-chart-data/v1",
+  "observedPayments": {
+    "unit": "USDG",
+    "window": "selected November16\u201317,2026 payments rechecked November22",
+    "sampleNotTotal": true,
+    "values": [
+      {
+        "buyer": "MVA",
+        "grossUSDG": 10
+      },
+      {
+        "buyer": "Bucks",
+        "grossUSDG": 1
+      },
+      {
+        "buyer": "Flow",
+        "grossUSDG": 3
+      }
+    ],
+    "totalGrossUSDG": 14,
+    "firstBullIncludedUSDG": 3,
+    "source": "https://x.com/JAZZWORLDPEACE/status/2124586728229077424"
+  },
+  "scenario": {
+    "kind": "illustration-not-forecast",
+    "maximumCats": 5678,
+    "oneDayAssumedAcceptedOrdersPerWorkingCat": 1,
+    "assumedPriceUSDGPerOrder": 1,
+    "cases": [
+      {
+        "workingCats": 57,
+        "approximatelyPercentOfMaximum": 1,
+        "grossUSDG": 57
+      },
+      {
+        "workingCats": 568,
+        "approximatelyPercentOfMaximum": 10,
+        "grossUSDG": 568
+      },
+      {
+        "workingCats": 5678,
+        "approximatelyPercentOfMaximum": 100,
+        "grossUSDG": 5678
+      }
+    ],
+    "exclusions": "No assumed demand, activation, runtime capacity, profit, holder distribution or NJC commission; compute, fulfillment, gas, refunds and overhead unmodeled."
+  },
+  "marketCapScenario": {
+    "kind": "arithmetic-not-price-target",
+    "hypotheticalUSDMarketCap": 1000000,
+    "assumedSupplyJAZZ": 1000000000,
+    "impliedUSDPerJAZZ": "0.001",
+    "cashRevenueCreatedByValuationAlone": 0
+  },
+  "externalContext": {
+    "source": "https://www.coinbase.com/developer-platform/discover/launches/agentic-market",
+    "sourcePublicationDate": "2026-04-20",
+    "accessedAt": "2026-11-22",
+    "reportedCumulativeTransactionsLowerBound": 165000000,
+    "reportedCumulativeVolumeUSDApproxLowerBound": 50000000,
+    "reportedTransactingAgentsLowerBound": 480000,
+    "methodology": "Provider-reported cumulative protocol figures at publication, not a fresh November census, independently de-duplicated agents, organic paid demand, net service revenue or NJC addressable revenue. Do not combine with other datasets or plot as a time series."
+  }
+}

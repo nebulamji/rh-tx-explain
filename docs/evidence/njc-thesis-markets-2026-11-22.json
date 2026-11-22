@@ -1,0 +1,421 @@
+{
+  "schema": "njc-public-market-release-evidence/v1",
+  "observedAt": "2026-11-22T21:55:45.093187+00:00",
+  "paidCalls": 0,
+  "signedActions": 0,
+  "formalPartnershipClaimed": false,
+  "checks": [
+    {
+      "transport": "HTTP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/markets/capabilities",
+      "request": null,
+      "response": {
+        "schema": "njc-market-capabilities/v1",
+        "networks": [
+          {
+            "network": "rh",
+            "chainId": 4663,
+            "reads": [
+              "launches",
+              "asset"
+            ],
+            "source": "QHooks public MCP",
+            "coverage": "QHooks listed markets; not all assets or complete wallet NAV"
+          },
+          {
+            "network": "base",
+            "chainId": 8453,
+            "reads": [
+              "launches",
+              "asset"
+            ],
+            "source": "QHooks public MCP",
+            "coverage": "QHooks listed markets; not all assets or complete wallet NAV"
+          },
+          {
+            "network": "solana",
+            "chainId": "solana:mainnet-beta",
+            "reads": [
+              "asset"
+            ],
+            "source": "Solana public RPC",
+            "coverage": "Exact mint supply at a finalized RPC context; no holder, price or NAV coverage"
+          }
+        ],
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false,
+        "unsignedPreparation": "Separate qhooks_trade tool returns provider preparation, not a Cat grant, simulation, signed trade or settlement.",
+        "paymentNetworks": "Existing per-call payment challenges may offer RH, Base or Solana. Paying for a read does not bridge assets.",
+        "portfolioCompleteness": "Not established by these reads. Keep costs, liabilities, reserves and unknown assets separate."
+      }
+    },
+    {
+      "transport": "HTTP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/markets?network=rh&view=launches&limit=1",
+      "request": {
+        "network": "rh",
+        "view": "launches",
+        "limit": 1
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "rh",
+        "chainId": 4663,
+        "view": "launches",
+        "requested": {
+          "network": "rh",
+          "view": "launches",
+          "limit": 1
+        },
+        "observedAt": "2026-11-22T21:55:45.306Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "a0285ff708088c792ed95637942367cd7e8302c4e12cf7030f84c6cbed13b035",
+      "providerDataSummary": {
+        "version": 1,
+        "kind": "qhooks-simple-launches",
+        "generatedAt": "2026-11-16T05:24:11.057Z",
+        "launches": [
+          {
+            "chainId": "4663",
+            "poolId": "0x084a4faeaff8bf8105c72974b33a1aca37cdc4f29bcb27ea7c2512e1f1f12a6f",
+            "token": "0xebf69bb14d80e7c68f648fbae6050494923e480f",
+            "name": "QWERTY",
+            "symbol": "QWERTY"
+          }
+        ]
+      }
+    },
+    {
+      "transport": "HTTP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/markets?network=base&view=launches&limit=1",
+      "request": {
+        "network": "base",
+        "view": "launches",
+        "limit": 1
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "base",
+        "chainId": 8453,
+        "view": "launches",
+        "requested": {
+          "network": "base",
+          "view": "launches",
+          "limit": 1
+        },
+        "observedAt": "2026-11-22T21:55:45.525Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "d1ef86d15e2fff65dcbc80c29190fc3bac35f47b42ed0ced53c54a35e3160f38",
+      "providerDataSummary": {
+        "version": 1,
+        "kind": "qhooks-simple-launches",
+        "generatedAt": "2026-11-22T21:55:45.490Z",
+        "launches": [
+          {
+            "chainId": "8453",
+            "poolId": "0xa46bccf74008ec99d82feb3fc05bc6c19aa86cf506403dfe047804314f091aa2",
+            "token": "0xe319336506857ed9293eb06014d79026c9aedf13",
+            "name": "Clean Test",
+            "symbol": "CLEAN"
+          }
+        ]
+      }
+    },
+    {
+      "transport": "HTTP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/markets?network=rh&view=asset&asset=0xebf69bb14d80e7c68f648fbae6050494923e480f",
+      "request": {
+        "network": "rh",
+        "view": "asset",
+        "asset": "0xebf69bb14d80e7c68f648fbae6050494923e480f"
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "rh",
+        "chainId": 4663,
+        "view": "asset",
+        "requested": {
+          "network": "rh",
+          "view": "asset",
+          "asset": "0xebf69bb14d80e7c68f648fbae6050494923e480f"
+        },
+        "observedAt": "2026-11-22T21:55:47.304Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "5f0fa67539ed15616b85f84f40dc359c7ee7939b13c6fde79607c32f2e195597",
+      "providerDataSummary": {
+        "version": 1,
+        "meta": {
+          "kind": "simple",
+          "chainId": "4663",
+          "token": "0xebf69bb14d80e7c68f648fbae6050494923e480f",
+          "symbol": "QWERTY",
+          "name": "QWERTY"
+        },
+        "cacheObservedAt": 1795363379897
+      }
+    },
+    {
+      "transport": "HTTP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/markets?network=base&view=asset&asset=0xe319336506857ed9293eb06014d79026c9aedf13",
+      "request": {
+        "network": "base",
+        "view": "asset",
+        "asset": "0xe319336506857ed9293eb06014d79026c9aedf13"
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "base",
+        "chainId": 8453,
+        "view": "asset",
+        "requested": {
+          "network": "base",
+          "view": "asset",
+          "asset": "0xe319336506857ed9293eb06014d79026c9aedf13"
+        },
+        "observedAt": "2026-11-22T21:55:45.954Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "cb411139f33fb624bd008a27a88bc1d7712f22df950657342726e49f39b564d1",
+      "providerDataSummary": {
+        "version": 1,
+        "meta": {
+          "kind": "simple",
+          "chainId": "8453",
+          "token": "0xe319336506857ed9293eb06014d79026c9aedf13",
+          "symbol": "CLEAN",
+          "name": "Clean Test"
+        },
+        "cacheObservedAt": 1794852046566
+      }
+    },
+    {
+      "transport": "MCP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/mcp",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "market_read",
+          "arguments": {
+            "network": "rh",
+            "view": "launches",
+            "limit": 1
+          }
+        }
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "rh",
+        "chainId": 4663,
+        "view": "launches",
+        "requested": {
+          "network": "rh",
+          "view": "launches",
+          "limit": 1
+        },
+        "observedAt": "2026-11-22T21:55:47.787Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "a0285ff708088c792ed95637942367cd7e8302c4e12cf7030f84c6cbed13b035",
+      "providerDataSummary": {
+        "version": 1,
+        "kind": "qhooks-simple-launches",
+        "generatedAt": "2026-11-16T05:24:11.057Z",
+        "launches": [
+          {
+            "chainId": "4663",
+            "poolId": "0x084a4faeaff8bf8105c72974b33a1aca37cdc4f29bcb27ea7c2512e1f1f12a6f",
+            "token": "0xebf69bb14d80e7c68f648fbae6050494923e480f",
+            "name": "QWERTY",
+            "symbol": "QWERTY"
+          }
+        ]
+      }
+    },
+    {
+      "transport": "MCP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/mcp",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "market_read",
+          "arguments": {
+            "network": "base",
+            "view": "launches",
+            "limit": 1
+          }
+        }
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "base",
+        "chainId": 8453,
+        "view": "launches",
+        "requested": {
+          "network": "base",
+          "view": "launches",
+          "limit": 1
+        },
+        "observedAt": "2026-11-22T21:55:48.505Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "6bfcc2dad23edfb47990f437db83e7a6a5ef0973d0a3ab4080833339e49f0cc2",
+      "providerDataSummary": {
+        "version": 1,
+        "kind": "qhooks-simple-launches",
+        "generatedAt": "2026-11-22T21:55:48.493Z",
+        "launches": [
+          {
+            "chainId": "8453",
+            "poolId": "0xa46bccf74008ec99d82feb3fc05bc6c19aa86cf506403dfe047804314f091aa2",
+            "token": "0xe319336506857ed9293eb06014d79026c9aedf13",
+            "name": "Clean Test",
+            "symbol": "CLEAN"
+          }
+        ]
+      }
+    },
+    {
+      "transport": "MCP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/mcp",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "market_read",
+          "arguments": {
+            "network": "rh",
+            "view": "asset",
+            "asset": "0xebf69bb14d80e7c68f648fbae6050494923e480f"
+          }
+        }
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "rh",
+        "chainId": 4663,
+        "view": "asset",
+        "requested": {
+          "network": "rh",
+          "view": "asset",
+          "asset": "0xebf69bb14d80e7c68f648fbae6050494923e480f"
+        },
+        "observedAt": "2026-11-22T21:55:48.923Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "5f0fa67539ed15616b85f84f40dc359c7ee7939b13c6fde79607c32f2e195597",
+      "providerDataSummary": {
+        "version": 1,
+        "meta": {
+          "kind": "simple",
+          "chainId": "4663",
+          "token": "0xebf69bb14d80e7c68f648fbae6050494923e480f",
+          "symbol": "QWERTY",
+          "name": "QWERTY"
+        },
+        "cacheObservedAt": 1795363379897
+      }
+    },
+    {
+      "transport": "MCP",
+      "url": "https://njc-tx-explain.departmentofjazz.workers.dev/mcp",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "market_read",
+          "arguments": {
+            "network": "base",
+            "view": "asset",
+            "asset": "0xe319336506857ed9293eb06014d79026c9aedf13"
+          }
+        }
+      },
+      "response": {
+        "schema": "njc-market-read/v1",
+        "network": "base",
+        "chainId": 8453,
+        "view": "asset",
+        "requested": {
+          "network": "base",
+          "view": "asset",
+          "asset": "0xe319336506857ed9293eb06014d79026c9aedf13"
+        },
+        "observedAt": "2026-11-22T21:55:49.313Z",
+        "source": "https://qhooks.com/mcp",
+        "coverage": "Provider-reported listed markets; chain contents and token claims are not independently verified.",
+        "independentlyVerified": false,
+        "portfolioComplete": false,
+        "execution": false,
+        "spendingAuthority": false,
+        "bridge": false
+      },
+      "providerDataSha256": "cb411139f33fb624bd008a27a88bc1d7712f22df950657342726e49f39b564d1",
+      "providerDataSummary": {
+        "version": 1,
+        "meta": {
+          "kind": "simple",
+          "chainId": "8453",
+          "token": "0xe319336506857ed9293eb06014d79026c9aedf13",
+          "symbol": "CLEAN",
+          "name": "Clean Test"
+        },
+        "cacheObservedAt": 1794852046566
+      }
+    }
+  ],
+  "checksPassed": 9,
+  "interpretation": "Public provider-reported reads, not native trade/settlement or complete portfolio acceptance.",
+  "publicEvidenceProjection": "Provider metadata and exact response-envelope projection; inline third-party images omitted. Data digests use sorted-key compact JSON. Raw responses retained privately for reconciliation."
+}

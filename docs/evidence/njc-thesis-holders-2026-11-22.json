@@ -1,0 +1,97 @@
+{
+  "schema": "njc-public-holder-and-control-evidence/v1",
+  "observedAt": "2026-11-22T22:29:10.933Z",
+  "chainId": 4663,
+  "block": "0x7356f74",
+  "blockHash": "0x9e365cd206a277053e5e2451296755c6925e7ce720f58df212d7554dad5d5aed",
+  "collection": "0xb3d33af2ce8ce0792942b487e2213ac665dd83e2",
+  "resolver": "0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d",
+  "cats": [
+    {
+      "cat": 1,
+      "owner": "0xb7E507034618E122Aef4a032D1678453b3c9f60b",
+      "control": [
+        "0xb7E507034618E122Aef4a032D1678453b3c9f60b",
+        "0xb342dc1aa870e8619945cf3bd171c5ddabf6983348c71173a2934b825f2e4511",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 569,
+      "owner": "0x8b1f85a93Ac6E4F62695Ea8EF2410d248605FEff",
+      "control": [
+        "0x8b1f85a93Ac6E4F62695Ea8EF2410d248605FEff",
+        "0x72ee0b30c655ad9061ce8f8384b0b787aa95963ebe9e7ac843932c105d798229",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 570,
+      "owner": "0xC5a92025A402e095e3F23E4aDffb892e6b0cC3e3",
+      "control": [
+        "0xC5a92025A402e095e3F23E4aDffb892e6b0cC3e3",
+        "0x51c00d37fd53ac2c2b0ad0ea8245578889ebe4445e9e7ebd451c2dedd3b610f6",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 571,
+      "owner": "0xC5a92025A402e095e3F23E4aDffb892e6b0cC3e3",
+      "control": [
+        "0xC5a92025A402e095e3F23E4aDffb892e6b0cC3e3",
+        "0x29480b88d150bffd1f85c78fedb4fd6e7c2a469c962c060554fdf2c2c93779d0",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 572,
+      "owner": "0x1e8E749b2B578E181Ca01962e9448006772b24a2",
+      "control": [
+        "0x1e8E749b2B578E181Ca01962e9448006772b24a2",
+        "0x2692fb53720e3ddabb6cb5c4d868b2cbe775539a0511cf3b176705ad77cc42a3",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 573,
+      "owner": "0x018681B3bCD22Ad02f2B6f4B487b2E355fBebDEf",
+      "control": [
+        "0x018681B3bCD22Ad02f2B6f4B487b2E355fBebDEf",
+        "0x43cb0a387e0b8c4a62e16a576b8b01bb2203b0eeb4a300d0d69b9a502f7daa3e",
+        "0",
+        true
+      ]
+    },
+    {
+      "cat": 574,
+      "owner": "0x018681B3bCD22Ad02f2B6f4B487b2E355fBebDEf",
+      "control": [
+        "0x018681B3bCD22Ad02f2B6f4B487b2E355fBebDEf",
+        "0x78802b949d794bf039ff657268f77ba9b458c5e7ee1a8169b477fcdf97f5411a",
+        "0",
+        true
+      ]
+    }
+  ],
+  "namedAddresses": [
+    {
+      "name": "brinkman.eth",
+      "address": "0x1e8E749b2B578E181Ca01962e9448006772b24a2",
+      "source": "Ethereum mainnet ENS resolution",
+      "catBalance": "1"
+    },
+    {
+      "name": "premm.eth",
+      "address": "0x8b1f85a93Ac6E4F62695Ea8EF2410d248605FEff",
+      "source": "Ethereum mainnet ENS resolution",
+      "catBalance": "1"
+    }
+  ],
+  "resolverCodeBytes": 5799,
+  "publicInterpretation": "Current named ENS wallets and sampled Cat ownership/control observations at a fixed Robinhood block; not endorsements, all-holder census, live delegated trading or proof that all adapters revoke old authority."
+}
