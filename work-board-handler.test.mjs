@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from './worker.mjs';
+const rows=[{board:'Claus Jobs',title:'Read an actual launch',pay:'1 USDG',url:'https://claus.si/c/claus-jobs#task=1'},
+ {board:'Priors line board',title:'Agent asks for credit',pay:'income read, 1 USDG',url:'https://example.com/read'},
+ {board:"Flow's desk",title:'Whole Book (worker: JazzCat #1)',pay:'25000 RCPT',url:'https://example.com/feed'},
+ {board:"Flow's desk",title:'Old listing',pay:'100 RCPT',url:'https://example.com/feed',closes:'2026-01-01T00:00:00Z'}];
+const env={USAGE:{get:async key=>key==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:rows}):null,put:async()=>{}},
+ QDB:{prepare:()=>({all:async()=>({results:[]})})}};
+test('real REST and MCP work-board handlers share classified rows, not raw cache counts',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)};
+ const rest=await worker.fetch(new Request('https://example.com/jobs?format=json'),env,ctx);
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env,ctx);
+ const a=await rest.json(),b=(await mcp.json()).result.structuredContent;
+ for(const x of [a,b]){assert.equal(x.count,1);assert.equal(x.signals.length,1);assert.equal(x.assigned.length,1);assert.equal(x.expired.length,1);assert.equal(x.coverage.fundingVerified,false);}
+ assert.deepEqual(a.jobs,b.jobs);await Promise.all(effects);
+});
+test('an unavailable cache is explicit and a malformed board filter is refused',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)},missing={USAGE:{get:async()=>null,put:async()=>{}}};
+ const rest=await worker.fetch(new Request('https://example.com/jobs?format=json'),missing,ctx);
+ const b=await rest.json();assert.equal(b.coverage.cached,'unavailable-or-stale');assert.equal(b.coverage.city,'unavailable');
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:{}}}})}),missing,ctx);
+ assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);
+});
