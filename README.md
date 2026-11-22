@@ -40,6 +40,8 @@ MIT licence. Cloudflare Worker; see `package-lock.json` for its dependency tree.
 
 ## Multichain market reads
 
+Read the accompanying thesis: [New Jazz City: From Collectibles to a Working Economy](docs/new-jazz-city-from-collectibles-to-a-working-economy.md). Original 2021 notes, paid-agent provenance, QHooks examples and dated wallet disclosures are linked in the article.
+
 Two free tools share the same HTTP and MCP implementation:
 - `market_capabilities({})` / `GET /markets/capabilities` names the exact coverage and boundaries.
 - `market_read({network,view,asset?,limit?})` / `GET /markets?...` reads QHooks-listed RH/Base launches or token detail, and exact Solana mint supply.

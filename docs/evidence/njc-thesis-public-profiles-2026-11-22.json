@@ -1,0 +1,24 @@
+{
+  "schema": "njc-public-profile-evidence/v1",
+  "observedAt": "2026-11-22T21:46:43.035Z",
+  "source": "X public UserByScreenName response through account-bound reader",
+  "profiles": [
+    {
+      "id": "1446844674036092930",
+      "handle": "JAZZWORLDPEACE",
+      "createdAt": "Sat Oct 09 14:27:13 +0000 2021",
+      "blueVerified": true,
+      "description": "",
+      "links": []
+    },
+    {
+      "id": "2107671543488585728",
+      "handle": "qHooks_",
+      "createdAt": "Wed Oct 07 03:18:06 +0000 2026",
+      "blueVerified": true,
+      "description": "",
+      "links": []
+    }
+  ],
+  "scope": "Public identity and account creation metadata; does not establish NFT mint dates, partnership or completed publication."
+}

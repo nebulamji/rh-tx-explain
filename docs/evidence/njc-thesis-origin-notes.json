@@ -1,0 +1,23 @@
+{
+  "schema": "jwp-original-notes-provenance/v1",
+  "author": "Jazz World Peace",
+  "authorConfirmation": "The author confirmed on November22,2026 that these are genuine original2021 notes. Original image bytes reproduced without editing.",
+  "evidenceClass": "Original author-confirmed notes; not dates of the current token or contracts and not a claim of third-party public timestamping in2021.",
+  "notes": [
+    {
+      "file": "assets/njc-thesis-20261122/ev-n2.jpg",
+      "date": "2021-11-03",
+      "sha256": "f46316de4718672a139d593e649a2c662dc00d4b72c6778588bc30b64c1f5776"
+    },
+    {
+      "file": "assets/njc-thesis-20261122/ev-n3.jpg",
+      "date": "2021-11-11",
+      "sha256": "6decedd4e87e7780f363080ea89a8365576305ced2fe4ea242513457b4ca4c77"
+    },
+    {
+      "file": "assets/njc-thesis-20261122/ev-n1.jpg",
+      "date": "2021-11-12",
+      "sha256": "f0c4b500bb4fa958414ce5e268ce7713f35d7abbc5e71e1b325ae61c4ee02ebd"
+    }
+  ]
+}
