@@ -692,6 +692,7 @@ async function paidTerms(url, reqOf) {
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), solReq]};
 }
 async function paid(req, url, work, reqOf = ledgerReq) {
+  const cat = url.searchParams.get('cat') || '1';
   const pass = await holderPass(req).catch(() => null);
   if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, freeCallsLeftToday: pass.left}}), {headers: H402}); }
