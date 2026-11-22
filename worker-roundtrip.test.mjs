@@ -8,7 +8,14 @@ const addr=x=>x?.toLowerCase();
 const derive=m=>new Map(m.map(x=>[x.network,[addr(x.payTo),x.asset,x.amount??x.maxAmountRequired]]));
 const baseline=process.env.NJC_FIX_EXPECT==='baseline';
 const attemptedRemote=[];
-globalThis.fetch=async input=>{attemptedRemote.push(String(input));throw Error('No network in this test');};
+globalThis.fetch=async(input,init)=>{
+ attemptedRemote.push(String(input));
+ const calls=JSON.parse(init.body);assert(Array.isArray(calls));
+ return Response.json(calls.map(x=>({jsonrpc:'2.0',id:x.id,result:
+  x.method==='eth_chainId'?'0x'+(4663).toString(16):
+  x.method==='eth_getBlockByNumber'?{number:'0x100',hash:'0x'+'a'.repeat(64),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)}:
+  x.method==='eth_call'?'0x'+'0'.repeat(24)+'b7e507034618e122aef4a032d1678453b3c9f60b':x.method==='eth_getCode'?'0x':null})));
+};
 const {default:worker}=await import('./worker.mjs');
 const req=(path,args,env={CITY_WALLET:CITY})=>worker.fetch(new Request(origin+path,
  args?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',
@@ -38,7 +45,7 @@ test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quo
   assert.equal(addr(r.root.paid.payTo),CITY);
   assert.match(r.root.by,/26063/);
  }
- assert.equal(attemptedRemote.length,0);
+ assert(attemptedRemote.length>0);assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'));
 });
 if(!baseline)test('a tool argument cannot select a different seller on the default MCP route',async ()=>{
  const m=await req('/mcp',{agent:'26063',cat:'other'});
@@ -46,5 +53,5 @@ if(!baseline)test('a tool argument cannot select a different seller on the defau
  const r=(await m.json()).result.structuredContent;
  assert.equal(r.paymentRequired.url,origin+'/x402/income-read?agent=26063');
  assert.equal(addr(r.paymentRequired.payTo),CITY);
- assert.equal(attemptedRemote.length,0);
+ assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'));
 });

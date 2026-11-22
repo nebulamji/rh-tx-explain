@@ -1,5 +1,6 @@
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
+import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
@@ -140,7 +141,7 @@ const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = 
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
 let CITY_WALLET = null;
 const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
-async function houseCat(n) { return n === '1' || HOUSE.has(((await catHolderEOA(n).catch(() => null)) || '').toLowerCase()); }
+async function houseCat(n) { return HOUSE.has(((await catHolderEOA(n)) || '').toLowerCase()); }
 const LEDGER_PRICE = '50000'; // 0.05 USDG (6 decimals)
 const ledgerReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: LEDGER_PRICE, resource,
   description: "USDG ledger for any Robinhood Chain address: every USDG in and out over the last N days (max 14), with counterparties, tx links and a reconciliation against the on-chain balance. JazzCat #1's audit method, automated.",
@@ -492,16 +493,12 @@ const GENESIS = '0xB3D33Af2cE8cE0792942B487E2213ac665DD83E2', REG6551 = '0x00000
 const catWallets = new Map([['1', CAT1_WALLET]]);
 // Base USDC is paid to the Cat's holder, not its 6551 wallet (that wallet exists on Robinhood Chain only), and only when the
 // holder is a plain wallet: the same key holds that address on Base. Settled by PayAI's keyless facilitator.
-const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', BASE_FACILITATOR = 'https://facilitator.payai.network', catHolders = new Map();
+const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', BASE_FACILITATOR = 'https://facilitator.payai.network';
 // Solana USDC, also settled by PayAI (its feePayer sponsors the transaction). One house Solana wallet receives for every Cat;
 // the paying Cat is named in the response so its income list can credit it. Its USDC token account exists, as the x402 SVM scheme requires.
 const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_PAYTO = 'BifYmwXuP9jBY4YZSACwcNAhcNabKcxzgkMxCUJZq8gL', SOL_FEEPAYER = 'CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww', SOL_V2 = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
 async function catHolderEOA(n) {
-  if (catHolders.has(n)) return catHolders.get(n);
-  const [owner] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]]);
-  const holder = owner && owner.length >= 66 ? '0x' + owner.slice(26) : null;
-  const [code] = holder ? await rpcBatch([['eth_getCode', [holder, 'latest']]]) : [null];
-  const eoa = holder && code === '0x' ? holder : null; catHolders.set(n, eoa); return eoa;
+  return currentCatHolderEOA(n,calls=>rpcBatch(calls,OFFICIAL));
 }
 async function catWallet(n) {
   if (!/^[1-9]\d{0,5}$/.test(n || '')) throw new Error('cat must be a JazzCat token id');
@@ -696,7 +693,9 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   const pass = await holderPass(req).catch(() => null);
   if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, freeCallsLeftToday: pass.left}}), {headers: H402}); }
-  const terms = await paidTerms(url, reqOf);
+  let terms;
+  try { terms = await paidTerms(url, reqOf); }
+  catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
@@ -716,6 +715,14 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   if (!pick?.v.isValid) pick = await via(facilitator);
   if (!pick.v.isValid) return offer(pick.v.invalidReason || 'Payment not valid');
   let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); } // a failed read is never charged
+  // Work may outlive an NFT transfer. Re-resolve the signed receiver before
+  // settlement; never charge an old owner/treasury route or silently reroute it.
+  let current;
+  try { current=await paidTerms(url,reqOf); } catch { return offer('Seller ownership unavailable; request a fresh challenge.',503); }
+  const currentChosen=current&&(onSol?current.solReq:onBase?current.baseReq:current.requirement);
+  if(!currentChosen||currentChosen.payTo!==chosen.payTo||currentChosen.asset!==chosen.asset||
+    currentChosen.maxAmountRequired!==chosen.maxAmountRequired)
+    return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.',409);
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
   if (!st.success) return offer(st.errorReason || 'Settlement failed');
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
