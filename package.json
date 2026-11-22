@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test --test-concurrency=1 *.test.mjs",
-    "check": "node --check worker.mjs && node --check economics.mjs"
+    "check": "node --check worker.mjs && node --check economics.mjs",
+    "test:browser:public": "node qa/public-cat-browser.mjs"
   },
   "repository": {
     "type": "git",
@@ -20,5 +21,8 @@
   "homepage": "https://github.com/nebulamji/rh-tx-explain#readme",
   "dependencies": {
     "@solana/addresses": "^5.5.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1"
   }
 }

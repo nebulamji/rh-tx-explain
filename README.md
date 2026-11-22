@@ -65,3 +65,8 @@ challenge before settlement; it never silently reroutes a signed payment.
 These rules do not change ERC-8004 identities or wallet registrations. A work
 listing is not accepted work, a release claim is not a verified payment, and a
 payment transaction is not proof of net profit or an onchain work-receipt row.
+
+
+### Public renderer browser QA
+
+The `public-render-browser` CI job uses an integrity-pinned dedicated Chrome for Testing with the Chromium sandbox enabled, an ephemeral clean profile and loopback-only fixtures. It checks desktop/mobile layout, exact USDG display, escaped record text and unknown balances. Screenshots explicitly represent synthetic economic fixtures, not live holders or paid jobs; original public Cat art is fetched by digest, not relicensed. No personal browser, signing key or sandbox bypass is used. This check does not qualify holder authentication, native trading or marketplace settlement.
