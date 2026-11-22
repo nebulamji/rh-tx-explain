@@ -16,3 +16,38 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
+  public-render-browser:
+    # Free public-repository CI, not a personal browser or a gateway mutation.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Install only the exact owned official testing browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/njc-dedicated-browser"
+          mkdir -p "$root"
+          curl --proto '=https' --max-time 180 -fSs 'https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/linux64/chrome-linux64.zip' -o "$root/chrome.zip"
+          echo 'dba9cc838e1ce269c33ea68170881127bd15d078fc3ca5891c90802819a4d7c7  '"$root/chrome.zip" | sha256sum -c -
+          unzip -q "$root/chrome.zip" -d "$root"
+          curl --proto '=https' --max-time 30 -fSs 'https://jazzcatsfun.pages.dev/agents/1.svg' -o "$root/cat-one.svg"
+          echo '8934acee36956a9e76041d383e569e2ec8c66f1c69ff7e08422d988f56f75506  '"$root/cat-one.svg" | sha256sum -c -
+          printf '%s\n' '{"version":"158.0.8127.36","platform":"linux64","source":"https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/linux64/chrome-linux64.zip","archiveSha256":"dba9cc838e1ce269c33ea68170881127bd15d078fc3ca5891c90802819a4d7c7","provenance":"official-google-chrome-for-testing","signatureStatus":"upstream-unsigned-localhost-only","executable":"chrome-linux64/chrome"}' > "$root/install.json"
+          printf 'NJC_QA_BROWSER_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+      - name: Real sandboxed loopback public-renderer acceptance
+        run: node qa/public-cat-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-renderer-fixture-browser-proof
+          path: qa-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,3 +1,9 @@
 contracts/out/
 contracts/cache/
 node_modules/
+
+node_modules
+qa-artifacts/
+.wrangler/
+.dev.vars*
+.env*
