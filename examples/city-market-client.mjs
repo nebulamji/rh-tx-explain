@@ -9,7 +9,7 @@ async function call(name,args){
 }
 console.log(JSON.stringify(await call('market_capabilities',{}),null,2));
 for(const args of [{network:'rh',view:'launches',limit:1},{network:'base',view:'launches',limit:1},
- {network:'solana',view:'asset',asset:'So11111111111111111111111111111111111111112'}]){
+ {network:'solana',view:'asset',asset:'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'}]){
  try{const read=await call('market_read',args);console.log(JSON.stringify(read,null,2));}
  catch(e){console.error(JSON.stringify({network:args.network,status:'unavailable',reason:e.message,execution:false}));process.exitCode=1;}
 }

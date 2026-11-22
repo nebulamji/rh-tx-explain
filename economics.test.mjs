@@ -24,7 +24,7 @@ test('an accepted grade does not prove settlement; refund and release stay indep
  assert.equal(projectJob({...a,status:'released',releaseTx:null},jobId,when).settlement.state,'release-reported-without-tx');
 });
 test('fixed source, input denial, backend errors and reply job binding',async()=>{
- let n=0; const load=async(url,o)=>{n++;assert.equal(url,'https://newjazzcity.pages.dev/api/jobs/'+jobId);assert.equal(o.method,'GET');assert.equal(o.redirect,'error');return Response.json(j);};
+ let n=0; const load=async(url,o)=>{n++;assert.equal(url,'https://newjazzcity.pages.dev/api/jobs/'+jobId);assert.equal(o.method,'GET');assert.equal(o.redirect,'manual');return Response.json(j);};
  for(const args of [{jobId:'../place'},{jobId,url:'https://example.com'},null])await assert.rejects(economyCall('job_receipt',args,load),{status:400});
  assert.equal(n,0);assert.equal((await economyCall('job_receipt',{jobId},load,()=>when)).observedAt,when);
  await assert.rejects(economyCall('job_receipt',{jobId},async()=>Response.json({...j,id:'ffffffffffff'})),{status:502});

@@ -1,7 +1,9 @@
 // Read-only market access. No signer, wallet import, bridge or paid provider.
 import {isAddress} from '@solana/addresses';
 export const QHOOKS_MCP='https://qhooks.com/mcp';
-export const SOLANA_RPC='https://api.mainnet-beta.solana.com';
+// Reuse this service's existing Solana public RPC, using its allowed direct
+// account read rather than a provider-gated indexed/supply method.
+export const SOLANA_RPC='https://solana-rpc.publicnode.com';
 const CHAINS=Object.freeze({rh:4663,base:8453});
 const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
 function exact(args,keys){
@@ -25,13 +27,13 @@ export const MARKET_TOOLS=[
 // can pass Node fixtures but fail every real edge read with Illegal invocation.
 const hostFetch=(...args)=>globalThis.fetch(...args);
 export async function boundedJson(url,body,fetcher=hostFetch){
- const response=await fetcher(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
+ const response=await fetcher(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
   headers:{'content-type':'application/json',accept:'application/json','mcp-protocol-version':'2025-06-18'},body:JSON.stringify(body)});
- if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('application/json'))throw Error('Public source unavailable. No signing or fallback attempted.');
+ if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('application/json'))throw Error('Public source HTTP '+response.status+' or unsupported response type.');
  const reader=response.body?.getReader();if(!reader)throw Error('Empty source response.');
  let size=0,text='';const decoder=new TextDecoder();
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144)throw Error('Source response too large.');text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
- finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ finally{await reader.cancel().catch(()=>{});if(typeof reader.releaseLock==='function')reader.releaseLock();}
  const j=JSON.parse(text);
  if(!object(j)||j.jsonrpc!=='2.0'||j.id!==1||j.error||!object(j.result)||j.result.isError)throw Error('Public source refused the read.');
  return j.result;
@@ -47,9 +49,12 @@ export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={
   if(args.limit!==undefined||typeof args.asset!=='string'||(network==='solana'?!isAddress(args.asset):!/^0x[0-9a-f]{40}$/i.test(args.asset)||/^0x0{40}$/i.test(args.asset)))throw Error('Exact network-specific asset required; no account equivalence is assumed.');
  }
  try { if(network==='solana'){
-  const r=await boundedJson(SOLANA_RPC,{jsonrpc:'2.0',id:1,method:'getTokenSupply',params:[args.asset,{commitment:'finalized'}]},fetcher);
-  if(!Number.isSafeInteger(r.context?.slot)||r.context.slot<0||typeof r.value?.amount!=='string'||!/^(0|[1-9][0-9]{0,77})$/.test(r.value.amount)||!Number.isSafeInteger(r.value.decimals)||r.value.decimals<0||r.value.decimals>255)throw Error('Mint supply observation invalid.');
-  data={mint:args.asset,supplyAtoms:r.value.amount,decimals:r.value.decimals,slot:r.context.slot,commitment:'finalized',independentlyVerified:false};
+  const r=await boundedJson(SOLANA_RPC,{jsonrpc:'2.0',id:1,method:'getAccountInfo',params:[args.asset,{encoding:'jsonParsed',commitment:'finalized'}]},fetcher);
+  const info=r.value?.data?.parsed?.info;
+  if(!Number.isSafeInteger(r.context?.slot)||r.context.slot<0||r.value?.data?.parsed?.type!=='mint'||
+   !['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PE6nW7v4aMA7Ruwd8'].includes(r.value.owner)||
+   typeof info?.supply!=='string'||!/^(0|[1-9][0-9]{0,77})$/.test(info.supply)||!Number.isSafeInteger(info.decimals)||info.decimals<0||info.decimals>255)throw Error('Mint supply observation invalid.');
+  data={mint:args.asset,supplyAtoms:info.supply,decimals:info.decimals,tokenProgram:r.value.owner,slot:r.context.slot,commitment:'finalized',independentlyVerified:false};
   source=SOLANA_RPC;coverage='Exact mint supply only; not stock backing, holdings, NFT rights or portfolio value.';
  }else{
   const name=view==='launches'?'list_launches':'token_info';
@@ -65,7 +70,9 @@ export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={
   // Attribute the exact request, never reinterpret unsupported/default results
   // as independent chain verification or a complete asset universe.
   source=QHOOKS_MCP;coverage='Provider-reported listed markets; chain contents and token claims are not independently verified.';
- }} catch {throw Object.assign(Error('Market source unavailable or invalid. No signing, payment or fallback attempted.'),{status:503});}
+ }} catch(e) {
+  throw Object.assign(Error('Market source unavailable or invalid. No signing, payment or fallback attempted.'),{status:503});
+ }
  return {schema:'njc-market-read/v1',network,chainId:CHAINS[network]??'solana:mainnet-beta',view,requested:structuredClone(args),observedAt:new Date(clock()).toISOString(),source,coverage,data,
   independentlyVerified:false,portfolioComplete:false,execution:false,spendingAuthority:false,bridge:false};
 }
