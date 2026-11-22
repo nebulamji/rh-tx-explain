@@ -651,7 +651,7 @@ ${h.flags.map(f => `<li class="m">flag: ${esc(f)}</li>`).join('')}
 const b64 = o => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
 // x402 v1 names the network "robinhood"; v2 clients want CAIP-2 "eip155:4663". Offer both, settle whichever the payer signed.
 const v2Of = r => ({scheme: 'exact', network: 'eip155:' + CHAIN_ID, amount: r.maxAmountRequired, asset: r.asset, payTo: r.payTo, maxTimeoutSeconds: r.maxTimeoutSeconds, extra: r.extra});
-const H402 = {'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED'};
+const H402 = {'content-type': 'application/json', 'cache-control': 'private, no-store', 'vary': 'X-Jazz-Holder, X-Payment, Payment-Signature', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED'};
 // $JAZZ holders: the City verifies signature and balance on every request.
 // Daily free-call consumption is atomic in the existing QDB, never KV-cached auth.
 let HOLDER_ENV = null;
