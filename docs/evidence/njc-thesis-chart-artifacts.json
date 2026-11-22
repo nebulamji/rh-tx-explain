@@ -1,0 +1,33 @@
+{
+  "schema": "njc-chart-artifacts/v1",
+  "input": "njc-thesis-chart-data-2026-11-22.json",
+  "figures": [
+    {
+      "file": "selected-paid-work.png",
+      "sha256": "257b42fa8e3bd1df5475f03bdbb218f14c9255682b94c0781c9adf2515b6717c",
+      "size": [
+        1400,
+        770
+      ],
+      "method": "Deterministic Pillow chart from cited numeric inputs; not AI-generated or an edit of existing artwork."
+    },
+    {
+      "file": "cat-work-scenarios.png",
+      "sha256": "bf92734fdd5ea2968a523d72c99635be55540dc40a8a4cfd8ab05ed252019ca0",
+      "size": [
+        1400,
+        860
+      ],
+      "method": "Deterministic Pillow chart from cited numeric inputs; not AI-generated or an edit of existing artwork."
+    },
+    {
+      "file": "control-epochs.png",
+      "sha256": "3aa81e4ad95b7350314276a5a865691c39b8f72dcd7b0f5c248180bcdd788192",
+      "size": [
+        1400,
+        790
+      ],
+      "method": "Deterministic Pillow chart from cited numeric inputs; not AI-generated or an edit of existing artwork."
+    }
+  ]
+}
