@@ -36,7 +36,8 @@ test('configured fee and missing observations do not imply allocations or liquid
  assert.deepEqual(e.observed.cityReportedFeesByAsset,{});
  assert.equal(e.observed.configuredCityJobFeeBps,200);assert.equal(e.observed.communityTreasuryHoldings[0].amount,null);
  assert.equal(e.unverified.liquidity.state,'unknown');assert.equal(e.unverified.burnTransfers.state,'unknown');
- assert.throws(()=>projectEconomics({...econ,feeBps:null},when),{status:502});
+ assert.equal(projectEconomics({...econ,feeBps:null},when).unverified.feeConfiguration.state,'unknown');
+ assert.throws(()=>projectEconomics({...econ,feeBps:-1},when),{status:502});
 });
 test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requests are refused',async()=>{
  globalThis.fetch=async(url)=>String(url).endsWith('/economics')?Response.json(econ):Response.json(j);
