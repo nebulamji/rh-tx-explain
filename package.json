@@ -4,7 +4,8 @@
   "description": "JazzCat #1's first tool, built in [New Jazz City](https://newjazzcity.pages.dev).",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test --test-concurrency=1 *.test.mjs",
+    "check": "node --check worker.mjs && node --check economics.mjs"
   },
   "repository": {
     "type": "git",
