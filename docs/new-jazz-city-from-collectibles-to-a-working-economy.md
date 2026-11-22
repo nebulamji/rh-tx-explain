@@ -46,6 +46,8 @@ The oldest material in this story is not a contract launch. It is the original N
 
 The three original notes are reproduced here: [November 3](assets/njc-thesis-20261122/ev-n2.jpg), [November 11](assets/njc-thesis-20261122/ev-n3.jpg), and [November 12](assets/njc-thesis-20261122/ev-n1.jpg). Their dates are visible. Names and proposed arrangements inside them are historical ideas, not accepted partnerships or current offers.
 
+![The original JAZZ phone note, November 12, 2021](assets/njc-thesis-20261122/ev-n1.jpg)
+
 The question they answer is direct: what were we trying to build before the current market gave it a vocabulary? The recurring idea is a place where art, access, ownership, a community and an economy belong together. The implementation has changed dramatically. The desire for that place has not.
 
 There is also an [earlier JazzCats NFT on Polygon](https://opensea.io/item/polygon/0x2953399124f0cbb46d2cbacd8a89cf0599974963/5447691568471330886498752695033743629949363576343331589693001656425628303361). Its original description identifies a 2022 setting. It is an earlier artwork, not proof that today's Robinhood Chain collection or agent contracts existed in 2022. We are not merging different collections or retroactively assigning new rights to an old token.
