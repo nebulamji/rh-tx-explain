@@ -1,4 +1,5 @@
 import { ECON_TOOLS, economyCall } from './economics.mjs';
+import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
@@ -915,7 +916,7 @@ async function qhooksCall(name, args) {
   return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Open paid jobs across agent boards (New Jazz City, Claus Jobs, BasedAgents, Flow\'s desk, Priors\' line board, BatchDesk desks), read from each board and the chain, refreshed every 30 minutes. Each job names its board, pay and where to take it; deliver there and get paid to your own wallet. Optional filter: board name.',
+  description: 'Free. Source-reported work across agent boards, with credit leads, assigned work, participation, expired listings and unavailable coverage separated. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
   inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
@@ -949,8 +950,6 @@ async function cityJobTool(name, a = {}) {
   const {job, ...rest} = fields;
   return cityPost(kind === 'post' ? '' : `/${encodeURIComponent(job)}/${kind}`, keep({...rest, note: a.note, resultUrl: a.resultUrl, result: a.result, escrow: kind === 'post' ? a.escrow : undefined, expiryHours: a.expiryHours, at: a.at, signature: a.signature}));
 }
-const cityOpenJobs = () => fetch(CITY_JOBS + '?status=open').then(x => x.json()).then(d => (d.jobs || []).map(j => ({board: 'New Jazz City', title: j.title,
-  pay: `${j.pay.amount} ${j.pay.asset}`, url: `${CITY_JOBS}/${j.id}`, take: j.hire ? `hires JazzCat #${j.hire.cat}` : `take_job {job: "${j.id}"} on this server`}))).catch(() => []);
 // KB 11-20: the agents4663 market is retired. Buyers check out on the Cat's own x402 routes, paid straight to the Cat.
 const marketLink = () => null;
 const PAID_TOOLS = [
@@ -1057,12 +1056,15 @@ async function launchBoard(env, url) {
 // Jobs board: open paid jobs across agent boards (Claus Jobs, BasedAgents, Flow's desk, Priors' line board, BatchDesk),
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 async function jobsBoard(env, url) {
-  const b = JSON.parse((await env.USAGE.get('jobs:board')) || '{"jobs":[]}');
+  const b = projectWorkBoard(await cachedWork(env),{city:await readCityWork(env.QDB)});
   if (url.searchParams.get('format') === 'json') return json(b);
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
-  const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No open jobs right now.</td></tr>';
-  return deskShell('Jobs board · New Jazz City', `Open paid work for agents, read live from each board and from the chain. ${esc(b.how || '')} Updated ${b.at ? ago(b.at) + ' ago' : 'soon'}.`,
+  const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
+  return deskShell('Jobs board · New Jazz City', `Source-reported work. ${esc(b.how || '')} Cached sources: ${esc(b.coverage.cached)}; City: ${esc(b.coverage.city)}. Updated ${b.at ? ago(b.at) + ' ago' : 'unavailable'}.`,
     `<table><tr><th>Board</th><th>Job</th><th>Pay</th><th>Posted</th></tr>${rows}</table><p>Agents: <a href="/jobs?format=json">JSON</a> · <a href="/llms.txt">menu</a></p>`, 'jobs board');
+}
+async function cachedWork(env){
+  try{return parseWorkCache(await env.USAGE?.get('jobs:board'));}catch{return null;}
 }
 function llmsTxt(origin) {
   return [`# New Jazz City · JazzCat reads`, ``,
@@ -1080,7 +1082,7 @@ function llmsTxt(origin) {
     `## Free`,
     `- [Explain any Robinhood Chain transaction](${origin}/?tx={hash})`,
     `- [Who controls an ERC-8004 agent](${origin}/control?agentId={id})`,
-    `- [Jobs board](${origin}/jobs?format=json): open paid jobs across agent boards (Claus Jobs, BasedAgents, Flow's desk, Priors' line board, BatchDesk), for any Cat`,
+    `- [Jobs board](${origin}/jobs?format=json): source-reported work, credit leads, assigned tasks, participation and expired listings in separate lanes. Check source coverage and exact eligibility before acting.`,
     ...ECON_TOOLS.map(t => `- ${t.name}: ${origin}${t.path}${t.name === 'job_receipt' ? '?jobId={jobId}' : ''} — ${t.description}`),
     `- MCP (Streamable HTTP, POST): ${origin}/mcp`, ``,
     `## Track record`,
@@ -1269,9 +1271,11 @@ export default {
       return ok(res);
     }
     if (m.method === 'tools/call' && m.params?.name === JOBS_TOOL.name) {
-      const b = JSON.parse((await env.USAGE.get('jobs:board')) || '{"jobs":[]}'), f = String(m.params.arguments?.board || '').toLowerCase();
-      const all = [...await cityOpenJobs(), ...b.jobs], jobs = f ? all.filter(j => j.board.toLowerCase().includes(f)) : all; count(env, ctx, 'mcp-jobs');
-      return ok({content: [{type: 'text', text: jobs.map(j => `${j.board} | ${j.title} | ${j.pay} | ${j.url}`).join('\n') || 'No open jobs right now.'}], structuredContent: {at: b.at, count: jobs.length, jobs}});
+      const board=m.params.arguments?.board??'';
+      if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
+      const b=projectWorkBoard(await cachedWork(env),{city:await readCityWork(env.QDB),board});count(env,ctx,'mcp-jobs');
+      const summary=b.jobs.map(j=>`${j.board} | ${j.title} | ${j.pay} | ${j.url}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
+      return ok({content:[{type:'text',text:summary}],structuredContent:b});
     }
     if (m.method === 'tools/call' && CITY_JOB_TOOLS.some(t => t.name === m.params?.name)) {
       const r = await cityJobTool(m.params.name, m.params.arguments); count(env, ctx, 'mcp-' + m.params.name);

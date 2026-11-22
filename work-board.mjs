@@ -1,0 +1,66 @@
+// Public work observations, not escrow verification, acceptance or authority.
+const MAX_AGE=60*60_000;
+const text=(x,n)=>typeof x==='string'?x.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n):'';
+const time=x=>typeof x==='string'?Date.parse(x):NaN;
+const list=x=>Array.isArray(x)&&x.length<=500?x:null;
+function publicLink(value){
+ try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&
+  !/(^|\.)artofficial\.computer$|(^|\.)localhost$|\.internal$/.test(u.hostname)&&
+  !/^[\d.]+$|^\[/.test(u.hostname);}catch{return false;}
+}
+function deadline(value){
+ if(typeof value!=='string')return null;
+ const iso=value.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})/g);
+ if(!iso||iso.length!==1)return null;
+ const at=Date.parse(iso[0]);return Number.isFinite(at)?at:null;
+}
+function row(raw,now,fresh){
+ if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
+ const r={board:text(raw.board,120),title:text(raw.title,600),pay:text(raw.pay,200),
+  url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
+  closes:typeof raw.closes==='string'?text(raw.closes,300):null,
+  targetCat:Number.isSafeInteger(raw.targetCat)&&raw.targetCat>0?raw.targetCat:null,
+  ...(typeof raw.freeze==='string'&&/^[0-9a-f]{64}$/.test(raw.freeze)?{freeze:raw.freeze}:{}),
+  fundingVerified:false,acceptanceVerified:false,sourceState:'reported'};
+ if(!publicLink(r.url))return {...r,url:null,kind:'held',reason:'public-source-link-unqualified'};
+ const due=deadline(r.closes);
+ if(due!==null&&due<=now)return {...r,kind:'expired',deadline:new Date(due).toISOString()};
+ if(!fresh)return {...r,kind:'held',reason:'source-unavailable-or-stale'};
+ if(r.board==='Priors line board')return {...r,kind:'credit-lead',reason:'Borrowing request and our read offer are not a paid work request.'};
+ if(/worker\s*:|claimed generation/i.test(r.title)||r.board==='BatchDesk')
+  return {...r,kind:'assigned',reason:'Source names a worker; verify assignment and native funding before action.'};
+ if(/^free$/i.test(r.pay)||/holder-only real-wallet test/i.test(r.title))
+  return {...r,kind:'participation',reason:'No independently established paid deliverable.'};
+ return {...r,kind:'work',deadline:due===null?null:new Date(due).toISOString(),
+  eligibility:r.targetCat?'Restricted to JazzCat #'+r.targetCat+'; verify current control, terms and funding.':'Recheck source terms, claimant, payout asset and funding; listing is not acceptance.'};
+}
+export function parseWorkCache(raw){
+ try{return typeof raw==='string'&&raw.length<=1024*1024?JSON.parse(raw):null;}catch{return null;}
+}
+export async function readCityWork(db){
+ try{
+  if(!db)return {status:'unavailable',jobs:[]};
+  const {results}=await db.prepare("SELECT id,title,amount,asset,hire_cat FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101").all();
+  if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
+  const jobs=results.map(j=>{
+   if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
+   return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
+    ...(j.hire_cat?{targetCat:j.hire_cat}:{})};
+  });
+  return {status:'observed',jobs};
+ }catch{return {status:'unavailable',jobs:[]};}
+}
+export function projectWorkBoard(cache,{now=Date.now(),city=null,board=''}={}){
+ if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
+ const cached=list(cache?.jobs),at=time(cache?.at),fresh=!!cached&&Number.isFinite(at)&&at<=now+60000&&now-at<=MAX_AGE;
+ const cityRows=list(city?.jobs),cityFresh=city?.status==='observed'&&!!cityRows;
+ const observed=[...(cached??[]).map(x=>row(x,now,fresh)),...(cityRows??[]).map(x=>row(x,now,cityFresh))]
+  .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase()));
+ const seen=new Set(),rows=observed.filter(r=>{const key=JSON.stringify([r.board,r.url,r.title]);if(seen.has(key))return false;seen.add(key);return true;});
+ const select=kind=>rows.filter(r=>r.kind===kind),jobs=select('work');
+ return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
+  count:jobs.length,jobs,signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
+  expired:select('expired'),held:select('held'),coverage:{cached:fresh?'observed':'unavailable-or-stale',
+    city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
+  how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.'};
+}
