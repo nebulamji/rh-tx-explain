@@ -52,5 +52,14 @@ test('Cat1 sold outside the project no longer routes RH to the City or Base to a
  assert.equal(response.status,402);const q=await response.json();
  assert.equal(q.accepts.find(x=>x.network==='robinhood').payTo.toLowerCase(),'0x1479be07e26976fd712db34f7bc1b8ac523f806e');
  assert.equal(q.accepts.find(x=>x.network==='base').payTo,'0x'+'3'.repeat(40));
+ assert(!q.accepts.some(x=>x.network==='solana'));
+ const v2=JSON.parse(Buffer.from(response.headers.get('payment-required'),'base64').toString());
+ assert(v2.accepts.every(x=>x&&!x.network.startsWith('solana')));
  assert.equal(settled,0);ownerChanged=false;
+});
+test('an outside holder is never charged into the project Solana receiver',async()=>{
+ verified=settled=reads=0;verify=true;ownerChanged=true;changeDuringWork=false;
+ const response=await worker.fetch(request('solana'),{CITY_WALLET:CITY},{});
+ assert.equal(response.status,402);const q=await response.json();assert.match(q.error,/No holder-authorized Solana/);
+ assert.equal(verified,0);assert.equal(settled,0);assert.equal(reads,0);ownerChanged=false;
 });

@@ -26,7 +26,7 @@ function row(raw,now,fresh){
  const due=deadline(r.closes);
  if(due!==null&&due<=now)return {...r,kind:'expired',deadline:new Date(due).toISOString()};
  if(!fresh)return {...r,kind:'held',reason:'source-unavailable-or-stale'};
- if(r.board==='Priors line board')return {...r,kind:'credit-lead',reason:'Borrowing request and our read offer are not a paid work request.'};
+ if(r.board==='Priors line board')return {...r,pay:null,kind:'credit-lead',reason:'Borrowing request and our read offer are not a paid work request; current service price is available from its unpaid challenge.'};
  if(/worker\s*:|claimed generation/i.test(r.title)||r.board==='BatchDesk')
   return {...r,kind:'assigned',reason:'Source names a worker; verify assignment and native funding before action.'};
  if(/^free$/i.test(r.pay)||/holder-only real-wallet test/i.test(r.title))

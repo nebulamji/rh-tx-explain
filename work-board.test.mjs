@@ -7,6 +7,7 @@ const cache=jobs=>({at:new Date(now).toISOString(),jobs});
 test('credit requests are leads, never jobs or read purchases',()=>{
  const b=projectWorkBoard(cache([r({board:'Priors line board',pay:'income read, 1 USDG (buy it here)'})]),{now});
  assert.equal(b.count,0);assert.equal(b.signals.length,1);assert.equal(b.signals[0].fundingVerified,false);
+ assert.equal(b.signals[0].pay,null);
 });
 test('absolute and conditional deadlines exclude expired rows without deleting history',()=>{
  const b=projectWorkBoard(cache([r({closes:'2026-11-21T11:59:00-05:00'}),
