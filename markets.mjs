@@ -26,16 +26,20 @@ export const MARKET_TOOLS=[
 // Workerd's host fetch requires its global receiver; a bare function reference
 // can pass Node fixtures but fail every real edge read with Illegal invocation.
 const hostFetch=(...args)=>globalThis.fetch(...args);
+const sourceFailure=(kind,details={})=>Object.assign(Error('Public market source '+kind),{sourceFailure:{kind,...details}});
 export async function boundedJson(url,body,fetcher=hostFetch){
- const response=await fetcher(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
+ let response;try{response=await fetcher(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
   headers:{'content-type':'application/json',accept:'application/json','mcp-protocol-version':'2025-06-18'},body:JSON.stringify(body)});
- if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('application/json'))throw Error('Public source HTTP '+response.status+' or unsupported response type.');
+ }catch(e){throw sourceFailure(e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'transport');}
+ if(!response.ok||response.redirected)throw sourceFailure('http',{httpStatus:response.status});
+ if(!response.headers.get('content-type')?.includes('application/json'))throw sourceFailure('content-type');
  const reader=response.body?.getReader();if(!reader)throw Error('Empty source response.');
  let size=0,text='';const decoder=new TextDecoder();
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144)throw Error('Source response too large.');text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
  finally{await reader.cancel().catch(()=>{});if(typeof reader.releaseLock==='function')reader.releaseLock();}
  const j=JSON.parse(text);
- if(!object(j)||j.jsonrpc!=='2.0'||j.id!==1||j.error||!object(j.result)||j.result.isError)throw Error('Public source refused the read.');
+ if(object(j?.error))throw sourceFailure('rpc',{rpcCode:Number.isSafeInteger(j.error.code)?j.error.code:null});
+ if(!object(j)||j.jsonrpc!=='2.0'||j.id!==1||!object(j.result)||j.result.isError)throw sourceFailure('envelope');
  return j.result;
 }
 export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={}){
@@ -71,7 +75,7 @@ export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={
   // as independent chain verification or a complete asset universe.
   source=QHOOKS_MCP;coverage='Provider-reported listed markets; chain contents and token claims are not independently verified.';
  }} catch(e) {
-  throw Object.assign(Error('Market source unavailable or invalid. No signing, payment or fallback attempted.'),{status:503});
+  throw Object.assign(Error('Market source unavailable or invalid. No signing, payment or fallback attempted.'),{status:503,sourceFailure:e.sourceFailure??{kind:'invalid-data'}});
  }
  return {schema:'njc-market-read/v1',network,chainId:CHAINS[network]??'solana:mainnet-beta',view,requested:structuredClone(args),observedAt:new Date(clock()).toISOString(),source,coverage,data,
   independentlyVerified:false,portfolioComplete:false,execution:false,spendingAuthority:false,bridge:false};

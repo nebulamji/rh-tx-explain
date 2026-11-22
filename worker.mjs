@@ -1178,7 +1178,7 @@ export default {
         if(url.pathname==='/markets/capabilities')return json(marketCapabilities(args));
         if(args.limit!==undefined){if(!/^[1-9][0-9]?$/.test(args.limit))throw Error('Invalid market limit.');args.limit=Number(args.limit);}
         return json(await marketRead(args));
-      } catch(e) { return json({error:e.message,execution:false,spendingAuthority:false},e.status===503?503:400); }
+      } catch(e) { return json({error:e.message,...(e.sourceFailure?{sourceFailure:e.sourceFailure}:{}),execution:false,spendingAuthority:false},e.status===503?503:400); }
     }
     const jobMatch = url.pathname.match(/^\/x402\/job\/([0-9a-f]{12})$/);
     if (jobMatch && req.method === 'GET') return paidJob(req, url, env, jobMatch[1]);
@@ -1269,7 +1269,7 @@ export default {
       try {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
-      } catch(e) { return ok({content:[{type:'text',text:e.message}],isError:true}); }
+      } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
