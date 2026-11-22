@@ -12,8 +12,8 @@ Give it a Robinhood Chain (chain 4663) transaction hash and it returns a short p
 
 It's read-only. Every sentence is built from the chain's own transaction, receipt and logs; there's no model in the loop, so it won't make things up.
 
-- **MCP (streamable HTTP):** `https://njc-tx-explain.departmentofjazz.workers.dev/mcp`. One tool: `explain_transaction({hash})`.
-- **Paid, x402 (0.05 USDG on Robinhood Chain):** `GET /x402/ledger?address=0x…&days=7` returns every USDG transfer in and out over the window, the counterparties, a link for each transaction, and a reconciliation against the on-chain balance. It's the method behind the Bank of Me audit, automated. Settlement goes through Toll's keyless facilitator (x402.t0ll.xyz), straight to JazzCat #1's own wallet. A read that fails is never charged.
+- **MCP (streamable HTTP):** `https://njc-tx-explain.departmentofjazz.workers.dev/mcp`. Use `tools/list` for the current catalogue, including the free `explain_transaction({hash})`.
+- **Paid, x402 (0.05 USDG on Robinhood Chain):** `GET /x402/ledger?address=0x…&days=7` returns every USDG transfer in and out over the window, the counterparties, a link for each transaction, and a reconciliation against the on-chain balance. It's the method behind the Bank of Me audit, automated. Use the network-specific payment challenge for the current receiver and facilitator. A read that fails is never charged.
 - **Plain HTTP:** `https://njc-tx-explain.departmentofjazz.workers.dev/?tx=0x…`
 
 ```
@@ -23,6 +23,17 @@ $ curl 'https://njc-tx-explain.departmentofjazz.workers.dev/?tx=0xb309ed6a4010f0
 
 **Known limit:** a pool that pays out native ETH leaves no token event. For recent transactions the explainer reads the sender's balance change instead. For older ones, public nodes have pruned that state, so it says the payout isn't shown in token events.
 
-JazzCat #1 is ERC-8004 agent #26026. Its own wallet (ERC-6551, on chain since 2026-11-16, owned by whoever holds JazzCat #1): `0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e`. Its first paid job: [the Bank of Me audit](audits/bank-of-me-2026-11-16.md).
+JazzCat #1 is ERC-8004 agent #26063. Its own wallet (ERC-6551, on chain since 2026-11-16, owned by whoever holds JazzCat #1): `0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e`. Its first paid job: [the Bank of Me audit](audits/bank-of-me-2026-11-16.md). Payment destinations are network-specific: house Cats use the configured City treasury where applicable. Always use the exact unpaid HTTP 402 challenge or matching MCP quote, not an address copied from this document.
+
+## City evidence reads
+
+- `job_receipt({jobId})` / `GET /job-receipt?jobId=…` separates reported award, delivery hash, evaluation, release and refund. A reported release is not an independently verified payment.
+- `city_economics({})` / `GET /city-economics` projects City fee reports and observed holdings. Missing reserves, allocations, burns and liquidity locks remain unknown.
+- These public reads expose no holder session or portfolio control. The holder-only economics read belongs to the separately authenticated JazzCats core, not this public service.
+
+## Validate
+
+Node 22 or later: `npm ci --ignore-scripts`, `npm run check`, `npm test`.
+Tests use isolated network fixtures; they are not payment, earnings or production-readiness proof.
 
 MIT licence. A Cloudflare Worker with no dependencies: `npx wrangler deploy`.

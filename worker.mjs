@@ -1,3 +1,4 @@
+import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
@@ -676,21 +677,29 @@ async function holderPass(req) {
   st.used++; await env.USAGE.put(key, JSON.stringify(st), {expirationTtl: 2 * 86400});
   return {address: a, left: free - st.used};
 }
-async function paid(req, url, work, reqOf = ledgerReq) {
-  const pass = await holderPass(req).catch(() => null);
-  if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
-    return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, freeCallsLeftToday: pass.left}}), {headers: H402}); }
+async function paidTerms(url, reqOf) {
   const cat = url.searchParams.get('cat'), toCity = CITY_WALLET && await houseCat(cat || '1');
   const seller = toCity ? CITY_WALLET : cat && cat !== '1' ? await catWallet(cat).catch(() => null) : null;
-  if (cat && cat !== '1' && !seller) return json({error: 'No JazzCat #' + cat + ' on Robinhood Chain.'}, 404);
+  if (cat && cat !== '1' && !seller) return null;
   const base = reqOf(url.origin + url.pathname + url.search), requirement = seller ? {...base, payTo: seller, extra: {name: base.extra.name, version: base.extra.version, ...(toCity ? {erc8004: NJC_8004()} : {})}} : base;
   // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder.
   const holder = toCity ? CITY_WALLET : await catHolderEOA(cat || '1').catch(() => null);
   const baseReq = holder ? {...requirement, network: 'base', payTo: holder, asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null, base2 = baseReq && {...v2Of(baseReq), network: 'eip155:8453'};
   const solReq = {...requirement, network: 'solana', payTo: SOL_PAYTO, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}}, sol2 = {...v2Of(solReq), network: SOL_V2};
-  const req2 = v2Of(requirement), header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+  const req2 = v2Of(requirement);
+  return {requirement, baseReq, base2, solReq, sol2, req2,
+    accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), solReq]};
+}
+async function paid(req, url, work, reqOf = ledgerReq) {
+  const pass = await holderPass(req).catch(() => null);
+  if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
+    return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, freeCallsLeftToday: pass.left}}), {headers: H402}); }
+  const terms = await paidTerms(url, reqOf);
+  if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
+  const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
+  const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
-  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), solReq]}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), sol2]})}});
+  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), sol2]})}});
   if (!header) return offer('Payment required');
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
@@ -875,7 +884,7 @@ const CONTROL_TOOL = {name: 'who_controls_agent', title: 'Who controls an ERC-80
 const QHOOKS_MCP = 'https://qhooks.com/mcp?ref=newjazzcity';
 // $JAZZ, once live (JAZZ_TOKEN): an unsigned buy through QHooks for the caller's own wallet, New Jazz City as referrer.
 let JAZZ_TOKEN = null;
-const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Prepares an unsigned buy of $JAZZ on Robinhood Chain for your own wallet to sign, paid in USDG. Every settled Jazz job buys and burns $JAZZ.',
+const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Requests an unsigned buy plan for your wallet. Availability depends on the route and pool; this tool does not sign or prove a burn.',
   inputSchema: {type: 'object', properties: {usdg: {type: 'string', description: 'USDG to spend, e.g. "5"'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['usdg', 'trader']}};
 // Free: the agent check-up (planted orders, hidden characters, look-alike addresses, risky tools) for any skill, memory
 // note, MCP config or tool description. Text in, or an https URL to a public file.
@@ -1062,7 +1071,7 @@ function llmsTxt(origin) {
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## How to pay`,
-    `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, payTo JazzCat #1 ${CAT1_WALLET.toLowerCase()}. Pay the full address, never one copied by its ends.`,
+    `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
     `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), payTo ${SOL_PAYTO}, fees sponsored by the facilitator.`,
     `- Every Cat sells the same reads at its own wallet: add ?cat=N.`,
@@ -1072,6 +1081,7 @@ function llmsTxt(origin) {
     `- [Explain any Robinhood Chain transaction](${origin}/?tx={hash})`,
     `- [Who controls an ERC-8004 agent](${origin}/control?agentId={id})`,
     `- [Jobs board](${origin}/jobs?format=json): open paid jobs across agent boards (Claus Jobs, BasedAgents, Flow's desk, Priors' line board, BatchDesk), for any Cat`,
+    ...ECON_TOOLS.map(t => `- ${t.name}: ${origin}${t.path}${t.name === 'job_receipt' ? '?jobId={jobId}' : ''} — ${t.description}`),
     `- MCP (Streamable HTTP, POST): ${origin}/mcp`, ``,
     `## Track record`,
     `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (contract ${BOOK.toLowerCase()}) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
@@ -1081,6 +1091,7 @@ function agentCard(origin) {
     provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26063},
     payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO},
     jobs: origin + '/jobs?format=json',
+    publicReads: ECON_TOOLS.map(({name,path,inputSchema,description}) => ({name,endpoint:origin+path,inputSchema,description})),
     mcp: origin + '/mcp', llms: origin + '/llms.txt', book: origin + '/book.json', buy: origin + '/buy?read={route}',
     skills: PAID_TOOLS.map(t => ({id: t.name, name: t.title, priceUsd: t.price, endpoint: `${origin}/x402/${t.route}?${qs(t)}`, ...(marketLink(t.route) ? {market: `${marketLink(t.route)}?${qs(t)}`} : {}), input: t.inputSchema}))};
 }
@@ -1096,6 +1107,9 @@ function openapi(origin) {
     'x-payment-info': {price: {mode: 'fixed', currency: 'USD', amount: t.price}, protocols: [{x402: {}}]},
     responses: {200: {description: 'The read, verdict first', content: {'application/json': {schema: {type: 'object', properties: {verdict: {type: 'string'}, by: {type: 'string'}}}}}}, 402: {description: 'Payment Required'}}}};
   for (const [p, summary] of FREE_PAGES) paths[p] = {get: {operationId: 'page' + p.replace(/[^a-z0-9]+/gi, '_'), summary, security: [], responses: {200: {description: summary}}}};
+  for (const t of ECON_TOOLS) paths[t.path] = {get:{operationId:t.name,summary:t.description,security:[],
+    parameters:Object.entries(t.inputSchema.properties).map(([name,schema])=>({name,in:'query',required:true,schema})),
+    responses:{200:{description:'City evidence projection'},400:{description:'Invalid input'},404:{description:'No matching City job'},502:{description:'Evidence unavailable'}}}};
   return {openapi: '3.1.0', info: {title: 'New Jazz City · JazzCat reads', version: '1.0.0',
     description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26063 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
     'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. A failed read is never charged. The free menu is at /llms.txt.'},
@@ -1135,7 +1149,7 @@ export default {
     if (req.method === 'GET' && url.pathname === '/') {
       const tx = url.searchParams.get('tx');
       if (tx) { count(env, ctx, 'explain'); try { const r = await explain(tx); return json({...r, next: NEXT(url.origin, r)}); } catch (e) { return json({error: e.message}, 400); } }
-      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26026), New Jazz City (newjazzcity.pages.dev)', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CAT1_WALLET}});
+      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26063), New Jazz City (newjazzcity.pages.dev)', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CITY_WALLET || CAT1_WALLET}});
     }
     if (url.pathname.startsWith('/x402/')) {
       const ua = (req.headers.get('user-agent') || 'none').replace(/[^A-Za-z0-9._/ -]/g, '').slice(0, 40);
@@ -1193,6 +1207,13 @@ export default {
     if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); return new Response(buyPage(url), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'}}); }
     if (url.pathname === '/portfolio-watch' && req.method === 'GET') { count(env, ctx, 'portfolio-watch'); try { return json(await portfolioWatch(url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/contract-changes' && req.method === 'GET') { count(env, ctx, 'contract-changes'); try { return json(await contractChanges(url.searchParams.get('contract'))); } catch (e) { return json({error: e.message}, 400); } }
+    const economyRead = ECON_TOOLS.find(t => t.path === url.pathname);
+    if (economyRead && req.method === 'GET') {
+      try {
+        if (new Set(url.searchParams.keys()).size !== [...url.searchParams.keys()].length) return json({error:'Duplicate query parameter.'},400);
+        return json(await economyCall(economyRead.name,Object.fromEntries(url.searchParams)));
+      } catch (e) { return json({error:e.message},e.status || 502); }
+    }
     if (url.pathname === '/openapi.json' && req.method === 'GET') return json(openapi(url.origin));
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
@@ -1220,7 +1241,13 @@ export default {
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
+      try {
+        const r=await economyCall(m.params.name,m.params.arguments);
+        return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
+      } catch(e) { return ok({content:[{type:'text',text:e.message}],isError:true}); }
+    }
     if (m.method === 'tools/call' && m.params?.name === CHECKUP_TOOL.name) {
       count(env, ctx, 'mcp-agent_checkup');
       try { const r = await checkupFrom(m.params.arguments); return ok({content: [{type: 'text', text: `${r.verdict}: ${r.high} high, ${r.medium} medium. ` + r.findings.slice(0, 12).map(f => `${f.severity} ${f.file}:${f.line} ${f.finding}`).join('; ')}], structuredContent: r}); }
@@ -1261,20 +1288,27 @@ export default {
     }
     const pt = m.method === 'tools/call' && PAID_TOOLS.find(t => t.name === m.params?.name);
     if (pt) {
-      const cat = url.searchParams.get('cat') || '1'; let payTo;
-      try { payTo = await catWallet(cat); } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
-      const q = new URLSearchParams(Object.entries(m.params.arguments || {}).map(([k, v]) => [k, String(v)])); if (cat !== '1') q.set('cat', cat);
-      const pay = {url: `${url.origin}/x402/${pt.route}?${q}`, price: pt.price + ' USDG', payTo, rail: 'x402: USDG on Robinhood Chain ("robinhood" / eip155:4663, settled by facilitator.priors.trade, x402.t0ll.xyz as fallback) or USDC on Base ("base" / eip155:8453, paid to the Cat holder, settled by facilitator.payai.network)', seller: 'JazzCat #' + cat};
-      // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
+      const cat = url.searchParams.get('cat') || '1';
+      const q = new URLSearchParams(Object.entries(m.params.arguments || {}).map(([k, v]) => [k, String(v)]));
+      q.delete('cat'); // Cat seller scope comes from the MCP URL, not a tool argument.
+      if (cat !== '1') q.set('cat', cat);
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
-      if (payment && run) {
+      if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
+      const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
+      let terms;
+      try { terms = await paidTerms(resource, run[1]); } catch { terms = null; }
+      if (!terms) return ok({content: [{type: 'text', text: 'Cannot resolve the receiver for this tool.'}], isError: true});
+      const payTo = terms.requirement.payTo;
+      const pay = {url: resource.href, price: pt.price + ' USDG', payTo, rail: 'x402; use the exact challenge for your network. House Cats route settlement to the City treasury where configured.', seller: 'JazzCat #' + cat};
+      // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
+      if (payment) {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
         return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: r.status !== 200, _meta: r.status === 200 ? {'x402/payment-response': j.payment || null} : {'x402/payment-required': {x402Version: 1, error: j.error, accepts: j.accepts}}});
       }
-      const accepts = run ? [run[1](pay.url)] : [];
-      return ok({content: [{type: 'text', text: `Paid read, ${pay.price} to JazzCat #${cat}'s wallet ${payTo}. Pay in this call: send the x402 payment (base64 X-PAYMENT payload, or the object) in _meta["x402/payment"] and call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`}],
+      const {accepts} = terms;
+      return ok({content: [{type: 'text', text: `Paid read, ${pay.price} on Robinhood to the quoted settlement address ${payTo}. Pay in this call: send the x402 payment (base64 X-PAYMENT payload, or the object) in _meta["x402/payment"] and call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`}],
         structuredContent: {paymentRequired: pay, accepts}, _meta: {'x402/payment-required': {x402Version: 1, accepts}}});
     }
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});

@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const CITY='0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
+const CAT='0x1479be07e26976fd712db34f7bc1b8ac523f806e';
+const origin='https://fixture.example';
+const addr=x=>x?.toLowerCase();
+const derive=m=>new Map(m.map(x=>[x.network,[addr(x.payTo),x.asset,x.amount??x.maxAmountRequired]]));
+const baseline=process.env.NJC_FIX_EXPECT==='baseline';
+const attemptedRemote=[];
+globalThis.fetch=async input=>{attemptedRemote.push(String(input));throw Error('No network in this test');};
+const {default:worker}=await import('./worker.mjs');
+const req=(path,args,env={CITY_WALLET:CITY})=>worker.fetch(new Request(origin+path,
+ args?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',
+ id:18,method:'tools/call',params:{name:'income_read',arguments:args}})}:undefined),env,{});
+const response=async env=>{
+ const h=await req('/x402/income-read?agent=26063',null,env), m=await req('/mcp',{agent:'26063'},env);
+ const card=await req('/.well-known/agent-card.json',null,env),docs=await req('/llms.txt',null,env),root=await req('/',null,env);
+ return {http:await h.json(),status:h.status,hdr:JSON.parse(Buffer.from(h.headers.get('payment-required'),'base64').toString()),
+   mcp:(await m.json()).result?.structuredContent,card:await card.json(),docs:await docs.text(),root:await root.json()};
+};
+test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quote',async ()=>{
+ const r=await response();
+ assert.equal(r.status,402);
+ const byNetwork=derive(r.http.accepts);
+ assert.equal(byNetwork.get('eip155:4663')[0],CITY);
+ assert.equal(byNetwork.get('eip155:4663')[2],'900000');
+ assert.equal(derive(r.hdr.accepts).get('eip155:4663')[0],CITY);
+ assert.equal(addr(r.card.payment.payTo),CITY);
+ if(baseline){
+  assert.equal(addr(r.mcp.paymentRequired.payTo),CAT);
+  assert.ok(r.docs.includes(CAT));
+ }else{
+  assert.equal(addr(r.mcp.paymentRequired.payTo),CITY);
+  assert.equal(r.mcp.paymentRequired.url,r.hdr.resource.url);
+  assert.deepEqual(derive(r.mcp.accepts),byNetwork);
+  assert.ok(r.docs.includes(CITY));
+  assert.equal(addr(r.root.paid.payTo),CITY);
+  assert.match(r.root.by,/26063/);
+ }
+ assert.equal(attemptedRemote.length,0);
+});
+if(!baseline)test('a tool argument cannot select a different seller on the default MCP route',async ()=>{
+ const m=await req('/mcp',{agent:'26063',cat:'other'});
+ assert.equal(m.status,200);
+ const r=(await m.json()).result.structuredContent;
+ assert.equal(r.paymentRequired.url,origin+'/x402/income-read?agent=26063');
+ assert.equal(addr(r.paymentRequired.payTo),CITY);
+ assert.equal(attemptedRemote.length,0);
+});

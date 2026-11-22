@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from './worker.mjs';
+import {economyCall,projectJob,projectEconomics} from './economics.mjs';
+
+const jobId='abcdef012345', h='0x'+'a'.repeat(64), w='0x'+'b'.repeat(40);
+const j={id:jobId,status:'delivered',title:'draft',spec:'private-ish text not forwarded',takers:[{note:'not returned'}],
+  pay:{x402:'not followed',to:w},escrow:'x402',taker:{cat:1,wallet:w},result:{hash:h,url:'not forwarded'},judge:{grade:h,accepted:false,decision:'22',record:'not followed'}};
+const econ={treasury:w,feeBps:200,feesIn:{},burned:{},byCommunity:[{community:w,treasuryHolds:{symbol:'DEMO',amount:null}}]};
+const when='2026-11-22T03:00:00Z';
+test('delivered with a reported reject is neither released nor paid; an x402 URL is not an amount',()=>{
+  const r=projectJob(j,jobId,when);
+  assert.equal(r.delivery.hash,h); assert.equal(r.evaluation.state,'reported-unverified');assert.equal(r.evaluation.accepted,false);
+  assert.equal(r.settlement.state,'not-observed');assert.equal(r.settlement.paidAmount,null);assert.equal(r.settlement.quotedAmount,null);
+  assert.doesNotMatch(JSON.stringify(r),/not forwarded|not followed|draft/);
+});
+test('an accepted grade does not prove settlement; refund and release stay independent',()=>{
+ const a={...j,judge:{...j.judge,accepted:true},releaseTx:h};
+ const x=projectJob(a,jobId,when);
+ assert.equal(x.settlement.releaseTx,null);
+ const refund=projectJob({...a,status:'refunded'},jobId,when), release=projectJob({...a,status:'released'},jobId,when);
+ assert.equal(refund.settlement.state,'refund-reported'); assert.equal(refund.settlement.refundTx,null);assert.equal(refund.settlement.releaseTx,null);
+ assert.equal(release.settlement.releaseTx,h);assert.equal(release.settlement.verified,false);
+ assert.equal(projectJob({...a,status:'released',releaseTx:null},jobId,when).settlement.state,'release-reported-without-tx');
+});
+test('fixed source, input denial, backend errors and reply job binding',async()=>{
+ let n=0; const load=async(url,o)=>{n++;assert.equal(url,'https://newjazzcity.pages.dev/api/jobs/'+jobId);assert.equal(o.method,'GET');assert.equal(o.redirect,'error');return Response.json(j);};
+ for(const args of [{jobId:'../place'},{jobId,url:'https://example.com'},null])await assert.rejects(economyCall('job_receipt',args,load),{status:400});
+ assert.equal(n,0);assert.equal((await economyCall('job_receipt',{jobId},load,()=>when)).observedAt,when);
+ await assert.rejects(economyCall('job_receipt',{jobId},async()=>Response.json({...j,id:'ffffffffffff'})),{status:502});
+ await assert.rejects(economyCall('job_receipt',{jobId},async()=>Response.json({}, {status:404})),{status:404});
+ await assert.rejects(economyCall('job_receipt',{jobId},async()=>{throw Error('down');}),{status:502});
+});
+test('configured fee and missing observations do not imply allocations or liquidity locks',()=>{
+ const e=projectEconomics(econ,when);
+ assert.deepEqual(e.observed.cityReportedFeesByAsset,{});
+ assert.equal(e.observed.configuredCityJobFeeBps,200);assert.equal(e.observed.communityTreasuryHoldings[0].amount,null);
+ assert.equal(e.unverified.liquidity.state,'unknown');assert.equal(e.unverified.burnTransfers.state,'unknown');
+ assert.throws(()=>projectEconomics({...econ,feeBps:null},when),{status:502});
+});
+test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requests are refused',async()=>{
+ globalThis.fetch=async(url)=>String(url).endsWith('/economics')?Response.json(econ):Response.json(j);
+ const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
+ const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
+ const listing=(await (await call('tools/list')).json()).result.tools;
+ assert.equal(listing.length,27);
+ assert(listing.some(t=>t.name==='job_receipt') && listing.some(t=>t.name==='city_economics') && !listing.some(t=>t.name==='cat_economics'));
+ const info=(await (await call('tools/call',{name:'job_receipt',arguments:{jobId}})).json()).result.structuredContent;
+ const rest=await (await get('/job-receipt?jobId='+jobId)).json();
+ delete info.observedAt; delete rest.observedAt;
+ assert.deepEqual(info,rest);
+ assert.equal((await get('/job-receipt?jobId='+jobId+'&jobId='+jobId)).status,400);
+ assert.equal((await get('/cat-economics')).status,404);
+ assert.equal((await (await get('/city-economics')).json()).schema,'city-economics/1');
+ assert.equal((await (await get('/.well-known/agent-card.json')).json()).publicReads.length,2);
+ assert.match(await (await get('/llms.txt')).text(),/job_receipt/);
+ assert.equal((await (await get('/openapi.json')).json()).paths['/job-receipt'].get.parameters[0].name,'jobId');
+});

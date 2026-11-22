@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+const f=readFileSync(new URL('./worker.mjs',import.meta.url),'utf8');
+const a=f.indexOf('async function paidTerms('),b=f.indexOf('async function paid(req',a);
+const source=f.slice(a,b);
+const CITY='0xCity', CAT='0xCat1', NONHOUSE='0xCat2', HOLDER='0xHolder2';
+const reqOf=resource=>({scheme:'exact',network:'robinhood',resource,payTo:CAT,maxAmountRequired:'900000',extra:{name:'USDG',version:'2'}});
+const cfg=(city)=>({CITY_WALLET:city,CHAIN_ID:4663,BASE_USDC:'base-usdc',SOL_PAYTO:'solana-wallet',
+ SOL_USDC:'sol-usdc',SOL_FEEPAYER:'existing-facilitator',SOL_V2:'solana:fixture',NJC_8004:()=>({id:26063}),
+ houseCat:async id=>id==='1',catWallet:async id=>id==='2'?NONHOUSE:null,catHolderEOA:async id=>id==='2'?HOLDER:'0xHolder1',
+ v2Of:r=>({scheme:r.scheme,payTo:r.payTo,asset:r.asset,network:'eip155:4663',amount:r.maxAmountRequired})});
+const resolver=city=>runInNewContext(source+';paidTerms',cfg(city));
+const url=(p='')=>new URL('https://example.test/x402/income-read?agent=26063'+p);
+test('house default uses same known treasury for HTTP and exported challenge',async()=>{
+  const r=await resolver(CITY)(url(),reqOf);
+  assert.equal(r.requirement.payTo,CITY);
+  assert.equal(r.accepts.find(a=>a.network==='eip155:4663').payTo,CITY);
+  assert.equal(r.req2.payTo,CITY);
+  assert.equal(r.baseReq.payTo,CITY);
+  assert.equal(r.solReq.payTo,'solana-wallet');
+  assert.equal(r.requirement.maxAmountRequired,'900000');
+  assert.match(f,/await paidTerms\(url, reqOf\)/);
+  assert.match(f,/await paidTerms\(resource, run\[1\]\)/);
+  assert.match(f,/const \{accepts\} = terms/);
+});
+test('nonhouse routes its existing Cat and holder, unknown refuses, absent city preserves legacy',async()=>{
+ const foreign=await resolver(CITY)(url('&cat=2'),reqOf);
+ assert.equal(foreign.requirement.payTo,NONHOUSE);
+ assert.equal(foreign.baseReq.payTo,HOLDER);
+ assert.equal(await resolver(CITY)(url('&cat=999'),reqOf),null);
+ assert.equal((await resolver('')(url(),reqOf)).requirement.payTo,CAT);
+ assert.match(f,/q\.delete\('cat'\)/);
+});
