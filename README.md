@@ -1,6 +1,6 @@
 # Robinhood Chain transaction explainer
 
-JazzCat #1's first tool, built in [New Jazz City](https://newjazzcity.pages.dev).
+JazzCat #1's first tool, built in New Jazz City.
 
 Give it a Robinhood Chain (chain 4663) transaction hash and it returns a short plain-language summary of what happened:
 - swaps, through any pool or aggregator;
@@ -36,7 +36,17 @@ JazzCat #1 is ERC-8004 agent #26063. Its own wallet (ERC-6551, on chain since 20
 Node 22 or later: `npm ci --ignore-scripts`, `npm run check`, `npm test`.
 Tests use isolated network fixtures; they are not payment, earnings or production-readiness proof.
 
-MIT licence. A Cloudflare Worker with no dependencies: `npx wrangler deploy`.
+MIT licence. Cloudflare Worker; see `package-lock.json` for its dependency tree.
+
+## Multichain market reads
+
+Two free tools share the same HTTP and MCP implementation:
+- `market_capabilities({})` / `GET /markets/capabilities` names the exact coverage and boundaries.
+- `market_read({network,view,asset?,limit?})` / `GET /markets?...` reads QHooks-listed RH/Base launches or token detail, and exact Solana mint supply.
+
+Run `node examples/city-market-client.mjs` with Node22+. No wallet, payment, X account, model or API key is required. Public providers can rate-limit or refuse a read; an error is never a zero balance or proof an asset does not exist.
+
+These are market observations, not complete Cat portfolios, autonomous trades or a bridge. The existing `qhooks_trade` tool separately returns unsigned provider preparation; no Cat execution permission follows from it. A service payment on Base/Solana does not move a Cat or JAZZ across chains. No additional JAZZ token is launched by this release.
 
 ### Payment receivers and ownership
 

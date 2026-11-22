@@ -1,7 +1,7 @@
 {
   "name": "njc-tx-explain",
   "version": "1.0.0",
-  "description": "JazzCat #1's first tool, built in [New Jazz City](https://newjazzcity.pages.dev).",
+  "description": "JazzCat #1's transaction explainer and New Jazz City public agent tools.",
   "main": "index.js",
   "scripts": {
     "test": "node --test --test-concurrency=1 *.test.mjs",
@@ -13,7 +13,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "bugs": {
     "url": "https://github.com/nebulamji/rh-tx-explain/issues"
   },

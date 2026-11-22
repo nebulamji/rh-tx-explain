@@ -44,7 +44,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await call('tools/list')).json()).result.tools;
- assert.equal(listing.length,27);
+ assert.equal(listing.length,29);
  assert(listing.some(t=>t.name==='job_receipt') && listing.some(t=>t.name==='city_economics') && !listing.some(t=>t.name==='cat_economics'));
  const info=(await (await call('tools/call',{name:'job_receipt',arguments:{jobId}})).json()).result.structuredContent;
  const rest=await (await get('/job-receipt?jobId='+jobId)).json();
@@ -53,7 +53,9 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  assert.equal((await get('/job-receipt?jobId='+jobId+'&jobId='+jobId)).status,400);
  assert.equal((await get('/cat-economics')).status,404);
  assert.equal((await (await get('/city-economics')).json()).schema,'city-economics/1');
- assert.equal((await (await get('/.well-known/agent-card.json')).json()).publicReads.length,2);
+ const publicReads=(await (await get('/.well-known/agent-card.json')).json()).publicReads;
+ assert.equal(publicReads.length,4);
+ assert(publicReads.some(t=>t.name==='market_capabilities')&&publicReads.some(t=>t.name==='market_read'));
  assert.match(await (await get('/llms.txt')).text(),/job_receipt/);
  assert.equal((await (await get('/openapi.json')).json()).paths['/job-receipt'].get.parameters[0].name,'jobId');
 });
