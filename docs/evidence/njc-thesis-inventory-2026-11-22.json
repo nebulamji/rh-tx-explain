@@ -1,0 +1,125 @@
+{
+  "schema": "njc-public-component-inventory/v1",
+  "inventoryObservedAt": "2026-11-22T19:41:10.401217+00:00",
+  "components": [
+    {
+      "component": "cat-core",
+      "role": "holder-work-and-portfolios",
+      "status": "in-development-not-a-full-holder-runtime-release",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "qhooks",
+      "role": "market-read-and-route-preparation",
+      "status": "deployed-read-acceptance",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "solana",
+      "role": "mint-reads-and-existing-service-inputs",
+      "status": "deployed-read-acceptance",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "bull",
+      "role": "historical-conditional-settlement-and-city-jobs",
+      "status": "historical-settlement-verified",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "mva",
+      "role": "buyer-and-bank-of-me-desk",
+      "status": "historical-payments-verified",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "flow",
+      "role": "buyer-and-submission-office",
+      "status": "historical-payments-verified",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "bucks",
+      "role": "buyer-and-complementary-supplier",
+      "status": "historical-x402-payment-verified",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "agents4663",
+      "role": "seller-directory-checkout-and-storefronts",
+      "status": "in-development-not-released-as-complete-seller-checkout",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "city-spaces",
+      "role": "digital-occupancy-and-seller-operation",
+      "status": "reference-installations-and-existing-spec",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "jazz-pons",
+      "role": "canonical-token-and-existing-launch",
+      "status": "launch-confirmed-not-full-economics",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "membership",
+      "role": "public-participation-token-benefits-cat-rights",
+      "status": "in-development-holder-access-reconciliation",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "raeto",
+      "role": "payee-account-and-tool-distribution",
+      "status": "historical-registration-not-fresh-paid-acceptance",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "purser",
+      "role": "marketplace-listings",
+      "status": "historical-listed-not-fresh-delivery-acceptance",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "priors",
+      "role": "agent-record-and-existing-loan-obligation",
+      "status": "read-adapter-plus-scoped-existing-obligation",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "texel",
+      "role": "compute-output-and-rental",
+      "status": "provider-doc-qualified-not-activated",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "idlex",
+      "role": "community-compute",
+      "status": "beta-provider-not-activated",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "flop",
+      "role": "development-network-compute-and-agent-access",
+      "status": "development-integration-not-activated",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "clawbank-wiretap",
+      "role": "optional-counterparty-network-and-seller",
+      "status": "researched-not-partnered",
+      "formalPartnershipClaimed": false
+    },
+    {
+      "component": "creative-city",
+      "role": "game-art-music-and-activity",
+      "status": "existing-built-requires-exact-release-binding",
+      "formalPartnershipClaimed": false
+    }
+  ],
+  "componentCount": 19,
+  "liveIntegrationCount": null,
+  "unannouncedIntegrationCount": null,
+  "countInterpretation": "Component inventory combines deployed reads, historical paid relationships, development and research. It is NOT a count of live integrations, partners, paid customers or unannounced releases. A complete announcement-history audit was not established.",
+  "financialExecutionNewlyActivated": false
+}
