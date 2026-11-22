@@ -29,7 +29,7 @@ export const ECON_TOOLS = [
 ];
 async function read(path,load) {
   let response;
-  try { response = await load(city+path,{method:'GET',redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)}); }
+  try { response = await load(city+path,{method:'GET',redirect:'manual',headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)}); }
   catch { throw fail('City source unavailable.',502); }
   if(response.status===404) throw fail('City job not found.',404);
   if(!response.ok) throw fail('City source unavailable.',502);
@@ -101,7 +101,7 @@ async function storeEconomics(db,treasury) {
     burned:Object.fromEntries([...maps.burned].map(([k,v])=>[k,decimal(v)])),
     byCommunity:[...communities].map(community=>({community,treasuryHolds:null}))};
 }
-export async function economyCall(name,args={},load=fetch,clock=()=>new Date().toISOString(),store=null) {
+export async function economyCall(name,args={},load=(...args)=>globalThis.fetch(...args),clock=()=>new Date().toISOString(),store=null) {
   if(!record(args)) throw fail('Arguments must be an object.',400);
   if(name==='job_receipt') {
     const {jobId}=args;
