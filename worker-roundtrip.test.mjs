@@ -55,3 +55,10 @@ if(!baseline)test('a tool argument cannot select a different seller on the defau
  assert.equal(addr(r.paymentRequired.payTo),CITY);
  assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'));
 });
+
+
+test('payment challenges carrying holder or payment context cannot be shared-cache responses',async()=>{
+ const r=await req('/x402/income-read?agent=26063');
+ assert.equal(r.status,402);assert.equal(r.headers.get('cache-control'),'private, no-store');
+ for(const field of ['x-jazz-holder','x-payment','payment-signature'])assert(r.headers.get('vary').toLowerCase().includes(field));
+});
