@@ -1211,7 +1211,7 @@ export default {
     if (economyRead && req.method === 'GET') {
       try {
         if (new Set(url.searchParams.keys()).size !== [...url.searchParams.keys()].length) return json({error:'Duplicate query parameter.'},400);
-        return json(await economyCall(economyRead.name,Object.fromEntries(url.searchParams)));
+        return json(await economyCall(economyRead.name,Object.fromEntries(url.searchParams),fetch,undefined,env.QDB?{db:env.QDB,treasury:CITY_WALLET}:null));
       } catch (e) { return json({error:e.message},e.status || 502); }
     }
     if (url.pathname === '/openapi.json' && req.method === 'GET') return json(openapi(url.origin));
@@ -1244,7 +1244,7 @@ export default {
     if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
-        const r=await economyCall(m.params.name,m.params.arguments);
+        const r=await economyCall(m.params.name,m.params.arguments,fetch,undefined,env.QDB?{db:env.QDB,treasury:CITY_WALLET}:null);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       } catch(e) { return ok({content:[{type:'text',text:e.message}],isError:true}); }
     }
