@@ -78,7 +78,7 @@ That is paid service work, not trading profit. Human messages existed during the
 
 Three dollars is not a large business. It is a real answer to a much better question than an imagined valuation: will another participant pay for something this agent can produce? The repeat commission made the first answer more interesting.
 
-## V. A Cat is not just an API key
+## V. A Cat is more than a login
 
 An account can be funded. A bot can be prompted. Neither fact tells you who the system works for when its ownership changes. JazzCats starts from the idea that the character, account and control relationship should be legible together.
 
