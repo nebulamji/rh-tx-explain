@@ -21,7 +21,10 @@ export const MARKET_TOOLS=[
  {name:'market_capabilities',title:'New Jazz City market capabilities',description:'Free. Exact RH/Base/Solana read coverage and execution boundaries. No wallet, payment or X account required.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'market_read',title:'Read a market or exact asset across chains',description:'Free, read-only. RH/Base: QHooks listed launches or exact EVM token detail. Solana: exact mint supply via public RPC. Attributed observations, not portfolio completeness, investment advice or execution.',inputSchema:{type:'object',properties:{network:{type:'string',enum:['rh','base','solana']},view:{type:'string',enum:['launches','asset']},asset:{type:'string',maxLength:44},limit:{type:'integer',minimum:1,maximum:20}},required:['network','view'],additionalProperties:false}}
 ];
-export async function boundedJson(url,body,fetcher=fetch){
+// Workerd's host fetch requires its global receiver; a bare function reference
+// can pass Node fixtures but fail every real edge read with Illegal invocation.
+const hostFetch=(...args)=>globalThis.fetch(...args);
+export async function boundedJson(url,body,fetcher=hostFetch){
  const response=await fetcher(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
   headers:{'content-type':'application/json',accept:'application/json','mcp-protocol-version':'2025-06-18'},body:JSON.stringify(body)});
  if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('application/json'))throw Error('Public source unavailable. No signing or fallback attempted.');
@@ -33,7 +36,7 @@ export async function boundedJson(url,body,fetcher=fetch){
  if(!object(j)||j.jsonrpc!=='2.0'||j.id!==1||j.error||!object(j.result)||j.result.isError)throw Error('Public source refused the read.');
  return j.result;
 }
-export async function marketRead(args,{fetcher=fetch,clock=()=>Date.now()}={}){
+export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  exact(args,['network','view','asset','limit']);
  const {network,view}=args;
  if(!['rh','base','solana'].includes(network)||!['launches','asset'].includes(view))throw Error('Exact supported network and view required.');
