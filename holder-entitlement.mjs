@@ -1,0 +1,42 @@
+// Same holder benefit and authoritative City policy, without daily auth bypass
+// or a non-atomic KV quota. No signing, payment, or runtime schema creation.
+const CITY='https://newjazzcity.pages.dev';
+export const OFFICIAL_JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
+const uint=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,77})$/.test(x);
+const hostFetch=(...args)=>globalThis.fetch(...args);
+async function read(url,fetcher){
+ const r=await fetcher(url,{redirect:'manual',credentials:'omit',headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
+ if(!r.ok||r.redirected||!r.headers.get('content-type')?.includes('application/json'))throw Error('Holder policy unavailable');
+ const reader=r.body?.getReader();if(!reader)throw Error('Empty holder response');
+ let size=0,body='';const decoder=new TextDecoder();
+ try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536)throw Error('Holder response too large');body+=decoder.decode(value,{stream:true});}body+=decoder.decode();}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ return JSON.parse(body);
+}
+export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
+ const h=req.headers.get('x-jazz-holder')??'';
+ // Personal signatures and EIP-1271 signatures use the existing City's exact
+ // signer verifier; never trust a cached address-only eligibility boolean.
+ const match=/^(0x[0-9a-f]{40})\.(0x[0-9a-f]{2,8192})$/i.exec(h);
+ if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ||!env.QDB?.prepare)return null;
+ const address=match[1],signature=match[2],day=new Date(clock()).toISOString().slice(0,10),wallet=address.toLowerCase();
+ const raw=String(env.JAZZ_FREE_CALLS??20);
+ if(!/^[1-9][0-9]{0,3}$/.test(raw)||Number(raw)>1000)return null;
+ const cap=Number(raw);
+ try{
+  const config=await read(CITY+'/api/city',fetcher);
+  if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
+  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,signature}),fetcher);
+  if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  // Preserve consumed calls during cutover. The legacy boolean never grants
+  // access; only its nonnegative usage floor is retained. Do not run the old
+  // writer concurrently after production promotion.
+  let floor=0;
+  if(env.USAGE?.get){const value=await env.USAGE.get(`holder:${wallet}:${day}`);if(value!==null){const old=JSON.parse(value);if(!Number.isSafeInteger(old.used)||old.used<0)return null;floor=old.used;}}
+  if(floor>=cap)return null;
+  const used=await env.QDB.prepare(`INSERT INTO njc_holder_read_quota(wallet,day,used) VALUES (?,?,?)
+   ON CONFLICT(wallet,day) DO UPDATE SET used=MAX(used,?)+1 WHERE MAX(used,?) < ? RETURNING used`).bind(wallet,day,floor+1,floor,floor,cap).first();
+  if(!Number.isSafeInteger(used?.used)||used.used<1||used.used>cap)return null;
+  return {address:wallet,left:cap-used.used};
+ }catch{return null;}
+}

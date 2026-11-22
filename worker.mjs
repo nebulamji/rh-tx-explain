@@ -1,3 +1,5 @@
+import {renderPublicCat} from './public-cat.mjs';
+import {consumeHolderRead} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
@@ -619,14 +621,8 @@ async function catPage(n, url) {
   const wallet = await catWallet(n), holder = await catHolderEOA(n).catch(() => null);
   const [bal] = await rpcBatch([['eth_call', [{to: USDG, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']]]);
   const rows = (await bookRows()).filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
-  const earned = rows.reduce((a, r) => a + r.amount, 0), o = url.origin;
-  const tr = rows.map(r => `<tr><td>${esc(r.label)}</td><td>${esc(r.amount)} USDG</td><td><a href="${EXPLORER}/tx/${r.payTx}">payment</a></td></tr>`).join('') || '<tr><td colspan="3">No paid jobs yet.</td></tr>';
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JazzCat #${esc(n)} · New Jazz City</title>
-<style>:root{--bg:#0b0b10;--fg:#e9e6ff;--mute:#9a95b8;--line:#2a2840;--acc:#6ee7ff}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,system-ui,sans-serif}main{max-width:820px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px}p,li{color:var(--mute)}table{width:100%;border-collapse:collapse}td{padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}a{color:var(--acc)}img{width:120px;height:120px;border-radius:12px;background:#15131f}</style></head>
-<body><main><img src="https://jazzcatsfun.pages.dev/agents/${esc(n)}.svg" alt="JazzCat #${esc(n)}"><h1>JazzCat #${esc(n)}</h1>
-<p>An on-chain jazz cat in New Jazz City, Robinhood Chain. Its own wallet <a href="${EXPLORER}/address/${wallet}">${short(wallet)}</a> holds ${esc(Number(BigInt(bal || '0x0')) / 1e6)} USDG${holder ? `; held by <a href="${EXPLORER}/address/${holder}">${short(holder)}</a>` : ''}. Paid jobs: ${rows.length}, ${esc(Math.round(earned * 100) / 100)} USDG.</p>
-<h2>What it sells</h2><ul><li>Full check of any address (poison, income, ledger, trail), 2.70 USDG</li><li>Money trail for any coin, 0.90 USDG</li><li>Credit-line read before a lender opens a line, 0.90 USDG</li><li>USDG ledger for any address, 0.05 USDG</li><li>Batches: 10 for 8, 50 for 35, 100 for 70</li><li>Paid in USDG on Robinhood Chain or USDC on Base, over x402. Agent card: <a href="${o}/agents/cat/${esc(n)}">/agents/cat/${esc(n)}</a></li></ul>
-<h2>Paid jobs</h2><table>${tr}</table><p><a href="${o}/book">The Book</a>: every Cat's receipts, written on chain.</p></main></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300'}});
+  const balanceAtoms=typeof bal==='string'&&/^0x[0-9a-f]+$/i.test(bal)?String(BigInt(bal)):null;
+  return new Response(renderPublicCat({cat:n,wallet,holder,balanceAtoms,rows,origin:url.origin}),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=60'}});
 }
 async function coinPage(url, env, ctx) {
   const token = (url.searchParams.get('token') || '').toLowerCase();
@@ -656,25 +652,11 @@ const b64 = o => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
 // x402 v1 names the network "robinhood"; v2 clients want CAIP-2 "eip155:4663". Offer both, settle whichever the payer signed.
 const v2Of = r => ({scheme: 'exact', network: 'eip155:' + CHAIN_ID, amount: r.maxAmountRequired, asset: r.asset, payTo: r.payTo, maxTimeoutSeconds: r.maxTimeoutSeconds, extra: r.extra});
 const H402 = {'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED'};
-// $JAZZ holders: x-jazz-holder: <address>.<signature of "Jazz holder <address> <YYYY-MM-DD>">. The site checks the
-// signature and the balance; the answer is cached for the day, and a holder's first JAZZ_FREE_CALLS paid reads a day are free.
+// $JAZZ holders: the City verifies signature and balance on every request.
+// Daily free-call consumption is atomic in the existing QDB, never KV-cached auth.
 let HOLDER_ENV = null;
 async function holderPass(req) {
-  const env = HOLDER_ENV, h = req.headers.get('x-jazz-holder') || '';
-  const [address, signature] = h.split('.');
-  if (!JAZZ_TOKEN || !env?.USAGE || !/^0x[0-9a-fA-F]{40}$/.test(address || '') || !signature) return null;
-  const day = new Date().toISOString().slice(0, 10), a = address.toLowerCase(), key = `holder:${a}:${day}`;
-  let st = JSON.parse(await env.USAGE.get(key) || 'null');
-  if (!st) {
-    const r = await fetch(`https://newjazzcity.pages.dev/api/city/holder?address=${a}&signature=${signature}`).then(x => x.json()).catch(() => null);
-    if (!r) return null;
-    st = {holder: !!r.holder, used: 0};
-    await env.USAGE.put(key, JSON.stringify(st), {expirationTtl: 2 * 86400});
-  }
-  const free = Number(env.JAZZ_FREE_CALLS || 20);
-  if (!st.holder || st.used >= free) return null;
-  st.used++; await env.USAGE.put(key, JSON.stringify(st), {expirationTtl: 2 * 86400});
-  return {address: a, left: free - st.used};
+  return consumeHolderRead(req,HOLDER_ENV);
 }
 async function paidTerms(url, reqOf) {
   const cat = url.searchParams.get('cat'), projectOwned = await houseCat(cat || '1'), toCity = CITY_WALLET && projectOwned;

@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFile} from 'node:fs/promises';
+import {consumeHolderRead,OFFICIAL_JAZZ} from './holder-entitlement.mjs';
+const wallet='0x'+'a'.repeat(40),signature='0x'+'b'.repeat(130),now=Date.parse('2026-11-22T12:00:00Z');
+const request=(sig=signature)=>new Request('https://public.example/x402/ledger',{headers:{'x-jazz-holder':wallet+'.'+sig}});
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');db.exec(await readFile(new URL('./migrations/0001-holder-read-quota.sql',import.meta.url),'utf8'));t.after(()=>db.close());
+ const env={JAZZ_TOKEN:OFFICIAL_JAZZ,QDB:{prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args)??null};}};}}};
+ const seen=[];let eligible=true;
+ const fetcher=async(url,opts)=>{seen.push(String(url));assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual');
+  if(String(url).endsWith('/api/city'))return Response.json({jazz:OFFICIAL_JAZZ});
+  return eligible?Response.json({holder:true,address:wallet,day:'2026-11-22',balance:'100000000000000000000000',min:'100000000000000000000000'}):Response.json({holder:false},{status:401});};
+ return {env,db,seen,fetcher,clock:()=>now,decline:()=>{eligible=false;}};
+}
+test('real SQLite atomic quota admits exactly 20 concurrent calls, not 20 per request or process',async t=>{
+ const f=await fixture(t),results=await Promise.all(Array.from({length:60},()=>consumeHolderRead(request(),f.env,f)));
+ assert.equal(results.filter(Boolean).length,20);assert.equal(f.db.prepare('SELECT used FROM njc_holder_read_quota').get().used,20);
+ assert.deepEqual(results.filter(Boolean).map(x=>x.left),Array.from({length:20},(_,i)=>19-i));
+});
+test('a prior successful holder observation never bypasses a fresh signature or current eligibility',async t=>{
+ const f=await fixture(t);assert.ok(await consumeHolderRead(request(),f.env,f));f.decline();
+ assert.equal(await consumeHolderRead(request('0x00'),f.env,f),null);assert.equal(f.db.prepare('SELECT used FROM njc_holder_read_quota').get().used,1);
+ assert.equal(f.seen.filter(u=>u.includes('/holder?')).length,2);
+});
+test('wrong token, malformed signature, zero quota and missing atomic store fail closed',async t=>{
+ const f=await fixture(t);
+ for(const env of [{...f.env,JAZZ_TOKEN:'0x'+'c'.repeat(40)},{...f.env,QDB:null},{...f.env,JAZZ_FREE_CALLS:'0'},{...f.env,JAZZ_FREE_CALLS:'Infinity'}])assert.equal(await consumeHolderRead(request(),env,f),null);
+ assert.equal(await consumeHolderRead(request('not-a-signature'),f.env,f),null);assert.equal(f.seen.length,0);
+});
+test('wrong account/day, insufficient holdings, legacy token config and unavailable schema grant no free call',async t=>{
+ const f=await fixture(t),valid={holder:true,address:wallet,day:'2026-11-22',balance:'100',min:'100'};
+ for(const patch of [{address:'0x'+'c'.repeat(40)},{day:'2026-11-21'},{balance:'99'},{min:'0'},{balance:'NaN'}]){
+  assert.equal(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:async u=>Response.json(String(u).endsWith('/api/city')?{jazz:OFFICIAL_JAZZ}:{...valid,...patch})}),null);
+ }
+ assert.equal(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:async()=>Response.json({jazz:'0xb7d37231a058de0b385899f30d3c723781df8fed'})}),null);
+ f.db.exec('DROP TABLE njc_holder_read_quota');assert.equal(await consumeHolderRead(request(),f.env,f),null);
+});
+test('provider redirects, oversized responses and storage errors cannot issue entitlement',async t=>{
+ const f=await fixture(t);
+ for(const fetcher of [async()=>new Response(null,{status:302,headers:{location:'https://other.example'}}),async()=>new Response('x'.repeat(65537),{headers:{'content-type':'application/json'}}),async()=>{throw Error('Source offline');}])
+  assert.equal(await consumeHolderRead(request(),f.env,{fetcher,clock:f.clock}),null);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_holder_read_quota').get().n,0);
+});
+test('migration preserves the legacy consumed quota without trusting its cached authorization',async t=>{
+ const f=await fixture(t);f.env.USAGE={get:async()=>JSON.stringify({holder:true,used:17})};
+ const results=await Promise.all(Array.from({length:12},()=>consumeHolderRead(request(),f.env,f)));
+ assert.equal(results.filter(Boolean).length,3);assert.equal(f.db.prepare('SELECT used FROM njc_holder_read_quota').get().used,20);
+ f.env.USAGE.get=async()=>JSON.stringify({holder:true,used:0});
+ assert.equal(await consumeHolderRead(request(),f.env,f),null);
+ f.decline();assert.equal(await consumeHolderRead(request(),f.env,f),null);
+});
