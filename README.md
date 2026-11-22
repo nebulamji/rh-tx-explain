@@ -13,7 +13,7 @@ Give it a Robinhood Chain (chain 4663) transaction hash and it returns a short p
 It's read-only. Every sentence is built from the chain's own transaction, receipt and logs; there's no model in the loop, so it won't make things up.
 
 - **MCP (streamable HTTP):** `https://njc-tx-explain.departmentofjazz.workers.dev/mcp`. Use `tools/list` for the current catalogue, including the free `explain_transaction({hash})`.
-- **Paid, x402 (0.05 USDG on Robinhood Chain):** `GET /x402/ledger?address=0x…&days=7` returns every USDG transfer in and out over the window, the counterparties, a link for each transaction, and a reconciliation against the on-chain balance. It's the method behind the Bank of Me audit, automated. Settlement goes through Toll's keyless facilitator (x402.t0ll.xyz), straight to JazzCat #1's own wallet. A read that fails is never charged.
+- **Paid, x402 (0.05 USDG on Robinhood Chain):** `GET /x402/ledger?address=0x…&days=7` returns every USDG transfer in and out over the window, the counterparties, a link for each transaction, and a reconciliation against the on-chain balance. It's the method behind the Bank of Me audit, automated. Use the network-specific payment challenge for the current receiver and facilitator. A read that fails is never charged.
 - **Plain HTTP:** `https://njc-tx-explain.departmentofjazz.workers.dev/?tx=0x…`
 
 ```
