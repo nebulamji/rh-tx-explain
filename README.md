@@ -37,3 +37,19 @@ Node 22 or later: `npm ci --ignore-scripts`, `npm run check`, `npm test`.
 Tests use isolated network fixtures; they are not payment, earnings or production-readiness proof.
 
 MIT licence. A Cloudflare Worker with no dependencies: `npx wrangler deploy`.
+
+### Payment receivers and ownership
+
+The unpaid x402 challenge, not an agent card's identity wallet, specifies the
+actual asset and payment receiver. The same terms are projected through MCP.
+For currently project-owned Cats, the existing configured City treasury can
+receive Robinhood Chain USDG and Base USDC. Outside-owned Cats use their
+canonical Cat account on Robinhood Chain, or their freshly checked plain-wallet
+holder on Base. The fixed project Solana receiver is offered only for currently
+project-owned Cats; no outside holder's Solana custody mandate is inferred.
+Ownership failure holds the quote. A transfer during work requires a fresh
+challenge before settlement; it never silently reroutes a signed payment.
+
+These rules do not change ERC-8004 identities or wallet registrations. A work
+listing is not accepted work, a release claim is not a verified payment, and a
+payment transaction is not proof of net profit or an onchain work-receipt row.

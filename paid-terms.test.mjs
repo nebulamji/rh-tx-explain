@@ -29,6 +29,8 @@ test('nonhouse routes its existing Cat and holder, unknown refuses, absent city 
  const foreign=await resolver(CITY)(url('&cat=2'),reqOf);
  assert.equal(foreign.requirement.payTo,NONHOUSE);
  assert.equal(foreign.baseReq.payTo,HOLDER);
+ assert.equal(foreign.solReq,null);assert.equal(foreign.sol2,null);
+ assert(!foreign.accepts.some(x=>x.network==='solana'));
  assert.equal(await resolver(CITY)(url('&cat=999'),reqOf),null);
  assert.equal((await resolver('')(url(),reqOf)).requirement.payTo,CAT);
  assert.match(f,/q\.delete\('cat'\)/);

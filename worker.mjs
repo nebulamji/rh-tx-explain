@@ -467,7 +467,7 @@ const NJC_CARD = () => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registra
   agentWallet: 'eip155:4663:' + (CITY_WALLET || NJC_TREASURY)});
 let NJC_ID = null;
 const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #1',
-  description: 'JazzCat #1, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells independent evidence to agents over x402 and BatchDesk. Halt check for Stock Tokens against the exchanges own lists (0.25 USDG), full check of any address (2.70 USDG), transfer read before you accept (1.80 USDG), credit-line read (0.90 USDG), money trail for any coin on Robinhood Chain or Solana (0.90 USDG; 0.70 per item in batches), USDG ledger with bridged funding traced (0.05 USDG), free transaction explainer. Every paid job is a row in its on-chain ReceiptBook. Paid in USDG straight into its own token-bound wallet.',
+  description: 'JazzCat #1, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells independent evidence to agents over x402 and BatchDesk. Halt check for Stock Tokens against the exchanges own lists (0.25 USDG), full check of any address (2.70 USDG), transfer read before you accept (1.80 USDG), credit-line read (0.90 USDG), money trail for any coin on Robinhood Chain or Solana (0.90 USDG; 0.70 per item in batches), USDG ledger with bridged funding traced (0.05 USDG), free transaction explainer. The unpaid x402 challenge specifies the actual asset and receiver. Project-owned Cats may settle to the City treasury; payment settlement and work receipts are distinct.',
   image: 'https://jazzcatsfun.pages.dev/agents/1.svg',
   services: [
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/line-read', version: '1'},
@@ -487,15 +487,15 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
   registrations: [{agentId: 26063, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}, {agentId: 26026, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: 'first registration, held by Adapter; no agent wallet'}],
   agentWallet: 'eip155:4663:' + '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e'};
 
-// Every Cat sells: ?cat=N on a paid route (or /mcp?cat=N) is paid to JazzCat #N's own ERC-6551 wallet (registry account(), AccountV3, salt 0).
+// Every Cat sells via ?cat=N. RH uses its canonical ERC-6551 wallet unless current project ownership routes to the City treasury.
 // No cat, or cat=1, is the original path: JazzCat #1, 0x1479…806e, agent #26063.
 const GENESIS = '0xB3D33Af2cE8cE0792942B487E2213ac665DD83E2', REG6551 = '0x000000006551c19487814612e58FE06813775758', ACCOUNT_V3 = '0x41C8f39463A868d3A88af00cd0fe7102F30E44eC';
 const catWallets = new Map([['1', CAT1_WALLET]]);
 // Base USDC is paid to the Cat's holder, not its 6551 wallet (that wallet exists on Robinhood Chain only), and only when the
 // holder is a plain wallet: the same key holds that address on Base. Settled by PayAI's keyless facilitator.
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', BASE_FACILITATOR = 'https://facilitator.payai.network';
-// Solana USDC, also settled by PayAI (its feePayer sponsors the transaction). One house Solana wallet receives for every Cat;
-// the paying Cat is named in the response so its income list can credit it. Its USDC token account exists, as the x402 SVM scheme requires.
+// Solana USDC uses the existing house receiver for project-owned Cats only.
+// An outside holder has not authorized that custody route; omit that alternative.
 const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_PAYTO = 'BifYmwXuP9jBY4YZSACwcNAhcNabKcxzgkMxCUJZq8gL', SOL_FEEPAYER = 'CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww', SOL_V2 = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
 async function catHolderEOA(n) {
   return currentCatHolderEOA(n,calls=>rpcBatch(calls,OFFICIAL));
@@ -511,7 +511,7 @@ async function catWallet(n) {
 }
 const CAT_AGENTS = {'1': 26063, '2': 26078, '3': 26079}; // ERC-8004 agent IDs whose agentWallet is the Cat's own 6551 wallet
 const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
-  description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402, paid in USDG to its own wallet. Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
+  description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base uses the current plain-wallet holder; Solana is offered only for project-owned Cats. Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
   image: `https://jazzcatsfun.pages.dev/agents/${n}.svg`,
   services: [...['line-read', 'money-trail', 'ledger', 'transfer-read', 'halt-check'].map(r => ({name: 'x402', endpoint: `${origin}/x402/${r}?cat=${n}`, version: '1'})),
     {name: 'MCP', endpoint: `${origin}/mcp?cat=${n}`, version: '2025-06-18'}, {name: 'web', endpoint: origin + '/'}],
@@ -645,7 +645,7 @@ ${h.topWallet ? `<li>Biggest plain wallet: <code>${esc(h.topWallet.address)}</co
 ${h.pool ? `<li>In Uniswap v4 pools: <b>${esc(Math.round(h.pool * 100) / 100)}%</b>.</li>` : ''}
 ${h.flags.map(f => `<li class="m">flag: ${esc(f)}</li>`).join('')}
 </ul></div>
-<p>The full read: where the minted supply went, every launch-block buyer and what they hold now, the top 10 holders (wallet, contract or pool), and the launcher's USDG in and out. <b>0.90 USDG over x402</b>, paid to the Cat's own wallet, verified payee on Toll:</p>
+<p>The full read: where the minted supply went, every launch-block buyer and what they hold now, the top 10 holders (wallet, contract or pool), and the launcher's USDG in and out. <b>0.90 USDG over x402</b>, with the asset and receiver specified by the unpaid x402 challenge:</p>
 <p><code>GET ${esc(pay)}</code></p>
 <p class="m">Free tools: <a href="${esc(url.origin)}/?tx=">explain any transaction</a> · <a href="${esc(url.origin)}/control?agentId=26063">who controls an agent</a> · MCP at <code>${esc(url.origin)}/mcp</code></p>
 </main></body></html>`;
@@ -676,17 +676,17 @@ async function holderPass(req) {
   return {address: a, left: free - st.used};
 }
 async function paidTerms(url, reqOf) {
-  const cat = url.searchParams.get('cat'), toCity = CITY_WALLET && await houseCat(cat || '1');
+  const cat = url.searchParams.get('cat'), projectOwned = await houseCat(cat || '1'), toCity = CITY_WALLET && projectOwned;
   const seller = toCity ? CITY_WALLET : cat && cat !== '1' ? await catWallet(cat).catch(() => null) : null;
   if (cat && cat !== '1' && !seller) return null;
   const base = reqOf(url.origin + url.pathname + url.search), requirement = seller ? {...base, payTo: seller, extra: {name: base.extra.name, version: base.extra.version, ...(toCity ? {erc8004: NJC_8004()} : {})}} : base;
   // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder.
   const holder = toCity ? CITY_WALLET : await catHolderEOA(cat || '1').catch(() => null);
   const baseReq = holder ? {...requirement, network: 'base', payTo: holder, asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null, base2 = baseReq && {...v2Of(baseReq), network: 'eip155:8453'};
-  const solReq = {...requirement, network: 'solana', payTo: SOL_PAYTO, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}}, sol2 = {...v2Of(solReq), network: SOL_V2};
+  const solReq = projectOwned ? {...requirement, network: 'solana', payTo: SOL_PAYTO, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null, sol2 = solReq && {...v2Of(solReq), network: SOL_V2};
   const req2 = v2Of(requirement);
   return {requirement, baseReq, base2, solReq, sol2, req2,
-    accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), solReq]};
+    accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
 }
 async function paid(req, url, work, reqOf = ledgerReq) {
   const cat = url.searchParams.get('cat') || '1';
@@ -700,11 +700,12 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
-  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), sol2]})}});
+  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
   if (!header) return offer('Payment required');
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
+  if (onSol && !solReq) return offer('No holder-authorized Solana receiver is bound for this Cat; use an advertised payment alternative');
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net), chosen = onSol ? solReq : onBase ? baseReq : requirement, facilitator = onSol || onBase ? BASE_FACILITATOR : FACILITATOR;
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: onSol ? sol2 : onBase ? base2 : req2} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
