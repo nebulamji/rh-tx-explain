@@ -5,6 +5,8 @@ import {renderPublicCat} from './public-cat.mjs';
 import {consumeHolderRead} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
+import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
+import {EVM} from './chains.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
@@ -524,6 +526,50 @@ const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/e
   x402Support: true, active: true, supportedTrust: ['reputation'], agentWallet: 'eip155:4663:' + wallet,
   token: {chainId: 4663, contract: GENESIS, tokenId: n, account: 'ERC-6551 AccountV3, owned by whoever holds the Cat'},
   ...(CAT_AGENTS[n] ? {registrations: [{agentId: CAT_AGENTS[n], agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}]} : {})});
+
+// A Cat's ownership facts on Robinhood Chain: its holder, its ownership epoch (Control Epochs) and its own wallet.
+async function catFacts(n) {
+  if (!/^[1-9]\d{0,3}$/.test(n || '') || Number(n) > 5678) throw new Error('cat must be a JazzCat token id (1-5678).');
+  const id = BigInt(n).toString(16).padStart(64, '0');
+  const [owner, epoch] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
+  if (!owner || owner.length < 66 || BigInt(owner) === 0n || !epoch || epoch.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain right now.');
+  const holderEOA = await catHolderEOA(n).catch(() => null);
+  return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: (await catWallet(n)).toLowerCase(),
+    projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: CAT_AGENTS[n] ?? null};
+}
+async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
+async function bindCall(n, a, env) {
+  const facts = await catFacts(n);
+  const args = {chain: a.chain, account: a.account, ...(a.agentId != null && a.agentId !== '' ? {agentId: String(a.agentId)} : {}),
+    ...(a.at != null && a.at !== '' ? {at: Number(a.at)} : {}), holderSignature: a.holderSignature, accountSignature: a.accountSignature};
+  const r = await bindLeg(args, facts);
+  if (!r.row) return {...r, cat: Number(n), ownershipEpoch: facts.epoch, holder: facts.owner};
+  await saveLeg(env?.QDB, r.row);
+  return {bound: true, cat: Number(n), network: r.row.chain, account: r.row.account, ownershipEpoch: r.row.epoch, agentId: r.row.agent_id, legs: await legsOf(n, env)};
+}
+// Registration files add the Cat's identities on other chains once its current holder has bound them.
+async function cardRegistrations(n, env) {
+  const rows = (await loadLegs(env?.QDB, n).catch(() => [])).filter(r => r.agent_id && EVM[r.chain]);
+  if (!rows.length) return [];
+  const facts = await catFacts(n).catch(() => null); if (!facts) return [];
+  return rows.filter(r => String(r.epoch) === facts.epoch && r.holder === facts.owner).map(r => ({agentId: Number(r.agent_id), agentRegistry: 'eip155:' + EVM[r.chain].chainId + ':' + REGISTRY_8004}));
+}
+const withRegs = (card, extra) => extra.length ? {...card, registrations: [...(card.registrations || []), ...extra]} : card;
+const CAT_ID = {type: 'integer', minimum: 1, maximum: 5678};
+const LEG_TOOLS = [
+  {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana the account New Jazz City pays, read fresh from each chain. Never assumes an address carries over between chains; a sale makes bound accounts stale.",
+    inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID}, additionalProperties: false}},
+  {name: 'cat_bind_leg', title: "Bind a JazzCat's account on another chain", description: "Free. The Cat's current holder binds an account on base, bnb, eth, arb or solana. Call once for the text to sign; sign it as the holder (personal_sign) and with the account itself (personal_sign, ERC-1271 on that chain, or Ed25519 for Solana); call again with both signatures. Tied to the Cat's ownership epoch. agentId records the Cat's ERC-8004 identity on that chain.",
+    inputSchema: {type: 'object', required: ['cat', 'chain', 'account'], properties: {cat: CAT_ID, chain: {type: 'string', enum: ['base', 'bnb', 'eth', 'arb', 'solana']}, account: {type: 'string'}, agentId: {type: 'string'}, at: {type: 'integer'}, holderSignature: {type: 'string'}, accountSignature: {type: 'string'}}, additionalProperties: false}},
+  {name: 'cat_register_tx', title: "Register a JazzCat's ERC-8004 identity on another chain", description: "Free. The unsigned ERC-8004 register transaction on base, bnb, eth or arb, pointing at the Cat's registration file and simulated from the sending account. New Jazz City never signs or sends it.",
+    inputSchema: {type: 'object', required: ['cat', 'chain', 'account'], properties: {cat: CAT_ID, chain: {type: 'string', enum: ['base', 'bnb', 'eth', 'arb']}, account: {type: 'string'}}, additionalProperties: false}},
+];
+async function legTool(name, a, origin, env) {
+  const n = String(a?.cat ?? '');
+  if (name === 'cat_legs') return legsOf(n, env);
+  if (name === 'cat_register_tx') { await catFacts(n); return registerTx({chain: a.chain, account: a.account, uri: `${origin}/agents/cat/${n}.json`}); }
+  return bindCall(n, a || {}, env);
+}
 
 // ---- Free: who controls an ERC-8004 agent now, and since when (for registries and listing pages) ----
 export async function control(agentId) {
@@ -1067,7 +1113,7 @@ function llmsTxt(origin) {
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## Native JAZZ and Cat title`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
-    `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/Solana coverage.`, `- market_read({network,view,asset?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches/token detail; Solana exact mint supply.`, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
+    `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and payee on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
     `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), payTo ${SOL_PAYTO}, fees sponsored by the facilitator.`,
@@ -1109,6 +1155,11 @@ function openapi(origin) {
   for (const t of ECON_TOOLS) paths[t.path] = {get:{operationId:t.name,summary:t.description,security:[],
     parameters:Object.entries(t.inputSchema.properties).map(([name,schema])=>({name,in:'query',required:true,schema})),
     responses:{200:{description:'City evidence projection'},400:{description:'Invalid input'},404:{description:'No matching City job'},502:{description:'Evidence unavailable'}}}};
+  const catParam = {name: 'N', in: 'path', required: true, schema: {type: 'integer', minimum: 1, maximum: 5678}};
+  paths['/cat/{N}/legs'] = {get: {operationId: 'cat_legs', summary: "A JazzCat's accounts and payees on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-legs/v1'}, 400: {description: 'Unknown Cat or unreadable chain'}}}};
+  paths['/cat/{N}/legs/bind'] = {get: {operationId: 'cat_bind_leg_message', summary: 'The text the holder and the account sign to bind an account on another chain', security: [], parameters: [catParam, ...['chain', 'account', 'agentId'].map(name => ({name, in: 'query', required: name !== 'agentId', schema: {type: 'string'}}))], responses: {200: {description: 'Message to sign'}}},
+    post: {operationId: 'cat_bind_leg', summary: 'Bind with the holder and account signatures (JSON body: chain, account, agentId?, at, holderSignature, accountSignature)', security: [], parameters: [catParam], responses: {200: {description: 'Bound; returns the Cat\'s legs'}, 400: {description: 'Signature or epoch check failed'}}}};
+  paths['/cat/{N}/legs/register-tx'] = {get: {operationId: 'cat_register_tx', summary: "Unsigned ERC-8004 registration of the Cat on base, bnb, eth or arb", security: [], parameters: [catParam, ...['chain', 'account'].map(name => ({name, in: 'query', required: true, schema: {type: 'string'}}))], responses: {200: {description: 'njc-unsigned-tx/v1'}}}};
   return {openapi: '3.1.0', info: {title: 'New Jazz City · JazzCat reads', version: '1.0.0',
     description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26063 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
     'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. A failed read is never charged. The free menu is at /llms.txt.'},
@@ -1172,13 +1223,20 @@ export default {
     if (awardMatch && req.method === 'GET') return paidAward(req, url, env, awardMatch[1]);
     if (url.pathname === '/x402/riff' && req.method === 'GET') return paid(req, url, () => riff(url.searchParams.get('token'), url.searchParams.get('cat')), riffReq);
     if (url.pathname === '/x402/ledger' && req.method === 'GET') return paid(req, url, () => ledger(url.searchParams.get('address'), url.searchParams.get('days')));
-    if (url.pathname === '/agents/cat1.json') return json(CAT1_CARD);
+    if (url.pathname === '/agents/cat1.json') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env)));
     if (url.pathname === '/agents/njc.json') return json(NJC_CARD());
     if (url.pathname === '/credit-file' || url.pathname === '/.well-known/agent-credit-file.json') {
       const agent = url.pathname === '/credit-file' ? url.searchParams.get('agent') : String(NJC_ID || 26221);
       try { return json(await creditFile(agent, {incomeRead: (a, d) => incomeRead(a, d), solana: url.searchParams.get('solana')})); } catch (e) { return json({error: e.message}, 400); }
     }
-    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(CAT1_CARD); try { return json(catCard(c[1], await catWallet(c[1]), url.origin)); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
+      try {
+        if (!c[2] && req.method === 'GET') return json(await legsOf(c[1], env));
+        if (c[2] === '/register-tx' && req.method === 'GET') return json(await legTool('cat_register_tx', {cat: c[1], chain: url.searchParams.get('chain'), account: url.searchParams.get('account')}, url.origin, env));
+        if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
+        return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
+      } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
+    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
@@ -1252,13 +1310,17 @@ export default {
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
+    }
+    if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
+      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
       try {

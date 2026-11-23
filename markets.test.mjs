@@ -5,7 +5,7 @@ const mint='So11111111111111111111111111111111111111112';
 const token='0x'+'a'.repeat(40);
 const response=result=>Response.json({jsonrpc:'2.0',id:1,result});
 test('capabilities separate chain coverage and confer no bridge or execution',()=>{
- const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','solana']);assert.deepEqual(c.networks[2].reads,['asset']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
+ const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','bnb','eth','arb','solana']);assert.deepEqual(c.networks.at(-1).reads,['asset']);assert.deepEqual(c.networks[2].reads,['asset','agent']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
  assert.throws(()=>marketCapabilities({network:'rh'}));
 });
 test('RH/Base source calls bind exact chain and bounded inputs',async()=>{
@@ -41,4 +41,23 @@ test('edge-compatible manual redirects are refused without following Location',a
  let calls=0;
  await assert.rejects(marketRead({network:'base',view:'launches'},{fetcher:async(url,init)=>{calls++;assert.equal(url,QHOOKS_MCP);assert.equal(init.redirect,'manual');return new Response(null,{status:302,headers:{location:'https://not-followed.example'}});}}));
  assert.equal(calls,1);
+});
+
+const rpcFixture=answers=>async(url,init)=>{const calls=JSON.parse(init.body);return new Response(JSON.stringify(calls.map(c=>{const r=answers(c);return r===undefined?{jsonrpc:'2.0',id:c.id,error:{code:3,message:'revert'}}:{jsonrpc:'2.0',id:c.id,result:r};})),{headers:{'content-type':'application/json'}});};
+const str=t=>{const h=Buffer.from(t).toString('hex');return '0x'+(32).toString(16).padStart(64,'0')+t.length.toString(16).padStart(64,'0')+h.padEnd(64,'0');};
+test('BNB/Ethereum/Arbitrum asset reads come from public RPC with exact ERC-20 detail and no execution',async()=>{
+ const fetcher=rpcFixture(c=>c.method==='eth_getCode'?'0x6080':c.method==='eth_blockNumber'?'0x10':({'0x06fdde03':str('Wrapped BNB'),'0x95d89b41':str('WBNB'),'0x313ce567':'0x'+'12'.padStart(64,'0'),'0x18160ddd':'0x'+'64'.padStart(64,'0')})[c.params[0].data]);
+ const r=await marketRead({network:'bnb',view:'asset',asset:'0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c'},{fetcher,clock:()=>0});
+ assert.equal(r.chainId,56);assert.equal(r.data.symbol,'WBNB');assert.equal(r.data.decimals,18);assert.equal(r.data.totalSupplyAtoms,'100');assert.equal(r.execution,false);assert.equal(r.bridge,false);
+ await assert.rejects(marketRead({network:'bnb',view:'asset',asset:'0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c'},{fetcher:rpcFixture(c=>c.method==='eth_getCode'?'0x':undefined)}),/No ERC-20/);
+ await assert.rejects(marketRead({network:'bnb',view:'launches',limit:1}),/RH\/Base/);
+});
+test('view=agent reads an ERC-8004 id on that chain only',async()=>{
+ const holder='0x'+'00'.repeat(12)+'89e9e1ab11dd1b138b1dce6d6a4a0926aafd5029';
+ const fetcher=rpcFixture(c=>({'0x6352211e':holder,'0x00339509':holder,'0xc87b56dd':str('https://x/card.json')})[c.params[0].data.slice(0,10)]);
+ const r=await marketRead({network:'base',view:'agent',agent:'1'},{fetcher,clock:()=>0});
+ assert.equal(r.data.holder,'0x89e9e1ab11dd1b138b1dce6d6a4a0926aafd5029');assert.equal(r.data.agentURI,'https://x/card.json');assert.equal(r.data.registry,'eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432');
+ await assert.rejects(marketRead({network:'solana',view:'agent',agent:'1'}),/EVM/);
+ await assert.rejects(marketRead({network:'base',view:'agent',agent:'0'}),/required/);
+ await assert.rejects(marketRead({network:'eth',view:'agent',agent:'5'},{fetcher:rpcFixture(()=>undefined)}),/No ERC-8004/);
 });
