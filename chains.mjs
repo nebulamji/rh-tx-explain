@@ -18,19 +18,24 @@ const hostFetch = (...a) => globalThis.fetch(...a);
 // Batched JSON-RPC on one chain. Tries each public RPC once; a missing or failed result is null, never a default value.
 export async function evmRpc(chain, calls, fetcher = hostFetch) {
   const c = EVM[chain]; if (!c) throw Error('Unknown EVM chain.');
+  // Free public RPCs cap batch size (drpc: 3), so every read goes out in chunks of three, merged in order.
+  const chunks = []; for (let i = 0; i < calls.length; i += 3) chunks.push(calls.slice(i, i + 3));
+  const once = async (url, part) => {
+    const r = await fetcher(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/json'},
+      body: JSON.stringify(part.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!Array.isArray(j)) throw Error('not a batch');
+    // A batch whose every entry was refused (a rate limit in the body, not a contract revert) counts as a miss.
+    if (j.length && j.every(x => x?.error && x.error.code !== 3 && !/revert/i.test(x.error.message || ''))) throw Error('all calls refused');
+    const out = part.map(() => null); for (const x of j) if (Number.isSafeInteger(x?.id) && x.id < out.length) out[x.id] = x.error ? null : x.result;
+    return out;
+  };
   let last = null;
-  // Two passes over the public RPCs; a batch whose every entry was refused (a rate limit in the body, not a contract revert) counts as a miss.
+  // Two passes over the chain's public RPCs before giving up; a missing result is null, never a default value.
   for (const url of [...c.rpcs, ...c.rpcs]) {
-    try {
-      const r = await fetcher(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/json'},
-        body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
-      if (!r.ok) { last = 'HTTP ' + r.status; continue; }
-      const j = await r.json();
-      if (!Array.isArray(j)) { last = 'not a batch'; continue; }
-      if (j.length && j.every(x => x?.error && x.error.code !== 3 && !/revert/i.test(x.error.message || ''))) { last = 'all calls refused'; continue; }
-      const out = calls.map(() => null); for (const x of j) if (Number.isSafeInteger(x?.id) && x.id < out.length) out[x.id] = x.error ? null : x.result;
-      return out;
-    } catch (e) { last = e?.name || 'transport'; }
+    try { return (await Promise.all(chunks.map(part => once(url, part)))).flat(); }
+    catch (e) { last = e?.name === 'TimeoutError' ? 'timeout' : e?.message || 'transport'; }
   }
   throw Object.assign(Error(`${c.name} RPC unavailable.`), {sourceFailure: {kind: 'rpc', detail: last}});
 }

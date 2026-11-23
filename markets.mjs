@@ -104,7 +104,7 @@ async function rpcAssetRead(args,{fetcher,clock}){
  const [code,name,symbol,dec,supply,block]=r,decimals=word(dec),total=word(supply);
  if(typeof code!=='string'||code.length<=2||decimals===null||decimals>255n||total===null)
   throw Object.assign(Error('No ERC-20 token at that address on this chain.'),{status:404,sourceFailure:{kind:'not-a-token'}});
- return envelope(args,clock,EVM[args.network].rpcs[0],'Exact ERC-20 detail at the latest block; not price, holders, liquidity, backing or NAV.',
+ return envelope(args,clock,'public RPC, first that answers: '+EVM[args.network].rpcs.join(', '),'Exact ERC-20 detail at the latest block; not price, holders, liquidity, backing or NAV.',
   {token:to,name:abiText(name),symbol:abiText(symbol),decimals:Number(decimals),totalSupplyAtoms:total.toString(),block:typeof block==='string'?Number(BigInt(block)):null,independentlyVerified:false});
 }
 async function agentRead(args,{fetcher,clock}){
@@ -115,6 +115,6 @@ async function agentRead(args,{fetcher,clock}){
  catch(e){throw Object.assign(Error('Market source unavailable or invalid. No signing, payment or fallback attempted.'),{status:503,sourceFailure:e.sourceFailure??{kind:'rpc'}});}
  const addr=h=>typeof h==='string'&&/^0x0{24}[0-9a-f]{40}$/i.test(h)&&BigInt(h)!==0n?'0x'+h.slice(26).toLowerCase():null,holder=addr(r[0]);
  if(!holder)throw Object.assign(Error('No ERC-8004 agent with that id on this chain.'),{status:404,sourceFailure:{kind:'no-agent'}});
- return envelope(args,clock,EVM[args.network].rpcs[0],'The registry\'s current holder, agent wallet and card URI for this id on this chain only; an id on one chain says nothing about another.',
+ return envelope(args,clock,'public RPC, first that answers: '+EVM[args.network].rpcs.join(', '),'The registry\'s current holder, agent wallet and card URI for this id on this chain only; an id on one chain says nothing about another.',
   {agentId:args.agent,registry:'eip155:'+EVM[args.network].chainId+':'+REGISTRY_8004,holder,agentWallet:addr(r[1]),agentURI:abiText(r[2]),independentlyVerified:false});
 }
