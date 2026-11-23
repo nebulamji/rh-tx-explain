@@ -21,6 +21,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
+import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint} from './checkpoint.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -899,7 +900,7 @@ async function jazzHoldersCached(env, ctx) {
 const JAZZ_HOLDERS_TOOL = {name: 'jazz_holders', title: '$JAZZ holders and how long they have held', description: 'Free. Read from Robinhood Chain: every wallet holding $JAZZ (a Cat\'s own wallet included), its balance, when it first received JAZZ, since when it has held, and since when it has stayed at or above the 100K holder minimum (holding age, for seniority). Pass address for one wallet. Cached up to 5 minutes.',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet; omit for every holder'}}, additionalProperties: false}};
 
-const mcpTools = () => [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1211,6 +1212,9 @@ function llmsTxt(origin) {
     `- [Who controls an ERC-8004 agent](${origin}/control?agentId={id})`,
     `- [Jobs board](${origin}/jobs?format=json): source-reported work, credit leads, assigned tasks, participation and expired listings in separate lanes. Check source coverage and exact eligibility before acting.`,
     ...ECON_TOOLS.map(t => `- ${t.name}: ${origin}${t.path}${t.name === 'job_receipt' ? '?jobId={jobId}' : ''} — ${t.description}`),
+    `- city_checkpoint({section?}) or GET ${origin}/checkpoint.json: New Jazz City's checkpoint, every contract (and which are source-verified), both MCP catalogues, endpoints, standards and repos, with its sha256 over canonical JSON.`,
+    `- control_fingerprint({collection, tokenId} | {agentId}, evaluator?): Department of Jazz Standard No. 1 (Control Epochs), read from its resolver on Robinhood Chain: who controls a token-held agent now, the control fingerprint, depth, guarded; with evaluator, Rule R independence.`,
+    `- standards({}): the Department of Jazz Standards for NFTs that act.`,
     `- MCP (Streamable HTTP, POST): ${origin}/mcp`, ``,
     `## Track record`,
     `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (contract ${BOOK.toLowerCase()}) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
@@ -1230,7 +1234,8 @@ function agentCard(origin) {
 // x-payment-info in decimal USD and a 402 response; free pages carry security: [] so scanners skip them.
 const FREE_PAGES = [['/', 'Menu: every read, its price and how to pay'], ['/llms.txt', 'The menu as text for agents'], ['/.well-known/x402', 'x402 resource list'],
   ['/.well-known/agent-card.json', 'Agent card for JazzCat #1 (ERC-8004 #26063)'], ['/book.json', 'The Robinhood Chain Book: every sale, booked with its buyer'],
-  ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status']];
+  ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status'],
+  ['/checkpoint.json', 'New Jazz City checkpoint: contracts, MCP catalogues, endpoints, standards and repos, with its sha256']];
 function openapi(origin) {
   const paths = {};
   for (const t of PAID_TOOLS) paths[`/x402/${t.route}`] = {get: {operationId: t.name, summary: t.title, description: t.description, tags: ['Reads'],
@@ -1402,6 +1407,7 @@ export default {
     if (url.pathname === '/desk/submission-office' && req.method === 'GET') { count(env, ctx, 'desk:submission-office'); try { return await submissionOfficeDesk(); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/halt-check/status' && req.method === 'GET') { try { const r = await haltCheck('AAPL'); return json({listsRead: r.listsRead, oracleRead: !!r.oracle, checkedAt: r.checkedAt}); } catch (e) { return json({error: e.message}, 502); } }
     if(url.pathname==='/services'&&req.method==='GET')return json(serviceCatalog());
+    if (url.pathname === '/checkpoint.json' && req.method === 'GET') { try { return json(await cityCheckpoint({section: url.searchParams.get('section') || undefined})); } catch (e) { return json({error: e.message}, 400); } }
     { const m = url.pathname.match(/^\/raeto\/([a-z_]+)$/); if (m && req.method === 'POST') { count(env, ctx, 'raeto:' + m[1]); return raetoTool(req, env, m[1], url.origin); } }
     if (url.pathname === '/x402/halt-check' && req.method === 'GET') return paid(req, url, () => haltCheck(url.searchParams.get('symbol')), haltReq);
     if (url.pathname === '/x402/line-read' && req.method === 'GET') return paid(req, url, () => lineRead(url.searchParams.get('agentId'), url.searchParams.get('vault'), url.searchParams.get('wallet')), lineReq);
@@ -1469,6 +1475,10 @@ export default {
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'ping') return ok({});
+    if (m.method === 'tools/call' && CHECKPOINT_TOOLS.some(t => t.name === m.params?.name)) {
+      try { const r = await checkpointCall(m.params.name, m.params.arguments, {rpc: calls => rpcBatch(calls)}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
     if (m.method === 'tools/call' && m.params?.name === TOOL.name) {
       try { const r = await explain(m.params.arguments?.hash); return ok({content: [{type: 'text', text: r.summary + `\n${r.link}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
