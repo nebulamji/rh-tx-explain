@@ -1,3 +1,6 @@
+import {raetoGateway} from './raeto-gateway.mjs';
+import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ} from './jazz-buy.mjs';
+import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {consumeHolderRead} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
@@ -817,17 +820,16 @@ const RAETO_TOOLS = {
   full_check: {price: 2.7, run: a => fullCheck(a.address)},
 };
 async function raetoTool(req, env, name, origin) {
-  const t = RAETO_TOOLS[name]; if (!t) return json({error: 'no such tool'}, 404);
-  const resource = '/raeto/' + name, receipt = req.headers.get('x-raeto-receipt');
-  const quote = {error: 'payment_required', message: `This call costs $${t.price} in Raeto credits. Pay it and retry with the X-Raeto-Receipt header.`, raeto: {payTo: RAETO_PAYTO, amountUsd: t.price, resource, payUrl: RAETO + '/v1/pay', docs: RAETO + '/v1/pay/info'}};
-  if (!receipt) return json(quote, 402);
-  const call = (path, body) => fetch(RAETO + path, {method: 'POST', headers: {authorization: 'Bearer ' + env.RAETO_KEY, 'content-type': 'application/json'}, body: JSON.stringify(body)}).then(async r => ({ok: r.ok, status: r.status, j: await r.json().catch(() => null)}));
-  const v = await call('/v1/pay/verify', {receipt, minUsd: t.price, resource, capture: false});
-  if (!v.ok) return json({...quote, message: 'Payment not accepted: ' + (v.j?.error?.message || v.status)}, 402);
-  const args = await req.json().catch(() => ({}));
-  try { const out = await t.run(args || {}); await call('/v1/pay/capture', {receipt}); return json({...out, paid: {via: 'Raeto Pay', usd: t.price, seller: 'JazzCat #1'}}); }
-  catch (e) { await call('/v1/pay/release', {receipt, reason: 'call failed'}); return json({error: e.message, charged: false}, 400); }
+  const t=RAETO_TOOLS[name];if(!t)return json({error:'no such tool'},404);
+  return raetoGateway(req,{key:env.RAETO_KEY,payTo:RAETO_PAYTO,price:t.price,resource:'/raeto/'+name,run:t.run,validate:a=>{const shape=SERVICE_INPUTS[name],keys=Object.keys(shape);if(Object.keys(a).some(k=>!keys.includes(k))||typeof a[keys[0]]!=='string'||a[keys[0]].length<1||a[keys[0]].length>100)throw Error('Invalid input');if(a.days!==undefined&&(!Number.isSafeInteger(a.days)||a.days<1||a.days>30))throw Error('Invalid days');if(a.chain!==undefined&&!['rh','base'].includes(a.chain))throw Error('Invalid chain');}});
 }
+const SERVICE_INPUTS={
+ halt_check:{symbol:{type:'string'}},transfer_read:{contract:{type:'string'}},wallet_handover:{account:{type:'string'},chain:{type:'string',enum:['rh','base']}},
+ poison_check:{address:{type:'string'}},money_trail:{token:{type:'string'}},base_trail:{token:{type:'string'}},sol_trail:{mint:{type:'string'}},usdg_ledger:{address:{type:'string'},days:{type:'integer',minimum:1,maximum:30}},full_check:{address:{type:'string'}}
+};
+function serviceCatalog(){return {schema:'njc-agent-services/v1',seller:'JazzCat #1',payTo:RAETO_PAYTO,rail:'Raeto Pay',marketplaceListing:'Not established by endpoint compatibility; check Raeto catalog approval separately',
+ tools:Object.entries(RAETO_TOOLS).map(([name,t])=>({name:'jazzcat_'+name,title:name.replaceAll('_',' '),description:'JazzCat #1 '+name.replaceAll('_',' ')+'. Source-attributed chain evidence; read-only, not investment advice or a guarantee.',priceUsd:t.price,
+ endpoint:'https://njc-tx-explain.departmentofjazz.workers.dev/raeto/'+name,inputSchema:{type:'object',properties:SERVICE_INPUTS[name],required:[Object.keys(SERVICE_INPUTS[name])[0]],additionalProperties:false}}))};}
 
 // City desks: founding tenants' offices in New Jazz City, drawn read-only from their own public sources.
 const DESK_CSS = `:root{--bg:#0b0b10;--fg:#e9e6ff;--mute:#9a95b8;--line:#2a2840;--acc:#6ee7ff}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,system-ui,sans-serif}main{max-width:860px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px}a{color:var(--acc)}table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}.k{color:var(--mute)}.btn{display:inline-block;margin-top:12px;padding:8px 14px;border:1px solid var(--acc);border-radius:6px;text-decoration:none}.tag{font-size:12px;color:var(--mute)}`;
@@ -877,8 +879,8 @@ const CONTROL_TOOL = {name: 'who_controls_agent', title: 'Who controls an ERC-80
 const QHOOKS_MCP = 'https://qhooks.com/mcp?ref=newjazzcity';
 // $JAZZ, once live (JAZZ_TOKEN): an unsigned buy through QHooks for the caller's own wallet, New Jazz City as referrer.
 let JAZZ_TOKEN = null;
-const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Requests an unsigned buy plan for your wallet. Availability depends on the route and pool; this tool does not sign or prove a burn.',
-  inputSchema: {type: 'object', properties: {usdg: {type: 'string', description: 'USDG to spend, e.g. "5"'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['usdg', 'trader']}};
+const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Native Pons V2 curve quote and exact-amount approval/buy calldata for official JAZZ on chain 4663. Uses pinned public chain state, includes fees and bounded slippage. Unsigned only: your wallet checks, simulates and signs. Graduation requires another route.',
+  inputSchema: {type: 'object', properties: {usdg: {type: 'string', description: 'USDG to spend, e.g. "5"'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['usdg', 'trader'], additionalProperties: false}};
 // Free: the agent check-up (planted orders, hidden characters, look-alike addresses, risky tools) for any skill, memory
 // note, MCP config or tool description. Text in, or an https URL to a public file.
 const CHECKUP_TOOL = {name: 'agent_checkup', title: 'Check an agent\'s instructions, skills, MCP config or tool descriptions for poisoning',
@@ -1064,6 +1066,7 @@ function llmsTxt(origin) {
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
+    `## Native JAZZ and Cat title`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/Solana coverage.`, `- market_read({network,view,asset?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches/token detail; Solana exact mint supply.`, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
@@ -1085,6 +1088,7 @@ function agentCard(origin) {
     provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26063},
     payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO},
     jobs: origin + '/jobs?format=json',
+    title:origin+'/title?cat={id}',services:origin+'/services',
     publicReads: [...ECON_TOOLS.map(({name,path,inputSchema,description}) => ({name,endpoint:origin+path,inputSchema,description})),
       ...MARKET_TOOLS.map(({name,inputSchema,description})=>({name,endpoint:origin+(name==='market_capabilities'?'/markets/capabilities':'/markets'),inputSchema,description}))],
     mcp: origin + '/mcp', llms: origin + '/llms.txt', book: origin + '/book.json', buy: origin + '/buy?read={route}',
@@ -1238,15 +1242,18 @@ export default {
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/desk/submission-office' && req.method === 'GET') { count(env, ctx, 'desk:submission-office'); try { return await submissionOfficeDesk(); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/halt-check/status' && req.method === 'GET') { try { const r = await haltCheck('AAPL'); return json({listsRead: r.listsRead, oracleRead: !!r.oracle, checkedAt: r.checkedAt}); } catch (e) { return json({error: e.message}, 502); } }
+    if(url.pathname==='/services'&&req.method==='GET')return json(serviceCatalog());
     { const m = url.pathname.match(/^\/raeto\/([a-z_]+)$/); if (m && req.method === 'POST') { count(env, ctx, 'raeto:' + m[1]); return raetoTool(req, env, m[1], url.origin); } }
     if (url.pathname === '/x402/halt-check' && req.method === 'GET') return paid(req, url, () => haltCheck(url.searchParams.get('symbol')), haltReq);
     if (url.pathname === '/x402/line-read' && req.method === 'GET') return paid(req, url, () => lineRead(url.searchParams.get('agentId'), url.searchParams.get('vault'), url.searchParams.get('wallet')), lineReq);
+    if(url.pathname==='/title'&&req.method==='GET'){try{const keys=[...url.searchParams.keys()];if(keys.length!==1||keys[0]!=='cat'||!/^([1-9][0-9]{0,3})$/.test(url.searchParams.get('cat')??''))throw Object.assign(Error('One exact cat parameter required'),{status:400});return json(await titleReport({id:Number(url.searchParams.get('cat'))}));}catch(e){return json({error:e.message,execution:false},e.status??400);}}
     if (url.pathname !== '/mcp' || req.method !== 'POST') return json({error: 'POST /mcp (MCP JSON-RPC), GET /?tx=0x… (free), or GET /x402/ledger?address=0x… (0.05 USDG via x402)'}, 404);
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
@@ -1267,10 +1274,10 @@ export default {
     if (m.method === 'tools/call' && m.params?.name === BUY_JAZZ.name) {
       const a = m.params.arguments || {}; count(env, ctx, 'mcp-buy_jazz');
       if (!JAZZ_TOKEN) return ok({content: [{type: 'text', text: '$JAZZ is not live yet.'}], isError: true});
-      const usdg = Number(a.usdg);
-      if (!(usdg > 0)) return ok({content: [{type: 'text', text: 'usdg is the USDG to spend, e.g. "5".'}], isError: true});
-      return ok(await qhooksCall('prepare_trade', {chain: '4663', token: JAZZ_TOKEN, side: 'buy', amountIn: String(Math.round(usdg * 1e6)), trader: a.trader,
-        ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {}), referrer: CITY_WALLET || NJC_TREASURY}));
+      try {
+        if(JAZZ_TOKEN.toLowerCase()!==OFFICIAL_JAZZ)throw Error('Official JAZZ configuration mismatch');
+        const r=await jazzBuyPlan(a);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
+      }catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}
     }
     if (m.method === 'tools/call' && QHOOKS_TOOLS.some(t => t.name === m.params?.name)) {
       const a = m.params.arguments || {}, referrer = CITY_WALLET || NJC_TREASURY; count(env, ctx, 'mcp-' + m.params.name);

@@ -70,3 +70,26 @@ payment transaction is not proof of net profit or an onchain work-receipt row.
 ### Public renderer browser QA
 
 The `public-render-browser` CI job uses an integrity-pinned dedicated Chrome for Testing with the Chromium sandbox enabled, an ephemeral clean profile and loopback-only fixtures. It checks desktop/mobile layout, exact USDG display, escaped record text and unknown balances. Screenshots explicitly represent synthetic economic fixtures, not live holders or paid jobs; original public Cat art is fetched by digest, not relicensed. No personal browser, signing key or sandbox bypass is used. This check does not qualify holder authentication, native trading or marketplace settlement.
+
+## Native JAZZ preparation and agent commerce reads
+
+- MCP `buy_jazz({"usdg":"1","trader":"0x...","slippageBps":100})` prepares
+  official JAZZ (`0x1f243c6638a6becd787f326b240227687a3835bc`) on chain 4663.
+  It resolves the Pons launch, pins a canonical block, reads current fees and
+  reserves, and emits exact-amount USDG approval and buy transactions. Amounts
+  are six-decimal strings, not floats. Your wallet must check gas, refresh and
+  simulate before signing. No signing, bridge, autonomous grant or live fill is
+  supplied. A buy reaching graduation is held for a separate qualified route.
+- MCP `title_report({"id":1})` and `GET /title?cat=1` expose the City's existing
+  public title snapshot. Source-reported clear is not guaranteed title; asset,
+  ERC-8004 identity, credit, private history and old permissions are distinct.
+- `GET /services` supplies nine priced Raeto-compatible POST definitions with
+  input schemas. Compatibility is not catalog approval, a customer or revenue.
+  Paid outputs are withheld unless Raeto acknowledges capture. Unknown payment
+  outcomes require original-receipt reconciliation, not another payment or an
+  automatic refund. A successful HTTP fixture is not a live paid acceptance.
+
+The native preparation was checked against actual deployed Pons bytecode on a
+pinned local fork: exact quoted JAZZ output and 1 USDG input matched, with no
+mainnet broadcast. Fork impersonation/gas funding do not prove wallet authority.
+Pons integration reference: https://docs.ponsfamily.com/v2
