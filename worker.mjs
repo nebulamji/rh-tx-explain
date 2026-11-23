@@ -7,6 +7,8 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
 import {jazzFees} from './jazz-fees.mjs';
+import {jazzHolders, holderRow} from './jazz-holders.mjs';
+import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
@@ -148,7 +150,7 @@ const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', CAT1_WALLET = '0x1479
 const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = null; // set per request from env.PRIORS_KEY
 // New Jazz City's wallet (env CITY_WALLET). When set, sales by house-held Cats (Cat #1 and any Cat the house or the
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
-let CITY_WALLET = null;
+let CITY_WALLET = null, CERT_KEY = null;
 const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 async function houseCat(n) { return HOUSE.has(((await catHolderEOA(n)) || '').toLowerCase()); }
 const LEDGER_PRICE = '50000'; // 0.05 USDG (6 decimals)
@@ -800,7 +802,9 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const resource = url.origin + url.pathname, sol = !!solPayTo && !payTo;
   const base = payTo ? {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo, maxTimeoutSeconds: 300, asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1', ...(erc8004 ? {erc8004} : {})}} : null;
-  const plain = payTo && (await (fac.code ? fac.code(payTo) : rpcBatch([['eth_getCode', [payTo, 'latest']]], OFFICIAL).then(x => x[0]).catch(() => null))) === '0x';
+  // A plain or EIP-7702-delegated EOA holds the same key on Base, so it can be paid USDC there too.
+  const code = payTo && await (fac.code ? fac.code(payTo) : rpcBatch([['eth_getCode', [payTo, 'latest']]], OFFICIAL).then(x => x[0]).catch(() => null));
+  const plain = code === '0x' || /^0xef0100[0-9a-fA-F]{40}$/.test(code || '');
   const baseReq = plain ? {...base, network: 'base', asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null;
   const solReq = solPayTo ? {scheme: 'exact', network: 'solana', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo: solPayTo, maxTimeoutSeconds: 300, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null;
@@ -859,6 +863,40 @@ async function paidAward(req, url, env, id, fac = {}) {
     next: `The taker delivers now; then the poster pays ${url.origin}/x402/job/${id} to the taker and gets the result.`}), {headers: {...H402, 'x-payment-response': b64(paid.st), 'payment-response': b64(paid.st)}});
 }
 export {paidJob, paidAward};
+
+// Certified credit file (KB 11-23): the file from site-v2, its canonical sha256 and New Jazz City's EIP-712 signature,
+// 0.25 USD to the City over x402 on Robinhood Chain, Base or Solana. The file is read before any settlement, so a failed
+// read is never charged. Each certificate is stored and listed at /certificates.json, where the Book writer records it.
+const certAgentWallet = async id => { const [w] = await rpcBatch([['eth_call', [{to: REGISTRY_8004, data: '0x00339509' + BigInt(id).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
+  return w && w.length >= 66 ? '0x' + w.slice(26, 66) : null; };
+const certInfo = origin => ({endpoint: origin + '/x402/credit-certificate?cat={n} | ?agent={id} | ?wallet={0x}', priceUsd: CERT_PRICE_MICRO / 1e6,
+  signer: CERT_KEY ? signerOf(CERT_KEY) : null, eip712: {domain: CERT_DOMAIN, types: CERT_TYPES, primaryType: 'CreditCertificate'}, issued: origin + '/certificates.json'});
+async function paidCertificate(req, url, env, fac = {}) {
+  if (!CERT_KEY) return json({error: 'Credit certificates are not configured; nothing was charged.'}, 503);
+  let subject; try { subject = await certSubject(url.searchParams, {agentWallet: fac.agentWallet || certAgentWallet}); } catch (e) { return json({error: e.message}, 400); }
+  const terms = {micro: CERT_PRICE_MICRO, payTo: CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
+    description: `Certified credit file for ${subject.kind} ${subject.id}: the file, its sha256 and New Jazz City's EIP-712 signature. 0.25 USD.`};
+  if (!(req.headers.get('x-payment') || req.headers.get('payment-signature'))) return x402Charge(req, url, terms, fac);
+  let file; try { file = await (fac.creditFile || fetchCreditFile)(subject); } catch (e) { return json({error: e.message}, 503); }
+  const paid = await x402Charge(req, url, terms, fac);
+  if (paid instanceof Response) return paid;
+  const cert = certify({file, subject, key: CERT_KEY, issuer: {name: 'New Jazz City', agentId: NJC_ID || 26221, registry: 'eip155:4663:' + REGISTRY_8004}, now: fac.now ? fac.now() : Date.now()});
+  const payment = {tx: paid.st.transaction || null, payer: paid.st.payer || null, paidTo: paid.paidTo, network: paid.network};
+  let stored = false; if (env?.QDB) stored = await saveCert(env.QDB, cert, payment).then(() => true).catch(() => false);
+  return new Response(JSON.stringify({...cert, payment, record: stored ? `${url.origin}/certificates/${cert.id}` : null}), {headers: {...H402, 'x-payment-response': b64(paid.st), 'payment-response': b64(paid.st)}});
+}
+export {paidCertificate};
+
+// $JAZZ holders and holding age, replayed from the Transfer logs; cached 300s like jazz_fees.
+async function jazzHoldersCached(env, ctx) {
+  const cache = globalThis.caches?.default, key = new Request('https://jazz-holders.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  if (hit) return hit.json();
+  const r = await jazzHolders({rpc: calls => rpcBatch(calls, OFFICIAL)});
+  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
+  return r;
+}
+const JAZZ_HOLDERS_TOOL = {name: 'jazz_holders', title: '$JAZZ holders and how long they have held', description: 'Free. Read from Robinhood Chain: every wallet holding $JAZZ (a Cat\'s own wallet included), its balance, when it first received JAZZ, since when it has held, and since when it has stayed at or above the 100K holder minimum (holding age, for seniority). Pass address for one wallet. Cached up to 5 minutes.',
+  inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet; omit for every holder'}}, additionalProperties: false}};
 
 // Full check: one address, every read that applies, in one paid call. Poison check (look-alikes in its history), income by
 // payer (30 days), USDG ledger (14 days), and the money trail when the address is a token. 2.70 USDG, 10% under a record
@@ -1140,7 +1178,7 @@ function llmsTxt(origin) {
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
-    `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: what $JAZZ trading has paid New Jazz City (3.3% creator tax per trade), claimed and unclaimed, curve buys and the live curve price, read from Robinhood Chain.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
+    `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: what $JAZZ trading has paid New Jazz City (3.3% creator tax per trade), claimed and unclaimed, curve buys and the live curve price, read from Robinhood Chain.`, `- jazz_holders({address?}) or GET ${origin}/jazz/holders?address=0x…: every $JAZZ holder (a Cat's own wallet included), balance, first received, holding since, and since when at or above the 100K minimum (holding age), read from Robinhood Chain.`, `- GET ${origin}/x402/credit-certificate?cat=<n> | ?agent=<id> | ?wallet=0x…: 0.25 USD over x402 (Robinhood Chain, Base or Solana). The credit file, its canonical sha256 and New Jazz City's EIP-712 signature; signer and types at ${origin}/.well-known/agent-credit-file.json, every certificate at ${origin}/certificates.json. The file is read before payment settles, so a failed read is never charged.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
@@ -1220,7 +1258,7 @@ async function catGuard(req, env) {
 
 export default {
   async fetch(req, env, ctx) {
-    PRIORS_KEY = env.PRIORS_KEY || null; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env;
+    PRIORS_KEY = env.PRIORS_KEY || null; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
     if (url.pathname === '/cat/guard' && req.method === 'POST') return catGuard(req, env);
@@ -1255,8 +1293,19 @@ export default {
     if (url.pathname === '/agents/njc.json') return json(NJC_CARD());
     if (url.pathname === '/credit-file' || url.pathname === '/.well-known/agent-credit-file.json') {
       const agent = url.pathname === '/credit-file' ? url.searchParams.get('agent') : String(NJC_ID || 26221);
-      try { return json(await creditFile(agent, {incomeRead: (a, d) => incomeRead(a, d), solana: url.searchParams.get('solana')})); } catch (e) { return json({error: e.message}, 400); }
+      const cache = globalThis.caches?.default, key = new Request('https://credit-file.cache/v1/' + agent + '/' + (url.searchParams.get('solana') || '')), hit = cache ? await cache.match(key).catch(() => null) : null;
+      try { const r = hit ? await hit.json() : await creditFile(agent, {incomeRead: (a, d) => incomeRead(a, d), solana: url.searchParams.get('solana')});
+        if (!hit && cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
+        return json({...r, certificate: certInfo(url.origin)}); } catch (e) { return json({error: e.message}, 400); }
     }
+    if (url.pathname === '/x402/credit-certificate' && req.method === 'GET') return paidCertificate(req, url, env);
+    if (url.pathname === '/certificates.json' && req.method === 'GET') { try { return json({schema: 'njc-credit-certificates/v1', certificate: certInfo(url.origin), certificates: env.QDB ? await listCerts(env.QDB) : []}); } catch (e) { return json({error: e.message}, 503); } }
+    { const c = url.pathname.match(/^\/certificates\/([0-9a-f]{16})$/); if (c && req.method === 'GET') { const row = env.QDB ? await getCert(env.QDB, c[1]).catch(() => null) : null;
+      if (!row) return json({error: 'No certificate with that id.'}, 404);
+      return json({schema: 'njc-credit-certificate/v1', id: row.id, file: JSON.parse(row.file), fileHash: row.file_hash, issuedAt: new Date(row.issued_at * 1000).toISOString(), subject: {kind: row.subject_kind, id: row.subject},
+        signer: row.signer, signature: row.signature, typedData: {domain: CERT_DOMAIN, types: CERT_TYPES, primaryType: 'CreditCertificate', message: {fileHash: row.file_hash, issuedAt: row.issued_at, subjectKind: row.subject_kind, subject: row.subject}},
+        payment: {network: row.network, tx: row.pay_tx, payer: row.payer}}); } }
+    if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? holderRow(r, a) : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/jazz/fees' && req.method === 'GET') { count(env, ctx, 'jazz-fees'); try { return json(await jazzFeesCached(env, ctx)); } catch (e) { return json({error: e.message, execution: false}, 503); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
@@ -1316,6 +1365,7 @@ export default {
     if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
       resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
         accepts: [{network: 'eip155:4663', asset: 'USDG', payTo: CITY_WALLET || CAT1_WALLET}, {network: 'eip155:8453', asset: 'USDC', payTo: 'Cat holder'}], perCat: url.origin + r.split('?')[0] + '?cat={catId}'})),
+      cityResources: [{resource: url.origin + '/x402/credit-certificate?cat={cat}', price: String(CERT_PRICE_MICRO / 1e6), accepts: ['eip155:4663 USDG', 'eip155:8453 USDC', 'solana USDC'], payTo: CITY_WALLET || CAT1_WALLET}],
       quote: url.origin + '/quote?token={token}&usd={usd}&chain=robinhood'});
     if (url.pathname === '/quote' && req.method === 'GET') { count(env, ctx, 'quote'); try { return json(await coinQuote(url.searchParams.get('token'), Number(url.searchParams.get('usd')), url.searchParams.get('chain') || 'robinhood')); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/base-verdict' && req.method === 'GET') return paid(req, url, () => baseVerdict(url.searchParams.get('token'), url.origin), baseVerdictReq);
@@ -1339,13 +1389,17 @@ export default {
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === JAZZ_HOLDERS_TOOL.name) {
+      try { const r = await jazzHoldersCached(env, ctx), a = m.params.arguments?.address, out = a ? holderRow(r, a) : r; return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === JAZZ_FEES_TOOL.name) {
       try { const r = await jazzFeesCached(env, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
