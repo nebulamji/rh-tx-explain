@@ -1,17 +1,21 @@
 // $JAZZ holders and how long they have held, read from Robinhood Chain: every JAZZ Transfer since the mint, replayed in order.
 // For each wallet with a balance: when it first received JAZZ, since when it has held continuously, and since when it has
 // stayed at or above the holder minimum (the holding age the seniority tiers use). A Cat's own wallet is a wallet like any
-// other here. Read-only; no signer, claim or allocation.
+// other here. JAZZ staked in the holder staking vault still counts as held: moving it in is not an exit, and unstaking
+// returns what was staked without restarting the clock. Read-only; no signer, claim or allocation.
 import {JAZZ, JAZZ_CURVE, JAZZ_MINT_BLOCK} from './jazz-fees.mjs';
 export const HOLDER_MINIMUM = 100000;
+// qHooks' QStakeModule for (JAZZ, USDG, no builder) at its deterministic address; no code there yet reads as nothing staked.
+export const JAZZ_STAKE_VAULT = '0xd12687a6a5bd1bff77fbe93fe1548639e254a0fa';
+const STAKED = '0x98807d84'; // staked(address)
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const SKIP = new Set([JAZZ_CURVE, '0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
+const SKIP = new Set([JAZZ_CURVE, JAZZ_STAKE_VAULT, '0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const WINDOW = 2_000_000n, DAY = 86400;
 const hx = n => '0x' + n.toString(16);
 const addr = t => '0x' + t.slice(26).toLowerCase();
 
 // rpc(calls) -> results in order (null on failure).
-export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => Date.now()}) {
+export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => Date.now(), vault = JAZZ_STAKE_VAULT}) {
   const [head] = await rpc([['eth_blockNumber', []]]);
   if (typeof head !== 'string') throw Error('Robinhood Chain unavailable.');
   const latest = BigInt(head), logs = [];
@@ -23,17 +27,32 @@ export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => 
   }
   logs.sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber)) || parseInt(a.logIndex, 16) - parseInt(b.logIndex, 16));
   const min = BigInt(Math.round(minimum)) * 10n ** 18n, w = new Map();
-  const at = a => { if (!w.has(a)) w.set(a, {bal: 0n, first: null, holding: null, above: null}); return w.get(a); };
+  const at = a => { if (!w.has(a)) w.set(a, {bal: 0n, staked: 0n, first: null, holding: null, above: null}); return w.get(a); };
   for (const l of logs) {
     const b = Number(BigInt(l.blockNumber)), v = BigInt(l.data), from = addr(l.topics[1]), to = addr(l.topics[2]);
     if (from === to) continue;
-    for (const [who, d] of [[from, -v], [to, v]]) {
-      if (SKIP.has(who)) continue;
+    // bal is wallet + staked. Into the vault: still held. Out of the vault: the stake coming back first, then rewards (new).
+    if (to === vault && !SKIP.has(from)) { const s = at(from); s.staked += v; s.sentToVault = true; continue; }
+    let back = 0n;
+    if (from === vault && !SKIP.has(to)) { const s = at(to); back = s.staked < v ? s.staked : v; s.staked -= back; }
+    for (const [who, d] of [[from, -v], [to, v - back]]) {
+      if (SKIP.has(who) || !d) continue;
       const s = at(who), was = s.bal; s.bal += d;
       if (d > 0n && s.first == null) s.first = b;
       if (was <= 0n && s.bal > 0n) s.holding = b; else if (s.bal <= 0n) s.holding = null;
       if (was < min && s.bal >= min) s.above = b; else if (s.bal < min) s.above = null;
     }
+  }
+  // The vault's own staked() is the stake: a plain transfer in (income) is no one's stake, and a claim the replay counted as
+  // stake coming back is corrected here. Ages above come from the replay.
+  const stakers = [...w.entries()].filter(([, s]) => s.sentToVault);
+  for (let i = 0; i < stakers.length; i += 25) {
+    const part = stakers.slice(i, i + 25), r = await rpc(part.map(([a]) => ['eth_call', [{to: vault, data: STAKED + a.slice(2).padStart(64, '0')}, hx(latest)]]));
+    part.forEach(([, s], k) => {
+      if (typeof r[k] !== 'string' || !/^0x([0-9a-f]{64})?$/i.test(r[k])) throw Error('Staked balances could not be read right now.');
+      const onChain = r[k] === '0x' ? 0n : BigInt(r[k]);
+      s.bal += onChain - s.staked; s.staked = onChain;
+    });
   }
   const rows = [...w.entries()].filter(([, s]) => s.bal > 0n);
   const need = [...new Set(rows.flatMap(([, s]) => [s.first, s.holding, s.above]).filter(b => b != null))];
@@ -44,13 +63,13 @@ export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => 
   }
   const now = Math.floor(clock() / 1000), iso = b => b == null ? null : new Date(ts.get(b) * 1000).toISOString();
   const days = b => b == null ? null : Math.floor((now - ts.get(b)) / DAY);
-  const holders = rows.map(([address, s]) => ({address, balance: Number(s.bal / 10n ** 14n) / 1e4,
+  const holders = rows.map(([address, s]) => ({address, balance: Number(s.bal / 10n ** 14n) / 1e4, staked: Number(s.staked / 10n ** 14n) / 1e4,
     firstReceived: iso(s.first), holdingSince: iso(s.holding), daysHolding: days(s.holding),
     aboveMinimum: s.bal >= min, aboveMinimumSince: iso(s.above), daysAboveMinimum: days(s.above)}))
     .sort((a, b) => b.balance - a.balance);
-  return {schema: 'njc-jazz-holders/v1', observedAt: new Date(clock()).toISOString(), chainId: 4663, token: JAZZ, block: Number(latest), minimum,
+  return {schema: 'njc-jazz-holders/v1', observedAt: new Date(clock()).toISOString(), chainId: 4663, token: JAZZ, stakeVault: vault, block: Number(latest), minimum,
     holders: holders.length, atOrAboveMinimum: holders.filter(h => h.aboveMinimum).length, rows: holders,
-    note: 'holdingSince: the last time the balance rose from zero and stayed above it. aboveMinimumSince: the last time it reached the minimum and stayed at or above it (holding age). The curve, zero and burn addresses are not holders.',
+    note: 'balance is wallet plus staked in the stake vault; staking is not an exit. holdingSince: the last time the balance rose from zero and stayed above it. aboveMinimumSince: the last time it reached the minimum and stayed at or above it (holding age). The curve, zero and burn addresses are not holders.',
     execution: false, spendingAuthority: false};
 }
 export function holderRow(r, address) {
@@ -58,5 +77,5 @@ export function holderRow(r, address) {
   if (!/^0x[0-9a-f]{40}$/.test(a)) throw Error('address must be a 0x address.');
   const row = r.rows.find(x => x.address === a);
   return {schema: r.schema, observedAt: r.observedAt, block: r.block, token: r.token, minimum: r.minimum, address: a, holder: !!row,
-    ...(row || {balance: 0, firstReceived: null, holdingSince: null, daysHolding: null, aboveMinimum: false, aboveMinimumSince: null, daysAboveMinimum: null}), note: r.note};
+    ...(row || {balance: 0, staked: 0, firstReceived: null, holdingSince: null, daysHolding: null, aboveMinimum: false, aboveMinimumSince: null, daysAboveMinimum: null}), note: r.note};
 }
