@@ -93,3 +93,29 @@ The native preparation was checked against actual deployed Pons bytecode on a
 pinned local fork: exact quoted JAZZ output and 1 USDG input matched, with no
 mainnet broadcast. Fork impersonation/gas funding do not prove wallet authority.
 Pons integration reference: https://docs.ponsfamily.com/v2
+
+### Hyperliquid native perpetual-market context
+
+Use the existing free `market_read` MCP tool, or:
+
+```http
+GET /markets?network=hyperliquid&view=perps&limit=10
+GET /markets?network=hyperliquid&view=perps&asset=ETH
+```
+
+This is **market data, not account access or trading**. It reads the fixed native
+Hyperliquid `/info` endpoint: original asset indices, exact-string mark/oracle
+prices, raw funding, open interest and reported daily notional volume. An exact
+case-sensitive native symbol adds the first five bid/ask levels. Lists are
+partial by default; delisted markets are excluded from lists without reindexing.
+Hyperliquid native perpetual settlement is not HyperEVM or the Arbitrum deposit
+chain. No keys, wallet connection, orders, leverage, bridge, paid fallback,
+referral enrollment or spending authority are requested or installed.
+
+Mark is not fill; raw funding is not annualized. Fees, executable slippage,
+portfolio coverage and all-in trading costs are **not** established. Books older
+than 15 seconds, or over 2 seconds ahead of observation, fail closed. Small
+source-clock leads remain explicitly `ageMs:null`, `freshnessVerified:false` and
+`sourceClockAheadMs`, not a claimed fresh executable quote. Native source failures
+are service errors, not successful empty portfolios. Research/market coverage
+does not imply trading eligibility or any official partnership.
