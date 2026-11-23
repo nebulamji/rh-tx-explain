@@ -39,7 +39,7 @@ export async function jazzBuyPlan(args,{fetcher=hostFetch,clock=()=>Date.now(),r
  const slip=args.slippageBps??100;if(!Number.isSafeInteger(slip)||slip<0||slip>500)throw Error('slippageBps must be an integer from 0 to 500');
  let last;
  for(const source of rpcs){try{
-  const rpc=async(method,params)=>bounded(await fetcher(source,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}));
+  const rpc=async(method,params)=>bounded(await fetcher(source,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}));
   if(BigInt(await rpc('eth_chainId',[]))!==4663n)throw Error('Wrong chain');
   const block=await rpc('eth_getBlockByNumber',['latest',false]);
   if(!/^0x[0-9a-f]{64}$/i.test(block?.hash??'')||!/^0x[0-9a-f]+$/i.test(block?.number??'')||!/^0x[0-9a-f]+$/i.test(block?.timestamp??''))throw Error('Invalid block');

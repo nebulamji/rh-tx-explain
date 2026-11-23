@@ -4,7 +4,7 @@ export const TITLE_TOOL={name:'title_report',title:'Read what transfers with a J
 export async function titleReport(args,{fetcher=(...a)=>globalThis.fetch(...a),clock=()=>Date.now()}={}){
  if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>k!=='id')||!Number.isSafeInteger(args.id)||args.id<1||args.id>5678)throw Object.assign(Error('Exact Cat id from 1 to 5678 required'),{status:400});
  try{
- const source=SOURCE+'?cat='+args.id,r=await fetcher(source,{redirect:'error',signal:AbortSignal.timeout(12000),headers:{accept:'application/json'}});
+ const source=SOURCE+'?cat='+args.id,r=await fetcher(source,{redirect:'manual',signal:AbortSignal.timeout(12000),headers:{accept:'application/json'}});
  if(!r.ok||r.redirected||!r.headers.get('content-type')?.includes('application/json'))throw Error('Title source unavailable');
  const reader=r.body?.getReader();if(!reader)throw Error('Empty title');let n=0,s='';const d=new TextDecoder();
  try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>65536)throw Error('Oversized title');s+=d.decode(value,{stream:true});}s+=d.decode();}finally{await reader.cancel().catch(()=>{});}

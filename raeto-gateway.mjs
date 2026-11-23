@@ -9,7 +9,7 @@ export async function raetoGateway(req,{key,payTo,price,resource,run,validate=()
  if(typeof key!=='string'||!key)return response({error:'Merchant payment service unavailable',paymentStatus:'not_checked'},503);
  let args;try{const text=await req.text();if(text.length>16384)throw Error();args=JSON.parse(text);if(!args||typeof args!=='object'||Array.isArray(args))throw Error();validate(args);}catch{return response({error:'Invalid service arguments; payment not checked',paymentStatus:'not_checked'},400);}
  const call=async(path,body)=>{
-  const r=await fetcher(BASE+path,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:'application/json'},body:JSON.stringify(body)});
+  const r=await fetcher(BASE+path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:'application/json'},body:JSON.stringify(body)});
   const j=await bodyJSON(r);return {ok:r.ok&&!r.redirected&&!j.error&&j.ok!==false&&j.valid!==false&&(path!=='/v1/pay/capture'||j.captured!==false),status:r.status,j};
  };
  let v;try{v=await call('/v1/pay/verify',{receipt,minUsd:price,resource,capture:false});}catch{return response({error:'Payment verification unavailable; no result delivered',paymentStatus:'verify_unknown',retry:'Reconcile the original receipt before any new payment'},503);}

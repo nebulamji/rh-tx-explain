@@ -4,7 +4,7 @@ const trader='0x1479be07e26976fd712db34f7bc1b8ac523f806e',curve='0xedc210ba50ac7
 const W=n=>BigInt(n).toString(16).padStart(64,'0'),A=a=>a.slice(2).padStart(64,'0'),now=1800000000000;
 const block={number:'0x1234',hash:'0x'+'a'.repeat(64),timestamp:'0x'+(now/1000).toString(16)};
 function fixture({allowance=0n,balance=2000000n,change=()=>{}}={}){const calls=[];
- const f=async(url,init)=>{const p=JSON.parse(init.body);calls.push(p);let result;
+ const f=async(url,init)=>{assert.equal(init.redirect,'manual');const p=JSON.parse(init.body);calls.push(p);let result;
  if(p.method==='eth_chainId')result='0x1237';
  else if(p.method==='eth_getBlockByNumber')result={...block};
  else if(p.method==='eth_call'){
