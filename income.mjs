@@ -1,7 +1,7 @@
 // Income read: who actually paid an agent. Every USDG into the agent's wallet over N days (max 60), sorted by payer and
 // labelled: its own wallets (ERC-8004 owner / agent wallet), its own withdrawals (transfers its wallet started), loans
 // (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
-// Also each Priors loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
+// Also each Priors or Longbow (Morpho Blue) loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
 const RELATED = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x1479be07e26976fd712db34f7bc1b8ac523f806e']);
@@ -20,28 +20,52 @@ async function rpc(calls) {
   }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
 }
-// Loan loops: each USDG loan from the Priors pool in the window, every USDG the wallet sent while that loan was open, and
-// the repayment that closed it (the first transfer back to the pool, at or above the principal, after the borrow). USDG is
-// interchangeable, so a loop shows what was paid while the loan was open, never which dollars paid it.
+// Loan loops: each USDG loan in the window, every USDG the wallet sent while that loan was open, and the repayment that
+// closed it. Two lenders: the Priors pool (loans are plain USDG transfers; the repay is the first transfer back to the pool,
+// at or above the principal, after the borrow) and Morpho Blue, which Longbow's stock-token markets run on (read from
+// Morpho's own Borrow and Repay events for the agent, USDG markets only, matched by market). USDG is interchangeable,
+// so a loop shows what was paid while the loan was open, never which dollars paid it.
 const LENDERS = {'0x281210097f0de7a8fb6f87310af0f089c9c8de21': 'Priors pool'};
+const MORPHO = '0x9d53d5e3bd5e8d4cbfa6db1ca238aea02e651010', MORPHO_LENDER = 'Longbow (Morpho Blue)';
 const NJC = {'0x1479be07e26976fd712db34f7bc1b8ac523f806e': 'New Jazz City (JazzCat #1)', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906': 'New Jazz City (city wallet)'};
-export function loanLoops({received, sent, own = new Set(), latestBlock = null}) {
-  const borrows = received.filter(r => LENDERS[r.from]).sort((a, b) => a.block - b.block), repays = sent.filter(r => LENDERS[r.to]).sort((a, b) => a.block - b.block);
+export function loanLoops({received, sent, own = new Set(), latestBlock = null, markets = []}) {
+  const byBlock = (a, b) => a.block - b.block;
+  const borrows = [...received.filter(r => LENDERS[r.from]).map(r => ({lender: LENDERS[r.from], key: r.from, block: r.block, tx: r.tx, usdg: r.usdg})),
+    ...markets.filter(m => m.kind === 'borrow').map(m => ({lender: MORPHO_LENDER, key: m.id, collateral: m.collateral || null, block: m.block, tx: m.tx, usdg: m.usdg}))].sort(byBlock);
+  const repays = [...sent.filter(r => LENDERS[r.to]).map(r => ({key: r.to, block: r.block, tx: r.tx, usdg: r.usdg})),
+    ...markets.filter(m => m.kind === 'repay').map(m => ({key: m.id, block: m.block, tx: m.tx, usdg: m.usdg}))].sort(byBlock);
   if (!borrows.length && !repays.length) return null;
-  const used = new Set(), round = v => Math.round(v * 1e6) / 1e6;
+  const used = new Set(), round = v => Math.round(v * 1e6) / 1e6, id = r => r.tx + r.key;
   const loops = borrows.map(b => {
-    const repay = repays.find(r => !used.has(r.tx) && r.to === b.from && r.block > b.block && r.usdg >= b.usdg - 1e-9) || null; if (repay) used.add(repay.tx);
+    const repay = repays.find(r => !used.has(id(r)) && r.key === b.key && r.block > b.block && r.usdg >= b.usdg - 1e-9) || null; if (repay) used.add(id(repay));
     const end = repay ? repay.block : (latestBlock ?? Infinity);
-    const paid = sent.filter(t => t.block > b.block && t.block < end && !LENDERS[t.to] && !own.has(t.to) && !KNOWN[t.to])
+    const paid = sent.filter(t => t.block > b.block && t.block < end && !LENDERS[t.to] && t.to !== MORPHO && !own.has(t.to) && !KNOWN[t.to])
       .map(t => ({to: t.to, label: NJC[t.to] || null, usdg: round(t.usdg), block: t.block, tx: t.tx}));
-    return {lender: LENDERS[b.from], borrow: {usdg: round(b.usdg), block: b.block, tx: b.tx}, status: repay ? 'repaid' : 'open',
+    return {lender: b.lender, ...(b.collateral ? {collateral: b.collateral} : {}), borrow: {usdg: round(b.usdg), block: b.block, tx: b.tx}, status: repay ? 'repaid' : 'open',
       repay: repay ? {usdg: round(repay.usdg), block: repay.block, tx: repay.tx, costUsdg: round(repay.usdg - b.usdg)} : null,
       paidWhileOpen: paid, paidWhileOpenUsdg: round(paid.reduce((t, x) => t + x.usdg, 0)), toNewJazzCityUsdg: round(paid.filter(x => x.label).reduce((t, x) => t + x.usdg, 0))};
   });
   const repaid = loops.filter(x => x.status === 'repaid').length, paid = round(loops.reduce((t, x) => t + x.paidWhileOpenUsdg, 0));
-  return {loops, earlierRepays: repays.filter(r => !used.has(r.tx)).map(r => ({usdg: round(r.usdg), block: r.block, tx: r.tx})),
-    summary: `${loops.length} Priors loan${loops.length === 1 ? '' : 's'} in the window, ${repaid} repaid; ${paid} USDG paid out while a loan was open`,
+  const count = l => loops.filter(x => x.lender === l).length, mix = [['Priors', count('Priors pool')], ['Longbow', count(MORPHO_LENDER)]].filter(([, n]) => n).map(([l, n]) => `${n} ${l}`).join(', ');
+  return {loops, earlierRepays: repays.filter(r => !used.has(id(r))).map(r => ({usdg: round(r.usdg), block: r.block, tx: r.tx})),
+    summary: `${loops.length} loan${loops.length === 1 ? '' : 's'} in the window (${mix || 'none opened'}), ${repaid} repaid; ${paid} USDG paid out while a loan was open`,
     claim: 'Paid while the loan was open. USDG is interchangeable, so this does not say which dollars paid whom.'};
+}
+// Morpho Blue events for the agent: Borrow(id, caller, onBehalf, receiver, assets, shares) and Repay(id, caller, onBehalf,
+// assets, shares), kept only for markets that lend USDG; the collateral's symbol names the loan.
+const BORROW = '0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43', REPAY = '0x52acb05cebbd3cd39715469f22afbf5a17496295ef3bc9bb5944056c63ccaa09';
+async function morphoMarkets(borrowLogs, repayLogs) {
+  const ids = [...new Set([...borrowLogs, ...repayLogs].map(l => l.topics[1]))]; if (!ids.length) return [];
+  const params = await rpc(ids.map(i => ['eth_call', [{to: MORPHO, data: '0x2c3c9157' + i.slice(2)}, 'latest']]));
+  const market = new Map(ids.map((i, k) => [i, params[k] && params[k].length >= 130 ? {loan: addr(params[k].slice(0, 66)), collateral: addr('0x' + params[k].slice(66, 130))} : null]));
+  const usdgIds = ids.filter(i => market.get(i)?.loan === USDG), cols = [...new Set(usdgIds.map(i => market.get(i).collateral))];
+  const syms = cols.length ? await rpc(cols.map(c => ['eth_call', [{to: c, data: '0x95d89b41'}, 'latest']])) : [];
+  const symbol = new Map(cols.map((c, k) => { const r = syms[k]; try { const h = r.slice(2), n = parseInt(h.slice(64, 128), 16); return [c, new TextDecoder().decode(Uint8Array.from(h.slice(128, 128 + 2 * n).match(/../g) || [], x => parseInt(x, 16)))]; } catch { return [c, null]; } }));
+  const word = (d, i) => BigInt('0x' + d.slice(2 + 64 * i, 66 + 64 * i));
+  const ev = (l, kind, assets) => ({kind, id: l.topics[1], block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, usdg: Number(assets) / 1e6,
+    collateral: {token: market.get(l.topics[1]).collateral, symbol: symbol.get(market.get(l.topics[1]).collateral) || null}});
+  return [...borrowLogs.filter(l => usdgIds.includes(l.topics[1])).map(l => ev(l, 'borrow', word(l.data, 1))),
+    ...repayLogs.filter(l => usdgIds.includes(l.topics[1])).map(l => ev(l, 'repay', word(l.data, 0)))];
 }
 export async function incomeRead(target, days = 30) {
   days = Math.min(60, Math.max(1, Number(days) || 30));
@@ -56,12 +80,13 @@ export async function incomeRead(target, days = 30) {
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
   const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
-  const logs = [], sent = [];
+  const logs = [], sent = [], mBorrow = [], mRepay = [];
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
-    const [l, o] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16), topics: [TRANSFER, null, pad(wallet)]}]],
-      ['eth_getLogs', [{address: USDG, fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16), topics: [TRANSFER, pad(wallet)]}]]]);
-    if (l) logs.push(...l); if (o) sent.push(...o);
+    const range = {fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16)};
+    const [l, o, mb, mr] = await rpc([['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, null, pad(wallet)]}]], ['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, pad(wallet)]}]],
+      ['eth_getLogs', [{address: MORPHO, ...range, topics: [BORROW, null, pad(wallet)]}]], ['eth_getLogs', [{address: MORPHO, ...range, topics: [REPAY, null, null, pad(wallet)]}]]]);
+    if (l) logs.push(...l); if (o) sent.push(...o); if (mb) mBorrow.push(...mb); if (mr) mRepay.push(...mr);
   }
   // A transfer the agent's own wallet started (a withdrawal, refund or claim from a vault, jar or escrow) is its own money
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
@@ -86,7 +111,7 @@ export async function incomeRead(target, days = 30) {
   if (sum('withdrawal')) flags.push(`${sum('withdrawal')} USDG arrived in transactions the agent's own wallet sent (withdrawals, refunds, claims or sales through contracts): not outside pay. Earned fees or escrow it claimed are income; its own deposits coming back are not. A funder trace tells which`);
   if (topShare >= 50) flags.push(`one outside payer is ${topShare}% of outside income`);
   const row = l => ({block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, from: addr(l.topics[1]), to: addr(l.topics[2]), usdg: Number(BigInt(l.data)) / 1e6});
-  const loans = loanLoops({received: logs.map(row), sent: sent.map(row), own, latestBlock: Number(latest)});
+  const loans = loanLoops({received: logs.map(row), sent: sent.map(row), own, latestBlock: Number(latest), markets: await morphoMarkets(mBorrow, mRepay)});
   if (loans) {
     const blocks = [...new Set(loans.loops.flatMap(x => [x.borrow.block, x.repay?.block]).filter(Boolean))];
     const got = blocks.length ? await rpc(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]])) : [];

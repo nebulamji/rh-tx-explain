@@ -18,7 +18,7 @@ test('MVA: borrow 25, four payments while open (three to New Jazz City), repay 2
   assert.equal(first.paidWhileOpenUsdg, 10); assert.equal(first.toNewJazzCityUsdg, 7);
   assert.equal(second.status, 'open'); assert.equal(second.repay, null);
   assert.deepEqual(r.earlierRepays.map(x => x.tx), ['0xd87f']);
-  assert.match(r.summary, /^2 Priors loans in the window, 1 repaid; 10 USDG paid out while a loan was open$/);
+  assert.match(r.summary, /^2 loans in the window \(2 Priors\), 1 repaid; 10 USDG paid out while a loan was open$/);
 });
 
 test('Bucks: an earlier repay is not matched to the next borrow; the x402 read is paid while open', () => {
@@ -36,4 +36,19 @@ test('a repay below the principal does not close the loan', () => {
 
 test('no Priors transfers: no loans section', () => {
   assert.equal(loanLoops({received: [t(1, BUCKS, MVA, 1, '0x1')], sent: [], own: new Set([MVA])}), null);
+});
+
+test('Longbow (Morpho Blue): MVA borrowed 1 USDG against MCD, paid a Bull escrow while open, repaid 1 USDG (real events, 11-22)', () => {
+  const MORPHO = '0x9d53d5e3bd5e8d4cbfa6db1ca238aea02e651010', ID = '0x94ed33f7f7434357e585c041f8b14c47ddbd30af3ef178555e28f385e4e2460e', ESCROW6 = '0x7ab58faae65efcf0037635382caa546eac233da6';
+  const markets = [{kind: 'borrow', id: ID, block: 120492392, tx: '0x479d', usdg: 1, collateral: {token: '0x2fdaa4604f10f4ae7f66fa48a174bcd25b1ece20', symbol: 'MCD'}},
+    {kind: 'repay', id: ID, block: 120781898, tx: '0x4758', usdg: 1}];
+  const received = [t(120492392, MORPHO, MVA, 1, '0x479d')];
+  const sent = [t(120730894, MVA, ESCROW6, 1, '0xb7a0'), t(120781898, MVA, MORPHO, 1, '0x4758')];
+  const r = loanLoops({received, sent, own: new Set([MVA]), markets});
+  assert.equal(r.loops.length, 1);
+  const [loop] = r.loops;
+  assert.equal(loop.lender, 'Longbow (Morpho Blue)'); assert.equal(loop.collateral.symbol, 'MCD');
+  assert.equal(loop.status, 'repaid'); assert.equal(loop.repay.tx, '0x4758');
+  assert.deepEqual(loop.paidWhileOpen.map(x => x.tx), ['0xb7a0']);
+  assert.match(r.summary, /^1 loan in the window \(1 Longbow\), 1 repaid; 1 USDG paid out while a loan was open$/);
 });
