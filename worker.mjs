@@ -570,7 +570,7 @@ async function cardRegistrations(n, env) {
 }
 const withRegs = (card, extra) => extra.length ? {...card, registrations: [...(card.registrations || []), ...extra]} : card;
 const CAT_ID = {type: 'integer', minimum: 1, maximum: 5678};
-const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'What $JAZZ trading has paid New Jazz City', description: 'Free. Read from Robinhood Chain: the 3.3% creator tax every $JAZZ trade pays into the Pons fee escrow for New Jazz City, what the City has claimed, what is still unclaimed, curve buys, and the live curve price. Not profit and not a holder distribution.',
+const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'What $JAZZ trading has paid New Jazz City', description: 'Free. Read from Robinhood Chain: the 3.3% creator tax every $JAZZ trade pays into the Pons fee escrow for New Jazz City, what the City has claimed, what is still unclaimed, curve trades (buys and sells), and the live curve price. Not profit and not a holder distribution.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
 // Cached five minutes at the edge: the fee history is a log scan.
 async function jazzFeesCached(env, ctx) {
