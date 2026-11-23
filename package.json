@@ -20,6 +20,8 @@
   },
   "homepage": "https://github.com/nebulamji/rh-tx-explain#readme",
   "dependencies": {
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
     "@solana/addresses": "^5.5.1"
   },
   "devDependencies": {
