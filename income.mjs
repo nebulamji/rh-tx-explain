@@ -1,6 +1,7 @@
 // Income read: who actually paid an agent. Every USDG into the agent's wallet over N days (max 60), sorted by payer and
 // labelled: its own wallets (ERC-8004 owner / agent wallet), its own withdrawals (transfers its wallet started), loans
-// (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not. Reads Robinhood Chain only.
+// (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
+// Also each Priors loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
 const RELATED = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x1479be07e26976fd712db34f7bc1b8ac523f806e']);
@@ -19,6 +20,29 @@ async function rpc(calls) {
   }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
 }
+// Loan loops: each USDG loan from the Priors pool in the window, every USDG the wallet sent while that loan was open, and
+// the repayment that closed it (the first transfer back to the pool, at or above the principal, after the borrow). USDG is
+// interchangeable, so a loop shows what was paid while the loan was open, never which dollars paid it.
+const LENDERS = {'0x281210097f0de7a8fb6f87310af0f089c9c8de21': 'Priors pool'};
+const NJC = {'0x1479be07e26976fd712db34f7bc1b8ac523f806e': 'New Jazz City (JazzCat #1)', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906': 'New Jazz City (city wallet)'};
+export function loanLoops({received, sent, own = new Set(), latestBlock = null}) {
+  const borrows = received.filter(r => LENDERS[r.from]).sort((a, b) => a.block - b.block), repays = sent.filter(r => LENDERS[r.to]).sort((a, b) => a.block - b.block);
+  if (!borrows.length && !repays.length) return null;
+  const used = new Set(), round = v => Math.round(v * 1e6) / 1e6;
+  const loops = borrows.map(b => {
+    const repay = repays.find(r => !used.has(r.tx) && r.to === b.from && r.block > b.block && r.usdg >= b.usdg - 1e-9) || null; if (repay) used.add(repay.tx);
+    const end = repay ? repay.block : (latestBlock ?? Infinity);
+    const paid = sent.filter(t => t.block > b.block && t.block < end && !LENDERS[t.to] && !own.has(t.to) && !KNOWN[t.to])
+      .map(t => ({to: t.to, label: NJC[t.to] || null, usdg: round(t.usdg), block: t.block, tx: t.tx}));
+    return {lender: LENDERS[b.from], borrow: {usdg: round(b.usdg), block: b.block, tx: b.tx}, status: repay ? 'repaid' : 'open',
+      repay: repay ? {usdg: round(repay.usdg), block: repay.block, tx: repay.tx, costUsdg: round(repay.usdg - b.usdg)} : null,
+      paidWhileOpen: paid, paidWhileOpenUsdg: round(paid.reduce((t, x) => t + x.usdg, 0)), toNewJazzCityUsdg: round(paid.filter(x => x.label).reduce((t, x) => t + x.usdg, 0))};
+  });
+  const repaid = loops.filter(x => x.status === 'repaid').length, paid = round(loops.reduce((t, x) => t + x.paidWhileOpenUsdg, 0));
+  return {loops, earlierRepays: repays.filter(r => !used.has(r.tx)).map(r => ({usdg: round(r.usdg), block: r.block, tx: r.tx})),
+    summary: `${loops.length} Priors loan${loops.length === 1 ? '' : 's'} in the window, ${repaid} repaid; ${paid} USDG paid out while a loan was open`,
+    claim: 'Paid while the loan was open. USDG is interchangeable, so this does not say which dollars paid whom.'};
+}
 export async function incomeRead(target, days = 30) {
   days = Math.min(60, Math.max(1, Number(days) || 30));
   let agentId = null, wallet = null, own = new Set();
@@ -32,11 +56,12 @@ export async function incomeRead(target, days = 30) {
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
   const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
-  const logs = [];
+  const logs = [], sent = [];
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
-    const [l] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16), topics: [TRANSFER, null, pad(wallet)]}]]]);
-    if (l) logs.push(...l);
+    const [l, o] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16), topics: [TRANSFER, null, pad(wallet)]}]],
+      ['eth_getLogs', [{address: USDG, fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16), topics: [TRANSFER, pad(wallet)]}]]]);
+    if (l) logs.push(...l); if (o) sent.push(...o);
   }
   // A transfer the agent's own wallet started (a withdrawal, refund or claim from a vault, jar or escrow) is its own money
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
@@ -59,9 +84,18 @@ export async function incomeRead(target, days = 30) {
   if (sum('loan')) flags.push(`${sum('loan')} USDG were loans: not income`);
   if (sum('withdrawal')) flags.push(`${sum('withdrawal')} USDG arrived in transactions the agent's own wallet sent (withdrawals, refunds, claims or sales through contracts): not outside pay. Earned fees or escrow it claimed are income; its own deposits coming back are not. A funder trace tells which`);
   if (topShare >= 50) flags.push(`one outside payer is ${topShare}% of outside income`);
+  const row = l => ({block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, from: addr(l.topics[1]), to: addr(l.topics[2]), usdg: Number(BigInt(l.data)) / 1e6});
+  const loans = loanLoops({received: logs.map(row), sent: sent.map(row), own, latestBlock: Number(latest)});
+  if (loans) {
+    const blocks = [...new Set(loans.loops.flatMap(x => [x.borrow.block, x.repay?.block]).filter(Boolean))];
+    const got = blocks.length ? await rpc(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]])) : [];
+    const at = new Map(blocks.map((b, i) => [b, got[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
+    for (const x of loans.loops) { x.borrow.at = at.get(x.borrow.block) || null; if (x.repay) { x.repay.at = at.get(x.repay.block) || null; if (x.borrow.at && x.repay.at) x.daysOpen = Math.round((Date.parse(x.repay.at) - Date.parse(x.borrow.at)) / 864e5 * 10) / 10; } }
+    flags.push(loans.summary);
+  }
   return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)},
     income: {outsideUsdg: sum('outside'), outsidePayers: n('outside')}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
-    payers: rows.slice(0, 40), flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
+    payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',
     by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
 }
