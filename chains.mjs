@@ -3,10 +3,10 @@
 export const REGISTRY_8004 = '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432';
 export const EVM = Object.freeze({
   rh: {chainId: 4663, name: 'Robinhood Chain', rpcs: ['https://robinhood-rpc.publicnode.com', 'https://rpc.mainnet.chain.robinhood.com'], usd: {symbol: 'USDG', address: '0x5fc5360d0400a0fd4f2af552add042d716f1d168', decimals: 6}, qhooks: true},
-  base: {chainId: 8453, name: 'Base', rpcs: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'], usd: {symbol: 'USDC', address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', decimals: 6}, qhooks: true},
+  base: {chainId: 8453, name: 'Base', rpcs: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.drpc.org'], usd: {symbol: 'USDC', address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', decimals: 6}, qhooks: true},
   bnb: {chainId: 56, name: 'BNB Chain', rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org'], usd: {symbol: 'USDC', address: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', decimals: 18}, qhooks: false},
-  eth: {chainId: 1, name: 'Ethereum', rpcs: ['https://ethereum-rpc.publicnode.com'], usd: {symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6}, qhooks: false},
-  arb: {chainId: 42161, name: 'Arbitrum One', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc'], usd: {symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', decimals: 6}, qhooks: false},
+  eth: {chainId: 1, name: 'Ethereum', rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], usd: {symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6}, qhooks: false},
+  arb: {chainId: 42161, name: 'Arbitrum One', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc', 'https://arbitrum.drpc.org'], usd: {symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', decimals: 6}, qhooks: false},
 });
 export const SOLANA = Object.freeze({network: 'solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', name: 'Solana', rpcs: ['https://solana-rpc.publicnode.com'],
   usd: {symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6}});
@@ -19,13 +19,15 @@ const hostFetch = (...a) => globalThis.fetch(...a);
 export async function evmRpc(chain, calls, fetcher = hostFetch) {
   const c = EVM[chain]; if (!c) throw Error('Unknown EVM chain.');
   let last = null;
-  for (const url of c.rpcs) {
+  // Two passes over the public RPCs; a batch whose every entry was refused (a rate limit in the body, not a contract revert) counts as a miss.
+  for (const url of [...c.rpcs, ...c.rpcs]) {
     try {
       const r = await fetcher(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/json'},
         body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
       if (!r.ok) { last = 'HTTP ' + r.status; continue; }
       const j = await r.json();
       if (!Array.isArray(j)) { last = 'not a batch'; continue; }
+      if (j.length && j.every(x => x?.error && x.error.code !== 3 && !/revert/i.test(x.error.message || ''))) { last = 'all calls refused'; continue; }
       const out = calls.map(() => null); for (const x of j) if (Number.isSafeInteger(x?.id) && x.id < out.length) out[x.id] = x.error ? null : x.result;
       return out;
     } catch (e) { last = e?.name || 'transport'; }
