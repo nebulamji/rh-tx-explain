@@ -44,7 +44,8 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await call('tools/list')).json()).result.tools;
- assert.equal(listing.length,35);
+ assert.equal(listing.length,38);
+ assert(['city_checkpoint','control_fingerprint','standards'].every(n=>listing.some(t=>t.name===n)));
  assert(listing.some(t=>t.name==='jazz_holders'));
  assert(listing.some(t=>t.name==='title_report'));
  assert(['cat_legs','cat_bind_leg','cat_register_tx'].every(n=>listing.some(t=>t.name===n)));
@@ -60,5 +61,6 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  assert.equal(publicReads.length,4);
  assert(publicReads.some(t=>t.name==='market_capabilities')&&publicReads.some(t=>t.name==='market_read'));
  assert.match(await (await get('/llms.txt')).text(),/job_receipt/);
+ assert.match(await (await get('/llms.txt')).text(),/control_fingerprint/);
  assert.equal((await (await get('/openapi.json')).json()).paths['/job-receipt'].get.parameters[0].name,'jobId');
 });

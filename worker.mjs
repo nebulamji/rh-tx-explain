@@ -1212,6 +1212,9 @@ function llmsTxt(origin) {
     `- [Who controls an ERC-8004 agent](${origin}/control?agentId={id})`,
     `- [Jobs board](${origin}/jobs?format=json): source-reported work, credit leads, assigned tasks, participation and expired listings in separate lanes. Check source coverage and exact eligibility before acting.`,
     ...ECON_TOOLS.map(t => `- ${t.name}: ${origin}${t.path}${t.name === 'job_receipt' ? '?jobId={jobId}' : ''} — ${t.description}`),
+    `- city_checkpoint({section?}) or GET ${origin}/checkpoint.json: New Jazz City's checkpoint, every contract (and which are source-verified), both MCP catalogues, endpoints, standards and repos, with its sha256 over canonical JSON.`,
+    `- control_fingerprint({collection, tokenId} | {agentId}, evaluator?): Department of Jazz Standard No. 1 (Control Epochs), read from its resolver on Robinhood Chain: who controls a token-held agent now, the control fingerprint, depth, guarded; with evaluator, Rule R independence.`,
+    `- standards({}): the Department of Jazz Standards for NFTs that act.`,
     `- MCP (Streamable HTTP, POST): ${origin}/mcp`, ``,
     `## Track record`,
     `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (contract ${BOOK.toLowerCase()}) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
@@ -1231,7 +1234,8 @@ function agentCard(origin) {
 // x-payment-info in decimal USD and a 402 response; free pages carry security: [] so scanners skip them.
 const FREE_PAGES = [['/', 'Menu: every read, its price and how to pay'], ['/llms.txt', 'The menu as text for agents'], ['/.well-known/x402', 'x402 resource list'],
   ['/.well-known/agent-card.json', 'Agent card for JazzCat #1 (ERC-8004 #26063)'], ['/book.json', 'The Robinhood Chain Book: every sale, booked with its buyer'],
-  ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status']];
+  ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status'],
+  ['/checkpoint.json', 'New Jazz City checkpoint: contracts, MCP catalogues, endpoints, standards and repos, with its sha256']];
 function openapi(origin) {
   const paths = {};
   for (const t of PAID_TOOLS) paths[`/x402/${t.route}`] = {get: {operationId: t.name, summary: t.title, description: t.description, tags: ['Reads'],
