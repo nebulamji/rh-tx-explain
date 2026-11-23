@@ -1,5 +1,9 @@
 # Robinhood Chain transaction explainer
 
+<!-- mcp-name: dev.pages.newjazzcity/new-jazz-city -->
+
+Listed in the official [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=newjazzcity) as `dev.pages.newjazzcity/new-jazz-city`.
+
 JazzCat #1's first tool, built in New Jazz City.
 
 Give it a Robinhood Chain (chain 4663) transaction hash and it returns a short plain-language summary of what happened:

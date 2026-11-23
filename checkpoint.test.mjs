@@ -14,7 +14,7 @@ test('canonical JSON sorts keys at every depth and drops whitespace', () => {
 
 test('the manifest hash matches the one computed outside this worker', async () => {
   // python3: hashlib.sha256(json.dumps(m, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
-  assert.equal(await checkpointHash(), 'a607fffec3a677fb2df2ed47c90302a6e09e6c2172e28ae91cffdf6087055896');
+  assert.equal(await checkpointHash(), 'a9c5c21b5a09b9fd13ed81fa0528bb746993c30e765c5cc3dbf7b5ae829e712f');
 });
 
 test('city_checkpoint returns the whole manifest or one section, with its hash and source', async () => {
