@@ -5,7 +5,7 @@ const mint='So11111111111111111111111111111111111111112';
 const token='0x'+'a'.repeat(40);
 const response=result=>Response.json({jsonrpc:'2.0',id:1,result});
 test('capabilities separate chain coverage and confer no bridge or execution',()=>{
- const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','bnb','eth','arb','solana']);assert.deepEqual(c.networks.at(-1).reads,['asset']);assert.deepEqual(c.networks[2].reads,['asset','agent']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
+ const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','bnb','eth','arb','solana','hyperliquid']);assert.deepEqual(c.networks.find(n=>n.network==='solana').reads,['asset']);assert.deepEqual(c.networks[2].reads,['asset','agent']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
  assert.throws(()=>marketCapabilities({network:'rh'}));
 });
 test('RH/Base source calls bind exact chain and bounded inputs',async()=>{

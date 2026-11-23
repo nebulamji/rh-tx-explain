@@ -1,6 +1,7 @@
 // Read-only market access. No signer, wallet import, bridge or paid provider.
 import {isAddress} from '@solana/addresses';
 import {EVM,REGISTRY_8004,evmRpc} from './chains.mjs';
+import {perpsMarketRead} from './perps-markets.mjs';
 export const QHOOKS_MCP='https://qhooks.com/mcp';
 // Reuse this service's existing Solana public RPC, using its allowed direct
 // account read rather than a provider-gated indexed/supply method.
@@ -8,7 +9,7 @@ export const SOLANA_RPC='https://solana-rpc.publicnode.com';
 const CHAINS=Object.freeze({rh:4663,base:8453});
 // Chains read straight from public RPC (QHooks lists no markets there): exact ERC-20 detail and ERC-8004 agents.
 const RPC_CHAINS=Object.freeze(['bnb','eth','arb']);
-const NETWORKS=Object.freeze(['rh','base','bnb','eth','arb','solana']);
+const NETWORKS=Object.freeze(['rh','base','bnb','eth','arb','solana','hyperliquid']);
 const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
 function exact(args,keys){
  if(!object(args)||Object.keys(args).some(k=>!keys.includes(k)))throw Error('Unknown market argument.');
@@ -18,15 +19,16 @@ export function marketCapabilities(args={}){
  return {schema:'njc-market-capabilities/v1',networks:[
   ...Object.entries(CHAINS).map(([network,chainId])=>({network,chainId,reads:['launches','asset','agent'],source:'QHooks public MCP; ERC-8004 agents from public RPC',coverage:'QHooks listed markets; not all assets or complete wallet NAV'})),
   ...RPC_CHAINS.map(network=>({network,chainId:EVM[network].chainId,reads:['asset','agent'],source:'Public RPC',coverage:'Exact ERC-20 name, symbol, decimals and total supply, or an ERC-8004 agent\'s holder and card; no price, holders, liquidity or NAV'})),
-  {network:'solana',chainId:'solana:mainnet-beta',reads:['asset'],source:'Solana public RPC',coverage:'Exact mint supply at a finalized RPC context; no holder, price or NAV coverage'}
+  {network:'solana',chainId:'solana:mainnet-beta',reads:['asset'],source:'Solana public RPC',coverage:'Exact mint supply at a finalized RPC context; no holder, price or NAV coverage'},
+  {network:'hyperliquid',chainId:null,reads:['perps'],source:'Hyperliquid native public info',coverage:'First native perpetual-dex metadata, mark/oracle/funding context and optional five-level book. No account, fees, signing, perps activation, HyperEVM or deposit-chain equivalence.'}
  ],execution:false,spendingAuthority:false,bridge:false,
  unsignedPreparation:'Separate qhooks_trade tool returns provider preparation, not a Cat grant, simulation, signed trade or settlement.',
  paymentNetworks:'Existing per-call payment challenges may offer RH, Base or Solana. Paying for a read does not bridge assets.',
  portfolioCompleteness:'Not established by these reads. Keep costs, liabilities, reserves and unknown assets separate.'};
 }
 export const MARKET_TOOLS=[
- {name:'market_capabilities',title:'New Jazz City market capabilities',description:'Free. Exact RH/Base/BNB/Ethereum/Arbitrum/Solana read coverage and execution boundaries. No wallet, payment or X account required.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'market_read',title:'Read a market or exact asset across chains',description:'Free, read-only. RH/Base: QHooks listed launches or exact EVM token detail. BNB/Ethereum/Arbitrum: exact ERC-20 detail from public RPC. Solana: exact mint supply. view=agent on any EVM chain: an ERC-8004 agent\'s holder, agent wallet and card. Attributed observations, not portfolio completeness, investment advice or execution.',inputSchema:{type:'object',properties:{network:{type:'string',enum:['rh','base','bnb','eth','arb','solana']},view:{type:'string',enum:['launches','asset','agent']},asset:{type:'string',maxLength:44},agent:{type:'string',pattern:'^[1-9][0-9]{0,9}$'},limit:{type:'integer',minimum:1,maximum:20}},required:['network','view'],additionalProperties:false}}
+ {name:'market_capabilities',title:'New Jazz City market capabilities',description:'Free. Exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid read coverage and execution boundaries. No wallet, payment or X account required.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'market_read',title:'Read a market or exact asset across chains',description:'Free, read-only. RH/Base: QHooks listed launches or exact EVM token detail. BNB/Ethereum/Arbitrum: exact ERC-20 detail from public RPC. Solana: exact mint supply. view=agent on any EVM chain: an ERC-8004 agent\'s holder, agent wallet and card. Hyperliquid view=perps: native mark/oracle/funding context and optional book. Attributed observations, not portfolio completeness, investment advice or execution.',inputSchema:{type:'object',properties:{network:{type:'string',enum:['rh','base','bnb','eth','arb','solana','hyperliquid']},view:{type:'string',enum:['launches','asset','agent','perps']},asset:{type:'string',maxLength:44},agent:{type:'string',pattern:'^[1-9][0-9]{0,9}$'},limit:{type:'integer',minimum:1,maximum:20}},required:['network','view'],additionalProperties:false}}
 ];
 // Workerd's host fetch requires its global receiver; a bare function reference
 // can pass Node fixtures but fail every real edge read with Illegal invocation.
@@ -50,7 +52,8 @@ export async function boundedJson(url,body,fetcher=hostFetch){
 export async function marketRead(args,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  exact(args,['network','view','asset','agent','limit']);
  const {network,view}=args;
- if(!NETWORKS.includes(network)||!['launches','asset','agent'].includes(view))throw Error('Exact supported network and view required.');
+ if(!NETWORKS.includes(network)||!['launches','asset','agent','perps'].includes(view))throw Error('Exact supported network and view required.');
+ if(network==='hyperliquid'||view==='perps')return perpsMarketRead(args,{fetcher,clock});
  if(view==='agent')return agentRead(args,{fetcher,clock});
  if(args.agent!==undefined)throw Error('agent belongs to view=agent.');
  if(RPC_CHAINS.includes(network)&&view==='asset')return rpcAssetRead(args,{fetcher,clock});
