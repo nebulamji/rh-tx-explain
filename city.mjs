@@ -5,6 +5,8 @@
 //   3. when the pay is locked for a Cat, run the read and deliver it (stored, hashed, served by the city);
 //   4. read each locked job's Bull agreement from the chain: released or refunded;
 //   5. write the round's report.
+// A Cat's modes (site-v2 /api/city/modes, signed by its holder and bound to its control epoch) limit which kinds of work it
+// takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay and kittens are reported, not enforced, here.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
@@ -19,6 +21,21 @@ const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48be
 const RECHECK_MS = 10 * 60e3, MAX_TAKES = 20, MAX_DELIVERIES = 10, MAX_CHECKS = 40;
 const word = v => BigInt(v).toString(16).padStart(64, '0'), addr = a => a.toLowerCase().slice(2).padStart(64, '0');
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+// The kind of work a City Job is, in the modes' vocabulary.
+export const jobKind = j => j.escrow === 'brainchain' ? 'grading' : j.parent ? 'subcontracts' : j.read ? 'reads' : 'city_jobs';
+// Live modes per Cat: only rows signed under the Cat's current control epoch count.
+async function liveModes(db, cats) {
+  const out = new Map(); if (!cats.length) return out;
+  let rows; try { rows = (await db.prepare(`SELECT cat, epoch, params FROM cat_modes WHERE cat IN (${cats.map(() => '?').join(',')})`).bind(...cats.map(c => c.cat)).all()).results; }
+  catch (e) { if (/no such table/i.test(e.message)) return out; throw e; }
+  const byCat = new Map(cats.map(c => [c.cat, c]));
+  for (const r of rows || []) {
+    const c = byCat.get(r.cat); if (!c || String(r.epoch).toLowerCase() !== String(c.control).toLowerCase()) continue;
+    try { out.set(r.cat, JSON.parse(r.params)); } catch {}
+  }
+  return out;
+}
+const allows = (modes, j) => !Array.isArray(modes?.work) || modes.work.includes(jobKind(j));
 
 async function rpc(env, method, params) {
   for (const url of env.CITY_RPC ? [env.CITY_RPC] : RPCS) {
@@ -67,20 +84,25 @@ export async function cityRound(env, {run, catWallet}) {
     try { if (await recheck(c)) live.push(c); } catch (e) { report.errors.push({cat: c.cat, error: e.message}); live.push(c); }
   }
   report.enrolled = live.length;
+  const modes = await liveModes(db, live).catch(e => { report.errors.push({modes: e.message}); return new Map(); });
+  if (modes.size) report.modes = [...modes].map(([cat, m]) => ({cat, ...(m.work ? {work: m.work} : {}), ...(m.maxSpendUsdgPerDay != null ? {maxSpendUsdgPerDay: m.maxSpendUsdgPerDay} : {}), ...(m.kittens ? {kittens: m.kittens} : {}), enforced: m.work ? ['work'] : []}));
 
   // 2. Take open jobs a Cat can do: one Cat per job, the least busy first.
   if (live.length) {
     const load = new Map(live.map(c => [c.cat, 0]));
     for (const r of (await db.prepare("SELECT b.cat, COUNT(*) n FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded') GROUP BY b.cat").all()).results)
       if (load.has(r.cat)) load.set(r.cat, r.n);
-    const open = (await db.prepare(`SELECT id, read, hire_cat FROM city_jobs j WHERE status='open' AND read IS NOT NULL
+    const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE status='open' AND read IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL) ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
     const byCat = new Map(live.map(c => [c.cat, c]));
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
       if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat}]; continue; }
+      if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
-      const [cat] = j.hire_cat ? [j.hire_cat] : [...load.entries()].sort((a, b) => house(a[0]) - house(b[0]) || a[1] - b[1] || a[0] - b[0])[0];
+      const able = [...load.entries()].filter(([c]) => allows(modes.get(c), j));
+      if (!j.hire_cat && !able.length) { (report.skippedByModes ||= []).push({job: j.id, kind: jobKind(j)}); continue; }
+      const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || a[1] - b[1] || a[0] - b[0])[0];
       try {
         const c = byCat.get(cat);
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }

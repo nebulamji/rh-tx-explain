@@ -1,0 +1,59 @@
+// The city round honors a Cat's modes: only modes signed under the Cat's current control epoch count, and a Cat whose
+// modes list the work it does never takes another kind. In-memory D1; no chain or network.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {cityRound, jobKind} from './city.mjs';
+
+const NOW = Date.now(), E1 = '0x' + '1'.repeat(64), E2 = '0x' + '2'.repeat(64);
+function fakeDb({cats, modes, jobs}) {
+  const bids = [], rounds = [];
+  const db = {bids, rounds, prepare(sql) {
+    const q = {args: [], bind(...a) { this.args = a; return this; },
+      async all() {
+        if (/FROM city_cats WHERE active=1/.test(sql)) return {results: cats};
+        if (/FROM cat_modes/.test(sql)) { if (!modes) throw Error('no such table: cat_modes'); return {results: modes.filter(m => this.args.includes(m.cat))}; }
+        if (/FROM city_bids b JOIN/.test(sql)) return {results: []};
+        if (/WHERE status='open'/.test(sql)) return {results: jobs};
+        return {results: []};
+      },
+      async run() { if (/INSERT OR IGNORE INTO city_bids/.test(sql)) bids.push({job: this.args[0], cat: this.args[3]}); if (/INSERT INTO city_rounds/.test(sql)) rounds.push(JSON.parse(this.args[1])); return {}; },
+      async first() { return null; }};
+    return q;
+  }, async batch() { return []; }};
+  return db;
+}
+const cat = (n, control, holder = '0x' + String(n).repeat(40).slice(0, 40)) => ({cat: n, holder, control, expires: NOW / 1000 + 86400, checked: NOW, grant_json: '{}'});
+const env = db => ({QDB: db});
+const deps = {run: {}, catWallet: async n => '0x' + 'c'.repeat(39) + n % 10};
+
+test('job kinds in the modes vocabulary', () => {
+  assert.equal(jobKind({read: 'money-trail'}), 'reads');
+  assert.equal(jobKind({read: 'money-trail', parent: 'abc'}), 'subcontracts');
+  assert.equal(jobKind({escrow: 'brainchain'}), 'grading');
+  assert.equal(jobKind({}), 'city_jobs');
+});
+
+test('a Cat whose live modes exclude reads never takes a read job; another Cat does', async () => {
+  const db = fakeDb({cats: [cat(5, E1), cat(6, E1)], modes: [{cat: 5, epoch: E1, params: JSON.stringify({work: ['city_jobs'], maxSpendUsdgPerDay: 5, kittens: 'off'})}],
+    jobs: [{id: 'j1', read: 'money-trail'}, {id: 'j2', read: 'income-read', hire_cat: 5}]});
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 6}]);
+  assert.deepEqual(r.skippedByModes, [{job: 'j2', cat: 5, kind: 'reads'}]);
+  assert.deepEqual(r.modes, [{cat: 5, work: ['city_jobs'], maxSpendUsdgPerDay: 5, kittens: 'off', enforced: ['work']}]);
+  assert.deepEqual(db.rounds[0].modes, r.modes);
+});
+
+test('modes signed under an earlier control epoch are void, and a missing table changes nothing', async () => {
+  const db = fakeDb({cats: [cat(5, E2)], modes: [{cat: 5, epoch: E1, params: JSON.stringify({work: ['grading']})}], jobs: [{id: 'j1', read: 'money-trail'}]});
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 5}]); assert.equal(r.modes, undefined);
+  const db2 = fakeDb({cats: [cat(5, E1)], modes: null, jobs: [{id: 'j1', read: 'money-trail'}]});
+  const r2 = await cityRound(env(db2), deps);
+  assert.deepEqual(db2.bids, [{job: 'j1', cat: 5}]); assert.deepEqual(r2.errors, []);
+});
+
+test('when no live Cat may do a job, it is left open and reported', async () => {
+  const db = fakeDb({cats: [cat(5, E1)], modes: [{cat: 5, epoch: E1, params: JSON.stringify({work: ['verify']})}], jobs: [{id: 'j1', read: 'money-trail'}]});
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, []); assert.deepEqual(r.skippedByModes, [{job: 'j1', kind: 'reads'}]);
+});
