@@ -48,7 +48,7 @@
       "address": "0x4cc8C604D50ac88E1Db43Fb3145C695456bf4E1b",
       "explorer": "https://robinhoodchain.blockscout.com/address/0x4cc8C604D50ac88E1Db43Fb3145C695456bf4E1b",
       "role": "Title-checked sales of Indentured Agents and JazzCats",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-23"
     },
     {
@@ -56,7 +56,7 @@
       "address": "0xa5b5953459Dc604960322AB022564848FAbE02A2",
       "explorer": "https://robinhoodchain.blockscout.com/address/0xa5b5953459Dc604960322AB022564848FAbE02A2",
       "role": "Collections priced in ETH, $JAZZ or USDG",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-22"
     },
     {
@@ -64,7 +64,7 @@
       "address": "0x4068f705B9e8d13d5D3c326b9FE857F60d30940D",
       "explorer": "https://robinhoodchain.blockscout.com/address/0x4068f705B9e8d13d5D3c326b9FE857F60d30940D",
       "role": "First Indentured Agents factory",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-22"
     },
     {
@@ -80,7 +80,7 @@
       "address": "0x3006Ca0832C3D2ebEe52357cFd831D34fdD1026B",
       "explorer": "https://robinhoodchain.blockscout.com/address/0x3006Ca0832C3D2ebEe52357cFd831D34fdD1026B",
       "role": "Agent wallet implementation",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-22"
     },
     {
@@ -88,7 +88,7 @@
       "address": "0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d",
       "explorer": "https://robinhoodchain.blockscout.com/address/0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d",
       "role": "DoJ Standard No. 1 for JazzCats Genesis",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-12"
     },
     {
@@ -96,7 +96,7 @@
       "address": "0x8955eCCC6a4cb38eDBDAc58f17C96A3c532c24c1",
       "explorer": "https://robinhoodchain.blockscout.com/address/0x8955eCCC6a4cb38eDBDAc58f17C96A3c532c24c1",
       "role": "DoJ Standard No. 1, walks Tokenbound AccountV3 and IndenturedAccount",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-23"
     },
     {
@@ -104,7 +104,7 @@
       "address": "0xd4fC2c3A3C5AB9a665a7dE281587442B906852E9",
       "explorer": "https://robinhoodchain.blockscout.com/address/0xd4fC2c3A3C5AB9a665a7dE281587442B906852E9",
       "role": "Agent grants on a JazzCat's wallet end at a sale and stay ended after a buyback",
-      "sourceVerified": false,
+      "sourceVerified": "sourcify:exact_match",
       "deployedAt": "2026-11-22"
     },
     {
@@ -173,8 +173,15 @@
         "wallet_handover",
         "poison_check",
         "full_check",
-        "income_read"
-      ]
+        "income_read",
+        "city_checkpoint",
+        "control_fingerprint",
+        "standards"
+      ],
+      "registry": {
+        "name": "dev.pages.newjazzcity/new-jazz-city",
+        "url": "https://registry.modelcontextprotocol.io/v0/servers?search=newjazzcity"
+      }
     },
     "holders": {
       "url": "https://newjazzcity.pages.dev/mcp",
@@ -274,7 +281,9 @@
         "0x2a0aeb17447473095de59e7d9f95242417f38747",
         "0xd4fC2c3A3C5AB9a665a7dE281587442B906852E9"
       ],
-      "proof": "Sepolia 12/12 preregistered outcomes held; Robinhood testnet read market 6/6"
+      "proof": "Sepolia 12/12 preregistered outcomes held; Robinhood testnet read market 6/6",
+      "repo": "https://github.com/nebulamji/doj-standards",
+      "discussions": "https://github.com/nebulamji/doj-standards/issues"
     }
   ],
   "agents": [
@@ -297,10 +306,14 @@
     {
       "repo": "https://github.com/nebulamji/rh-tx-explain",
       "what": "Open MCP server and city tools (MIT, tested)",
-      "commit": "e60079dacd6d",
+      "commit": "0e53bf5",
       "releases": [
         "v2026.11.23"
       ]
+    },
+    {
+      "repo": "https://github.com/nebulamji/doj-standards",
+      "what": "Department of Jazz Standards: No. 1 Control Epochs (CC0 spec, reference implementation, verifier, proofs)"
     },
     {
       "repo": "https://github.com/nebulamji/department-of-jazz-opensource",
