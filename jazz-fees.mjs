@@ -36,7 +36,7 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
   if (quote) { try { const q = await quote(); if (q?.tokensOut) { const per = Number(BigInt(q.tokensOut) / 10n ** 12n) / 1e6;
     price = {jazzPerUsdg: per, usdgPerJazz: per ? 1 / per : null, impliedFdvUsdg: per ? Math.round(1e9 / per) : null, source: 'native Pons V2 curve quote for 1 USDG, after base fee and creator tax; FDV assumes the 1,000,000,000 supply'}; } } catch {} }
   return {schema: 'njc-jazz-fees/v1', observedAt: new Date(clock()).toISOString(), chainId: 4663,
-    token: JAZZ, curve: JAZZ_CURVE, feeEscrow: PONS_FEE_ESCROW, recipient: city.toLowerCase(), creatorTaxBps: CREATOR_TAX_BPS,
+    token: JAZZ, curveContract: JAZZ_CURVE, feeEscrow: PONS_FEE_ESCROW, recipient: city.toLowerCase(), creatorTaxBps: CREATOR_TAX_BPS,
     creatorTax: {accruedUsdg: usd(accrued), sweeps: tax.length, claimedToCityUsdg: usd(claimed), claims: out.claims.map(l => ({tx: l.transactionHash, block: Number(BigInt(l.blockNumber)), usdg: usd(BigInt(l.data))})),
       unclaimedUsdg: usd(accrued > claimed ? accrued - claimed : 0n), note: 'Accrued is every creator-tax transfer from the $JAZZ curve to the Pons fee escrow; Pons sweeps it in batches, so sweeps are not trades. Unclaimed is accrued less claims to the City (derived, not an escrow balance read).'},
     curve: {trades: buys.length + sells.length, buys: buys.length, sells: sells.length, buysUsdg: usd(sum(buys)), sellsUsdg: usd(sum(sells)), reserveUsdg: typeof curveUsdg === 'string' ? usd(BigInt(curveUsdg)) : null, ...(price ? {price} : {})},

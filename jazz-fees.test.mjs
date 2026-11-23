@@ -27,7 +27,7 @@ test('creator tax accrued, claimed and unclaimed come from the transfer logs; tr
   assert.equal(r.creatorTax.accruedUsdg, 9.9); assert.equal(r.creatorTax.sweeps, 2); assert.equal(r.creatorTax.trades, undefined);
   assert.equal(r.creatorTax.claimedToCityUsdg, 5); assert.ok(Math.abs(r.creatorTax.unclaimedUsdg - 4.9) < 1e-9);
   assert.equal(r.curve.buys, 2); assert.equal(r.curve.buysUsdg, 300); assert.equal(r.curve.reserveUsdg, 400);
-  assert.equal(r.curve.sells, 1); assert.equal(r.curve.sellsUsdg, 50); assert.equal(r.curve.trades, 3);
+  assert.equal(r.curve.sells, 1); assert.equal(r.curve.sellsUsdg, 50); assert.equal(r.curve.trades, 3); assert.equal(r.curveContract, JAZZ_CURVE);
   assert.equal(r.curve.price.jazzPerUsdg, 200000); assert.equal(r.curve.price.impliedFdvUsdg, 5000);
   assert.equal(r.execution, false); assert.equal(r.spendingAuthority, false);
 });
