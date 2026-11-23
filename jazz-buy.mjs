@@ -1,0 +1,71 @@
+// Official JAZZ only. Public RPC reads and unsigned ERC-20/curve calldata; no signer.
+export const JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
+export const USDG='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+export const FACTORY='0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
+const RPCS=['https://njc-read-proxy.vercel.app/api/rpc','https://robinhood-rpc.publicnode.com'];
+const hostFetch=(...a)=>globalThis.fetch(...a);
+const U256=(1n<<256n)-1n, BPS=10000n;
+const address=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
+const word=n=>{n=BigInt(n);if(n<0n||n>U256)throw Error('uint256 out of range');return n.toString(16).padStart(64,'0');};
+const aw=a=>a.slice(2).toLowerCase().padStart(64,'0');
+const words=(h,n)=>{if(typeof h!=='string'||!new RegExp('^0x[0-9a-fA-F]{'+n*64+'}$').test(h))throw Error('Incomplete native contract response');return Array.from({length:n},(_,i)=>h.slice(2+i*64,66+i*64));};
+const wa=w=>{if(!/^0{24}[0-9a-f]{40}$/i.test(w))throw Error('Invalid contract address');return '0x'+w.slice(24).toLowerCase();};
+export function parseUSDG(v){
+ if(typeof v!=='string'||!/^(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,6})?$/.test(v))throw Error('usdg must be an exact decimal string with at most six decimal places');
+ const [a,b='']=v.split('.');const n=BigInt(a)*1000000n+BigInt(b.padEnd(6,'0'));
+ if(n<1n||n>1000000000n)throw Error('Unsigned plans support 0.000001 to 1000 USDG');return n;
+}
+export function curveBuyQuote({amount,quoteReserve,tokenReserve,sellable,feeBps,creatorTaxBps,snipeTaxBps}){
+ for(const n of [amount,quoteReserve,tokenReserve,sellable,feeBps,creatorTaxBps,snipeTaxBps])if(typeof n!=='bigint'||n<0n||n>U256)throw Error('Invalid curve quantity');
+ if(!amount||!quoteReserve||!tokenReserve||!sellable||sellable>tokenReserve||feeBps+creatorTaxBps>9900n)throw Error('Curve unavailable');
+ const cap=9900n-feeBps-creatorTaxBps, snipe=snipeTaxBps>cap?cap:snipeTaxBps;
+ const fee=amount*feeBps/BPS,tax=amount*creatorTaxBps/BPS,openingTax=amount*snipe/BPS;
+ const net=amount-fee-tax-openingTax, out=net*tokenReserve/(quoteReserve+net);
+ if(!out)throw Error('Amount too small');
+ // Graduation requires a separately qualified v4 route. Do not emit an untested
+ // partial-fill or migration transaction under the old curve assumptions.
+ if(out>=sellable)throw Error('Buy reaches graduation; refresh through the graduated-pool route');
+ return {tokensOut:out,fee,tax,openingTax,effectiveSnipeBps:snipe};
+}
+async function bounded(response){
+ if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('application/json'))throw Error('Native source unavailable');
+ const reader=response.body?.getReader();if(!reader)throw Error('Empty native source');let size=0,s='';const decoder=new TextDecoder();
+ try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw Error('Oversized native response');s+=decoder.decode(value,{stream:true});}s+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
+ const j=JSON.parse(s);if(j?.jsonrpc!=='2.0'||j.id!==1||j.error||j.result===undefined)throw Error('Native RPC response invalid');return j.result;
+}
+export async function jazzBuyPlan(args,{fetcher=hostFetch,clock=()=>Date.now(),rpcs=RPCS}={}){
+ if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['usdg','trader','slippageBps'].includes(k)))throw Error('Unknown buy argument');
+ const amount=parseUSDG(args.usdg),trader=typeof args.trader==='string'?args.trader.toLowerCase():null;if(!address(trader))throw Error('Exact nonzero trader address required');
+ const slip=args.slippageBps??100;if(!Number.isSafeInteger(slip)||slip<0||slip>500)throw Error('slippageBps must be an integer from 0 to 500');
+ let last;
+ for(const source of rpcs){try{
+  const rpc=async(method,params)=>bounded(await fetcher(source,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}));
+  if(BigInt(await rpc('eth_chainId',[]))!==4663n)throw Error('Wrong chain');
+  const block=await rpc('eth_getBlockByNumber',['latest',false]);
+  if(!/^0x[0-9a-f]{64}$/i.test(block?.hash??'')||!/^0x[0-9a-f]+$/i.test(block?.number??'')||!/^0x[0-9a-f]+$/i.test(block?.timestamp??''))throw Error('Invalid block');
+  const at=Number(BigInt(block.timestamp))*1000,now=clock();if(!Number.isSafeInteger(at)||at>now+30000||now-at>120000)throw Error('Stale native block');
+  const call=async(to,data,n=1)=>words(await rpc('eth_call',[{to,data},block.number]),n);
+  const record=await call(FACTORY,'0x3cf28b5a'+aw(JAZZ),15),curve=wa(record[1]);
+  if(wa(record[0])!==JAZZ||wa(record[4])!==USDG||BigInt('0x'+record[14])!==1n||!address(curve))throw Error('Official launch identity mismatch');
+  const specs=[[JAZZ,'0x7165485d'],[curve,'0xfc0c546a'],[curve,'0x3de35b79'],[curve,'0xdc08e094'],[curve,'0xe7c2b772'],[curve,'0xc68360a5'],[curve,'0x0902f1ac',2],[curve,'0x808bcddc'],[curve,'0x24a9d853'],[curve,'0xc1bb8901'],[curve,'0xd7e1ef39'+aw(trader)],[USDG,'0x313ce567'],[JAZZ,'0x313ce567'],[USDG,'0x70a08231'+aw(trader)],[USDG,'0xdd62ed3e'+aw(trader)+aw(curve)]];
+  const v=await Promise.all(specs.map(([to,data,n])=>call(to,data,n))),n=i=>BigInt('0x'+v[i][0]);
+  if(wa(v[0][0])!==curve||wa(v[1][0])!==JAZZ||wa(v[2][0])!==USDG||n(3)!==0n||n(4)!==0n||n(5)!==0n||n(11)!==6n||n(12)!==18n)throw Error('Curve identity, decimals or trading phase changed');
+  const state={amount,quoteReserve:BigInt('0x'+v[6][0]),tokenReserve:BigInt('0x'+v[6][1]),sellable:n(7),feeBps:n(8),creatorTaxBps:n(9),snipeTaxBps:n(10)};
+  if(state.creatorTaxBps!==BigInt('0x'+record[8]))throw Error('Conflicting fee policy');
+  const q=curveBuyQuote(state),minimum=q.tokensOut*(BPS-BigInt(slip))/BPS;if(!minimum)throw Error('Minimum output too small');
+  // Check the original pinned block is still canonical after all reads.
+  const check=await rpc('eth_getBlockByNumber',[block.number,false]);if(check?.hash!==block.hash)throw Error('Native block changed during read');
+  const transactions=[],tx=(to,data,purpose)=>({chainId:4663,from:trader,to,data,value:'0x0',purpose});
+  if(n(14)<amount){if(n(14)>0n)transactions.push(tx(USDG,'0x095ea7b3'+aw(curve)+word(0n),'Reset prior insufficient USDG allowance'));
+   transactions.push(tx(USDG,'0x095ea7b3'+aw(curve)+word(amount),'Approve exactly the requested USDG amount to this curve'));}
+  transactions.push(tx(curve,'0x59a87bc1'+word(amount)+word(minimum)+aw(trader),'Buy official JAZZ for the same signing wallet'));
+  return {schema:'njc-jazz-buy-plan/v1',chainId:4663,token:JAZZ,quoteToken:USDG,factory:FACTORY,curve,trader,route:'pons-v2-curve',source,
+   observedAt:new Date(now).toISOString(),expiresAt:new Date(now+60000).toISOString(),block:{number:block.number,hash:block.hash,timestamp:block.timestamp},
+   quote:{inputAtoms:amount.toString(),expectedOutputAtoms:q.tokensOut.toString(),minimumOutputAtoms:minimum.toString(),slippageBps:slip,
+    baseFeeAtoms:q.fee.toString(),creatorTaxAtoms:q.tax.toString(),openingTaxAtoms:q.openingTax.toString(),baseFeeBps:state.feeBps.toString(),creatorTaxBps:state.creatorTaxBps.toString(),openingTaxBps:q.effectiveSnipeBps.toString()},
+   funding:{balanceAtoms:n(13).toString(),allowanceAtoms:n(14).toString(),hasQuoteBalance:n(13)>=amount,nativeGasChecked:false},transactions,
+   execution:false,spendingAuthority:false,signed:false,broadcast:false,simulation:false,
+   warning:'Unsigned preparation only. Re-read before signing, check native gas, simulate every step and verify chain 4663 in the signer. ExpiresAt is a client freshness limit, not an on-chain deadline. Later curve depletion can cause a rate-bounded partial fill/refund. No bridge, grant or return is promised.'};
+ }catch(e){last=e;}}
+ throw Object.assign(Error('Official JAZZ native plan unavailable: '+String(last?.message??'source unavailable')),{status:503});
+}
