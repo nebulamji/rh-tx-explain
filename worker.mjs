@@ -8,6 +8,7 @@ import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
+import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
@@ -898,6 +899,25 @@ async function jazzHoldersCached(env, ctx) {
 const JAZZ_HOLDERS_TOOL = {name: 'jazz_holders', title: '$JAZZ holders and how long they have held', description: 'Free. Read from Robinhood Chain: every wallet holding $JAZZ (a Cat\'s own wallet included), its balance, when it first received JAZZ, since when it has held, and since when it has stayed at or above the 100K holder minimum (holding age, for seniority). Pass address for one wallet. Cached up to 5 minutes.',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet; omit for every holder'}}, additionalProperties: false}};
 
+const mcpTools = () => [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+// Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
+async function desksLive(env, ctx) {
+  const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  if (hit) return hit.json();
+  const [h, hl, bom, flow] = await Promise.allSettled([
+    jazzHoldersCached(env, ctx),
+    marketRead({network: 'hyperliquid', view: 'perps', asset: 'ETH'}),
+    rpcBatch([['eth_call', [{to: BOM_V2, data: '0xf7bd6416'}, 'latest']]], OFFICIAL),
+    fetch('https://feed.toughlovesec.win/api/grade-feed', {headers: {'user-agent': 'njc-desk/1'}, signal: AbortSignal.timeout(10000)}).then(r => r.ok ? r.json() : null)]);
+  const v = r => r.status === 'fulfilled' ? r.value : null, mk = v(hl)?.data;
+  const live = {tools: mcpTools().length, holders: v(h)?.holders ?? null, atOrAboveMinimum: v(h)?.atOrAboveMinimum ?? null,
+    ethMark: mk?.markets?.[0]?.markPrice ? Number(mk.markets[0].markPrice) : null, perps: mk?.universeCount ?? null,
+    bomLines: v(bom)?.[0] ? Number(BigInt(v(bom)[0])) / 1e6 : null, flowGrades: Array.isArray(v(flow)?.records) ? v(flow).records.length : null,
+    certSigner: CERT_KEY ? signerOf(CERT_KEY) : null};
+  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(live), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=120'}})).catch(() => {}));
+  return live;
+}
+
 // Full check: one address, every read that applies, in one paid call. Poison check (look-alikes in its history), income by
 // payer (30 days), USDG ledger (14 days), and the money trail when the address is a token. 2.70 USDG, 10% under a record
 // check plus an agent file elsewhere (KB 11-20). A read that fails is reported as such; the others still return.
@@ -1298,6 +1318,8 @@ export default {
         if (!hit && cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
         return json({...r, certificate: certInfo(url.origin)}); } catch (e) { return json({error: e.message}, 400); }
     }
+    if ((url.pathname === '/desks' || url.pathname === '/desks.json') && req.method === 'GET') { count(env, ctx, 'desks'); const live = await desksLive(env, ctx).catch(() => ({}));
+      return url.pathname === '/desks.json' ? json(desksJson(url.origin, live)) : new Response(desksPage(url.origin, live), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60'}}); }
     if (url.pathname === '/x402/credit-certificate' && req.method === 'GET') return paidCertificate(req, url, env);
     if (url.pathname === '/certificates.json' && req.method === 'GET') { try { return json({schema: 'njc-credit-certificates/v1', certificate: certInfo(url.origin), certificates: env.QDB ? await listCerts(env.QDB) : []}); } catch (e) { return json({error: e.message}, 503); } }
     { const c = url.pathname.match(/^\/certificates\/([0-9a-f]{16})$/); if (c && req.method === 'GET') { const row = env.QDB ? await getCert(env.QDB, c[1]).catch(() => null) : null;
@@ -1389,7 +1411,7 @@ export default {
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: [TOOL, CONTROL_TOOL, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)]});
+    if (m.method === 'tools/list') return ok({tools: mcpTools()});
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
