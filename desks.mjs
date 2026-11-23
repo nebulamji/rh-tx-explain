@@ -36,7 +36,7 @@ export function desksPage(origin, live = {}) {
   const metric = id => ({
     'holders': live.holders != null ? `${n(live.holders)} holders · ${n(live.atOrAboveMinimum)} at 100K+` : null,
     'markets': live.perps != null ? `${n(live.perps)} Hyperliquid perps · ETH mark ${n(live.ethMark)}` : null,
-    'bank-of-me': live.bomLines != null ? `${n(live.bomLines)} USDG in open lines` : null,
+    'bank-of-me': null,
     'flow': live.flowGrades != null ? `${n(live.flowGrades)} graded claims` : null,
     'cats': '7 networks · 13 paid reads per Cat',
     'credit': live.certSigner ? `signer ${esc(live.certSigner.slice(0, 6))}…${esc(live.certSigner.slice(-4))}` : null,
