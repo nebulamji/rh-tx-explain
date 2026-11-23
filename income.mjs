@@ -67,7 +67,8 @@ export async function incomeRead(target, days = 30) {
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
 // token's sender, and never count it as outside pay.
   const hashes = [...new Set(logs.map(l => l.transactionHash))], starter = new Map();
-  for (let i = 0; i < hashes.length; i += 50) { const txs = await rpc(hashes.slice(i, i + 50).map(h => ['eth_getTransactionByHash', [h]])); txs.forEach((t, j) => t && starter.set(hashes[i + j], t.from.toLowerCase())); }
+  // The read proxy answers at most 40 calls per batch (a batch of 50 came back as an error and the read failed for any busy agent).
+  for (let i = 0; i < hashes.length; i += 40) { const txs = await rpc(hashes.slice(i, i + 40).map(h => ['eth_getTransactionByHash', [h]])); txs.forEach((t, j) => t && starter.set(hashes[i + j], t.from.toLowerCase())); }
   const by = new Map();
   for (const l of logs) {
     const from = addr(l.topics[1]), selfStarted = own.has(starter.get(l.transactionHash)) && !own.has(from) && !KNOWN[from];
