@@ -7,7 +7,7 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
 import {jazzFees} from './jazz-fees.mjs';
-import {EVM} from './chains.mjs';
+import {EVM,solRpc} from './chains.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
@@ -520,7 +520,7 @@ async function catWallet(n) {
 }
 const CAT_AGENTS = {'1': 26063, '2': 26078, '3': 26079}; // ERC-8004 agent IDs whose agentWallet is the Cat's own 6551 wallet
 const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
-  description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base uses the current plain-wallet holder; Solana is offered only for project-owned Cats. Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
+  description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base pays the holder's bound Base account or, failing that, the current plain-wallet holder; Solana pays the house receiver for project-owned Cats or the Solana account the current holder bound (cat_bind_leg). Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
   image: `https://jazzcatsfun.pages.dev/agents/${n}.svg`,
   services: [...['line-read', 'money-trail', 'ledger', 'transfer-read', 'halt-check'].map(r => ({name: 'x402', endpoint: `${origin}/x402/${r}?cat=${n}`, version: '1'})),
     {name: 'MCP', endpoint: `${origin}/mcp?cat=${n}`, version: '2025-06-18'}, {name: 'web', endpoint: origin + '/'}],
@@ -537,6 +537,19 @@ async function catFacts(n) {
   const holderEOA = await catHolderEOA(n).catch(() => null);
   return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: (await catWallet(n)).toLowerCase(),
     projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: CAT_AGENTS[n] ?? null};
+}
+// A holder Cat's bound payee on base or solana, only while the binding matches the current holder and ownership epoch.
+// Solana also needs an existing USDC account at that address, so an x402 transfer cannot fail on a missing account.
+async function boundLeg(cat, chain) {
+  const db = HOLDER_ENV?.QDB; if (!db?.prepare || !cat || cat === '1') return null;
+  const row = (await loadLegs(db, cat).catch(() => [])).find(r => r.chain === chain); if (!row) return null;
+  const facts = await catFacts(cat).catch(() => null);
+  if (!facts || facts.projectOwned || String(row.epoch) !== facts.epoch || row.holder !== facts.owner) return null;
+  if (chain === 'solana') {
+    const r = await solRpc('getTokenAccountsByOwner', [row.account, {mint: SOL_USDC}, {encoding: 'jsonParsed', commitment: 'finalized'}]).catch(() => null);
+    if (!Array.isArray(r?.value) || !r.value.length) return null;
+  }
+  return row.account;
 }
 async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
 async function bindCall(n, a, env) {
@@ -724,10 +737,13 @@ async function paidTerms(url, reqOf) {
   const seller = toCity ? CITY_WALLET : cat && cat !== '1' ? await catWallet(cat).catch(() => null) : null;
   if (cat && cat !== '1' && !seller) return null;
   const base = reqOf(url.origin + url.pathname + url.search), requirement = seller ? {...base, payTo: seller, extra: {name: base.extra.name, version: base.extra.version, ...(toCity ? {erc8004: NJC_8004()} : {})}} : base;
-  // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder.
-  const holder = toCity ? CITY_WALLET : await catHolderEOA(cat || '1').catch(() => null);
+  // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder's
+  // bound Base account if they set one, else the holder.
+  const holder = toCity ? CITY_WALLET : (await boundLeg(cat, 'base').catch(() => null)) || await catHolderEOA(cat || '1').catch(() => null);
   const baseReq = holder ? {...requirement, network: 'base', payTo: holder, asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null, base2 = baseReq && {...v2Of(baseReq), network: 'eip155:8453'};
-  const solReq = projectOwned ? {...requirement, network: 'solana', payTo: SOL_PAYTO, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null, sol2 = solReq && {...v2Of(solReq), network: SOL_V2};
+  // Solana: the house receiver for house Cats; for holder Cats, only an account their current holder bound (cat_bind_leg).
+  const solTo = projectOwned ? SOL_PAYTO : await boundLeg(cat, 'solana').catch(() => null);
+  const solReq = solTo ? {...requirement, network: 'solana', payTo: solTo, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null, sol2 = solReq && {...v2Of(solReq), network: SOL_V2};
   const req2 = v2Of(requirement);
   return {requirement, baseReq, base2, solReq, sol2, req2,
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
@@ -1128,7 +1144,7 @@ function llmsTxt(origin) {
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
-    `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), payTo ${SOL_PAYTO}, fees sponsored by the facilitator.`,
+    `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), fees sponsored by the facilitator. House Cats pay ${SOL_PAYTO}; a holder's Cat is paid at the Solana account its current holder bound with cat_bind_leg. The 402 names the receiver.`,
     `- Every Cat sells the same reads: add ?cat=N; check the unpaid challenge for its actual asset and receiver.`,
     `- Machine-readable: ${origin}/.well-known/x402 and ${origin}/.well-known/agent-card.json`,
     `- Buy on the spot from any wallet: ${origin}/buy?read={route} (for example ${origin}/buy?read=money-trail&token={token})`, ``,
