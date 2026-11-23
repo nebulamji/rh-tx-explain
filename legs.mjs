@@ -146,7 +146,7 @@ export async function registerTx({chain, account, uri}, {fetcher} = {}) {
   let predicted = null; try { const [r] = await evmRpc(chain, [['eth_call', [{from: account, to: REGISTRY_8004, data}, 'latest']]], fetcher); if (typeof r === 'string' && r.length === 66) predicted = BigInt(r).toString(); } catch {}
   return {schema: 'njc-unsigned-tx/v1', network: chain, chainId: EVM[chain].chainId, from: lower(account), to: REGISTRY_8004, value: '0x0', data, agentURI: uri,
     simulatedAgentId: predicted, signed: false, sent: false,
-    next: 'Send from that account on that chain. Then bind it with cat_bind_leg (same chain and account, plus agentId) so the Cat\'s registration file lists it.'};
+    next: 'Send from that account on that chain. Then bind it with cat_bind_leg (same chain and account, plus agentId) so the Cat\'s registration file lists it. The identity stays with that account and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat\'s card lists which identities are current.'};
 }
 
 export const LEGS_SQL = `CREATE TABLE IF NOT EXISTS njc_cat_legs(cat INTEGER NOT NULL, chain TEXT NOT NULL, account TEXT NOT NULL, epoch TEXT NOT NULL,
