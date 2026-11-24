@@ -16,3 +16,8 @@ test('caller values fill the example URLs; unknown partner is refused', () => {
   assert.equal(new URL(holders.url).searchParams.get('token'), '0x1f243c6638a6becd787f326b240227687a3835bc');
   assert.throws(() => partnerDoors({partner: 'nope'}), /partner is one of/);
 });
+test('a door with no value given leaves the parameter out and says what it needs', () => {
+  const h = partnerDoors({partner: 'bucks'}).partners[0].doors.find(d => d.url.includes('/check/holders'));
+  assert.equal(new URL(h.url).searchParams.get('token'), null); assert.deepEqual(h.needs, ['token']);
+  assert.doesNotMatch(h.url, /%E2%80%A6/);
+});
