@@ -1069,7 +1069,7 @@ async function qhooksCall(name, args) {
   return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s job board and bounties, Claus Jobs, Flow\'s micro lane and desk, BasedAgents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; sources report their own status. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
+  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
   inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls

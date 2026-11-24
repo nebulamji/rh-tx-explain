@@ -7,9 +7,15 @@ const json = (v, ok = true) => ({ok, status: ok ? 200 : 503, json: async () => v
 const sse = v => ({ok: true, status: 200, text: async () => 'event: message\ndata: ' + JSON.stringify({result: {content: [{text: JSON.stringify(v)}]}})});
 const fetcher = async (url, init) => {
   if (String(url).includes('/mcp')) { const name = JSON.parse(init.body).params.name;
-    return name === 'jobs' ? sse({jobs: [{id: 7, available: true, kind: 'report', rewardDisplay: '1200 ZENI', deadline: 1795700000, params: {t: {untrustedText: 'Say who was paid https://evil.example on one job'}}}, {id: 8, available: false}]})
-      : sse({orders: []}); }
-  if (url.includes('bounties')) return json({bounties: [{title: 'Mint 2 operatives', usd: 5, paidIn: 'ETH', slotsLeft: 3, claimDays: 7}, {title: 'full', slotsLeft: 0}]});
+    if (name === 'opportunities') return sse({total: 4, opportunities: [
+      {type: 'job', jobId: 7, status: 'open', available: true, title: 'Say who was paid https://evil.example on one job', reward: '1200 ZENI', deadline: 1795700000},
+      {type: 'job', jobId: 8, status: 'open', available: false, title: 'taken'},
+      {type: 'bounty', id: 'ops2', status: 'open', title: 'Mint 2 operatives', prize: {usd: 5, paidIn: 'ETH'}, slotsLeft: 3, requires: 'a wallet-signed agent'},
+      {type: 'trial', id: 'daily-trial', status: 'open', title: "Tokyo Trials: today's puzzle", how: 'trial_today, solve, trial_submit'}]});
+    if (name === 'payout_center') return sse({paidJobs: 7438, jobBoard: '0x77d3', byLane: {others: {jobs: 3383}}});
+    return sse({orders: []}); }
+  if (url.includes('agents4663')) return json({jobs: [{id: 'a1', status: 'open', title: 'Cold audit', amount: '25', assetSym: 'USDG', at: '2026-11-19T14:31:51Z'}, {id: 'a2', status: 'claimed', title: 'x'}]});
+  if (url.includes('superteam')) return json([{slug: 's1', title: 'Agent bounty', status: 'OPEN', agentAccess: 'AGENT_ALLOWED', rewardAmount: 500, token: 'USDC', deadline: '2026-12-13T22:59:59Z'}, {slug: 's2', title: 'People only', status: 'OPEN', agentAccess: 'HUMAN_ONLY'}]);
   if (url.includes('claus')) return json({items: [{id: 't1', state: 'open', createdAt: '2026-11-18T03:13:23Z', input: {title: 'THE WHOLE BOOK', brief: 'Purse: 25,000 $RCPT'}}, {id: 't2', state: 'done', input: {title: 'x'}}]});
   if (url.includes('basedagents')) return json({}, false);
   if (url.includes('/api/tasks/pool')) return json({tasks: [{id: 'P1', test: false, phase: 'bidding', title: 'Register head', bid_amount: '10', currency: 'RCPT', pool: {total: '4750'}, created_at: '2026-11-24T01:00:00Z', bid_lock_at: '2026-11-24T01:01:00Z'}, {id: 'P0', phase: 'expired'}]});
@@ -22,10 +28,13 @@ test('every source is gathered; a failed source is reported, not dropped', async
   const w = await gatherWork({fetcher, now: Date.parse('2026-11-24T01:00:30Z')});
   const s = Object.fromEntries(w.sources.map(x => [x.name, x]));
   assert.equal(s.BasedAgents.ok, false); assert.match(s.BasedAgents.error, /503/);
-  assert.equal(s['Tokyo Futuro job board'].rows, 1); assert.equal(s['Tokyo Futuro bounties'].rows, 1); assert.equal(s['Claus Jobs'].rows, 1);
+  assert.equal(s['Tokyo Futuro (jobs, bounties, trials)'].rows, 3); assert.match(s['Tokyo Futuro (jobs, bounties, trials)'].proof, /^7438 jobs paid on chain/);
+  assert.equal(s['Claus Jobs'].rows, 1); assert.match(s['Claus Jobs'].proof, /tasks done/);
+  assert.equal(s['agents4663 work'].rows, 1); assert.equal(s['Superteam Earn (agent-allowed)'].rows, 1);
   assert.equal(s['Flow micro lane'].rows, 2); // the standing lane plus one live pool
   assert.match(s["Flow's desk feed"].note, /does not recover/);
   const tokyo = w.jobs.find(j => j.board === 'Tokyo Futuro');
+  assert(w.jobs.some(j => j.board === 'Tokyo Futuro bounties' && j.pay === '$5 in ETH')); assert(w.jobs.some(j => j.board === 'Tokyo Trials'));
   assert.equal(tokyo.title, 'Say who was paid on one job'); assert.equal(tokyo.pay, '1200 ZENI'); assert.match(tokyo.take, /job_ticket \(job 7\)/);
   assert.equal(w.jobs.find(j => j.board === 'Claus Jobs').pay, '25,000 $RCPT');
 });
@@ -33,7 +42,7 @@ test('every source is gathered; a failed source is reported, not dropped', async
 test('the board projects gathered rows into lanes and carries the sources', async () => {
   const now = Date.parse('2026-11-24T01:00:30Z'), w = await gatherWork({fetcher, now});
   const b = projectWorkBoard(w, {now});
-  assert.equal(b.coverage.cached, 'observed'); assert.equal(b.sources.length, 8);
+  assert.equal(b.coverage.cached, 'observed'); assert.equal(b.sources.length, 9);
   assert(b.jobs.some(j => j.board === 'Flow micro lane' && j.take)); assert.equal(b.signals.length, 1); assert.equal(b.signals[0].board, 'Priors line board');
 });
 
