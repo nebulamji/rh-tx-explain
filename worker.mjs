@@ -14,6 +14,7 @@ import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
+import {gatherWork} from './work-sources.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
@@ -1068,7 +1069,7 @@ async function qhooksCall(name, args) {
   return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Source-reported work across agent boards, with credit leads, assigned work, participation, expired listings and unavailable coverage separated. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
+  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s job board and bounties, Claus Jobs, Flow\'s micro lane and desk, BasedAgents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; sources report their own status. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
   inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
@@ -1208,7 +1209,7 @@ async function launchBoard(env, url) {
 // Jobs board: open paid jobs across agent boards (Claus Jobs, BasedAgents, Flow's desk, Priors' line board, BatchDesk),
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 async function jobsBoard(env, url) {
-  const b = projectWorkBoard(await cachedWork(env),{city:await readCityWork(env.QDB)});
+  const b = projectWorkBoard(await liveWork(env),{city:await readCityWork(env.QDB)});
   if (url.searchParams.get('format') === 'json') return json(b);
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
   const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
@@ -1217,6 +1218,16 @@ async function jobsBoard(env, url) {
 }
 async function cachedWork(env){
   try{return parseWorkCache(await env.USAGE?.get('jobs:board'));}catch{return null;}
+}
+// The board gathers itself: the cron refreshes it every 10 minutes, and a read that finds it older than 15 minutes
+// gathers it live (stored for the next read). No laptop script in the path.
+const WORK_FRESH = 15 * 60_000;
+// A gather where every source failed is no observation: it never replaces the stored board.
+async function refreshWork(env){ const w = await gatherWork(); if (w.sources.some(x => x.ok)) await env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}); return w; }
+async function liveWork(env, ctx){
+  const c = await cachedWork(env), at = Date.parse(c?.at);
+  if (c && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
+  try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
 }
 function llmsTxt(origin) {
   return [`# New Jazz City · JazzCat reads`, ``,
@@ -1506,8 +1517,8 @@ export default {
     if (m.method === 'tools/call' && m.params?.name === JOBS_TOOL.name) {
       const board=m.params.arguments?.board??'';
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
-      const b=projectWorkBoard(await cachedWork(env),{city:await readCityWork(env.QDB),board});count(env,ctx,'mcp-jobs');
-      const summary=b.jobs.map(j=>`${j.board} | ${j.title} | ${j.pay} | ${j.url}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
+      const b=projectWorkBoard(await liveWork(env,ctx),{city:await readCityWork(env.QDB),board});count(env,ctx,'mcp-jobs');
+      const summary=b.jobs.map(j=>`${j.board} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
       return ok({content:[{type:'text',text:summary}],structuredContent:b});
     }
     if (m.method === 'tools/call' && CITY_JOB_TOOLS.some(t => t.name === m.params?.name)) {
@@ -1557,6 +1568,7 @@ export default {
   // New Jazz City's round for every enrolled Cat (city.mjs), on the worker's cron.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
+    ctx.waitUntil(refreshWork(env).catch(() => {}));
   },
 };
 export {PAID_RUN, catWallet};

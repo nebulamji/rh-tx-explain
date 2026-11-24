@@ -21,6 +21,7 @@ function row(raw,now,fresh){
   closes:typeof raw.closes==='string'?text(raw.closes,300):null,
   targetCat:Number.isSafeInteger(raw.targetCat)&&raw.targetCat>0?raw.targetCat:null,
   ...(typeof raw.freeze==='string'&&/^[0-9a-f]{64}$/.test(raw.freeze)?{freeze:raw.freeze}:{}),
+  ...(text(raw.take,400)?{take:text(raw.take,400)}:{}),
   fundingVerified:false,acceptanceVerified:false,sourceState:'reported'};
  if(!publicLink(r.url))return {...r,url:null,kind:'held',reason:'public-source-link-unqualified'};
  const due=deadline(r.closes);
@@ -60,7 +61,7 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board=''}={}){
  const select=kind=>rows.filter(r=>r.kind===kind),jobs=select('work');
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
   count:jobs.length,jobs,signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
-  expired:select('expired'),held:select('held'),coverage:{cached:fresh?'observed':'unavailable-or-stale',
+  expired:select('expired'),held:select('held'),sources:list(cache?.sources)??[],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.'};
 }

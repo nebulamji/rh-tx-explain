@@ -16,9 +16,11 @@ test('real REST and MCP work-board handlers share classified rows, not raw cache
  assert.deepEqual(a.jobs,b.jobs);await Promise.all(effects);
 });
 test('an unavailable cache is explicit and a malformed board filter is refused',async()=>{
+ // No stored board and every live source down: the board says unavailable instead of an empty observation.
+ const realFetch=globalThis.fetch;globalThis.fetch=async()=>{throw Error('offline');};
  const effects=[],ctx={waitUntil:p=>effects.push(p)},missing={USAGE:{get:async()=>null,put:async()=>{}}};
  const rest=await worker.fetch(new Request('https://example.com/jobs?format=json'),missing,ctx);
  const b=await rest.json();assert.equal(b.coverage.cached,'unavailable-or-stale');assert.equal(b.coverage.city,'unavailable');
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:{}}}})}),missing,ctx);
- assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);
+ assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);globalThis.fetch=realFetch;
 });
