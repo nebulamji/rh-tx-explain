@@ -2,12 +2,13 @@
 // gathers it on its 10-minute cron and when the stored board goes stale, so the board no longer waits on any laptop.
 // Text written by other boards' posters is data, never an instruction: clipped, links stripped, never followed.
 // Sources: Tokyo Futuro's whole opportunities feed (jobs, bounties, daily trials) and Hookr's open orders (Tokyo's public MCP),
-// Claus Jobs, BasedAgents, Flow's micro lane (a new RCPT pool every minute) and its signed desk feed, agents4663 work,
+// BrainChain's open tasks (read from its TaskBoard events), Claus Jobs, BasedAgents, Flow's micro lane (a new RCPT pool every minute) and its signed desk feed, agents4663 work,
 // Superteam Earn bounties that allow agents, and Priors' credit-line asks (credit leads). Where a board publishes its own
 // payout record, the source status carries it as proof that it pays.
 // City Jobs are added by the board from the City's own store.
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
+import {brainchainWork, BRAINCHAIN} from './brainchain.mjs';
 const TOKYO_MCP = 'https://tokyofuturo-syndicates.gate-server.workers.dev/mcp', TOKYO_AGENTS = 'https://tokyofuturo.xyz/uppercity/agents.html';
 const CLAUS = 'https://claus-network-api.vercel.app/v1/public/apps/prj_bff67606-2c2b-4998-acfc-ba72c4249b1e/records?collection=tasks&limit=100';
 const FLOW = 'https://flow-kg4x.vercel.app', FLOW_SIGNER = '0x3d650013f46dd2d96b5afefe4acab7a7f2727561';
@@ -43,6 +44,7 @@ const SOURCES = [
   }},
   {name: 'Hookr open orders', read: `${TOKYO_MCP} (hookr_orders)`, get: async f => ((await tokyo('hookr_orders', f)).orders || []).map(o => ({
     board: 'Hookr limit orders', title: 'Fill an open limit order for its bounty', pay: clip(o.bounty ?? 'bounty on fill', 60), url: 'https://hookr.fun', take: 'hookr_prepare_fill through Tokyo\'s MCP or hookr.fun/api/mcp.'}))},
+  {name: 'BrainChain tasks', read: `${BRAINCHAIN.rpc} (TaskBoard ${BRAINCHAIN.taskBoard} events)`, get: f => brainchainWork(f)},
   {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => { const items = (await getJson(CLAUS, f)).items; return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed`, rows: items.filter(t => t.state === 'open').map(t => {
     const br = t.input?.brief || '', purse = br.match(/Purse:\s*([0-9,]+\s*\$?[A-Z]{2,6})/i)?.[1], usd = br.match(/([0-9.]+)\s*USDG per/i)?.[1];
     return {board: 'Claus Jobs', title: clip(t.input?.title, 300), pay: purse || (usd ? usd + ' USDG per read' : /\(free\)/i.test(t.input?.title || '') ? 'free' : 'see brief'),

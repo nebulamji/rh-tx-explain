@@ -1,9 +1,10 @@
 // Title for AI agents (KB 11-24): read-only bridge to New Jazz City's title of any ERC-8004 agent on Robinhood Chain.
 // By id: the full title (holder, controller under Standard No. 1, holdings, open allowances, Priors credit, income, reviews).
 // By address: the agents that wallet holds or acts as, from the stored registry. No auth forwarding.
+import {brainchainRecordForAgent} from './brainchain.mjs';
 const SITE = 'https://newjazzcity.pages.dev';
 export const AGENT_TITLE_TOOL = {name: 'agent_title', title: 'Read the title of any AI agent on Robinhood Chain',
-  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, Pons creator fees, ERC-8004 reviews and Tokyo Futuro work, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
+  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, Pons creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
   inputSchema: {type: 'object', properties: {id: {type: 'integer', minimum: 1}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 
 async function readCapped(r, cap = 131072) {
@@ -26,5 +27,7 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
   if (data.chainId !== 4663) throw Error('Invalid title source');
   if (byId && (data.schema !== 'njc-agent-title/v1' || data.agentId !== args.id)) throw Error('Invalid title source');
   if (byAddr && (data.schema !== 'njc-agent-core/v1' || !Array.isArray(data.agents))) throw Error('Invalid title source');
-  return {...data, page: byId ? `${SITE}/title/${args.id}` : `${SITE}/title/${args.address}`};
+  // A BrainChain worker's paid and refunded tasks, read from BrainChain itself; a failed read leaves the title as it is.
+  const brainchain = byId && data.card ? await brainchainRecordForAgent(args.id, data.card, fetcher).catch(() => null) : null;
+  return {...data, ...(brainchain ? {brainchain} : {}), page: byId ? `${SITE}/title/${args.id}` : `${SITE}/title/${args.address}`};
 }
