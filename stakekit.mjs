@@ -7,6 +7,11 @@
 import {keccak_256} from '@noble/hashes/sha3';
 export const STAKEKIT = '0xec877e26bc5c69a1045a247b8ad9dd127cb090f5';
 export const STAKEKIT_V2 = '0xd703c119466f217baba49812a7b042044a12f548';
+// StakeKitV3: every vault's builder share goes to the StakeFeeRouter: 70% New Jazz City, 20% the coin's bringer (named on
+// a setup signed by the coin's fee recipient), 10% held for QHooks.
+export const STAKEKIT_V3 = '0xf13723d3bd3455a8a0bc240f23295564f858ba86';
+export const STAKE_ROUTER = '0xa9eb5e076910915adf8f4121ebaa7c8ee0ba0298';
+export const CITY_WALLET = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const PONS_FACTORY = '0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
 export const PONS_ESCROW = '0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e';
 export const FOBO_HOOK = '0x0af57f62982d03066ef917acad87f771c06528ec';
@@ -15,7 +20,7 @@ export const RIPPLES_HOOKS = ['0xba7401628167fbcd8f9db9f6ad2dda72ab41eacc', '0x2
 const FOBO_QUOTES = ['0x0000000000000000000000000000000000000000', '0x000de658153f47f23e92973c8eb1e89762703676', '0x5fc5360d0400a0fd4f2af552add042d716f1d168']; // ETH, $FOBO, USDG
 const ETH = '0x0000000000000000000000000000000000000000';
 const ADAPTER = ['push', 'pons', 'ripples', 'fobo'];
-const S = {create: '0x76760f79', createV2: '0xf5c076f9', splitterCount: '0x699cbd85', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af',
+const S = {create: '0x76760f79', createV2: '0xf5c076f9', createV3: '0x82e51c7f', settle: '0x6a256b29', bringerOf: '0x85bbfa4a', qhooksOwed: '0xb3978648', splitterCount: '0x699cbd85', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af',
   vault: '0xfbfa77cf', escrow: '0xe2fdcc17', adapter: '0x03eadcfc', target: '0xd4b83992', holderBps: '0x918570c8', payee: '0xae90b213', pending: '0xe20ccec3',
   received: '0xdf0cb934', toHolders: '0x03015fe3', harvest: '0x4641257d', totalStaked: '0x817b1cd2', stream: '0x2d94d8b5', staked: '0x98807d84',
   earned: '0x008cc262', stake: '0xa694fc3a', unstake: '0x2e17de78', claim: '0x4e71d92d', exit: '0xe9fad8ee', claimBuilder: '0x625f69f7',
@@ -32,7 +37,7 @@ const call = (to, data, from) => ['eth_call', [{to, data, ...(from ? {from} : {}
 const tx = (from, to, data, purpose) => ({chainId: 4663, from: low(from), to: low(to), data, value: '0x0', purpose});
 const keyData = k => aw(k.currency0) + aw(k.currency1) + uw(k.fee) + uw(k.tickSpacing) + aw(k.hooks);
 const poolId = k => '0x' + Array.from(keccak_256(Uint8Array.from(keyData(k).match(/../g), x => parseInt(x, 16))), b => b.toString(16).padStart(2, '0')).join('');
-const FEE_NOTE = 'The vault\'s builder share, 10% of what the vault receives, pays New Jazz City; the creator\'s part carries no fee. No setup fee.';
+const FEE_NOTE = 'The vault\'s builder share, 10% of what the vault receives, is split 70% New Jazz City, 20% whoever brought the coin, 10% held for QHooks; the creator\'s part carries no fee. No setup fee.';
 const BUY = coin => ({tool: 'qhooks_trade', arguments: {chain: '4663', token: low(coin), side: 'buy'}, note: 'Holders buy the coin through QHooks (same price and fees as on QHooks), then stake it.'});
 
 // Where a coin's creator fees come from: Pons (factory record), Ripples (a launch hook knows the token), FOBO (a pool for
@@ -72,7 +77,7 @@ async function tokenInfo(rpc, list) {
 }
 
 // rpc(calls) -> results in order (null on failure).
-export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote}) {
+export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, bringer}) {
   if (!isAddr(coin) || !isAddr(from)) throw Error('coin and from must be 0x addresses.');
   const bps = Number(holderBps);
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
@@ -80,15 +85,17 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote}) 
   const pair = lp ? lp.quote : quote;
   if (!isAddr(pair)) throw Error('Not a Pons, Ripples or FOBO coin: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
   const adapter = lp ? lp.adapter : 0, target = lp ? lp.target : ETH;
-  const createData = S.createV2 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target);
-  const [sim] = await rpc([call(STAKEKIT_V2, createData, from)]);
+  const by = isAddr(bringer) ? low(bringer) : CITY_WALLET;
+  const createData = S.createV3 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target) + aw(by);
+  const [sim] = await rpc([call(STAKEKIT_V3, createData, from)]);
   const w = words(sim);
   if (!w || w.length < 2) throw Error('StakeKit could not simulate this setup right now.');
   const splitter = low(asAddr(w[0])), vault = low(asAddr(w[1]));
-  const transactions = [tx(from, STAKEKIT_V2, createData, `Create the splitter (${bps / 100}% of every fee to stakers, the rest to ${low(to)}) and the coin's staking vault`)];
+  const transactions = [tx(from, STAKEKIT_V3, createData, `Create the splitter (${bps / 100}% of every fee to stakers, the rest to ${low(to)}) and the coin's staking vault`)];
   if (lp) { const m = lp.move(splitter); transactions.push(tx(lp.recipient, m.to, m.data, `Point the coin's ${lp.launchpad} creator fees at the splitter. One way: the splitter cannot move them back.`)); }
   const info = await tokenInfo(rpc, [coin, pair]);
-  return {schema: 'njc-stakekit-setup/v2', chainId: 4663, stakeKit: STAKEKIT_V2, coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
+  return {schema: 'njc-stakekit-setup/v3', chainId: 4663, stakeKit: STAKEKIT_V3, bringer: by,
+    bringerNote: lp && low(lp.recipient) === low(from) ? 'The bringer is named because this setup is signed by the coin\'s fee recipient; it earns 20% of the vault\'s builder share for good.' : 'The bringer is named only when the coin\'s fee recipient signs the first transaction.', coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
     launchpad: lp ? lp.launchpad : 'push', holderBps: bps, payee: low(to), splitter, vault, transactions,
     ...(low(pair) === ETH ? {eth: 'Stakers are paid in WETH (the vault wraps it); the creator\'s part is paid in ETH.'} : {}),
     signers: lp && low(lp.recipient) !== low(from) ? `The second transaction must be signed by the coin's current fee recipient, ${low(lp.recipient)}.` : 'Sign in order.',
@@ -114,8 +121,8 @@ async function liveOf(rpc, r) {
 }
 
 export async function stakeKitStatus({rpc, coin, splitter}) {
-  const [v1, v2] = [await listSplitters(rpc, STAKEKIT), await listSplitters(rpc, STAKEKIT_V2)];
-  const all = [...v1.map(a => [a, 1]), ...v2.map(a => [a, 2])];
+  const [v1, v2, v3] = [await listSplitters(rpc, STAKEKIT), await listSplitters(rpc, STAKEKIT_V2), await listSplitters(rpc, STAKEKIT_V3)];
+  const all = [...v1.map(a => [a, 1]), ...v2.map(a => [a, 2]), ...v3.map(a => [a, 3])];
   const fields = ['coin', 'quote', 'vault', 'holderBps', 'payee', 'pending'];
   const base = !all.length ? [] : await rpc(all.flatMap(([a, ver]) => [...fields.map(f => call(a, S[f])), call(a, ver === 1 ? S.escrow : S.adapter)]));
   const per = fields.length + 1;
@@ -123,7 +130,7 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
     const g = k => words(base[i * per + fields.indexOf(k)]), last = words(base[i * per + fields.length]);
     const p = g('pending') || [0n, 0n, 0n, 0n];
     const launchpad = ver === 1 ? (last?.[0] ? 'pons' : 'push') : (ADAPTER[Number(last?.[0] ?? 0n)] || 'push');
-    return {splitter: a, factory: ver === 1 ? 'v1' : 'v2', coin: low(asAddr(g('coin')[0])), quote: low(asAddr(g('quote')[0])), vault: low(asAddr(g('vault')[0])), launchpad,
+    return {splitter: a, factory: ['', 'v1', 'v2', 'v3'][ver], coin: low(asAddr(g('coin')[0])), quote: low(asAddr(g('quote')[0])), vault: low(asAddr(g('vault')[0])), launchpad,
       holderBps: Number(g('holderBps')[0]), payee: low(asAddr(g('payee')[0])), raw: p};
   });
   if (isAddr(coin)) rows = rows.filter(r => r.coin === low(coin));
@@ -131,16 +138,17 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
   const info = await tokenInfo(rpc, [...new Set(rows.flatMap(r => [r.coin, r.quote]))]);
   const out = [];
   for (const r of rows) {
-    const [rec, hol, tot, st, bp] = await rpc([call(r.splitter, S.received + aw(r.quote)), call(r.splitter, S.toHolders + aw(r.quote)), call(r.vault, S.totalStaked),
-      call(r.vault, S.stream + uw(1)), call(r.vault, S.builderPending)]);
+    const [rec, hol, tot, st, bp, br] = await rpc([call(r.splitter, S.received + aw(r.quote)), call(r.splitter, S.toHolders + aw(r.quote)), call(r.vault, S.totalStaked),
+      call(r.vault, S.stream + uw(1)), call(r.vault, S.builderPending), ...(r.factory === 'v3' ? [call(STAKE_ROUTER, S.bringerOf + aw(r.vault))] : [])]);
     const c = info[r.coin], q = info[r.quote], s = words(st) || [0n, 0n, 0n, 0n], [pq, pc, wq, wc] = r.raw;
     out.push({splitter: r.splitter, factory: r.factory, vault: r.vault, coin: r.coin, coinSymbol: c.symbol, quote: r.quote, quoteSymbol: q.symbol,
       vaultPaysIn: r.quote === ETH ? 'WETH' : q.symbol, launchpad: r.launchpad, live: await liveOf(rpc, r), holderBps: r.holderBps, payee: r.payee,
       totalStaked: units(words(tot)?.[0] ?? 0n, c.decimals), receivedQuote: units(words(rec)?.[0] ?? 0n, q.decimals), toStakersQuote: units(words(hol)?.[0] ?? 0n, q.decimals),
       streamingQuotePerDay: units((s[0] * 86400n) / 10n ** 18n, q.decimals), streamEnds: s[1] ? new Date(Number(s[1]) * 1000).toISOString() : null,
-      waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals)});
+      waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals),
+      ...(r.factory === 'v3' ? {feeRouter: STAKE_ROUTER, bringer: words(br)?.[0] ? low(asAddr(words(br)[0])) : null} : {})});
   }
-  return {schema: 'njc-stakekit-status/v2', chainId: 4663, stakeKit: STAKEKIT_V2, stakeKitV1: STAKEKIT, splitters: out.length, rows: out, fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
+  return {schema: 'njc-stakekit-status/v3', chainId: 4663, stakeKit: STAKEKIT_V3, stakeKitV2: STAKEKIT_V2, stakeKitV1: STAKEKIT, feeRouter: STAKE_ROUTER, splitters: out.length, rows: out, fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
 }
 
 export async function stakeKitTx({rpc, action, from, vault, splitter, amount}) {
@@ -150,7 +158,13 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount}) {
     return {schema: 'njc-stakekit-tx/v1', action, transactions: [tx(from, splitter, S.harvest, 'Claim the coin\'s fees, split them, stream the stakers\' share and pay the creator. Anyone can call it.')], execution: false};
   }
   if (!isAddr(vault)) throw Error(`${action} needs vault (from stake_kit_status).`);
-  if (action === 'claim_builder') return {schema: 'njc-stakekit-tx/v1', action, transactions: [tx(from, vault, S.claimBuilder, 'Pay the vault\'s builder share to its builder (always the builder; anyone can call it).')], execution: false};
+  if (action === 'claim_builder') {
+    const [b] = await rpc([call(vault, '0xd7e84fbf')]); // builder()
+    const viaRouter = words(b)?.[0] != null && low(asAddr(words(b)[0])) === STAKE_ROUTER;
+    return {schema: 'njc-stakekit-tx/v1', action, transactions: [viaRouter
+      ? tx(from, STAKE_ROUTER, S.settle + aw(vault), 'Collect the vault\'s builder share and split it 70% New Jazz City, 20% the bringer, 10% held for QHooks. Anyone can call it.')
+      : tx(from, vault, S.claimBuilder, 'Pay the vault\'s builder share to its builder (always the builder; anyone can call it).')], execution: false};
+  }
   const [tk, st, er] = await rpc([call(vault, '0xfc0c546a'), call(vault, S.staked + aw(from)), call(vault, S.earned + aw(from))]);
   const coin = words(tk) ? low(asAddr(words(tk)[0])) : null;
   if (!coin) throw Error('No staking vault at that address yet (stake_kit_setup creates it).');
