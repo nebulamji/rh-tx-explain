@@ -6,7 +6,7 @@ export const CA = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothing|agents4663|jazzdept)$/i;
 const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
 export const RULES = [
-  'A post counts when it names $JAZZ, carries the contract address ' + CA + ', or links New Jazz City.',
+  'A post counts when it carries the contract address ' + CA + ', names New Jazz City, JazzCats or @JAZZWORLDPEACE, or names $JAZZ with Robinhood Chain, agents or Pons ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
   'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',
   'Replies under New Jazz City\'s own posts count at a quarter. Original posts and quotes count in full.',
   'Accounts under 30 days old or under 25 followers do not score; at most 3 posts per account per day; the same text from two accounts counts once.',
@@ -20,14 +20,17 @@ export function weekOf(now) {
   const start = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - back) + off;
   return {start: new Date(start).toISOString(), end: new Date(start + 7 * DAY).toISOString()};
 }
-const counts = p => p.hasCashtag || p.hasCA || /newjazzcity|new jazz city/i.test(p.text || '');
+// $JAZZ is also Jazz Pharmaceuticals' Nasdaq ticker: the cashtag alone is not enough. A post counts with our address, a
+// New Jazz City / JazzCat / our-account mention, or $JAZZ next to Robinhood Chain, agent or Pons context.
+const OURS = /newjazzcity|new jazz city|jazzcat|@jazzworldpeace|@new_jazz_city/i, CONTEXT = /robinhood|\bagents?\b|\bpons\b|\bnjc\b|onchain|on-chain/i;
+const counts = p => p.hasCA || OURS.test(p.text || '') || (p.hasCashtag && CONTEXT.test(p.text || ''));
 export function projectYaps(store, {now = Date.now(), pot = null} = {}) {
   const {start, end} = weekOf(now), s = Date.parse(start), e = Date.parse(end);
   const excluded = {}, out = r => { excluded[r] = (excluded[r] || 0) + 1; return null; }, seenText = new Set(), perDay = new Map();
   const posts = Object.values(store?.posts || {}).filter(p => p && Date.parse(p.at) >= s && Date.parse(p.at) < e && !OWN.test(p.handle || ''))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const scored = posts.map(p => {
-    if (!counts(p)) return out('does not name $JAZZ, the address or New Jazz City');
+    if (!counts(p)) return out('not about New Jazz City or its $JAZZ');
     const age = (Date.parse(p.at) - Date.parse(p.accountCreated)) / DAY;
     if (Number.isFinite(age) && age < MIN_AGE_DAYS) return out('account under 30 days old');
     if (p.followers !== null && p.followers !== undefined && p.followers < MIN_FOLLOWERS) return out('under 25 followers');
