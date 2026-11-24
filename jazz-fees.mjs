@@ -47,7 +47,8 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
   const usdgLogs = {fromCurve: [pad(JAZZ_CURVE)], claims: [pad(PONS_FEE_ESCROW), pad(city)], buys: [null, pad(JAZZ_CURVE)], toSplitter: [pad(PONS_FEE_ESCROW), pad(JAZZ_SPLITTER)]};
   const otherLogs = {
     creditsCity: {address: PONS_FEE_ESCROW, topics: [ESCROW_CREDIT, pad(city), null, pad(JAZZ_CURVE)]},
-    creditsSplitter: {address: PONS_FEE_ESCROW, topics: [ESCROW_CREDIT, pad(JAZZ_SPLITTER), null, pad(JAZZ_CURVE)]},
+    // The splitter is only $JAZZ's recipient, so every credit to it counts, from the curve or (after graduation) the pool.
+    creditsSplitter: {address: PONS_FEE_ESCROW, topics: [ESCROW_CREDIT, pad(JAZZ_SPLITTER)]},
     harvests: {address: JAZZ_SPLITTER, topics: [HARVESTED, pad(USDG)]},
     stakerClaims: {address: JAZZ_VAULT, topics: [CLAIMED]}};
   const out = Object.fromEntries([...Object.keys(usdgLogs), ...Object.keys(otherLogs)].map(k => [k, []]));
