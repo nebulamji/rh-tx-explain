@@ -18,8 +18,8 @@ export function holderPass(row, {staking = null, day = new Date().toISOString().
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
     unlocks: perks(tier), tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
     staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], what: 'staked $JAZZ is a utility position: it counts toward your tier and staker standing, and stakers receive a share of real $JAZZ trading fees in USDG as they arrive. Not an investment, and never a promised amount.',
-        rules: staking.rules || null, tier: '$JAZZ staked here counts toward your tier like $JAZZ in your wallet; a direct stake into the StakeKit vault does not.'}
-      : {live: false, note: '$JAZZ staking reopens soon on its long-term vault, with locks up to 730 days.'},
+        rules: staking.rules || null, tier: '$JAZZ staked here counts toward your tier like $JAZZ in your wallet.'}
+      : {live: false, note: 'New Jazz City\'s tools do not prepare new $JAZZ stakes. $JAZZ already staked in its StakeKit vault still counts toward your tier, and stake_kit_tx prepares unstake, claim and exit for it.'},
     next_steps: [
       {do: 'buy $JAZZ', call: {tool: 'buy_jazz', arguments: {usdg: '1', trader: row.address}}},
       {do: 'use the holder key on paid reads and the jobs board', sign: sign || `Jazz holder ${row.address} ${day}`, signFrom: 'https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, send: 'header x-jazz-holder: <address>.<signature> (the MCP jobs_board takes it as the holder argument)'},

@@ -65,3 +65,10 @@ test('payment challenges carrying holder or payment context cannot be shared-cac
  assert.equal(r.status,402);assert.equal(r.headers.get('cache-control'),'private, no-store');
  for(const field of ['x-jazz-holder','x-payment','payment-signature'])assert(r.headers.get('vary').toLowerCase().includes(field));
 });
+test('StakeKit new setups and stakes stay closed even when a caller passes open=true (query or MCP argument)',async()=>{
+ const q=await worker.fetch(new Request(origin+'/stakekit/setup?coin=0x'+'1'.repeat(40)+'&from=0x'+'2'.repeat(40)+'&holderBps=2500&open=true'),{CITY_WALLET:CITY},{});
+ assert.equal(q.status,400);assert.match((await q.json()).error,/not preparing new setups/);
+ const m=await worker.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:7,method:'tools/call',
+  params:{name:'stake_kit_tx',arguments:{action:'stake',from:'0x'+'2'.repeat(40),vault:'0x'+'3'.repeat(40),amount:'1000',open:true}}})}),{CITY_WALLET:CITY},{});
+ assert.match(JSON.stringify(await m.json()),/not preparing new setups or new stakes/);
+});

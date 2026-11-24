@@ -1,6 +1,6 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -37,13 +37,13 @@ import {keccak_256} from '@noble/hashes/sha3';
 const FOBO_KEY = a('0x' + '0'.repeat(40)) + a(FCOIN) + u(0) + u(60) + a(FOBO_HOOK);
 const FOBO_POOL = '0xb5217bb4' + Array.from(keccak_256(Uint8Array.from(FOBO_KEY.match(/../g), x => parseInt(x, 16))), b => b.toString(16).padStart(2, '0')).join('');
 test('setup on a Pons coin: create, then the current recipient points the fees at the splitter', async () => {
-  const r = await stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500});
+  const r = await stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500});
   assert.equal(r.launchpad, 'pons'); assert.equal(r.splitter, SPLITTER); assert.equal(r.vault, VAULT); assert.equal(r.quoteSymbol, 'USDG');
   assert.equal(r.transactions.length, 2);
   assert.equal(r.transactions[0].to, STAKEKIT_V3);
   assert.equal(r.transactions[0].data, '0x82e51c7f' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1) + a('0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e') + a('0x' + '0'.repeat(40)));
   assert.equal(r.bringer, null); assert.match(r.bringerNote, /No bringer named/);
-  const b = await stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500, bringer: OTHER});
+  const b = await stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500, bringer: OTHER});
   assert.equal(b.transactions[0].data.slice(-64), a(OTHER));
   assert.equal(r.transactions[1].to, PONS_FACTORY); assert.equal(r.transactions[1].from, CREATOR);
   assert.equal(r.transactions[1].data, '0x2931861b' + a(COIN) + a(SPLITTER));
@@ -51,21 +51,21 @@ test('setup on a Pons coin: create, then the current recipient points the fees a
   assert.equal(r.buy.tool, 'qhooks_trade'); assert.equal(r.execution, false);
 });
 test('setup names the real recipient when someone else asks; bad inputs are refused', async () => {
-  const r = await stakeKitSetup({rpc: chain({recipient: OTHER}), coin: COIN, from: CREATOR, holderBps: 1000});
+  const r = await stakeKitSetup({open: true, rpc: chain({recipient: OTHER}), coin: COIN, from: CREATOR, holderBps: 1000});
   assert.equal(r.transactions[1].from, OTHER); assert.match(r.signers, /current fee recipient/);
-  await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 0}), /holderBps/);
-  await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 10001}), /holderBps/);
-  await assert.rejects(stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons, Ripples or FOBO coin: pass quote/);
-  const push = await stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500, quote: USDG});
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 0}), /holderBps/);
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 10001}), /holderBps/);
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons, Ripples or FOBO coin: pass quote/);
+  const push = await stakeKitSetup({open: true, rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500, quote: USDG});
   assert.equal(push.launchpad, 'push'); assert.equal(push.transactions.length, 1); assert.ok(push.push);
   assert.equal(push.transactions[0].data.slice(-192, -64), u(0) + u(0));
 });
 test('setup finds a Ripples ETH market and a FOBO ETH pool, and names the right recipient move', async () => {
-  const r = await stakeKitSetup({rpc: chain(), coin: RCOIN, from: CREATOR, holderBps: 2000});
+  const r = await stakeKitSetup({open: true, rpc: chain(), coin: RCOIN, from: CREATOR, holderBps: 2000});
   assert.equal(r.launchpad, 'ripples'); assert.equal(r.quote, '0x' + '0'.repeat(40)); assert.equal(r.quoteSymbol, 'ETH'); assert.ok(r.eth);
   assert.equal(r.transactions[0].data.slice(-192, -64), u(2) + a(RIPPLES_HOOKS[0]));
   assert.equal(r.transactions[1].to, RIPPLES_HOOKS[0]); assert.equal(r.transactions[1].data, '0xed8ef7a3' + PID.slice(2) + a(SPLITTER));
-  const f = await stakeKitSetup({rpc: chain(), coin: FCOIN, from: CREATOR, holderBps: 2000});
+  const f = await stakeKitSetup({open: true, rpc: chain(), coin: FCOIN, from: CREATOR, holderBps: 2000});
   assert.equal(f.launchpad, 'fobo'); assert.equal(f.quoteSymbol, 'ETH');
   assert.equal(f.transactions[0].data.slice(-192, -64), u(3) + a(FOBO_HOOK));
   assert.equal(f.transactions[1].to, FOBO_HOOK); assert.equal(f.transactions[1].data, '0xd4b3aef0' + FOBO_KEY + a(SPLITTER));
@@ -82,23 +82,23 @@ test('status reads every splitter: live, staked, fees to stakers, streaming per 
   assert.equal((await stakeKitStatus({rpc: chain({splitters: [SPLITTER]}), coin: OTHER})).splitters, 0);
 });
 test('stake approves exactly the amount when needed; claim, exit, harvest and claim_builder are one call each', async () => {
-  const s = await stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
+  const s = await stakeKitTx({open: true, rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
   assert.deepEqual(s.transactions.map(t => t.data.slice(0, 10)), ['0x095ea7b3', '0xa694fc3a']);
   assert.equal(s.transactions[0].data, '0x095ea7b3' + a(VAULT) + u(1000));
   assert.equal(s.position.staked, (5n * 10n ** 23n).toString()); assert.deepEqual(s.position.earned, ['0', '1250000']);
-  const s2 = await stakeKitTx({rpc: chain({allowance: 10n ** 30n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
+  const s2 = await stakeKitTx({open: true, rpc: chain({allowance: 10n ** 30n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
   assert.equal(s2.transactions.length, 1);
-  await assert.rejects(stakeKitTx({rpc: chain({balance: 1n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'}), /qhooks_trade/);
+  await assert.rejects(stakeKitTx({open: true, rpc: chain({balance: 1n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'}), /qhooks_trade/);
   for (const [action, sel] of [['claim', '0x4e71d92d'], ['exit', '0xe9fad8ee']])
     assert.equal((await stakeKitTx({rpc: chain(), action, from: CREATOR, vault: VAULT})).transactions[0].data, sel);
   assert.equal((await stakeKitTx({rpc: chain(), action: 'harvest', from: OTHER, splitter: SPLITTER})).transactions[0].data, '0x4641257d');
-  await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '0'}), /amount/);
+  await assert.rejects(stakeKitTx({open: true, rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '0'}), /amount/);
   await assert.rejects(stakeKitTx({rpc: chain(), action: 'nope', from: CREATOR, vault: VAULT}), /action is one of/);
 });
 test('stake_kit_tx refuses a contract that only looks like a vault', async () => {
   const FAKE = '0x' + 'd'.repeat(40);
   const dressed = async calls => (await chain()(calls)).map((r, i) => calls[i][1][0].to === FAKE && calls[i][1][0].data.startsWith('0xfc0c546a') ? '0x' + a(COIN) : r);
-  await assert.rejects(stakeKitTx({rpc: dressed, action: 'stake', from: CREATOR, vault: FAKE, amount: '1000'}), /not a StakeKit vault/);
+  await assert.rejects(stakeKitTx({open: true, rpc: dressed, action: 'stake', from: CREATOR, vault: FAKE, amount: '1000'}), /not a StakeKit vault/);
   await assert.rejects(stakeKitTx({rpc: dressed, action: 'claim', from: CREATOR, vault: FAKE}), /not a StakeKit vault/);
   const v1 = await stakeKitTx({rpc: async calls => (await chain({splitters: [SPLITTER]})(calls)).map((r, i) => calls[i][1][0].to === STAKE_ROUTER ? '0x' + u(0) : r), action: 'claim', from: CREATOR, vault: VAULT});
   assert.equal(v1.transactions[0].data, '0x4e71d92d'); // a V1/V2 vault is found through its factory's splitter
@@ -106,7 +106,27 @@ test('stake_kit_tx refuses a contract that only looks like a vault', async () =>
 test('$JAZZ stakes are closed before any read: neither the retired timed vault nor its StakeKit vault ever gets deposit calldata', async () => {
   const noRpc = async () => { throw Error('no read should happen'); };
   for (const vault of [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT])
-    await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: CREATOR, vault, amount: '1000'}), e => e.message === JAZZ_STAKING_CLOSED);
+    await assert.rejects(stakeKitTx({open: true, rpc: noRpc, action: 'stake', from: CREATOR, vault, amount: '1000'}), e => e.message === JAZZ_STAKING_CLOSED);
+});
+test('an existing $JAZZ staker is never stuck: unstake, claim and exit are prepared against its StakeKit vault, and the refusal says the vault cannot be paused', async () => {
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', S = 54_867n * 10n ** 18n;
+  const live = async calls => calls.map(([, p]) => {
+    const {to, data} = p[0];
+    if (to === STAKE_ROUTER) return '0x' + u(1);                              // isVault: the V3 router registered it
+    if (data.startsWith('0xfc0c546a')) return '0x' + a(JAZZ);                 // token()
+    if (data.startsWith('0x98807d84')) return '0x' + u(S);                    // staked(from)
+    if (data.startsWith('0x008cc262')) return '0x' + u(0) + u(726768);        // earned(from)
+    return '0x' + u(0);
+  });
+  const un = await stakeKitTx({rpc: live, action: 'unstake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(S)});
+  assert.equal(un.transactions.length, 1); assert.equal(un.transactions[0].to, JAZZ_DIRECT_VAULT); assert.ok(un.transactions[0].data.startsWith('0x2e17de78'));
+  const cl = await stakeKitTx({rpc: live, action: 'claim', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(cl.transactions[0].data, '0x4e71d92d'); assert.deepEqual(cl.position.earned, ['0', '726768']);
+  const ex = await stakeKitTx({rpc: live, action: 'exit', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(ex.transactions[0].data, '0xe9fad8ee');
+  for (const r of [un, cl, ex]) { assert.equal(r.execution, false); assert.equal(r.buy, undefined); }
+  assert.match(JAZZ_STAKING_CLOSED, /no owner and no pause/); assert.match(JAZZ_STAKING_CLOSED, /unstake, claim and exit/);
+  assert.doesNotMatch(JAZZ_STAKING_CLOSED, /soon|reopen|730|paused until/i);
 });
 test('the retired timed vault still lets anyone harvest and members leave or claim', async () => {
   const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
@@ -115,6 +135,16 @@ test('the retired timed vault still lets anyone harvest and members leave or cla
   assert.equal(h.transactions[0].to, JAZZ_TIMED_VAULT); assert.equal(h.transactions[0].data, '0x4641257d');
   await assert.rejects(stakeKitTx({rpc: empty, action: 'claim', from: OTHER, vault: JAZZ_TIMED_VAULT}), /No \$JAZZ staking positions/);
   await assert.rejects(stakeKitTx({rpc: empty, action: 'unstake', from: OTHER, vault: JAZZ_TIMED_VAULT}), /unstake needs position/);
+});
+test('new setups and new stakes are not prepared for any coin by default, before any read; status, harvest, unstake, claim and exit still are', async () => {
+  const noRpc = async () => { throw Error('no read should happen'); };
+  await assert.rejects(stakeKitSetup({rpc: noRpc, coin: COIN, from: CREATOR, holderBps: 2500}), e => e.message === STAKEKIT_NEW_CLOSED);
+  await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'}), e => e.message === STAKEKIT_NEW_CLOSED);
+  const h = await stakeKitTx({rpc: noRpc, action: 'harvest', from: OTHER, splitter: SPLITTER});
+  assert.equal(h.transactions[0].data, '0x4641257d');
+  for (const action of ['claim', 'exit']) assert.ok((await stakeKitTx({rpc: chain(), action, from: CREATOR, vault: VAULT})).transactions.length);
+  assert.ok((await stakeKitTx({rpc: chain(), action: 'unstake', from: CREATOR, vault: VAULT, amount: '1000'})).transactions.length);
+  assert.doesNotMatch(STAKEKIT_NEW_CLOSED, /soon|reopen/i);
 });
 test('no splitters yet reads as an empty list without an empty RPC batch', async () => {
   const r = await stakeKitStatus({rpc: async calls => { assert.ok(calls.length > 0, 'never an empty batch'); return chain()(calls); }});
@@ -135,7 +165,7 @@ test('every Ripples hook is a full 20-byte address', () => {
   for (const h of RIPPLES_HOOKS) assert.match(h, /^0x[0-9a-f]{40}$/);
 });
 test('a FOBO key that does not pair (quote, coin) is never used: no splitter, no fee move', async () => {
-  await assert.rejects(stakeKitSetup({rpc: chain({foboReversed: true}), coin: FCOIN, from: CREATOR, holderBps: 2000}), /Not a Pons, Ripples or FOBO coin/);
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain({foboReversed: true}), coin: FCOIN, from: CREATOR, holderBps: 2000}), /Not a Pons, Ripples or FOBO coin/);
 });
 test('one unreadable splitter is reported, never breaks the status of the others', async () => {
   const BAD = '0x' + '9'.repeat(40), base = chain({splitters: [SPLITTER, BAD], recipient: SPLITTER});
