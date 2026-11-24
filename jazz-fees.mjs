@@ -1,7 +1,7 @@
 // $JAZZ creator fees, read from Robinhood Chain: where the 3.3% creator tax on every $JAZZ trade has gone.
 // Read-only. No signer, claim, harvest, swap or allocation happens here.
 // Two legs, never added twice:
-//   legacy   — before 2026-11-24 05:52 UTC the Pons fee escrow credited the City wallet, which claimed it (escrow → City).
+//   legacy   — before 2026-11-24 05:39 UTC (block 121995843) the Pons fee escrow credited the City wallet, which claimed it (escrow → City).
 //   splitter — since then the escrow credits StakeKit's splitter, $JAZZ's one-way creator-fee recipient. Anyone can call
 //              harvest(): it claims from the escrow and, in the same transaction, sends HOLDER_BPS (20%) to the staking vault
 //              and the rest to the splitter's payee. The vault (QHooks' QStakeModule) takes its builder share (10% of what
