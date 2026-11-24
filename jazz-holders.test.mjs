@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jazzHolders, holderRow, JAZZ_STAKE_VAULT} from './jazz-holders.mjs';
+import {jazzHolders, holderRow, JAZZ_STAKE_VAULT, JAZZ_TIMED_VAULT} from './jazz-holders.mjs';
 import {JAZZ_CURVE, JAZZ_MINT_BLOCK} from './jazz-fees.mjs';
 const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0'), J = n => '0x' + (BigInt(n) * 10n ** 18n).toString(16);
 const A = '0x' + 'a'.repeat(40), B = '0x' + 'b'.repeat(40), ZERO = '0x' + '0'.repeat(40);
@@ -35,29 +35,44 @@ test('holding age resets when the balance falls under the minimum; the curve and
 test('a failed log read is an error, never an empty holder list', async () => {
   await assert.rejects(jazzHolders({rpc: async calls => calls.map(([m]) => m === 'eth_blockNumber' ? '0x' + (JAZZ_MINT_BLOCK + 10).toString(16) : null)}), /could not be read/);
 });
-test('staking is not an exit: staked JAZZ counts as held, the holding age keeps running, rewards add, income sent in is no one\'s stake', async () => {
-  const V = JAZZ_STAKE_VAULT, C = '0x' + 'c'.repeat(40);
+// A TimedStakeVault read: positionsOf(owner) lists ids, position(id) is 9 words (owner, lockDays, withdrawn, activation,
+// lockEnd, requestedAt, settledAt, amount, unit).
+const u64 = n => BigInt(n).toString(16).padStart(64, '0');
+const timedVault = positions => ([m, p]) => {
+  if (m !== 'eth_call') return undefined;
+  const {to, data} = p[0]; assert.equal(to, JAZZ_TIMED_VAULT);
+  if (data.startsWith('0xf867d46b')) { const who = '0x' + data.slice(-40), ids = Object.keys(positions).filter(id => positions[id].owner === who); return '0x' + u64(32) + u64(ids.length) + ids.map(u64).join(''); }
+  if (data.startsWith('0xf7a95a9e')) { const q = positions[Number(BigInt('0x' + data.slice(10)))]; return '0x' + [0, 90, q.withdrawn ? 1 : 0, 0, 0, 0, 0].map(u64).join('') + u64(BigInt(q.amount) * 10n ** 18n) + u64(1); }
+  return null;
+};
+const chainWith = (logs, onCall) => async calls => Promise.all(calls.map(async ([m, p]) => {
+  const c = onCall([m, p]); if (c !== undefined) return c;
+  if (m === 'eth_getLogs') return logs.filter(l => BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock));
+  return (await rpc([[m, p]]))[0];
+}));
+test('staking through New Jazz City\'s vault is not an exit: staked JAZZ counts as held, the holding age keeps running, rewards add, income sent in is no one\'s stake', async () => {
+  const V = JAZZ_TIMED_VAULT, C = '0x' + 'c'.repeat(40);
   const logs = [...LOGS,
     tx(9, 1, A, V, 100_000),            // A stakes 100K of 110K on day 9
     tx(9, 2, JAZZ_CURVE, C, 6_000),
     tx(9, 3, C, V, 5_000),              // C sends 5K straight in (income, not a stake)
     tx(10, 0, V, A, 2_000),             // A claims 2K of JAZZ rewards
-    tx(10, 1, V, A, 40_000),            // then unstakes 40K: the vault still holds 60K for A
+    tx(10, 1, V, A, 40_000),            // then withdraws a 40K position: the vault still holds 60K for A
   ];
-  const onChain = {[A]: 60_000n, [C]: 0n};
-  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: async calls => Promise.all(calls.map(async ([m, p]) => {
-    if (m === 'eth_call') { const who = '0x' + p[0].data.slice(-40); assert.equal(p[0].to, V); return '0x' + (((onChain[who] ?? 0n)) * 10n ** 18n).toString(16).padStart(64, '0'); }
-    if (m === 'eth_getLogs') return logs.filter(l => BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock));
-    return (await rpc([[m, p]]))[0];
-  }))});
+  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, timedVault({1: {owner: A, amount: 60_000}, 2: {owner: A, amount: 40_000, withdrawn: true}}))});
   const a = r.rows.find(x => x.address === A), c = r.rows.find(x => x.address === C);
   assert.equal(r.stakeVault, V); assert.equal(r.rows.some(x => x.address === V), false);
   assert.equal(a.balance, 112000); assert.equal(a.staked, 60000); assert.equal(a.daysAboveMinimum, 2); assert.equal(a.daysHolding, 9);
   assert.equal(c.balance, 1000); assert.equal(c.staked, 0);
 });
+test('JAZZ staked straight into the StakeKit vault, around the staking rules, does not count as held', async () => {
+  const logs = [...LOGS, tx(9, 1, A, JAZZ_STAKE_VAULT, 100_000)]; // A stakes 100K of 110K directly
+  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, timedVault({}))});
+  const a = r.rows.find(x => x.address === A);
+  assert.equal(a.balance, 10000); assert.equal(a.staked, 0); assert.equal(a.aboveMinimum, false);
+  assert.equal(r.rows.some(x => x.address === JAZZ_STAKE_VAULT), false);
+});
 test('a failed staked read is an error, never a missing stake', async () => {
-  const logs = [...LOGS, tx(9, 1, A, JAZZ_STAKE_VAULT, 100_000)];
-  await assert.rejects(jazzHolders({rpc: async calls => Promise.all(calls.map(async ([m, p]) => m === 'eth_call' ? null
-    : m === 'eth_getLogs' ? logs.filter(l => BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock))
-    : (await rpc([[m, p]]))[0]))}), /Staked balances could not be read/);
+  const logs = [...LOGS, tx(9, 1, A, JAZZ_TIMED_VAULT, 100_000)];
+  await assert.rejects(jazzHolders({rpc: chainWith(logs, ([m]) => m === 'eth_call' ? null : undefined)}), /Staked balances could not be read/);
 });

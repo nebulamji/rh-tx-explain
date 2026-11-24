@@ -1,22 +1,53 @@
 // $JAZZ holders and how long they have held, read from Robinhood Chain: every JAZZ Transfer since the mint, replayed in order.
 // For each wallet with a balance: when it first received JAZZ, since when it has held continuously, and since when it has
 // stayed at or above the holder minimum (the holding age the seniority tiers use). A Cat's own wallet is a wallet like any
-// other here. JAZZ staked in the holder staking vault still counts as held: moving it in is not an exit, and unstaking
-// returns what was staked without restarting the clock. Read-only; no signer, claim or allocation.
+// other here. JAZZ staked in New Jazz City's staking vault (TimedStakeVault) still counts as held: moving it in is not an
+// exit, and withdrawing returns what was staked without restarting the clock. JAZZ staked straight into the StakeKit vault
+// underneath, around the staking rules, does not count: for holder perks it has left. Read-only; no signer, claim or allocation.
 import {JAZZ, JAZZ_CURVE, JAZZ_MINT_BLOCK} from './jazz-fees.mjs';
+import {JAZZ_TIMED_VAULT} from './stakekit.mjs';
 export const HOLDER_MINIMUM = 100000;
 // $JAZZ's StakeKit vault: qHooks' QStakeModule for (JAZZ, USDG, builder the StakeFeeRouter at 10%),
 // StakeKitV3.vaultFor(JAZZ, USDG) on 0xF13723d3Bd3455a8A0Bc240f23295564f858bA86. No code there yet reads as nothing staked.
 export const JAZZ_STAKE_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
+export {JAZZ_TIMED_VAULT};
 const STAKED = '0x98807d84'; // staked(address)
+const POSITIONS_OF = '0xf867d46b', POSITION = '0xf7a95a9e'; // TimedStakeVault positionsOf(address), position(uint256)
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const SKIP = new Set([JAZZ_CURVE, JAZZ_STAKE_VAULT, '0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
+const SKIP = new Set([JAZZ_CURVE, JAZZ_STAKE_VAULT, JAZZ_TIMED_VAULT, '0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const WINDOW = 2_000_000n, DAY = 86400;
 const hx = n => '0x' + n.toString(16);
 const addr = t => '0x' + t.slice(26).toLowerCase();
 
 // rpc(calls) -> results in order (null on failure).
-export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => Date.now(), vault = JAZZ_STAKE_VAULT}) {
+const word = (r, i) => BigInt('0x' + r.slice(2 + 64 * i, 66 + 64 * i));
+const okWords = r => typeof r === 'string' && /^0x([0-9a-f]{64})*$/i.test(r);
+// What each address has staked in `vault` at `block`: StakeKit's staked(address), or the sum of a TimedStakeVault owner's
+// positions not yet withdrawn.
+async function stakedIn(rpc, vault, addrs, block) {
+  const out = [];
+  for (let i = 0; i < addrs.length; i += 25) {
+    const part = addrs.slice(i, i + 25);
+    if (vault !== JAZZ_TIMED_VAULT) {
+      const r = await rpc(part.map(a => ['eth_call', [{to: vault, data: STAKED + a.slice(2).padStart(64, '0')}, block]]));
+      r.forEach(x => { if (!okWords(x) || x.length > 66) throw Error('Staked balances could not be read right now.'); out.push(x === '0x' ? 0n : BigInt(x)); });
+      continue;
+    }
+    const lists = (await rpc(part.map(a => ['eth_call', [{to: vault, data: POSITIONS_OF + a.slice(2).padStart(64, '0')}, block]]))).map(x => {
+      if (!okWords(x) || x.length < 130) throw Error('Staked balances could not be read right now.');
+      const n = Number(word(x, 1)); return Array.from({length: n}, (_, k) => word(x, 2 + k));
+    });
+    const flat = lists.flatMap((l, k) => l.map(id => [k, id])), sums = part.map(() => 0n);
+    for (let j = 0; j < flat.length; j += 25) {
+      const chunk = flat.slice(j, j + 25), r = await rpc(chunk.map(([, id]) => ['eth_call', [{to: vault, data: POSITION + id.toString(16).padStart(64, '0')}, block]]));
+      r.forEach((x, k) => { if (!okWords(x) || x.length < 2 + 64 * 9) throw Error('Staked balances could not be read right now.'); if (word(x, 2) === 0n) sums[chunk[k][0]] += word(x, 7); });
+    }
+    out.push(...sums);
+  }
+  return out;
+}
+
+export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => Date.now(), vault = JAZZ_TIMED_VAULT}) {
   const [head] = await rpc([['eth_blockNumber', []]]);
   if (typeof head !== 'string') throw Error('Robinhood Chain unavailable.');
   const latest = BigInt(head), logs = [];
@@ -46,15 +77,8 @@ export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => 
   }
   // The vault's own staked() is the stake: a plain transfer in (income) is no one's stake, and a claim the replay counted as
   // stake coming back is corrected here. Ages above come from the replay.
-  const stakers = [...w.entries()].filter(([, s]) => s.sentToVault);
-  for (let i = 0; i < stakers.length; i += 25) {
-    const part = stakers.slice(i, i + 25), r = await rpc(part.map(([a]) => ['eth_call', [{to: vault, data: STAKED + a.slice(2).padStart(64, '0')}, hx(latest)]]));
-    part.forEach(([, s], k) => {
-      if (typeof r[k] !== 'string' || !/^0x([0-9a-f]{64})?$/i.test(r[k])) throw Error('Staked balances could not be read right now.');
-      const onChain = r[k] === '0x' ? 0n : BigInt(r[k]);
-      s.bal += onChain - s.staked; s.staked = onChain;
-    });
-  }
+  const stakers = [...w.entries()].filter(([, s]) => s.sentToVault), onChain = await stakedIn(rpc, vault, stakers.map(([a]) => a), hx(latest));
+  stakers.forEach(([, s], k) => { s.bal += onChain[k] - s.staked; s.staked = onChain[k]; });
   const rows = [...w.entries()].filter(([, s]) => s.bal > 0n);
   const need = [...new Set(rows.flatMap(([, s]) => [s.first, s.holding, s.above]).filter(b => b != null))];
   const ts = new Map();
@@ -70,7 +94,7 @@ export async function jazzHolders({rpc, minimum = HOLDER_MINIMUM, clock = () => 
     .sort((a, b) => b.balance - a.balance);
   return {schema: 'njc-jazz-holders/v1', observedAt: new Date(clock()).toISOString(), chainId: 4663, token: JAZZ, stakeVault: vault, block: Number(latest), minimum,
     holders: holders.length, atOrAboveMinimum: holders.filter(h => h.aboveMinimum).length, rows: holders,
-    note: 'balance is wallet plus staked in the stake vault; staking is not an exit. holdingSince: the last time the balance rose from zero and stayed above it. aboveMinimumSince: the last time it reached the minimum and stayed at or above it (holding age). The curve, zero and burn addresses are not holders.',
+    note: 'balance is wallet plus $JAZZ staked through New Jazz City\'s staking vault; staking there is not an exit, and $JAZZ staked straight into the StakeKit vault underneath does not count. holdingSince: the last time the balance rose from zero and stayed above it. aboveMinimumSince: the last time it reached the minimum and stayed at or above it (holding age). The curve, zero and burn addresses are not holders.',
     execution: false, spendingAuthority: false};
 }
 export function holderRow(r, address) {
