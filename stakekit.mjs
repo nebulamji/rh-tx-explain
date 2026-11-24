@@ -170,6 +170,9 @@ export const JAZZ_DIRECT_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
 const TV = {coin: '0x11df9995', positionsOf: '0xf867d46b', position: '0xf7a95a9e', earned: '0x4d6ed8c4', deposit: '0x845603a6',
   requestUnstake: '0x23095721', withdraw: '0x2e1a7d4d', claim: '0x6ba4c138', harvest: '0x4641257d'};
 const LOCKS = [0, 30, 60, 90], COOLDOWN_S = 7 * 86400;
+// Paused 11-24 before any deposit: $JAZZ staking reopens on its long-term vault (locks up to 730 days), so no one is locked
+// into this one as it is replaced. Unstake and claim stay open.
+const DEPOSITS_PAUSED = true;
 const isoS = s => s ? new Date(Number(s) * 1000).toISOString() : null;
 const uintArray = r => { const w = words(r); if (!w || w.length < 2) return null; const n = Number(w[1]); return w.length >= 2 + n ? w.slice(2, 2 + n) : null; };
 
@@ -190,6 +193,7 @@ export async function timedPositions(rpc, owner) {
 async function timedTx({rpc, action, from, amount, lockDays = 0, position}) {
   const V = JAZZ_TIMED_VAULT, {coin, positions} = await timedPositions(rpc, from), live = positions.filter(p => !p.withdrawn), transactions = [];
   const rules = 'Earns from the start of the second day after it lands; this week\'s rewards stream next week; locked lockDays from then (0, 30, 60, 90 days: 1x, 1.25x, 1.5x, 2x), +10% a week of seniority up to +50%; unstaking takes 7 days.';
+  if (action === 'stake' && DEPOSITS_PAUSED) throw Error('$JAZZ staking reopens soon on its long-term vault, with locks up to 730 days; new deposits are paused until then.');
   if (action === 'stake') {
     if (!/^[0-9]+$/.test(String(amount || '')) || BigInt(amount) === 0n) throw Error('amount is raw units of $JAZZ.');
     if (!LOCKS.includes(Number(lockDays))) throw Error('lockDays is 0, 30, 60 or 90.');
