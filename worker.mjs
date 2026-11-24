@@ -13,7 +13,7 @@ import {jazzHolders, holderRow} from './jazz-holders.mjs';
 import {revenueTokens} from './revenue-tokens.mjs';
 import {projectMeows, linkMessage} from './meows.mjs';
 import {holderPass as holderPassCard} from './holder-pass.mjs';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, timedPositions, STAKEKIT_V3, JAZZ_TIMED_VAULT} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
@@ -968,7 +968,7 @@ const STAKE_KIT_TOOLS = [
     inputSchema: {type: 'object', properties: {coin: {type: 'string'}, splitter: {type: 'string'}}}},
   {name: 'stake_kit_tx', title: 'Staking for any coin: stake, claim, harvest (unsigned)', description: 'Free. Unsigned transactions for StakeKit: stake (approves exactly the amount if needed), unstake, claim, exit, harvest (anyone: claim the coin\'s fees, split, stream) and claim_builder. amount is raw units of the coin. To buy the coin first, use qhooks_trade. $JAZZ is a utility coin: staking reopens soon on its long-term vault, with locks up to 730 days, and new deposits are paused until then. A direct $JAZZ stake into its StakeKit vault is refused.',
     inputSchema: {type: 'object', properties: {action: {type: 'string', enum: ['stake', 'unstake', 'claim', 'exit', 'harvest', 'claim_builder']}, from: {type: 'string'},
-      vault: {type: 'string'}, splitter: {type: 'string'}, amount: {type: 'string', description: 'raw units'}, lockDays: {type: 'integer', enum: [0, 30, 60, 90], description: '$JAZZ staking vault only'}, position: {type: 'string', description: '$JAZZ staking vault only: the position id to unstake'}}, required: ['action', 'from']}}];
+      vault: {type: 'string'}, splitter: {type: 'string'}, amount: {type: 'string', description: 'raw units'}}, required: ['action', 'from']}}];
 const stakeKitRpc = calls => rpcBatch(calls, OFFICIAL);
 const stakeKitRun = (name, a = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a});
 
@@ -1003,7 +1003,7 @@ async function meowLink(env, body) {
 async function holderPassFor(env, ctx, address) {
   const row = holderRow(await jazzHoldersCached(env, ctx), address);
   let staking = null;
-  try { staking = {vault: JAZZ_TIMED_VAULT, positions: (await timedPositions(stakeKitRpc, row.address)).positions}; } catch {}
+  // $JAZZ staking is closed until its long-term vault is live (the first vault is retired), so the pass offers no stake step.
   const sign = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).then(j => j.sign || null).catch(() => null);
   return holderPassCard(row, {staking, sign});
 }

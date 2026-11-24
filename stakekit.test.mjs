@@ -1,6 +1,6 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -102,6 +102,19 @@ test('stake_kit_tx refuses a contract that only looks like a vault', async () =>
   await assert.rejects(stakeKitTx({rpc: dressed, action: 'claim', from: CREATOR, vault: FAKE}), /not a StakeKit vault/);
   const v1 = await stakeKitTx({rpc: async calls => (await chain({splitters: [SPLITTER]})(calls)).map((r, i) => calls[i][1][0].to === STAKE_ROUTER ? '0x' + u(0) : r), action: 'claim', from: CREATOR, vault: VAULT});
   assert.equal(v1.transactions[0].data, '0x4e71d92d'); // a V1/V2 vault is found through its factory's splitter
+});
+test('$JAZZ stakes are closed before any read: neither the retired timed vault nor its StakeKit vault ever gets deposit calldata', async () => {
+  const noRpc = async () => { throw Error('no read should happen'); };
+  for (const vault of [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT])
+    await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: CREATOR, vault, amount: '1000'}), e => e.message === JAZZ_STAKING_CLOSED);
+});
+test('the retired timed vault still lets anyone harvest and members leave or claim', async () => {
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+  const empty = async calls => calls.map(([, p]) => p[0].data.startsWith('0x11df9995') ? '0x' + a(JAZZ) : '0x' + u(32) + u(0));
+  const h = await stakeKitTx({rpc: empty, action: 'harvest', from: OTHER, vault: JAZZ_TIMED_VAULT});
+  assert.equal(h.transactions[0].to, JAZZ_TIMED_VAULT); assert.equal(h.transactions[0].data, '0x4641257d');
+  await assert.rejects(stakeKitTx({rpc: empty, action: 'claim', from: OTHER, vault: JAZZ_TIMED_VAULT}), /No \$JAZZ staking positions/);
+  await assert.rejects(stakeKitTx({rpc: empty, action: 'unstake', from: OTHER, vault: JAZZ_TIMED_VAULT}), /unstake needs position/);
 });
 test('no splitters yet reads as an empty list without an empty RPC batch', async () => {
   const r = await stakeKitStatus({rpc: async calls => { assert.ok(calls.length > 0, 'never an empty batch'); return chain()(calls); }});
