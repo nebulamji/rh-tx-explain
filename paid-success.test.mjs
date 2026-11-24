@@ -14,7 +14,7 @@ globalThis.fetch=async(input,init)=>{
   let result;
   if(x.method==='eth_chainId')result='0x'+(4663).toString(16);
   else if(x.method==='eth_getBlockByNumber')result={number:'0x100',hash:'0x'+'a'.repeat(64),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)};
-  else if(x.method==='eth_call')result='0x'+'0'.repeat(24)+(ownerChanged?'3'.repeat(40):'b7e507034618e122aef4a032d1678453b3c9f60b');
+  else if(x.method==='eth_call')result='0x'+'0'.repeat(24)+(ownerChanged?'3'.repeat(40):'ff122dfec6029510aa36996ec6f5a67c84d75bdb');
   else if(x.method==='eth_getCode')result='0x';
   else if(x.method==='eth_blockNumber'){result='0x10';reads++;}
   else if(x.method==='eth_getLogs'){result=[];reads++;if(changeDuringWork)ownerChanged=true;}

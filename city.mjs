@@ -19,7 +19,7 @@ const Q_RELEASED = '0x72ec94c9f72a73e34c8bc80509fd760d2ac4bd7fc3cf8159037dd5e05a
 // A wallet can activate hundreds of Cats with one signature, so a round rechecks at most MAX_CHECKS of them, stalest first,
 // and rechecks any stale Cat again right before it takes a job.
 // House wallets (the house EOA and the city's 2906) hold unsold Cats; holders' Cats get first pick of every job.
-const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
+const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 const RECHECK_MS = 10 * 60e3, MAX_TAKES = 20, MAX_DELIVERIES = 10, MAX_CHECKS = 40, MAX_TIER_READS = 40;
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const word = v => BigInt(v).toString(16).padStart(64, '0'), addr = a => a.toLowerCase().slice(2).padStart(64, '0');
