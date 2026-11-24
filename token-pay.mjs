@@ -20,7 +20,10 @@ export async function tokenPriceUsd(symbol, fetcher = fetch) {
   const hit = fetcher === fetch && PRICE_CACHE.get(symbol);
   if (hit && Date.now() - hit.at < PRICE_TTL_MS) return hit.p;
   const j = await fetcher(t.price).then(r => r.json());
-  const p = symbol === 'FLOW' ? Number(j?.market?.priceUsd) : Number((j?.pairs || []).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]?.priceUsd);
+  // DexScreener's priceUsd is the pair's base token's price, so only pairs on the token's own chain where it is the base
+  // token count; otherwise a WETH/RCPT pair would price RCPT at WETH and a read could be bought for dust.
+  const own = (j?.pairs || []).filter(x => x.chainId === t.chain && (x.baseToken?.address || '').toLowerCase() === t.address.toLowerCase());
+  const p = symbol === 'FLOW' ? Number(j?.market?.priceUsd) : Number(own.sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]?.priceUsd);
   if (!(p > 0)) throw Error('no live price for ' + symbol);
   if (fetcher === fetch) PRICE_CACHE.set(symbol, {p, at: Date.now()});
   return p;

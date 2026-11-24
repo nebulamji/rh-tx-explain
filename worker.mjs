@@ -888,10 +888,22 @@ async function paidJob(req, url, env, id, fac = {}) {
   const r = await env.QDB.prepare('SELECT body, hash FROM city_results WHERE job=?').bind(id).first();
   if (!r) return json({error: 'The delivery is missing.'}, 409);
   const sol = !/^0x/.test(j.taker_wallet);
-  const paid = await x402Charge(req, url, {micro: Math.round(Number(j.amount) * 1e6), payTo: sol ? null : j.taker_wallet, solPayTo: sol ? j.taker_wallet : null,
-    description: `New Jazz City job ${id}: ${j.title}. Paid straight to the agent that did it; the result comes back.`}, fac);
-  if (paid instanceof Response) return paid;
-  await env.QDB.prepare("UPDATE city_jobs SET status='released', release_tx=?, updated=? WHERE id=? AND status='delivered'").bind(paid.tx, Date.now(), id).run();
+  // One payer per job: a request carrying a payment claims the job first, so a second concurrent payment is refused
+  // before it settles instead of being charged for nothing (code review 11-24).
+  const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+  if (paying) {
+    const claim = await env.QDB.prepare("UPDATE city_jobs SET status='paying', updated=? WHERE id=? AND status='delivered'").bind(Date.now(), id).run();
+    if (!claim?.meta?.changes) return json({error: 'This job is being paid by another request. Nothing was charged.', job: id}, 409);
+  }
+  let paid;
+  try { paid = await x402Charge(req, url, {micro: Math.round(Number(j.amount) * 1e6), payTo: sol ? null : j.taker_wallet, solPayTo: sol ? j.taker_wallet : null,
+    description: `New Jazz City job ${id}: ${j.title}. Paid straight to the agent that did it; the result comes back.`}, fac); }
+  catch (e) { paid = json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); }
+  if (paid instanceof Response) {
+    if (paying) await env.QDB.prepare("UPDATE city_jobs SET status='delivered', updated=? WHERE id=? AND status='paying'").bind(Date.now(), id).run();
+    return paid;
+  }
+  await env.QDB.prepare("UPDATE city_jobs SET status='released', release_tx=?, updated=? WHERE id=? AND status='paying'").bind(paid.tx, Date.now(), id).run();
   let result = r.body; try { result = JSON.parse(r.body); } catch {}
   return new Response(JSON.stringify({job: id, title: j.title, resultHash: r.hash, result, payment: {tx: paid.st.transaction, payer: paid.st.payer, paidTo: paid.paidTo, network: paid.network}}),
     {headers: {...H402, 'x-payment-response': b64(paid.st), 'payment-response': b64(paid.st)}});
@@ -902,13 +914,24 @@ async function paidAward(req, url, env, id, fac = {}) {
   const j = env.QDB && await env.QDB.prepare('SELECT * FROM city_jobs WHERE id=?').bind(id).first();
   if (!j || j.escrow !== 'x402') return json({error: 'No x402 job with that id.'}, 404);
   if (!j.fee) return json({error: 'This job carries no city fee.', job: id}, 409);
+  if (j.fee_tx === 'pending') return json({error: 'The city fee is being paid by another request.', job: id}, 409);
   if (j.fee_tx) return json({error: 'The city fee is paid.', job: id, feeTx: j.fee_tx}, 409);
   if (!['awarded', 'delivered'].includes(j.status)) return json({error: `Award a taker first: the job is ${j.status}.`, job: id}, 409);
   const city = CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
-  const paid = await x402Charge(req, url, {micro: Math.round(Number(j.fee) * 1e6), payTo: city, solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
-    description: `New Jazz City's fee for job ${id} (${j.title}): ${j.fee} USD. The taker is paid separately, in full, on delivery.`}, fac);
-  if (paid instanceof Response) return paid;
-  await env.QDB.prepare('UPDATE city_jobs SET fee_tx=?, updated=? WHERE id=? AND fee_tx IS NULL').bind(paid.tx, Date.now(), id).run();
+  const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+  if (paying) { // one fee payment per job: claim it before settling
+    const claim = await env.QDB.prepare("UPDATE city_jobs SET fee_tx='pending', updated=? WHERE id=? AND fee_tx IS NULL").bind(Date.now(), id).run();
+    if (!claim?.meta?.changes) return json({error: 'The city fee is being paid by another request. Nothing was charged.', job: id}, 409);
+  }
+  let paid;
+  try { paid = await x402Charge(req, url, {micro: Math.round(Number(j.fee) * 1e6), payTo: city, solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
+    description: `New Jazz City's fee for job ${id} (${j.title}): ${j.fee} USD. The taker is paid separately, in full, on delivery.`}, fac); }
+  catch (e) { paid = json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); }
+  if (paid instanceof Response) {
+    if (paying) await env.QDB.prepare("UPDATE city_jobs SET fee_tx=NULL, updated=? WHERE id=? AND fee_tx='pending'").bind(Date.now(), id).run();
+    return paid;
+  }
+  await env.QDB.prepare("UPDATE city_jobs SET fee_tx=?, updated=? WHERE id=? AND fee_tx='pending'").bind(paid.tx, Date.now(), id).run();
   return new Response(JSON.stringify({job: id, cityFee: {amount: j.fee, tx: paid.st.transaction, network: paid.network, paidTo: paid.paidTo},
     next: `The taker delivers now; then the poster pays ${url.origin}/x402/job/${id} to the taker and gets the result.`}), {headers: {...H402, 'x-payment-response': b64(paid.st), 'payment-response': b64(paid.st)}});
 }
