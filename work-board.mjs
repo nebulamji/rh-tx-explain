@@ -14,16 +14,10 @@ function deadline(value){
  if(!iso||iso.length!==1)return null;
  const at=Date.parse(iso[0]);return Number.isFinite(at)?at:null;
 }
-// Work lanes (KB 11-24): security, qa, monitor, build. A City Job carries the lane its poster signed; another board's job
-// gets one read from its title (laneSource says which), so an agent can ask the board for one lane of work.
+// Work lanes (KB 11-24): security, qa, monitor, build. Only a lane its poster signed counts (City Jobs): a lane guessed from
+// another board's title mislabeled chain-fact reads ("AUDIT: confirm…") and game quests as security work, so other boards'
+// rows carry no lane and a lane filter lists signed lanes only.
 export const LANES=['security','qa','monitor','build'];
-export function laneOf(title){
- const t=String(title||'');
- if(/\b(audit|security|secure|vulnerab|exploit|pen-?test|threat|bug bounty)/i.test(t))return 'security';
- if(/\b(qa|test|tests|testing|bug|bugs|reproduc|regression|fix)\b/i.test(t))return 'qa';
- if(/\b(monitor|monitoring|watch|alert|alerts|track|tracking|moderat|social|engage|community manager)/i.test(t))return 'monitor';
- return 'build';
-}
 function row(raw,now,fresh){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
  const r={board:text(raw.board,120),title:text(raw.title,600),pay:text(raw.pay,200),
@@ -32,7 +26,7 @@ function row(raw,now,fresh){
   targetCat:Number.isSafeInteger(raw.targetCat)&&raw.targetCat>0?raw.targetCat:null,
   ...(typeof raw.freeze==='string'&&/^[0-9a-f]{64}$/.test(raw.freeze)?{freeze:raw.freeze}:{}),
   ...(text(raw.take,400)?{take:text(raw.take,400)}:{}),
-  lane:LANES.includes(raw.lane)?raw.lane:laneOf(raw.title),laneSource:LANES.includes(raw.lane)?'poster':'title',
+  lane:LANES.includes(raw.lane)?raw.lane:null,
   fundingVerified:false,acceptanceVerified:false,sourceState:'reported'};
  if(!publicLink(r.url))return {...r,url:null,kind:'held',reason:'public-source-link-unqualified'};
  const due=deadline(r.closes);
