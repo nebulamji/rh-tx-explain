@@ -1029,8 +1029,8 @@ async function holderPassFor(env, ctx, address) {
   const row = holderRow(await jazzHoldersCached(env, ctx), address);
   let staking = null;
   // These tools prepare no new $JAZZ stake (the vault itself is permissionless and cannot be paused), so the pass offers no stake step.
-  const sign = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).then(j => j.sign || null).catch(() => null);
-  return holderPassCard(row, {staking, sign});
+  const key = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null);
+  return holderPassCard(row, {staking, sign: key?.sign || null, at: key?.at ?? null});
 }
 const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its $JAZZ tier (Member 100K, Player 1M, Bandleader 10M, Headliner 30M) and seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, City Jobs first call and fee-free posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
@@ -1184,7 +1184,7 @@ async function qhooksCall(name, args) {
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, holder: {type: 'string', description: 'optional address.signature (personal_sign of today\'s "Jazz holder <address> <YYYY-MM-DD>"): $JAZZ holders from 100K see new work 15 minutes first'}}}};
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 15 minutes first'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.

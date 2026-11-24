@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile} from 'node:fs/promises';
 import {consumeHolderRead,OFFICIAL_JAZZ} from './holder-entitlement.mjs';
-const wallet='0x'+'a'.repeat(40),signature='0x'+'b'.repeat(130),now=Date.parse('2026-11-22T12:00:00Z');
-const request=(sig=signature)=>new Request('https://public.example/x402/ledger',{headers:{'x-jazz-holder':wallet+'.'+sig}});
+const wallet='0x'+'a'.repeat(40),signature='0x'+'b'.repeat(130),now=Date.parse('2026-11-22T12:00:00Z'),AT=Math.floor(now/1000)-30;
+const request=(sig=signature,at=AT)=>new Request('https://public.example/x402/ledger',{headers:{'x-jazz-holder':wallet+'.'+at+'.'+sig}});
 async function fixture(t,balance='100000000000000000000000'){
  const db=new DatabaseSync(':memory:');db.exec(await readFile(new URL('./migrations/0001-holder-read-quota.sql',import.meta.url),'utf8'));t.after(()=>db.close());
  const env={JAZZ_TOKEN:OFFICIAL_JAZZ,QDB:{prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args)??null};}};}}};
  const seen=[];let eligible=true;
  const fetcher=async(url,opts)=>{seen.push(String(url));assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual');
   if(String(url).endsWith('/api/city'))return Response.json({jazz:OFFICIAL_JAZZ});
-  return eligible?Response.json({holder:true,address:wallet,day:'2026-11-22',balance,min:'100000000000000000000000'}):Response.json({holder:false},{status:401});};
+  const at=Number(new URL(url).searchParams.get('at'));
+  return eligible?Response.json({holder:true,address:wallet,day:'2026-11-22',at,validUntil:at+600,balance,min:'100000000000000000000000'}):Response.json({holder:false},{status:401});};
  return {env,db,seen,fetcher,clock:()=>now,decline:()=>{eligible=false;}};
 }
 test('real SQLite atomic quota admits exactly 20 concurrent calls, not 20 per request or process',async t=>{
@@ -30,7 +31,7 @@ test('wrong token, malformed signature, zero quota and missing atomic store fail
  assert.equal(await consumeHolderRead(request('not-a-signature'),f.env,f),null);assert.equal(f.seen.length,0);
 });
 test('wrong account/day, insufficient holdings, legacy token config and unavailable schema grant no free call',async t=>{
- const f=await fixture(t),valid={holder:true,address:wallet,day:'2026-11-22',balance:'100',min:'100'};
+ const f=await fixture(t),valid={holder:true,address:wallet,day:'2026-11-22',at:AT,validUntil:AT+600,balance:'100',min:'100'};
  for(const patch of [{address:'0x'+'c'.repeat(40)},{day:'2026-11-21'},{balance:'99'},{min:'0'},{balance:'NaN'}]){
   assert.equal(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:async u=>Response.json(String(u).endsWith('/api/city')?{jazz:OFFICIAL_JAZZ}:{...valid,...patch})}),null);
  }
@@ -59,4 +60,15 @@ test('tiers: a Player wallet (1M $JAZZ) gets 100 free reads a day, a Bandleader 
  assert.equal(b.left,999);assert.equal(b.tier,'Bandleader');
  const member=await fixture(t),m=await consumeHolderRead(request(),member.env,member);
  assert.equal(m.left,19);assert.equal(m.tier,'Member');
+});
+
+test('the holder key runs out after 10 minutes: the old day-long key, a stale key and a mismatched time grant nothing',async t=>{
+ const f=await fixture(t);
+ const old=new Request('https://public.example/x402/ledger',{headers:{'x-jazz-holder':wallet+'.'+signature}});
+ assert.equal(await consumeHolderRead(old,f.env,f),null);assert.equal(f.seen.length,0,'the old format is refused before any read');
+ const site=patch=>async u=>Response.json(String(u).endsWith('/api/city')?{jazz:OFFICIAL_JAZZ}:{holder:true,address:wallet,day:'2026-11-22',at:AT,validUntil:AT+600,balance:'100',min:'100',...patch});
+ assert.equal(await consumeHolderRead(request(),f.env,{clock:()=>(AT+601)*1000,fetcher:site({})}),null,'past validUntil');
+ assert.equal(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:site({at:AT-1})}),null,'the site answered for another time');
+ assert.equal(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:site({validUntil:undefined})}),null,'no validUntil');
+ assert.ok(await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:site({})}));
 });

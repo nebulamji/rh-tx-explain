@@ -4,6 +4,11 @@ const CITY='https://newjazzcity.pages.dev';
 export const OFFICIAL_JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 import {tierOf} from './tiers.mjs';
 const uint=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,77})$/.test(x);
+// The holder key (slime #8, 11-24): "<address>.<at>.<signature>", the wallet's personal_sign of "Jazz holder <address> <at>",
+// at being the unix time the site handed out. The site checks the signature and that the key is under 10 minutes old; here
+// its answer must name the same at and a validUntil still ahead, so a leaked header stops working within 10 minutes.
+const KEY=/^(0x[0-9a-f]{40})\.(\d{9,11})\.(0x[0-9a-f]{2,8192})$/i;
+const fresh=(proof,at,clock)=>proof.at===at&&Number.isSafeInteger(proof.validUntil)&&proof.validUntil*1000>clock();
 const hostFetch=(...args)=>globalThis.fetch(...args);
 async function read(url,fetcher){
  const r=await fetcher(url,{redirect:'manual',credentials:'omit',headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
@@ -18,14 +23,14 @@ async function read(url,fetcher){
 // today's message, the City's own config), returning the wallet and its tier, or null. Used for access perks such as
 // first look on new jobs, which must never burn the holder's paid-read quota.
 export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
- const match=/^(0x[0-9a-f]{40})\.(0x[0-9a-f]{2,8192})$/i.exec(header??'');
+ const match=KEY.exec(header??'');
  if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ)return null;
- const address=match[1],signature=match[2],day=new Date(clock()).toISOString().slice(0,10);
+ const address=match[1],at=Number(match[2]),signature=match[3],day=new Date(clock()).toISOString().slice(0,10);
  try{
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
-  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,signature}),fetcher);
-  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
+  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
   return {address:address.toLowerCase(),tier:tierOf(proof.balance)};
  }catch{return null;}
 }
@@ -33,9 +38,9 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
  const h=req.headers.get('x-jazz-holder')??'';
  // Personal signatures and EIP-1271 signatures use the existing City's exact
  // signer verifier; never trust a cached address-only eligibility boolean.
- const match=/^(0x[0-9a-f]{40})\.(0x[0-9a-f]{2,8192})$/i.exec(h);
+ const match=KEY.exec(h);
  if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ||!env.QDB?.prepare)return null;
- const address=match[1],signature=match[2],day=new Date(clock()).toISOString().slice(0,10),wallet=address.toLowerCase();
+ const address=match[1],at=Number(match[2]),signature=match[3],day=new Date(clock()).toISOString().slice(0,10),wallet=address.toLowerCase();
  const raw=String(env.JAZZ_FREE_CALLS??20);
  if(!/^[1-9][0-9]{0,3}$/.test(raw)||Number(raw)>1000)return null;
  const base=Number(raw);
@@ -43,8 +48,8 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
  try{
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
-  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,signature}),fetcher);
-  if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
+  if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
   // Tiers (KB 11-24): Member keeps JAZZ_FREE_CALLS; Player, Bandleader and Headliner read more. Never above 1000 a day.
   const tier=tierOf(proof.balance);if(tier.level>=2)cap=Math.min(1000,Math.max(base,tier.reads));
   // Preserve consumed calls during cutover. The legacy boolean never grants

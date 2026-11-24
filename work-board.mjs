@@ -66,7 +66,7 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)),held=work.length-jobs.length;
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
-  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder (or the MCP holder argument) to see new work first: $JAZZ holders from 100K.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
+  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
   expired:select('expired'),held:select('held'),sources:list(cache?.sources)??[],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.'};

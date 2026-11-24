@@ -9,8 +9,9 @@ const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.
   cityJobs: t.level >= 1 ? (t.level >= 3 ? 'first call on every new City Job, and post City Jobs with no city fee' : 'post City Jobs with no city fee') : null,
   cityJobsFirstCall: t.level >= 3, catPriority: t.level >= 1 ? 'your Cats with more $JAZZ in their own wallet take City work first' : null});
 // row: holderRow(...) from jazz-holders.mjs; staking: {splitter, vault, position} or null when $JAZZ staking is not switched on.
-// sign: the site's exact holder-key message for today (/api/city/holder?address=…), which uses the checksummed address.
-export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null} = {}) {
+// sign/at: the site's exact holder-key text and its time (/api/city/holder?address=…, checksummed address); a key works for
+// 10 minutes after at.
+export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null, at = null} = {}) {
   const tier = tierOf(BigInt(Math.floor(row.balance || 0)) * 10n ** 18n), next = TIERS.find(t => t.level === tier.level + 1);
   const steps = SENIORITY.filter(d => (row.daysAboveMinimum ?? -1) >= d).length;
   return {schema: 'njc-holder-pass/v1', address: row.address, token: JAZZ, balance: row.balance, staked: row.staked,
@@ -22,7 +23,8 @@ export function holderPass(row, {staking = null, day = new Date().toISOString().
       : {live: false, note: 'New Jazz City\'s tools do not prepare new $JAZZ stakes. $JAZZ already staked in its StakeKit vault still counts toward your tier, and stake_kit_tx prepares unstake, claim and exit for it.'},
     next_steps: [
       {do: 'buy $JAZZ', call: {tool: 'buy_jazz', arguments: {usdg: '1', trader: row.address}}},
-      {do: 'use the holder key on paid reads and the jobs board', sign: sign || `Jazz holder ${row.address} ${day}`, signFrom: 'https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, send: 'header x-jazz-holder: <address>.<signature> (the MCP jobs_board takes it as the holder argument)'},
+      {do: 'use the holder key on paid reads and the jobs board', ...(sign ? {sign, at} : {}), signFrom: 'https://newjazzcity.pages.dev/api/city/holder?address=' + row.address,
+        send: 'header x-jazz-holder: <address>.<at>.<signature> (the MCP jobs_board takes it as the holder argument). A key works for 10 minutes; get a new text from signFrom after that.'},
       ...(staking ? [{do: 'stake $JAZZ (it still counts toward your tier)', call: {tool: 'stake_kit_tx', arguments: {action: 'stake', from: row.address, vault: staking.vault, amount: '<JAZZ in wei>', lockDays: 90}}}] : []),
       {do: 'get paid for meows', post: '/meows/link', sign: linkMessage('<your X handle>', day)}],
     execution: false};
