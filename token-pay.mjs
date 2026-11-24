@@ -1,0 +1,85 @@
+// Pay a Cat read in a partner token instead of USDG: $FLOW on Robinhood Chain or $RCPT on Base.
+// These tokens have no EIP-3009 authorization, so x402 "exact" cannot carry them. The buyer sends a plain ERC-20 transfer
+// to the quoted payee, then retries the request with X-PAYMENT-TX: <chain>:<hash>. The worker checks the receipt: success,
+// a Transfer log from the token contract to the payee, value at or above the quote, recent enough, and never used before.
+export const PAY_TOKENS = {
+  FLOW: {chain: 'robinhood', chainId: 4663, address: '0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe', decimals: 18,
+    price: 'https://claus.si/__network/v1/public/native-tokens/4663/0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe'},
+  RCPT: {chain: 'base', chainId: 8453, address: '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2', decimals: 18,
+    price: 'https://api.dexscreener.com/latest/dex/tokens/0x7cD41944327692a5e3f96F70E4f0066B7D018cf2'},
+};
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+export const QUOTE_SECONDS = 1800;
+
+// USD per whole token, from the token's own market source.
+const PRICE_CACHE = new Map(), PRICE_TTL_MS = 60_000;
+export async function tokenPriceUsd(symbol, fetcher = fetch) {
+  const t = PAY_TOKENS[symbol]; if (!t) throw Error('unknown pay token ' + symbol);
+  const hit = fetcher === fetch && PRICE_CACHE.get(symbol);
+  if (hit && Date.now() - hit.at < PRICE_TTL_MS) return hit.p;
+  const j = await fetcher(t.price).then(r => r.json());
+  const p = symbol === 'FLOW' ? Number(j?.market?.priceUsd) : Number((j?.pairs || []).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]?.priceUsd);
+  if (!(p > 0)) throw Error('no live price for ' + symbol);
+  if (fetcher === fetch) PRICE_CACHE.set(symbol, {p, at: Date.now()});
+  return p;
+}
+
+// Raw token units for a USD price, rounded up so the payee is never short.
+export function quoteRaw(usd, priceUsd, decimals = 18) {
+  const scale = 10n ** 18n, usdWad = BigInt(Math.round(usd * 1e6)) * 10n ** 12n, priceWad = BigInt(Math.round(priceUsd * 1e18));
+  if (priceWad <= 0n) throw Error('bad price');
+  const wholeWad = (usdWad * scale + priceWad - 1n) / priceWad; // tokens × 1e18
+  return decimals === 18 ? wholeWad : (wholeWad * 10n ** BigInt(decimals) + scale - 1n) / scale;
+}
+
+// One alternative per partner token, shown beside the x402 accepts.
+export async function tokenOffers({usd, payTo, basePayTo}, fetcher = fetch) {
+  const out = [];
+  for (const [symbol, t] of Object.entries(PAY_TOKENS)) {
+    const to = t.chain === 'base' ? basePayTo : payTo;
+    if (!to) continue;
+    try {
+      const priceUsd = await tokenPriceUsd(symbol, fetcher), raw = quoteRaw(usd, priceUsd, t.decimals);
+      out.push({token: symbol, chain: t.chain, chainId: t.chainId, contract: t.address, payTo: to, amountRaw: raw.toString(), priceUsd, usd,
+        quotedAt: new Date().toISOString(), validSeconds: QUOTE_SECONDS,
+        how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain}, then call this URL again with the header X-PAYMENT-TX: ${t.chain}:<tx hash>.`});
+    } catch { /* a token without a live price is left out */ }
+  }
+  return out;
+}
+
+export const parsePaymentTx = header => {
+  const m = /^(robinhood|base):(0x[0-9a-fA-F]{64})$/.exec(String(header || '').trim());
+  return m ? {chain: m[1], hash: m[2].toLowerCase()} : null;
+};
+
+// Check a transfer receipt against a quote. rpc(chain, method, params) returns the JSON-RPC result.
+export async function verifyTokenPayment({chain, hash}, {symbol, payTo, minRaw, maxAgeSeconds = QUOTE_SECONDS * 2}, rpc, now = Date.now()) {
+  const t = PAY_TOKENS[symbol];
+  if (!t || t.chain !== chain) return {ok: false, reason: `${symbol} payments are on ${t?.chain}`};
+  const rc = await rpc(chain, 'eth_getTransactionReceipt', [hash]);
+  if (!rc) return {ok: false, reason: 'transaction not found yet; wait for it to land and retry'};
+  if (rc.status !== '0x1') return {ok: false, reason: 'transaction reverted'};
+  const to = '0x' + payTo.toLowerCase().slice(2).padStart(64, '0');
+  const hit = (rc.logs || []).find(l => l.address.toLowerCase() === t.address && l.topics[0] === TRANSFER && l.topics[2]?.toLowerCase() === to);
+  if (!hit) return {ok: false, reason: `no ${symbol} transfer to ${payTo} in this transaction`};
+  const value = BigInt(hit.data), need = BigInt(minRaw);
+  if (value < need) return {ok: false, reason: `paid ${value} raw ${symbol}; the quote needs ${need}`};
+  const block = await rpc(chain, 'eth_getBlockByNumber', [rc.blockNumber, false]);
+  const age = now / 1000 - Number(BigInt(block?.timestamp || '0x0'));
+  if (age > maxAgeSeconds) return {ok: false, reason: 'payment is older than the quote window; request a fresh quote'};
+  return {ok: true, payer: '0x' + hit.topics[1].slice(26), value: value.toString(), tx: chain + ':' + hash, token: symbol};
+}
+
+// Base JSON-RPC with fallbacks (the worker's other Base reads go through base.mjs's own list).
+const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
+export async function baseRpc(method, params, fetcher = fetch) {
+  for (const u of BASE_RPCS) {
+    const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})}).then(x => x.json()).catch(() => null);
+    if (r && !r.error) return r.result;
+  }
+  throw Error('Base RPC unavailable');
+}
+
+// One row per transfer ever accepted, so a payment pays for one read.
+export const TOKEN_PAYMENTS = 'CREATE TABLE IF NOT EXISTS token_payments (tx TEXT PRIMARY KEY, token TEXT, payer TEXT, value TEXT, path TEXT, at INTEGER)';
