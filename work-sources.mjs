@@ -26,7 +26,7 @@ async function tokyo(name, fetcher) {
 
 const SOURCES = [
   {name: 'Tokyo Futuro job board', read: `${TOKYO_MCP} (jobs)`, get: async f => (await tokyo('jobs', f)).jobs.filter(x => x.available).map(x => ({
-    board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS,
+    board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id, // one row per job, even when titles repeat
     closes: iso(x.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`}))},
   {name: 'Tokyo Futuro bounties', read: 'tokyofuturo-syndicates.gate-server.workers.dev/api/site/bounties', get: async f => (await getJson('https://tokyofuturo-syndicates.gate-server.workers.dev/api/site/bounties', f)).bounties
     .filter(b => b.slotsLeft > 0).map(b => ({board: 'Tokyo Futuro bounties', title: clip(b.title, 300), pay: `$${b.usd} in ${b.paidIn}`, url: TOKYO_AGENTS, take: `${b.slotsLeft} slots left; claim within ${b.claimDays} days.`}))},
