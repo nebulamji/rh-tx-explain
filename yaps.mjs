@@ -1,0 +1,49 @@
+// Yap board: who posts about $JAZZ and New Jazz City on X, scored on real reach, with each author's share of the week's
+// pot. Posts are collected from public search (the laptop's inbound watcher) into KV `yaps:posts`; the pot for the week
+// is KV `yaps:epoch` ({usdg, rcpt}), set when it is funded. Pots are fee-funded: no $JAZZ is paid out of supply.
+// Read-only: the board computes shares, it never pays. Agents yap too and are labelled.
+export const CA = '0x1f243c6638a6becd787f326b240227687a3835bc';
+const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothing|agents4663|jazzdept)$/i;
+const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
+export const RULES = [
+  'A post counts when it names $JAZZ, carries the contract address ' + CA + ', or links New Jazz City.',
+  'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',
+  'Replies under New Jazz City\'s own posts count at a quarter. Original posts and quotes count in full.',
+  'Accounts under 30 days old or under 25 followers do not score; at most 3 posts per account per day; the same text from two accounts counts once.',
+  'Each account\'s share of the week is its points over all points; the week\'s pot (fee-funded USDG, and $RCPT when funded) is split by share.',
+  'Weeks run Monday 00:00 to Monday 00:00 US Eastern.'];
+// Monday 00:00 US Eastern (UTC-5 in winter, UTC-4 in summer: second Sunday of March to first Sunday of November).
+function etOffset(t) { const d = new Date(t), y = d.getUTCFullYear(), nth = (m, n) => { const x = new Date(Date.UTC(y, m, 1)); return Date.UTC(y, m, 1 + (7 - x.getUTCDay()) % 7 + 7 * (n - 1), 7); };
+  return t >= nth(2, 2) && t < nth(10, 1) ? 4 : 5; }
+export function weekOf(now) {
+  const off = etOffset(now) * 3_600_000, local = new Date(now - off), back = (local.getUTCDay() + 6) % 7;
+  const start = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - back) + off;
+  return {start: new Date(start).toISOString(), end: new Date(start + 7 * DAY).toISOString()};
+}
+const counts = p => p.hasCashtag || p.hasCA || /newjazzcity|new jazz city/i.test(p.text || '');
+export function projectYaps(store, {now = Date.now(), pot = null} = {}) {
+  const {start, end} = weekOf(now), s = Date.parse(start), e = Date.parse(end);
+  const excluded = {}, out = r => { excluded[r] = (excluded[r] || 0) + 1; return null; }, seenText = new Set(), perDay = new Map();
+  const posts = Object.values(store?.posts || {}).filter(p => p && Date.parse(p.at) >= s && Date.parse(p.at) < e && !OWN.test(p.handle || ''))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const scored = posts.map(p => {
+    if (!counts(p)) return out('does not name $JAZZ, the address or New Jazz City');
+    const age = (Date.parse(p.at) - Date.parse(p.accountCreated)) / DAY;
+    if (Number.isFinite(age) && age < MIN_AGE_DAYS) return out('account under 30 days old');
+    if (p.followers !== null && p.followers !== undefined && p.followers < MIN_FOLLOWERS) return out('under 25 followers');
+    const key = String(p.text || '').toLowerCase().replace(/https?:\/\/\S+|@\w+/g, '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    if (key.length > 20 && seenText.has(key)) return out('same text as an earlier post'); seenText.add(key);
+    const day = p.handle.toLowerCase() + ':' + String(p.at).slice(0, 10), n = (perDay.get(day) || 0) + 1; perDay.set(day, n);
+    if (n > MAX_PER_DAY) return out('over 3 posts that day');
+    const raw = 10 + 2 * Math.log2(1 + (p.views || 0)) + 2 * Math.min(p.likes || 0, 50) + 4 * Math.min(p.reposts || 0, 20) + 4 * Math.min(p.quotes || 0, 10) + (p.hasCA ? 5 : 0);
+    return {...p, points: Math.round(raw * (OWN.test(p.replyTo || '') ? REPLY_WEIGHT : 1) * 10) / 10};
+  }).filter(Boolean);
+  const by = new Map();
+  for (const p of scored) { const k = p.handle.toLowerCase(), r = by.get(k) || {handle: p.handle, agent: !!p.automated, posts: 0, points: 0, best: null}; r.posts++; r.points += p.points;
+    if (!r.best || p.points > r.best.points) r.best = {id: p.id, url: `https://x.com/${p.handle}/status/${p.id}`, points: p.points, views: p.views}; by.set(k, r); }
+  const total = [...by.values()].reduce((t, r) => t + r.points, 0), usdg = Number(pot?.usdg) || 0, rcpt = Number(pot?.rcpt) || 0;
+  const rows = [...by.values()].sort((a, b) => b.points - a.points).map(r => { const share = total ? r.points / total : 0;
+    return {...r, points: Math.round(r.points * 10) / 10, share: Math.round(share * 10000) / 100, payout: {usdg: Math.round(share * usdg * 100) / 100, rcpt: Math.round(share * rcpt)}}; });
+  return {schema: 'njc-yaps/v1', week: {start, end}, pot: {usdg, rcpt, funded: usdg > 0 || rcpt > 0}, totalPoints: Math.round(total * 10) / 10, counted: scored.length, excluded, rows, rules: RULES,
+    asOf: store?.at || null, note: 'Shares are computed, not paid. Pots are fee-funded; no $JAZZ is paid out of supply. Payout addresses are collected at the end of the week.'};
+}
