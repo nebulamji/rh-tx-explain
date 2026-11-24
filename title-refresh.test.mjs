@@ -70,4 +70,8 @@ test('a bound agent (held by the ERC-8217 adapter) reads the bound token\'s own 
   const [r] = await readCore([26026], call);
   assert.equal(r.wallet, '0x' + TBA); assert.equal(r.separate, true); assert.deepEqual(r.bound, {collection: '0x' + CAT, tokenId: '1'});
   assert.equal(r.control.guarded, true); assert.equal(r.usdg, '42');
+  // An ERC-1155 binding (standard 1) has no token wallet: the row keeps the adapter as its wallet.
+  const [s] = await readCore([26026], async (to, data) => data.includes('4d69ebc2')
+    ? call(to, data).then(h => h.replace(w(0) + CAT.padStart(64, '0'), w(1) + CAT.padStart(64, '0'))) : call(to, data));
+  assert.equal(s.wallet, '0x' + BINDER); assert.equal(s.bound, undefined);
 });
