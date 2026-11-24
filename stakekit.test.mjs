@@ -71,6 +71,10 @@ test('stake approves exactly the amount when needed; claim, exit, harvest and cl
   await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '0'}), /amount/);
   await assert.rejects(stakeKitTx({rpc: chain(), action: 'nope', from: CREATOR, vault: VAULT}), /action is one of/);
 });
+test('no splitters yet reads as an empty list without an empty RPC batch', async () => {
+  const r = await stakeKitStatus({rpc: async calls => { assert.ok(calls.length > 0, 'never an empty batch'); return chain()(calls); }});
+  assert.equal(r.splitters, 0); assert.deepEqual(r.rows, []);
+});
 test('a failed read is an error, never an empty list', async () => {
   await assert.rejects(stakeKitStatus({rpc: async calls => calls.map(() => null)}), /could not be read/);
 });

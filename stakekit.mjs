@@ -29,6 +29,7 @@ async function ponsRecord(rpc, coin) {
 }
 
 async function tokenInfo(rpc, list) {
+  if (!list.length) return {};
   const r = await rpc(list.flatMap(a => [call(a, S.symbol), call(a, S.decimals)]));
   return Object.fromEntries(list.map((a, i) => [low(a), {symbol: str(r[2 * i]) || '?', decimals: words(r[2 * i + 1])?.[0] != null ? Number(words(r[2 * i + 1])[0]) : 18}]));
 }
@@ -65,7 +66,7 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
   const addrs = idx.length ? (await rpc(idx.map(i => call(STAKEKIT, S.splitters + uw(i))))).map(r => words(r) ? low(asAddr(words(r)[0])) : null) : [];
   if (addrs.some(a => !a)) throw Error('StakeKit splitters could not be read right now.');
   const fields = ['coin', 'quote', 'vault', 'escrow', 'holderBps', 'payee', 'pending'];
-  const base = await rpc(addrs.flatMap(a => fields.map(f => call(a, S[f]))));
+  const base = !addrs.length ? [] : await rpc(addrs.flatMap(a => fields.map(f => call(a, S[f]))));
   let rows = addrs.map((a, i) => {
     const g = k => words(base[i * fields.length + fields.indexOf(k)]);
     const p = g('pending') || [0n, 0n, 0n, 0n];
