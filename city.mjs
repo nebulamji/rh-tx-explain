@@ -8,6 +8,7 @@
 // A Cat's modes (site-v2 /api/city/modes, signed by its holder and bound to its control epoch) limit which kinds of work it
 // takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay and kittens are reported, not enforced, here.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
+import {tierOf} from './tiers.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
 const CALLBOOK = '0xca249d64bc49fb33182c46939816dc4bae0f8189';
@@ -18,7 +19,8 @@ const Q_RELEASED = '0x72ec94c9f72a73e34c8bc80509fd760d2ac4bd7fc3cf8159037dd5e05a
 // and rechecks any stale Cat again right before it takes a job.
 // House wallets (the house EOA and the city's 2906) hold unsold Cats; holders' Cats get first pick of every job.
 const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
-const RECHECK_MS = 10 * 60e3, MAX_TAKES = 20, MAX_DELIVERIES = 10, MAX_CHECKS = 40;
+const RECHECK_MS = 10 * 60e3, MAX_TAKES = 20, MAX_DELIVERIES = 10, MAX_CHECKS = 40, MAX_TIER_READS = 40;
+const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const word = v => BigInt(v).toString(16).padStart(64, '0'), addr = a => a.toLowerCase().slice(2).padStart(64, '0');
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 // The kind of work a City Job is, in the modes' vocabulary.
@@ -64,7 +66,7 @@ async function grantHolds(env, c) {
   return null;
 }
 
-export async function cityRound(env, {run, catWallet}) {
+export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w))}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
   const report = {enrolled: 0, dropped: [], took: [], delivered: [], released: [], refunded: [], errors: []};
   if (!db) return {...report, errors: ['no city database bound']};
@@ -95,6 +97,12 @@ export async function cityRound(env, {run, catWallet}) {
     const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE status='open' AND read IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL) ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
     const byCat = new Map(live.map(c => [c.cat, c]));
+    // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
+    // Cat works one job at a time, so more jobs means more Cats. Read for the least busy MAX_TIER_READS Cats; others count as 0.
+    const tier = new Map();
+    if (open.length) for (const [c] of [...load.entries()].filter(([c]) => !HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase())).sort((a, b) => a[1] - b[1]).slice(0, MAX_TIER_READS)) {
+      try { const w = await catWallet(String(c)); const r = await jazzOf(w); tier.set(c, tierOf(r && r !== '0x' ? BigInt(r) : 0n).level); } catch { /* unread counts as 0 */ }
+    }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
       if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat}]; continue; }
@@ -102,7 +110,7 @@ export async function cityRound(env, {run, catWallet}) {
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
       const able = [...load.entries()].filter(([c]) => allows(modes.get(c), j));
       if (!j.hire_cat && !able.length) { (report.skippedByModes ||= []).push({job: j.id, kind: jobKind(j)}); continue; }
-      const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || a[1] - b[1] || a[0] - b[0])[0];
+      const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || (tier.get(b[0]) || 0) - (tier.get(a[0]) || 0) || a[1] - b[1] || a[0] - b[0])[0];
       try {
         const c = byCat.get(cat);
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }

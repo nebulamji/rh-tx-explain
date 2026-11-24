@@ -760,7 +760,7 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   const cat = url.searchParams.get('cat') || '1';
   const pass = await holderPass(req).catch(() => null);
   if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
-    return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, freeCallsLeftToday: pass.left}}), {headers: H402}); }
+    return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
   let terms;
   try { terms = await paidTerms(url, reqOf); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
