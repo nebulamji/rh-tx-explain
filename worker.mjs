@@ -659,22 +659,31 @@ function coinHeadline(r) {
     launcherPct: launcher ? launcher.pctOfSupply : 0, topWallet: topWallet ? {address: topWallet.address, pct: topWallet.pctOfSupply} : null,
     pool: r.topHolders.filter(h => h.kind === 'pool').reduce((s, h) => s + h.pctOfSupply, 0), flags: r.flags, transfers: r.transfers, launch: r.launch};
 }
-// The Book: New Jazz City's paid jobs, read from the ReceiptBook contract on Robinhood Chain (one row per payment, in order).
-const BOOK = '0x1fa93616bf71263559faf09ced9ba77574555213', BOOK_FROM = 116385133, RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf';
+// The Book: New Jazz City's paid jobs, read from the ReceiptBook contracts on Robinhood Chain (one row per payment, in order).
+// v1 was closed at row 242 on 11-24 (its writer key was fixed in code and leaked): rows 1-242 there are ours, anything later
+// is not and is left out. ReceiptBookV2 continues it (its writer can be rotated by the City wallet), so row n = 242 + its seq.
+const BOOK_V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', BOOK_V1_FROM = 116385133, BOOK_V1_LAST = 242;
+const BOOK = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa', BOOK_FROM = 122378399, RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf';
 async function bookRows() {
-  const [logs] = await rpcBatch([['eth_getLogs', [{address: BOOK, fromBlock: '0x' + BOOK_FROM.toString(16), toBlock: 'latest', topics: [RECORDED]}]]], OFFICIAL);
-  return (logs || []).map(l => {
-    const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2;
-    return {seq: parseInt(l.topics[1], 16), buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
+  const q = (address, from) => ['eth_getLogs', [{address, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: [RECORDED]}]];
+  const [v1, v2] = await rpcBatch([q(BOOK_V1, BOOK_V1_FROM), q(BOOK, BOOK_FROM)], OFFICIAL);
+  const parse = (l, book) => {
+    const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
+    return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
       chainId: Number(BigInt('0x' + w(1))), payTx: '0x' + w(2), workHash: '0x' + w(3), label: utf8(d.slice(off + 64, off + 64 + len)), recordTx: l.transactionHash};
-  }).sort((a, b) => a.seq - b.seq);
+  };
+  const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
+  const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2 || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
+  rows.ignoredV1Rows = ignored;
+  return rows;
 }
 // Each row is hashed with the one before it, so the whole book folds into one head: change any row and every hash after it
-// changes. hash_n = sha256(hash_{n-1} | seq | chainId | payTx | workHash | amount | label); hash_0 = 32 zero bytes.
+// changes. hash_n = sha256(hash_{n-1} | n | chainId | payTx | workHash | amount | label); hash_0 = 32 zero bytes (n = the row's place
+// across both books, equal to seq in v1, so v1's hashes are unchanged).
 async function chained(rows) {
   let prev = '0x' + '0'.repeat(64);
   for (const r of rows) {
-    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode([prev, r.seq, r.chainId, r.payTx, r.workHash, r.amount, r.label].join('|')));
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode([prev, r.n, r.chainId, r.payTx, r.workHash, r.amount, r.label].join('|')));
     r.prev = prev; r.hash = prev = '0x' + [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
   }
   return prev;
@@ -686,7 +695,7 @@ async function cityLedger() {
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), latest = BigInt(head), from = latest > 9_000_000n ? latest - 9_000_000n : 0n;
   const pads = RELATED_WALLETS.map(a => '0x' + a.slice(2).padStart(64, '0'));
   const [logs] = await rpcBatch([['eth_getLogs', [{address: USDG, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pads, pads]}]]], OFFICIAL);
-  const name = {[RELATED_WALLETS[0]]: 'New Jazz City (2906)', [RELATED_WALLETS[1]]: 'house wallet', [RELATED_WALLETS[2]]: 'JazzCat #1'};
+  const name = {[RELATED_WALLETS[0]]: 'New Jazz City (2906)', [RELATED_WALLETS[1]]: 'house wallet (v1, retired 11-24)', [RELATED_WALLETS[2]]: 'house wallet', [RELATED_WALLETS[3]]: 'JazzCat #1'};
   const rows = (logs || []).map(l => ({from: name['0x' + l.topics[1].slice(26)], to: name['0x' + l.topics[2].slice(26)], usdg: Number(BigInt(l.data)) / 1e6, tx: l.transactionHash, block: Number(BigInt(l.blockNumber))})).reverse();
   return {kind: 'related-party', wallets: name, note: 'Payments between New Jazz City and its own wallets and house Cats. Disclosed; never counted as outside income.', rows};
 }
@@ -694,7 +703,9 @@ async function bookPage(url) {
   const rows = await bookRows(), total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
   const chains = Object.fromEntries([...new Set(rows.map(r => r.chainId))].map(c => [c, rows.filter(r => r.chainId === c).length]));
   if (url.pathname.endsWith('.json')) return json({name: 'Jazz receipt chain', contract: BOOK, book: BOOK, chainId: CHAIN_ID, receipts: rows.length, head, chains, total, buyers,
-    hashing: 'hash_n = sha256(hash_{n-1}|seq|chainId|payTx|workHash|amount|label), hash_0 = 0x00…00; head = the last hash', rows});
+    books: [{version: 1, address: BOOK_V1, rows: `1-${BOOK_V1_LAST}`, status: `closed at row ${BOOK_V1_LAST} (11-24: its fixed writer key was retired); later rows there are not ours`, ignoredRows: rows.ignoredV1Rows},
+      {version: 2, address: BOOK, rows: `${BOOK_V1_LAST + 1}-`, status: 'open; ReceiptBookV2, writer rotatable by the City wallet 0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'}],
+    hashing: 'hash_n = sha256(hash_{n-1}|n|chainId|payTx|workHash|amount|label), hash_0 = 0x00…00; n = row number across both books; head = the last hash', rows});
   const tr = rows.map(r => `<tr><td>${r.seq}</td><td>${esc(r.label)}</td><td>${esc(r.amount)} USDG</td><td><a href="${EXPLORER}/address/${r.buyer}">${short(r.buyer)}</a></td><td><a href="${EXPLORER}/tx/${r.payTx}">payment</a></td><td><a href="${EXPLORER}/tx/${r.recordTx}">receipt</a></td></tr>`).join('');
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Book · New Jazz City</title>
 <style>:root{--bg:#0b0b10;--fg:#e9e6ff;--mute:#9a95b8;--line:#2a2840;--acc:#6ee7ff}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,system-ui,sans-serif}main{max-width:900px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}p{color:var(--mute);margin:4px 0 16px}table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--mute);font-weight:500}a{color:var(--acc)}.wrap{overflow-x:auto}</style></head>
@@ -1343,7 +1354,7 @@ function llmsTxt(origin) {
     `- standards({}): the Department of Jazz Standards for NFTs that act.`,
     `- MCP (Streamable HTTP, POST): ${origin}/mcp`, ``,
     `## Track record`,
-    `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (contract ${BOOK.toLowerCase()}) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
+    `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (ReceiptBookV2 ${BOOK.toLowerCase()}, continuing v1 ${BOOK_V1} rows 1-${BOOK_V1_LAST}; later v1 rows are not ours) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
 }
 function agentCard(origin) {
   return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402.', url: origin,
