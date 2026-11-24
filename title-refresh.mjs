@@ -120,3 +120,30 @@ export async function appendTransfers(env, {rpc = rpcAny} = {}) {
   for (let i = 0; i < writes.length; i += 100) await db.batch(writes.slice(i, i + 100));
   return {from: cur + 1, to, added: rows.length, changesOfHands: rows.filter(r => !r.handoff).length};
 }
+
+// Price at transfer: for each change of hands not yet read, the ETH its transaction sent and the USDG paid in it by the
+// transaction's sender or by the agent's new holder. 90% of changes of hands so far moved no money; this is the record
+// of the ones that did. Reads 20 transactions per round, newest first, so the history fills in over a few hours.
+const USDG_TOPIC = USDG, PRICE_PER_ROUND = 20;
+export function moneyIn(tx, receipt, newHolder) {
+  const payers = new Set([String(tx?.from || '').toLowerCase(), String(newHolder || '').toLowerCase()]);
+  let usdg = 0n;
+  for (const l of receipt?.logs || []) {
+    if (String(l.address).toLowerCase() !== USDG_TOPIC || l.topics?.[0] !== TRANSFER || l.topics.length !== 3) continue;
+    if (payers.has('0x' + l.topics[1].slice(26).toLowerCase())) usdg += BigInt(l.data === '0x' ? 0 : l.data);
+  }
+  return {ethWei: tx?.value ? BigInt(tx.value).toString() : '0', usdgPaid: usdg.toString()};
+}
+export async function priceTransfers(env, {rpc = rpcAny} = {}) {
+  const db = env.QDB; if (!db) return {error: 'no city database bound'};
+  const rows = (await db.prepare(`SELECT tx, MIN(to_addr) holder FROM agent_transfers WHERE kind='transfer' AND priced IS NULL GROUP BY tx ORDER BY MAX(block) DESC LIMIT ${PRICE_PER_ROUND}`).all()).results || [];
+  let priced = 0;
+  for (const r of rows) {
+    const [tx, rc] = await Promise.all([rpc('eth_getTransactionByHash', [r.tx]), rpc('eth_getTransactionReceipt', [r.tx])]).catch(() => [null, null]);
+    if (!tx || !rc) continue; // read again next round
+    const m = moneyIn(tx, rc, r.holder);
+    await db.prepare('UPDATE agent_transfers SET eth_wei=?, usdg_paid=?, priced=1 WHERE tx=?').bind(m.ethWei, m.usdgPaid, r.tx).run();
+    priced++;
+  }
+  return {read: rows.length, priced};
+}
