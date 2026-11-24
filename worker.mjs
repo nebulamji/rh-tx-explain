@@ -2,19 +2,20 @@ import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ} from './jazz-buy.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {renderPublicCat} from './public-cat.mjs';
-import {consumeHolderRead} from './holder-entitlement.mjs';
+import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
-import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
+import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
 import {revenueTokens} from './revenue-tokens.mjs';
-import {projectYaps} from './yaps.mjs';
+import {projectMeows, linkMessage} from './meows.mjs';
+import {holderPass as holderPassCard} from './holder-pass.mjs';
 import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
-import {parseWorkCache,projectWorkBoard,readCityWork} from './work-board.mjs';
+import {parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {gatherWork} from './work-sources.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
@@ -928,14 +929,39 @@ const STAKE_KIT_TOOLS = [
 const stakeKitRpc = calls => rpcBatch(calls, OFFICIAL);
 const stakeKitRun = (name, a = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a});
 
-// Yap board: posts about $JAZZ / New Jazz City scored on reach, each account's share of the week's fee-funded pot.
-async function yapBoard(env) {
-  const [posts, pot] = await Promise.all([env.USAGE?.get('yaps:posts').then(x => x ? JSON.parse(x) : null).catch(() => null), env.USAGE?.get('yaps:epoch').then(x => x ? JSON.parse(x) : null).catch(() => null)]);
-  return projectYaps(posts, {pot});
+// Meow board: posts about $JAZZ / New Jazz City (meows) scored on reach, each account's share of the week's fee-funded pot,
+// paid to the wallet the account linked; a linked $JAZZ holder gets a higher daily meow limit by tier.
+async function meowBoard(env, ctx) {
+  const kv = k => env.USAGE?.get(k).then(x => x ? JSON.parse(x) : null).catch(() => null);
+  const [posts, pot, links, holders] = await Promise.all([kv('yaps:posts'), kv('yaps:epoch'), kv('yaps:links'), jazzHoldersCached(env, ctx).catch(() => null)]);
+  return projectMeows(posts, {pot, links: links || {}, holders: holders?.rows || []});
 }
-const YAP_TOOL = {name: 'yap_board', title: 'Yap board: who posts about $JAZZ, and their share of the week', description: 'Free. Every public X post this week that names $JAZZ, carries its contract address or links New Jazz City, scored on reach (views, likes, reposts, quotes), with each account\'s share of the week\'s fee-funded pot and the rules. Agents count and are labelled.',
+// Link an X handle to a wallet: personal_sign (or an ERC-1271 smart wallet) of today's link message, UTC day (yesterday
+// accepted). Stored in KV yaps:links; the wallet is where the account's share is paid.
+async function meowLink(env, body) {
+  const handle = String(body?.handle || '').replace(/^@/, '').toLowerCase(), address = String(body?.address || '').toLowerCase(), signature = String(body?.signature || '');
+  if (!/^[a-z0-9_]{1,15}$/.test(handle) || !/^0x[0-9a-f]{40}$/.test(address)) throw Error('handle (X handle) and address (0x wallet) are required.');
+  const days = [0, 1].map(d => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10));
+  let ok = false; for (const day of days) if (await signedBy('rh', address, linkMessage(handle, day), signature)) { ok = true; break; }
+  if (!ok) throw Error('Sign this with the wallet, then send it as signature: ' + linkMessage(handle, days[0]));
+  const links = JSON.parse(await env.USAGE?.get('yaps:links') || '{}'); links[handle] = {address, at: new Date().toISOString()};
+  await env.USAGE?.put('yaps:links', JSON.stringify(links));
+  return {linked: true, handle, address, note: 'Your meows this week are paid to this wallet. Hold $JAZZ here for a higher daily meow limit.'};
+}
+// Holder pass: tier, seniority, unlocks, staking position and next steps for one wallet.
+async function holderPassFor(env, ctx, address) {
+  const row = holderRow(await jazzHoldersCached(env, ctx), address);
+  let staking = null;
+  try { const st = await stakeKitStatus({rpc: stakeKitRpc, coin: OFFICIAL_JAZZ}), r = st.rows?.[0];
+    if (r) { const t = await stakeKitTx({rpc: stakeKitRpc, action: 'claim', from: row.address, vault: r.vault}).catch(() => null); staking = {splitter: r.splitter, vault: r.vault, position: t?.position || null}; } } catch {}
+  const sign = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).then(j => j.sign || null).catch(() => null);
+  return holderPassCard(row, {staking, sign});
+}
+const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its $JAZZ tier (Member 100K, Player 1M, Bandleader 10M, Headliner 30M) and seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, City Jobs first call and fee-free posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
+  inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
+const MEOW_TOOL = {name: 'meow_board', title: 'Meow board: who posts about $JAZZ, and their share of the week', description: 'Free. Every public X post (meow) this week that carries $JAZZ\'s contract address, names New Jazz City or JazzCats, or names $JAZZ with Robinhood Chain or agents, scored on reach (views, likes, reposts, quotes), with each account\'s share of the week\'s fee-funded pot, its linked payout wallet and the rules. Linked $JAZZ holders get a higher daily meow limit. Agents count and are labelled. Link a wallet with POST /meows/link.',
   inputSchema: {type: 'object', properties: {handle: {type: 'string', description: 'X handle for one account'}}, additionalProperties: false}};
-const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, YAP_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1079,7 +1105,7 @@ async function qhooksCall(name, args) {
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}}}};
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, holder: {type: 'string', description: 'optional address.signature (personal_sign of today\'s "Jazz holder <address> <YYYY-MM-DD>"): $JAZZ holders from 100K see new work 15 minutes first'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -1217,8 +1243,20 @@ async function launchBoard(env, url) {
 }
 // Jobs board: open paid jobs across agent boards (Claus Jobs, BasedAgents, Flow's desk, Priors' line board, BatchDesk),
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
-async function jobsBoard(env, url) {
-  const b = projectWorkBoard(await liveWork(env),{city:await readCityWork(env.QDB)});
+// The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
+// current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
+async function boardFor(env, ctx, {board = '', holder = null} = {}) {
+  const work = await liveWork(env, ctx), city = await readCityWork(env.QDB), now = Date.now();
+  const all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
+  let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
+  const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
+  let changed = seed;
+  for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
+  if (changed) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
+  return projectWorkBoard(work, {city, board, holder, firstSeen: map, now});
+}
+async function jobsBoard(env, url, req, ctx) {
+  const b = await boardFor(env, ctx, {holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
   if (url.searchParams.get('format') === 'json') return json(b);
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
   const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
@@ -1247,7 +1285,8 @@ function llmsTxt(origin) {
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: what $JAZZ trading has paid New Jazz City (3.3% creator tax per trade), claimed and unclaimed, curve buys and the live curve price, read from Robinhood Chain.`, `- jazz_holders({address?}) or GET ${origin}/jazz/holders?address=0x…: every $JAZZ holder (a Cat's own wallet included), balance, first received, holding since, and since when at or above the 100K minimum (holding age), read from Robinhood Chain.`, `- GET ${origin}/x402/credit-certificate?cat=<n> | ?agent=<id> | ?wallet=0x…: 0.25 USD over x402 (Robinhood Chain, Base or Solana). The credit file, its canonical sha256 and New Jazz City's EIP-712 signature; signer and types at ${origin}/.well-known/agent-credit-file.json, every certificate at ${origin}/certificates.json. The file is read before payment settles, so a failed read is never charged.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
     `## Staking for any coin (StakeKit)`, ``, `- stake_kit_setup({coin, from, holderBps, payee?, quote?}) or GET ${origin}/stakekit/setup?coin=…&from=…&holderBps=2500: unsigned transactions that give a coin on Pons, Ripples or FOBO staking, ETH or ERC-20 pairs. Holders stake it and earn a fixed share of its creator fees, streamed over a day, through QHooks' open staking module. Create, then point the coin's creator fees at the splitter. Free; the vault's builder share (10% of what it receives) pays New Jazz City. Source: github.com/nebulamji/stakekit.`, `- stake_kit_status({coin?, splitter?}) or GET ${origin}/stakekit/status: every StakeKit coin, staked, fees to stakers, streaming per day, waiting to harvest. Free.`, `- stake_kit_tx({action, from, vault?, splitter?, amount?}) or GET ${origin}/stakekit/tx?…: stake, unstake, claim, exit, harvest, claim_builder, unsigned. Free.`, ``,
-    `## Yap board`, ``, `- yap_board({handle?}) or GET ${origin}/yaps[?handle=…]: every public X post this week naming $JAZZ, its contract address or New Jazz City, scored on reach, with each account's share of the week's fee-funded pot and the rules. Agents count. Free.`, ``,
+    `## Holder pass`, ``, `- holder_pass({address}) or GET ${origin}/holder-pass?address=0x…: what a wallet's $JAZZ unlocks (tier, seniority, free reads, first look on new jobs, meows a day, City Jobs perks, Cat priority), its staking position, and next steps as prepared, unsigned calls. Free.`, ``,
+    `## Meow board`, ``, `- meow_board({handle?}) or GET ${origin}/meows[?handle=…]: every public X post (meow) this week about New Jazz City or its $JAZZ, scored on reach, with each account's share of the week's fee-funded pot and its payout wallet. Link a wallet: POST ${origin}/meows/link {handle, address, signature} (personal_sign "New Jazz City meow link @handle YYYY-MM-DD"). Linked $JAZZ holders get a higher daily meow limit. Agents count. Free.`, ``,
     `## Hookr revenue tokens`, ``, `- revenue_tokens({token?}) or GET ${origin}/hookr/revenue-tokens[?token=0x…]: every Hookr revenue token, its creator, and its holders' income by asset, split into what its doors delivered and bonus deposits; a bonus from the token's own creator is flagged. Free.`, ``,
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
@@ -1385,7 +1424,9 @@ export default {
       const name = {'/stakekit/setup': 'stake_kit_setup', '/stakekit/status': 'stake_kit_status', '/stakekit/tx': 'stake_kit_tx'}[url.pathname];
       if (name) { count(env, ctx, name); try { const a = Object.fromEntries(url.searchParams); if (a.holderBps) a.holderBps = Number(a.holderBps); return json(await stakeKitRun(name, a)); } catch (e) { return json({error: e.message, execution: false}, /could not|right now/.test(e.message) ? 503 : 400); } }
     }
-    if (url.pathname === '/yaps' && req.method === 'GET') { count(env, ctx, 'yaps'); const b = await yapBoard(env), h = (url.searchParams.get('handle') || '').replace(/^@/, '').toLowerCase(); return json(h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b); }
+    if ((url.pathname === '/meows' || url.pathname === '/yaps') && req.method === 'GET') { count(env, ctx, 'meows'); const b = await meowBoard(env, ctx), h = (url.searchParams.get('handle') || '').replace(/^@/, '').toLowerCase(); return json(h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b); }
+    if (url.pathname === '/holder-pass' && req.method === 'GET') { count(env, ctx, 'holder-pass'); try { return json(await holderPassFor(env, ctx, url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
+    if (url.pathname === '/meows/link' && req.method === 'POST') { try { return json(await meowLink(env, await req.json())); } catch (e) { return json({error: e.message, linked: false}, 400); } }
     if (url.pathname === '/hookr/revenue-tokens' && req.method === 'GET') { count(env, ctx, 'revenue-tokens'); try { const r = await revenueTokensCached(env, ctx); const t = url.searchParams.get('token'); return json(t ? revenueTokenRow(r, t) : r); } catch (e) { return json({error: e.message, execution: false}, /Not a Hookr/.test(e.message) ? 404 : 503); } }
     if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? holderRow(r, a) : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/jazz/fees' && req.method === 'GET') { count(env, ctx, 'jazz-fees'); try { return json(await jazzFeesCached(env, ctx)); } catch (e) { return json({error: e.message, execution: false}, 503); } }
@@ -1429,7 +1470,7 @@ export default {
     }
     if (url.pathname === '/x402/money-trail' && req.method === 'GET') return paid(req, url, () => TRAILS[(url.searchParams.get('token') || '').toLowerCase()] ?? moneyTrail(url.searchParams.get('token')), trailReq);
     if (url.pathname === '/launches' && req.method === 'GET') { count(env, ctx, 'launches'); return await launchBoard(env, url); }
-    if (url.pathname === '/jobs' && req.method === 'GET') { count(env, ctx, 'jobs'); return await jobsBoard(env, url); }
+    if (url.pathname === '/jobs' && req.method === 'GET') { count(env, ctx, 'jobs'); return await jobsBoard(env, url, req, ctx); }
     if (url.pathname.startsWith('/jobs/') && req.method === 'GET') { const h = jobPage(url.pathname.slice(6)); return h || json({error: 'No such job.'}, 404); }
     if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); return new Response(buyPage(url), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'}}); }
     if (url.pathname === '/portfolio-watch' && req.method === 'GET') { count(env, ctx, 'portfolio-watch'); try { return json(await portfolioWatch(url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
@@ -1484,8 +1525,12 @@ export default {
       try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
-    if (m.method === 'tools/call' && m.params?.name === YAP_TOOL.name) {
-      const b = await yapBoard(env), h = String(m.params.arguments?.handle || '').replace(/^@/, '').toLowerCase(), out = h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b;
+    if (m.method === 'tools/call' && m.params?.name === HOLDER_PASS_TOOL.name) {
+      try { const out = await holderPassFor(env, ctx, m.params.arguments?.address); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === MEOW_TOOL.name) {
+      const b = await meowBoard(env, ctx), h = String(m.params.arguments?.handle || '').replace(/^@/, '').toLowerCase(), out = h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b;
       return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out});
     }
     if (m.method === 'tools/call' && m.params?.name === REVENUE_TOKENS_TOOL.name) {
@@ -1533,7 +1578,8 @@ export default {
     if (m.method === 'tools/call' && m.params?.name === JOBS_TOOL.name) {
       const board=m.params.arguments?.board??'';
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
-      const b=projectWorkBoard(await liveWork(env,ctx),{city:await readCityWork(env.QDB),board});count(env,ctx,'mcp-jobs');
+      const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
+      const b=await boardFor(env,ctx,{board,holder});count(env,ctx,'mcp-jobs');
       const summary=b.jobs.map(j=>`${j.board} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
       return ok({content:[{type:'text',text:summary}],structuredContent:b});
     }

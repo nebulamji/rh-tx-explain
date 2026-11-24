@@ -51,16 +51,22 @@ export async function readCityWork(db){
   return {status:'observed',jobs};
  }catch{return {status:'unavailable',jobs:[]};}
 }
-export function projectWorkBoard(cache,{now=Date.now(),city=null,board=''}={}){
+// First look (KB 11-24): $JAZZ holders see a job FIRST_LOOK_MS before the open board does. firstSeen maps workKey(row)
+// to when the board first saw it; without a verified holder, work first seen inside the window is counted, not listed.
+export const FIRST_LOOK_MS=15*60_000;
+export const workKey=r=>JSON.stringify([r.board,r.url,r.title]);
+export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  const cached=list(cache?.jobs),at=time(cache?.at),fresh=!!cached&&Number.isFinite(at)&&at<=now+60000&&now-at<=MAX_AGE;
  const cityRows=list(city?.jobs),cityFresh=city?.status==='observed'&&!!cityRows;
  const observed=[...(cached??[]).map(x=>row(x,now,fresh)),...(cityRows??[]).map(x=>row(x,now,cityFresh))]
   .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase()));
  const seen=new Set(),rows=observed.filter(r=>{const key=JSON.stringify([r.board,r.url,r.title]);if(seen.has(key))return false;seen.add(key);return true;});
- const select=kind=>rows.filter(r=>r.kind===kind),jobs=select('work');
+ const select=kind=>rows.filter(r=>r.kind===kind),work=select('work');
+ const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
+ const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)),held=work.length-jobs.length;
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
-  count:jobs.length,jobs,signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
+  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder (or the MCP holder argument) to see new work first: $JAZZ holders from 100K.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
   expired:select('expired'),held:select('held'),sources:list(cache?.sources)??[],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.'};

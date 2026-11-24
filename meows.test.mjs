@@ -1,6 +1,6 @@
-// Yap board scoring: what counts, what doesn't, and how the week's pot splits.
+// Meow board scoring: what counts, what doesn't, how the week's pot splits, links and holder limits.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {projectYaps, weekOf, CA} from './yaps.mjs';
+import {projectMeows, weekOf, CA, linkMessage, MEOWS_PER_DAY} from './meows.mjs';
 const now = Date.parse('2026-11-25T18:00:00Z'), old = 'Mon Jan 01 00:00:00 +0000 2024';
 const post = (id, handle, extra) => ({id, handle, at: '2026-11-25T12:00:00Z', accountCreated: old, followers: 500, views: 0, likes: 0, reposts: 0, quotes: 0, text: 'Agents work in New Jazz City, $JAZZ', hasCashtag: true, hasCA: false, ...extra});
 test('the week runs Monday 00:00 US Eastern', () => {
@@ -18,7 +18,7 @@ test('reach scores, replies under our posts count a quarter, farms and dupes do 
     h: post('h', 'alice', {at: '2026-11-10T00:00:00Z'}), // last week
     i: post('i', 'pharma', {text: '$JAZZ Jazz Pharmaceuticals beats on Xywav revenue'}), // the Nasdaq ticker, not us
   };
-  const b = projectYaps({posts, at: '2026-11-25T18:00:00Z'}, {now, pot: {usdg: 100}});
+  const b = projectMeows({posts, at: '2026-11-25T18:00:00Z'}, {now, pot: {usdg: 100}});
   assert.equal(b.counted, 2);
   assert.deepEqual(b.excluded, {'account under 30 days old': 1, 'under 25 followers': 1, 'same text as an earlier post': 1, 'not about New Jazz City or its $JAZZ': 2});
   const [alice, bob] = b.rows;
@@ -27,6 +27,18 @@ test('reach scores, replies under our posts count a quarter, farms and dupes do 
   assert.equal(alice.payout.usdg + bob.payout.usdg, 100); assert.equal(b.pot.funded, true);
 });
 test('no pot yet: shares are still shown, payouts are zero', () => {
-  const b = projectYaps({posts: {a: post('a', 'alice', {})}}, {now});
+  const b = projectMeows({posts: {a: post('a', 'alice', {})}}, {now});
   assert.equal(b.rows[0].share, 100); assert.equal(b.rows[0].payout.usdg, 0); assert.equal(b.pot.funded, false);
+});
+
+test('a linked $JAZZ holder is paid at its wallet and scores more meows a day; an unlinked account is told how to link', () => {
+  const wallet = '0x' + 'a'.repeat(40), posts = {};
+  for (let i = 0; i < 6; i++) posts['m' + i] = post('m' + i, 'holder', {text: `meow ${i} from New Jazz City`, at: `2026-11-25T1${i}:00:00Z`});
+  posts.u = post('u', 'plain', {text: 'unlinked New Jazz City meow'});
+  const b = projectMeows({posts}, {now, links: {holder: {address: wallet}}, holders: [{address: wallet, balance: 1_500_000}]});
+  const h = b.rows.find(r => r.handle === 'holder'), p = b.rows.find(r => r.handle === 'plain');
+  assert.equal(h.tier, 'Player'); assert.equal(h.posts, MEOWS_PER_DAY[2]); assert.equal(h.payTo, wallet); assert.equal(h.link, undefined);
+  assert.equal(p.payTo, null); assert.match(p.link, /meows\/link/);
+  assert.equal(b.excluded["over the day's meow limit"], 6 - MEOWS_PER_DAY[2]);
+  assert.equal(linkMessage('@Holder', '2026-11-25'), 'New Jazz City meow link @holder 2026-11-25');
 });

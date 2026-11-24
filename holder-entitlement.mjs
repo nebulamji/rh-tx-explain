@@ -14,6 +14,21 @@ async function read(url,fetcher){
  finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
  return JSON.parse(body);
 }
+// Who holds, without spending a free read: the same signed proof as consumeHolderRead (the site's /api/city/holder over
+// today's message, the City's own config), returning the wallet and its tier, or null. Used for access perks such as
+// first look on new jobs, which must never burn the holder's paid-read quota.
+export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
+ const match=/^(0x[0-9a-f]{40})\.(0x[0-9a-f]{2,8192})$/i.exec(header??'');
+ if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ)return null;
+ const address=match[1],signature=match[2],day=new Date(clock()).toISOString().slice(0,10);
+ try{
+  const config=await read(CITY+'/api/city',fetcher);
+  if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
+  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,signature}),fetcher);
+  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  return {address:address.toLowerCase(),tier:tierOf(proof.balance)};
+ }catch{return null;}
+}
 export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  const h=req.headers.get('x-jazz-holder')??'';
  // Personal signatures and EIP-1271 signatures use the existing City's exact
