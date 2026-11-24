@@ -8,6 +8,7 @@ const addr=x=>x?.toLowerCase();
 const derive=m=>new Map(m.map(x=>[x.network,[addr(x.payTo),x.asset,x.amount??x.maxAmountRequired]]));
 const baseline=process.env.NJC_FIX_EXPECT==='baseline';
 const attemptedRemote=[];
+const onlyProxy=()=>assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'),'chain reads left the proxy: '+[...new Set(attemptedRemote)].join(' '));
 // Chain reads must all go to the read proxy. Anything else (price lookups for accepted coins) is offline here.
 globalThis.fetch=async(input,init)=>{
  if(!String(init?.body||'').includes('jsonrpc'))throw new TypeError('offline: '+String(input));
@@ -47,7 +48,7 @@ test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quo
   assert.equal(addr(r.root.paid.payTo),CITY);
   assert.match(r.root.by,/26063/);
  }
- assert(attemptedRemote.length>0);assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'));
+ assert(attemptedRemote.length>0);onlyProxy();
 });
 if(!baseline)test('a tool argument cannot select a different seller on the default MCP route',async ()=>{
  const m=await req('/mcp',{agent:'26063',cat:'other'});
@@ -55,7 +56,7 @@ if(!baseline)test('a tool argument cannot select a different seller on the defau
  const r=(await m.json()).result.structuredContent;
  assert.equal(r.paymentRequired.url,origin+'/x402/income-read?agent=26063');
  assert.equal(addr(r.paymentRequired.payTo),CITY);
- assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'));
+ onlyProxy();
 });
 
 

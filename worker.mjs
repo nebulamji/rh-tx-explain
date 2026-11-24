@@ -28,7 +28,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, tokenOffers, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint} from './checkpoint.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
@@ -771,7 +771,7 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = parsePaymentTx(req.headers.get('x-payment-tx'));
-  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
+  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, sig: req.headers.get('x-payment-sig'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
@@ -806,7 +806,7 @@ async function paid(req, url, work, reqOf = ledgerReq) {
 // A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
 // fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
 // the claim, so the same transfer can retry the same URL; nothing is charged for a read that didn't run.
-async function tokenPaid(url, work, {cat, usd, payTx, payTo}) {
+async function tokenPaid(url, work, {cat, usd, payTx, sig, payTo}) {
   const symbol = Object.keys(PAY_TOKENS).find(s => PAY_TOKENS[s].chain === payTx.chain);
   if (!payTo) return json({error: `This Cat has no ${payTx.chain} payee; pay in USDG over x402.`, paid: false}, 402);
   const db = HOLDER_ENV?.QDB; if (!db?.prepare) return json({error: 'Token payments are unavailable here; pay over x402.', paid: false}, 503);
@@ -814,12 +814,16 @@ async function tokenPaid(url, work, {cat, usd, payTx, payTo}) {
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
   const v = await verifyTokenPayment(payTx, {symbol, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
+  // Only the wallet that sent the transfer can spend it: a hash copied off the chain, or someone else's transfer to the payee, pays for nothing.
+  const message = tokenPayMessage(payTx, url.pathname + url.search);
+  if (!await signedBy(payTx.chain === 'base' ? 'base' : 'rh', v.payer, message, String(sig || '')))
+    return json({error: `Sign this with the wallet that sent the transfer (${v.payer}) and send it as X-PAYMENT-SIG: ${message}`, paid: false}, 402);
   await db.prepare(TOKEN_PAYMENTS).run();
   const claim = await db.prepare('INSERT OR IGNORE INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind(v.tx, symbol, v.payer, v.value, url.pathname + url.search, Date.now()).run();
   if (!claim.meta?.changes) return json({error: 'This payment transaction was already used for a read.', paid: false}, 409);
   let result; try { result = await work(); } catch (e) {
     await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
-    return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX.'}, 400); }
+    return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 400); }
   return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }
 
@@ -945,7 +949,7 @@ const STAKE_KIT_TOOLS = [
   {name: 'stake_kit_setup', title: 'Staking for any coin: set it up (unsigned)', description: `Free. StakeKit (${STAKEKIT_V3}, MIT, github.com/nebulamji/stakekit) gives a coin on Pons, Ripples or FOBO staking, paired with ETH or an ERC-20: holders stake it and earn a fixed share of its creator fees, streamed over a day, through QHooks' open staking module. It finds the coin's launchpad and returns the unsigned transactions: create the splitter and vault, then point the coin's creator fees at the splitter (signed by the current fee recipient). holderBps is the stakers' share of every fee (2500 = 25%), fixed for good. ETH coins: stakers are paid WETH, the creator ETH. The vault's builder share (10% of what it receives) is split 70% New Jazz City, 20% the bringer (pass bringer: your address, to earn it on every coin you integrate; named when the coin's fee recipient signs), 10% held for QHooks. No setup fee.`,
     inputSchema: {type: 'object', properties: {coin: {type: 'string'}, from: {type: 'string', description: 'the wallet that will sign'}, holderBps: {type: 'integer', description: '1 to 10000'},
       payee: {type: 'string', description: 'who receives the creator\'s part (default: from)'}, quote: {type: 'string', description: 'only for coins not on Pons, Ripples or FOBO: the token its fees are paid in (0x0000000000000000000000000000000000000000 for ETH)'},
-      bringer: {type: 'string', description: 'who integrated the coin (your platform\'s address): earns 20% of the vault\'s builder share; default New Jazz City'}}, required: ['coin', 'from', 'holderBps']}},
+      bringer: {type: 'string', description: 'who integrated the coin (your platform\'s address): earns 20% of the vault\'s builder share; default none, and that 20% then goes to New Jazz City'}}, required: ['coin', 'from', 'holderBps']}},
   {name: 'stake_kit_status', title: 'Staking for any coin: every StakeKit coin', description: 'Free. Every coin on StakeKit, read from Robinhood Chain: its splitter and vault, whether its fees point at the splitter, the stakers\' share, total staked, fees received and sent to stakers, what is streaming per day and what is waiting to be harvested. Pass coin or splitter for one.',
     inputSchema: {type: 'object', properties: {coin: {type: 'string'}, splitter: {type: 'string'}}}},
   {name: 'stake_kit_tx', title: 'Staking for any coin: stake, claim, harvest (unsigned)', description: 'Free. Unsigned transactions for StakeKit: stake (approves exactly the amount if needed), unstake, claim, exit, harvest (anyone: claim the coin\'s fees, split, stream) and claim_builder. amount is raw units of the coin. To buy the coin first, use qhooks_trade.',
@@ -969,7 +973,15 @@ async function meowLink(env, body) {
   const days = [0, 1].map(d => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10));
   let ok = false; for (const day of days) if (await signedBy('rh', address, linkMessage(handle, day), signature)) { ok = true; break; }
   if (!ok) throw Error('Sign this with the wallet, then send it as signature: ' + linkMessage(handle, days[0]));
-  const links = JSON.parse(await env.USAGE?.get('yaps:links') || '{}'); links[handle] = {address, at: new Date().toISOString()};
+  // The wallet signature proves the wallet; the handle is proved by a public post from it naming this wallet in full (a
+  // short code could be matched by a ground vanity address). Without both, anyone could point an account's payout at
+  // their own wallet; moving a link needs a post naming the new wallet, so only the handle's owner can move it.
+  const proof = `New Jazz City meow link ${address}`;
+  const store = JSON.parse(await env.USAGE?.get('yaps:posts') || '{}');
+  const post = Object.values(store.posts || {}).find(p => String(p?.handle || '').toLowerCase() === handle && String(p?.text || '').toLowerCase().includes(proof.toLowerCase()));
+  if (!post) throw Error(`Post this from @${handle}, then link again once the board has picked it up (within about 15 minutes): ${proof}`);
+  const links = JSON.parse(await env.USAGE?.get('yaps:links') || '{}');
+  links[handle] = {address, at: new Date().toISOString(), proof: post.id || null};
   await env.USAGE?.put('yaps:links', JSON.stringify(links));
   return {linked: true, handle, address, note: 'Your meows this week are paid to this wallet. Hold $JAZZ here for a higher daily meow limit.'};
 }
@@ -1318,7 +1330,7 @@ function llmsTxt(origin) {
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
     `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), fees sponsored by the facilitator. House Cats pay ${SOL_PAYTO}; a holder's Cat is paid at the Solana account its current holder bound with cat_bind_leg. The 402 names the receiver.`,
     `- Every Cat sells the same reads: add ?cat=N; check the unpaid challenge for its actual asset and receiver.`,
-    `- Pay in $FLOW or $RCPT: every 402 also lists alternatives, a spot quote in FLOW on Robinhood Chain (0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe) and RCPT on Base (0x7cd41944327692a5e3f96f70e4f0066b7d018cf2). Transfer the quoted amount to its payTo, then call again with X-PAYMENT-TX: <chain>:<tx hash>. One read per transfer; a failed read is not charged.`,
+    `- Pay in $FLOW or $RCPT: every 402 also lists alternatives, a spot quote in FLOW on Robinhood Chain (0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe) and RCPT on Base (0x7cd41944327692a5e3f96f70e4f0066b7d018cf2). Transfer the quoted amount to its payTo, then call again with X-PAYMENT-TX: <chain>:<tx hash> and X-PAYMENT-SIG: the sending wallet's personal_sign of "New Jazz City read <chain>:<tx hash> <path and query>", so only the payer can spend its transfer. One read per transfer; a failed read is not charged.`,
     `- Machine-readable: ${origin}/.well-known/x402 and ${origin}/.well-known/agent-card.json`,
     `- Buy on the spot from any wallet: ${origin}/buy?read={route} (for example ${origin}/buy?read=money-trail&token={token})`, ``,
     `## Free`,
@@ -1337,7 +1349,7 @@ function agentCard(origin) {
   return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402.', url: origin,
     provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26063},
     payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO,
-      partnerTokens: {tokens: Object.fromEntries(Object.entries(PAY_TOKENS).map(([k, t]) => [k, {chain: t.chain, contract: t.address}])), how: 'Every 402 lists alternatives: a spot quote in FLOW (Robinhood Chain) and RCPT (Base). Transfer that amount to the quoted payTo, then retry with the header X-PAYMENT-TX: <chain>:<tx hash>. One read per transfer.'}},
+      partnerTokens: {tokens: Object.fromEntries(Object.entries(PAY_TOKENS).map(([k, t]) => [k, {chain: t.chain, contract: t.address}])), how: 'Every 402 lists alternatives: a spot quote in FLOW (Robinhood Chain) and RCPT (Base). Transfer that amount to the quoted payTo, then retry with the headers X-PAYMENT-TX: <chain>:<tx hash> and X-PAYMENT-SIG (the sending wallet signs "New Jazz City read <chain>:<tx hash> <path and query>"). One read per transfer.'}},
     jobs: origin + '/jobs?format=json',
     title:origin+'/title?cat={id}',services:origin+'/services',
     publicReads: [...ECON_TOOLS.map(({name,path,inputSchema,description}) => ({name,endpoint:origin+path,inputSchema,description})),

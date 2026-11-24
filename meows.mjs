@@ -5,6 +5,7 @@
 // tier (an access limit, not a payout multiplier: tiers.mjs). Read-only: the board computes shares, it never pays.
 import {tierOf} from './tiers.mjs';
 export const CA = '0x1f243c6638a6becd787f326b240227687a3835bc';
+// Our handles, live or not: a suspended or unclaimed one stays excluded so whoever registers it can't earn the pot as us.
 const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothing|agents4663|jazzdept)$/i;
 const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
 // Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Headliner).
@@ -57,6 +58,6 @@ export function projectMeows(store, {now = Date.now(), pot = null, links = {}, h
   const rows = [...by.values()].sort((a, b) => b.points - a.points).map(r => { const share = total ? r.points / total : 0;
     return {...r, points: Math.round(r.points * 10) / 10, share: Math.round(share * 10000) / 100, payout: {usdg: Math.round(share * usdg * 100) / 100, rcpt: Math.round(share * rcpt)}, ...(r.payTo ? {} : {link: 'POST /meows/link to be paid'})}; });
   return {schema: 'njc-meows/v1', week: {start, end}, pot: {usdg, rcpt, funded: usdg > 0 || rcpt > 0}, totalPoints: Math.round(total * 10) / 10, counted: scored.length, excluded, rows, rules: RULES,
-    asOf: store?.at || null, link: {post: '/meows/link', body: '{handle, address, signature}', sign: linkMessage('<handle>', '<YYYY-MM-DD UTC>')},
+    asOf: store?.at || null, link: {post: '/meows/link', body: '{handle, address, signature}', sign: linkMessage('<handle>', '<YYYY-MM-DD UTC>'), proveHandle: 'first post from the handle: New Jazz City meow link <address>'},
     note: 'Shares are computed, not paid. Pots are fee-funded; no $JAZZ is paid out of supply. Payouts go to linked wallets at the end of the week.'};
 }

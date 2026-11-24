@@ -10,6 +10,8 @@ export const PAY_TOKENS = {
 };
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 export const QUOTE_SECONDS = 1800;
+// The wallet that sent the transfer signs this, so a copied tx hash pays for nothing (a payment is tied to its payer).
+export const tokenPayMessage = ({chain, hash}, path) => `New Jazz City read ${chain}:${hash} ${path}`;
 
 // USD per whole token, from the token's own market source.
 const PRICE_CACHE = new Map(), PRICE_TTL_MS = 60_000;
@@ -42,7 +44,7 @@ export async function tokenOffers({usd, payTo, basePayTo}, fetcher = fetch) {
       const priceUsd = await tokenPriceUsd(symbol, fetcher), raw = quoteRaw(usd, priceUsd, t.decimals);
       out.push({token: symbol, chain: t.chain, chainId: t.chainId, contract: t.address, payTo: to, amountRaw: raw.toString(), priceUsd, usd,
         quotedAt: new Date().toISOString(), validSeconds: QUOTE_SECONDS,
-        how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain}, then call this URL again with the header X-PAYMENT-TX: ${t.chain}:<tx hash>.`});
+        how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain} from your wallet, then call this URL again with X-PAYMENT-TX: ${t.chain}:<tx hash> and X-PAYMENT-SIG: that wallet's personal_sign of "New Jazz City read ${t.chain}:<tx hash> <path and query of this URL>".`});
     } catch { /* a token without a live price is left out */ }
   }
   return out;

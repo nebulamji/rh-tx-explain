@@ -16,6 +16,15 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: forge test
+        working-directory: contracts
   public-render-browser:
     # Free public-repository CI, not a personal browser or a gateway mutation.
     runs-on: ubuntu-22.04

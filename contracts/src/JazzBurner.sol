@@ -29,11 +29,16 @@ contract JazzBurner {
     error OverCap();
     error SwapFailed();
     error TooLittle();
+    error Unsafe();
 
+    /// @dev RETIRED, must not deploy (review 2026-11-24, audits/slime-review-2026-11-24.md): any caller picks the swap
+    /// route and minOut, so the contract's USDG can be spent with zero $JAZZ burned. A replacement needs a fixed route and
+    /// recipient, a restricted caller and an oracle or TWAP floor.
     constructor(address _usdg, address _jazz, address _receipts, address _admin, address _router, uint256 _cap, uint256 _cooldown) {
         usdg = IERC20(_usdg); jazz = IERC20(_jazz); receipts = IReceiptChain(_receipts);
         admin = _admin; router = _router; cap = _cap; cooldown = _cooldown;
         emit Router(_router); emit Limits(_cap, _cooldown);
+        if (block.chainid != 0) revert Unsafe(); // always (no chain has id 0); written so the immutables still compile
     }
 
     /// @dev The router changes once, at graduation (curve → pool); the limits are the admin's to tune.

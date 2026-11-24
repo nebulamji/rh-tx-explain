@@ -12,6 +12,7 @@ const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 1
   const {to, data} = p[0], s = data.slice(0, 10);
   if (to === PONS_FACTORY && s === '0x3cf28b5a') return data.endsWith(a(COIN)) ? '0x' + a(COIN) + a(OTHER) + a(CREATOR) + a(recipient) + a(USDG) + u(8090000000) + u(0) + u(200) + u(100) + u(0) + u(2) + u(0) + u(0) + u(0) + u(1) : '0x';
   if (to === STAKEKIT_V3 && s === '0x82e51c7f') return '0x' + a(SPLITTER) + a(VAULT);
+  if (to === STAKE_ROUTER && s === '0x652b9b41') return '0x' + u(data.endsWith(a(VAULT)) ? 1 : 0);
   if (to === STAKEKIT && s === '0x699cbd85') return '0x' + u(splitters.length);
   if ((to === STAKEKIT_V2 || to === STAKEKIT_V3) && s === '0x699cbd85') return '0x' + u(0);
   if (to === STAKEKIT && s === '0x48807bbb') return '0x' + a(splitters[Number(BigInt('0x' + data.slice(10)))]);
@@ -40,8 +41,8 @@ test('setup on a Pons coin: create, then the current recipient points the fees a
   assert.equal(r.launchpad, 'pons'); assert.equal(r.splitter, SPLITTER); assert.equal(r.vault, VAULT); assert.equal(r.quoteSymbol, 'USDG');
   assert.equal(r.transactions.length, 2);
   assert.equal(r.transactions[0].to, STAKEKIT_V3);
-  assert.equal(r.transactions[0].data, '0x82e51c7f' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1) + a('0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e') + a(CITY_WALLET));
-  assert.equal(r.bringer, CITY_WALLET); assert.match(r.bringerNote, /fee recipient/);
+  assert.equal(r.transactions[0].data, '0x82e51c7f' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1) + a('0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e') + a('0x' + '0'.repeat(40)));
+  assert.equal(r.bringer, null); assert.match(r.bringerNote, /No bringer named/);
   const b = await stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500, bringer: OTHER});
   assert.equal(b.transactions[0].data.slice(-64), a(OTHER));
   assert.equal(r.transactions[1].to, PONS_FACTORY); assert.equal(r.transactions[1].from, CREATOR);
@@ -93,6 +94,14 @@ test('stake approves exactly the amount when needed; claim, exit, harvest and cl
   assert.equal((await stakeKitTx({rpc: chain(), action: 'harvest', from: OTHER, splitter: SPLITTER})).transactions[0].data, '0x4641257d');
   await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '0'}), /amount/);
   await assert.rejects(stakeKitTx({rpc: chain(), action: 'nope', from: CREATOR, vault: VAULT}), /action is one of/);
+});
+test('stake_kit_tx refuses a contract that only looks like a vault', async () => {
+  const FAKE = '0x' + 'd'.repeat(40);
+  const dressed = async calls => (await chain()(calls)).map((r, i) => calls[i][1][0].to === FAKE && calls[i][1][0].data.startsWith('0xfc0c546a') ? '0x' + a(COIN) : r);
+  await assert.rejects(stakeKitTx({rpc: dressed, action: 'stake', from: CREATOR, vault: FAKE, amount: '1000'}), /not a StakeKit vault/);
+  await assert.rejects(stakeKitTx({rpc: dressed, action: 'claim', from: CREATOR, vault: FAKE}), /not a StakeKit vault/);
+  const v1 = await stakeKitTx({rpc: async calls => (await chain({splitters: [SPLITTER]})(calls)).map((r, i) => calls[i][1][0].to === STAKE_ROUTER ? '0x' + u(0) : r), action: 'claim', from: CREATOR, vault: VAULT});
+  assert.equal(v1.transactions[0].data, '0x4e71d92d'); // a V1/V2 vault is found through its factory's splitter
 });
 test('no splitters yet reads as an empty list without an empty RPC batch', async () => {
   const r = await stakeKitStatus({rpc: async calls => { assert.ok(calls.length > 0, 'never an empty batch'); return chain()(calls); }});
