@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quoteRaw, parsePaymentTx, verifyTokenPayment, tokenOffers, tokenPayMessage, PAY_TOKENS} from './token-pay.mjs';
+import {quoteRaw, parsePaymentTx, verifyTokenPayment, tokenOffers, tokenPayMessage, readQuote, PAY_TOKENS} from './token-pay.mjs';
 
 const PAYTO = '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', HASH = '0x' + 'ab'.repeat(32);
 const word = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
@@ -39,4 +39,20 @@ test('offers carry both partner tokens with live prices, and skip a token withou
 
 test('the payer signs a message bound to the tx and the read it pays for', () => {
   assert.equal(tokenPayMessage({chain: 'robinhood', hash: HASH}, '/x402/money-trail?token=0x1'), `New Jazz City read robinhood:${HASH} /x402/money-trail?token=0x1`);
+});
+
+test('a 402 quote is pinned: sealed to its token, amount, payee, path and expiry, and read back only intact', async () => {
+  const fetcher = async u => ({json: async () => u.includes('claus.si') ? {market: {priceUsd: '0.000025'}} : {pairs: []}});
+  const seal = async t => { const {createHmac} = await import('node:crypto'); return createHmac('sha256', 'k').update(t).digest('hex'); };
+  const path = '/x402/riff?token=0xabc&cat=1';
+  const [o] = await tokenOffers({usd: 1, payTo: PAYTO, path, seal}, fetcher);
+  assert.match(o.quote, /^FLOW\.\d+\.\d+\.[0-9a-f]{64}$/);
+  const q = await readQuote(o.quote, {symbol: 'FLOW', payTo: PAYTO, path, seal});
+  assert.equal(q.raw, BigInt(o.amountRaw), 'the pinned amount is the quoted one, not a fresh price');
+  assert.equal(await readQuote(o.quote, {symbol: 'FLOW', payTo: PAYTO, path: '/x402/money-trail?token=0xabc', seal}), null, 'another read');
+  assert.equal(await readQuote(o.quote, {symbol: 'FLOW', payTo: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', path, seal}), null, 'another payee');
+  assert.equal(await readQuote(o.quote.replace(/^FLOW\.\d+/, 'FLOW.1'), {symbol: 'FLOW', payTo: PAYTO, path, seal}), null, 'a changed amount');
+  assert.equal(await readQuote(o.quote, {symbol: 'FLOW', payTo: PAYTO, path, seal, now: Date.now() + 2 * 3600e3}), null, 'expired');
+  const v = await verifyTokenPayment({chain: 'robinhood', hash: HASH}, {symbol: 'FLOW', payTo: PAYTO, minRaw: o.amountRaw}, rpcWith(receipt(BigInt(o.amountRaw))));
+  assert.ok(v.ok && Number.isInteger(v.at), 'verification reports when the transfer landed');
 });

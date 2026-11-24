@@ -29,7 +29,15 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+// The token-quote seal: HMAC-SHA256 keyed from the worker's secret, domain-separated. No secret, no pinned quotes (the
+// retry is then checked against a fresh quote with 5% slack, as before).
+async function quoteSeal(text) {
+  const secret = HOLDER_ENV?.CAT_GUARD_SECRET; if (!secret) return null;
+  const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode('token-quote/v1:' + secret), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  return [...new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint} from './checkpoint.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
@@ -789,11 +797,11 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = parsePaymentTx(req.headers.get('x-payment-tx'));
-  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, sig: req.headers.get('x-payment-sig'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
+  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
-  if (!header) return offer('Payment required', 402, await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo}).catch(() => []));
+  if (!header) return offer('Payment required', 402, await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []));
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
@@ -824,14 +832,19 @@ async function paid(req, url, work, reqOf = ledgerReq) {
 // A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
 // fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
 // the claim, so the same transfer can retry the same URL; nothing is charged for a read that didn't run.
-async function tokenPaid(url, work, {cat, usd, payTx, sig, payTo}) {
+async function tokenPaid(url, work, {cat, usd, payTx, sig, payTo, quote}) {
   const symbol = Object.keys(PAY_TOKENS).find(s => PAY_TOKENS[s].chain === payTx.chain);
   if (!payTo) return json({error: `This Cat has no ${payTx.chain} payee; pay in USDG over x402.`, paid: false}, 402);
   const db = HOLDER_ENV?.QDB; if (!db?.prepare) return json({error: 'Token payments are unavailable here; pay over x402.', paid: false}, 503);
-  let need; try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); }
+  // A pinned quote from the 402 (X-PAYMENT-QUOTE) fixes the amount; without one, a fresh quote with 5% slack, as before.
+  const pinned = quote ? await readQuote(quote, {symbol, payTo, path: url.pathname + url.search, seal: SEAL()}) : null;
+  if (quote && !pinned) return json({error: 'That quote is not valid for this read, payee or token, or it expired; request a fresh 402.', paid: false}, 402);
+  let need = pinned?.raw;
+  if (need == null) { try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); } }
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
   const v = await verifyTokenPayment(payTx, {symbol, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
+  if (pinned && v.at > pinned.expires) return json({error: 'The transfer landed after its quote expired; request a fresh 402 and pay that quote.', paid: false}, 402);
   // Only the wallet that sent the transfer can spend it: a hash copied off the chain, or someone else's transfer to the payee, pays for nothing.
   const message = tokenPayMessage(payTx, url.pathname + url.search);
   if (!await signedBy(payTx.chain === 'base' ? 'base' : 'rh', v.payer, message, String(sig || '')))

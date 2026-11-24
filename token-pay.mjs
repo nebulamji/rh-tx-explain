@@ -38,16 +38,30 @@ export function quoteRaw(usd, priceUsd, decimals = 18) {
 }
 
 // One alternative per partner token, shown beside the x402 accepts.
-export async function tokenOffers({usd, payTo, basePayTo}, fetcher = fetch) {
+// Round-2 review: the 402's quote is pinned. Each offer carries a sealed quote (token, amount, payee, path, expiry) and the
+// retry sends it back as X-PAYMENT-QUOTE, so a transfer made to the quote is checked against that quote, not re-priced at
+// verification (a price move between the 402 and the check no longer fails a payment already sent).
+// seal(text) -> hex MAC; the worker passes one keyed from its own secret.
+export const quoteText = ({symbol, raw, to, path, expires}) => `token-quote/v1 ${symbol} ${raw} ${String(to).toLowerCase()} ${path} ${expires}`;
+export async function readQuote(header, {symbol, payTo, path, seal, now = Date.now()}) {
+  const m = /^([A-Z]{2,10})\.(\d{1,40})\.(\d{9,11})\.([0-9a-f]{64})$/.exec(String(header || '').trim());
+  if (!m || !seal || m[1] !== symbol) return null;
+  const [, sym, raw, expires, mac] = m;
+  if (Number(expires) * 1000 < now - QUOTE_SECONDS * 1000) return null; // a transfer may land up to one more window late
+  return mac === await seal(quoteText({symbol: sym, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires)} : null;
+}
+export async function tokenOffers({usd, payTo, basePayTo, path, seal}, fetcher = fetch) {
   const out = [];
   for (const [symbol, t] of Object.entries(PAY_TOKENS)) {
     const to = t.chain === 'base' ? basePayTo : payTo;
     if (!to) continue;
     try {
       const priceUsd = await tokenPriceUsd(symbol, fetcher), raw = quoteRaw(usd, priceUsd, t.decimals);
+      const expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS;
+      const quote = seal && path ? `${symbol}.${raw}.${expires}.${await seal(quoteText({symbol, raw: raw.toString(), to, path, expires}))}` : undefined;
       out.push({token: symbol, chain: t.chain, chainId: t.chainId, contract: t.address, payTo: to, amountRaw: raw.toString(), priceUsd, usd,
-        quotedAt: new Date().toISOString(), validSeconds: QUOTE_SECONDS,
-        how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain} from your wallet, then call this URL again with X-PAYMENT-TX: ${t.chain}:<tx hash> and X-PAYMENT-SIG: that wallet's personal_sign of "New Jazz City read ${t.chain}:<tx hash> <path and query of this URL>".`});
+        quotedAt: new Date().toISOString(), validSeconds: QUOTE_SECONDS, ...(quote ? {quote, pinned: 'send quote back as X-PAYMENT-QUOTE and the transfer is checked against this exact amount'} : {}),
+        how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain} from your wallet, then call this URL again with X-PAYMENT-TX: ${t.chain}:<tx hash> and X-PAYMENT-SIG: that wallet's personal_sign of "New Jazz City read ${t.chain}:<tx hash> <path and query of this URL>".${quote ? ' Add X-PAYMENT-QUOTE: quote to hold this price.' : ''}`});
     } catch { /* a token without a live price is left out */ }
   }
   return out;
@@ -73,7 +87,7 @@ export async function verifyTokenPayment({chain, hash}, {symbol, payTo, minRaw, 
   const block = await rpc(chain, 'eth_getBlockByNumber', [rc.blockNumber, false]);
   const age = now / 1000 - Number(BigInt(block?.timestamp || '0x0'));
   if (age > maxAgeSeconds) return {ok: false, reason: 'payment is older than the quote window; request a fresh quote'};
-  return {ok: true, payer: '0x' + hit.topics[1].slice(26), value: value.toString(), tx: chain + ':' + hash, token: symbol};
+  return {ok: true, payer: '0x' + hit.topics[1].slice(26), value: value.toString(), tx: chain + ':' + hash, token: symbol, at: Number(BigInt(block?.timestamp || '0x0'))};
 }
 
 // Base JSON-RPC with fallbacks (the worker's other Base reads go through base.mjs's own list).
