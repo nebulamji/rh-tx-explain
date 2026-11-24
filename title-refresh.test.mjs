@@ -1,0 +1,27 @@
+// Title refresh: aggregate3 encodes and decodes, and a round re-reads the stalest agents and adds new ones up to the first gap.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {decodeAggregate3, encodeAggregate3, refreshTitles} from './title-refresh.mjs';
+const w = n => BigInt(n).toString(16).padStart(64, '0');
+
+test('aggregate3: request layout and a decoded response', () => {
+  const d = encodeAggregate3([['0x' + '1'.repeat(40), '0x6352211e' + w(7)], ['0x' + '2'.repeat(40), '0x00339509' + w(8)]]).slice(2);
+  assert.equal(d.slice(0, 8), '82ad56cb');
+  const words = d.slice(8).match(/.{64}/g);
+  assert.equal(BigInt('0x' + words[1]), 2n); assert.equal(BigInt('0x' + words[2]), 64n); assert.equal(BigInt('0x' + words[3]), 64n + 192n);
+  assert.equal(BigInt('0x' + words[7]), 36n);
+  const tuple = (ok, data) => w(ok ? 1 : 0) + w(64) + w(data.length / 2) + data.padEnd(Math.ceil(data.length / 64) * 64, '0');
+  const t = [tuple(true, w(5)), tuple(false, '')], heads = [w(64), w(64 + t[0].length / 2)];
+  assert.deepEqual(decodeAggregate3('0x' + w(32) + w(2) + heads.join('') + t.join('')), [{ok: true, data: w(5)}, {ok: false, data: ''}]);
+});
+
+test('a round re-reads the stalest agents and adds new ids only up to the first missing one', async () => {
+  const writes = [];
+  const db = {prepare: sql => ({bind: (...a) => ({sql, a}), all: async () => ({results: [{id: 3}, {id: 1}]}), first: async () => ({m: 10})}),
+    batch: async b => { writes.push(...b); }};
+  const read = async ids => ids.map(id => id === 13 ? {id, missing: true} : {id, owner: '0xo', wallet: '0xw', separate: false, control: {root: '0xr', depth: 0, guarded: false}, eth: '1', usdg: '2', jazz: '0'});
+  const r = await refreshTitles({QDB: db}, {read, now: 5});
+  assert.deepEqual(writes.map(x => x.a[0]), [3, 1, 11, 12]);
+  assert.deepEqual(r, {refreshed: 2, added: 2, highest: 12});
+  assert.equal(writes[0].a.at(-1), 5);
+});

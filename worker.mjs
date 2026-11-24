@@ -2,6 +2,7 @@ import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ} from './jazz-buy.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
+import {refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
@@ -1633,6 +1634,7 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
     ctx.waitUntil(refreshWork(env).catch(() => {}));
+    ctx.waitUntil(refreshTitles(env).catch(() => {})); // title for AI agents: keep every stored agent title current
   },
 };
 export {PAID_RUN, catWallet};
