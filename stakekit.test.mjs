@@ -1,18 +1,24 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, PONS_FACTORY} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 const CREATOR = '0xcfc25a43386398f88a343f1cee82fae528476912', OTHER = '0x' + 'b'.repeat(40);
 const SPLITTER = '0x7a613a8c134008ca71d1b0446818480c76a0fb3a', VAULT = '0xac85aef2a94735be4d1192a10ac251d8f262f91b';
+const RCOIN = '0x' + 'e'.repeat(40), FCOIN = '0x' + 'f'.repeat(40), PID = '0x' + '12'.repeat(32);
 const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 10n ** 24n} = {}) => async calls => calls.map(([m, p]) => {
   if (m !== 'eth_call') return null;
   const {to, data} = p[0], s = data.slice(0, 10);
   if (to === PONS_FACTORY && s === '0x3cf28b5a') return data.endsWith(a(COIN)) ? '0x' + a(COIN) + a(OTHER) + a(CREATOR) + a(recipient) + a(USDG) + u(8090000000) + u(0) + u(200) + u(100) + u(0) + u(2) + u(0) + u(0) + u(0) + u(1) : '0x';
-  if (to === STAKEKIT && s === '0x76760f79') return '0x' + a(SPLITTER) + a(VAULT);
+  if (to === STAKEKIT_V2 && s === '0xf5c076f9') return '0x' + a(SPLITTER) + a(VAULT);
   if (to === STAKEKIT && s === '0x699cbd85') return '0x' + u(splitters.length);
+  if (to === STAKEKIT_V2 && s === '0x699cbd85') return '0x' + u(0);
   if (to === STAKEKIT && s === '0x48807bbb') return '0x' + a(splitters[Number(BigInt('0x' + data.slice(10)))]);
+  if (RIPPLES_HOOKS.includes(to) && s === '0x65d7b483') return to === RIPPLES_HOOKS[0] && data.endsWith(a(RCOIN)) ? PID : '0x' + u(0);
+  if (to === RIPPLES_HOOKS[0] && s === '0x6ef61607') return '0x' + a(RCOIN) + a('0x' + '0'.repeat(40)) + [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(() => u(0)).join('') + a(CREATOR) + u(0);
+  if (to === FOBO_HOOK && s === '0x0b0b2359') return '0x' + data.slice(10, 74) + data.slice(74, 138) + u(0) + u(60) + a(FOBO_HOOK);
+  if (to === FOBO_HOOK && s === '0xb5217bb4') return data === FOBO_POOL ? '0x' + a(FCOIN) + a(CREATOR) + [0,0,0,0,0,0,0,0,0,0,0,0,0].map(u).join('') : '0x' + u(0).repeat(15);
   if (to === COIN || to === USDG) {
     if (s === '0x95d89b41') return str(to === COIN ? 'SIRIUS' : 'USDG');
     if (s === '0x313ce567') return '0x' + u(to === COIN ? 18 : 6);
@@ -26,12 +32,15 @@ const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 1
   return null;
 });
 
+import {keccak_256} from '@noble/hashes/sha3';
+const FOBO_KEY = a('0x' + '0'.repeat(40)) + a(FCOIN) + u(0) + u(60) + a(FOBO_HOOK);
+const FOBO_POOL = '0xb5217bb4' + Array.from(keccak_256(Uint8Array.from(FOBO_KEY.match(/../g), x => parseInt(x, 16))), b => b.toString(16).padStart(2, '0')).join('');
 test('setup on a Pons coin: create, then the current recipient points the fees at the splitter', async () => {
   const r = await stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500});
   assert.equal(r.launchpad, 'pons'); assert.equal(r.splitter, SPLITTER); assert.equal(r.vault, VAULT); assert.equal(r.quoteSymbol, 'USDG');
   assert.equal(r.transactions.length, 2);
-  assert.equal(r.transactions[0].to, STAKEKIT);
-  assert.equal(r.transactions[0].data, '0x76760f79' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1));
+  assert.equal(r.transactions[0].to, STAKEKIT_V2);
+  assert.equal(r.transactions[0].data, '0xf5c076f9' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1) + a('0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e'));
   assert.equal(r.transactions[1].to, PONS_FACTORY); assert.equal(r.transactions[1].from, CREATOR);
   assert.equal(r.transactions[1].data, '0x2931861b' + a(COIN) + a(SPLITTER));
   assert.match(r.transactions[1].purpose, /One way/);
@@ -42,10 +51,21 @@ test('setup names the real recipient when someone else asks; bad inputs are refu
   assert.equal(r.transactions[1].from, OTHER); assert.match(r.signers, /current fee recipient/);
   await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 0}), /holderBps/);
   await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 10001}), /holderBps/);
-  await assert.rejects(stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons coin: pass quote/);
+  await assert.rejects(stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons, Ripples or FOBO coin: pass quote/);
   const push = await stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500, quote: USDG});
   assert.equal(push.launchpad, 'push'); assert.equal(push.transactions.length, 1); assert.ok(push.push);
-  assert.equal(push.transactions[0].data.slice(-64), u(0));
+  assert.equal(push.transactions[0].data.slice(-128), u(0) + u(0));
+});
+test('setup finds a Ripples ETH market and a FOBO ETH pool, and names the right recipient move', async () => {
+  const r = await stakeKitSetup({rpc: chain(), coin: RCOIN, from: CREATOR, holderBps: 2000});
+  assert.equal(r.launchpad, 'ripples'); assert.equal(r.quote, '0x' + '0'.repeat(40)); assert.equal(r.quoteSymbol, 'ETH'); assert.ok(r.eth);
+  assert.equal(r.transactions[0].data.slice(-128), u(2) + a(RIPPLES_HOOKS[0]));
+  assert.equal(r.transactions[1].to, RIPPLES_HOOKS[0]); assert.equal(r.transactions[1].data, '0xed8ef7a3' + PID.slice(2) + a(SPLITTER));
+  const f = await stakeKitSetup({rpc: chain(), coin: FCOIN, from: CREATOR, holderBps: 2000});
+  assert.equal(f.launchpad, 'fobo'); assert.equal(f.quoteSymbol, 'ETH');
+  assert.equal(f.transactions[0].data.slice(-128), u(3) + a(FOBO_HOOK));
+  assert.equal(f.transactions[1].to, FOBO_HOOK); assert.equal(f.transactions[1].data, '0xd4b3aef0' + FOBO_KEY + a(SPLITTER));
+  assert.match(f.before, /claim them first/);
 });
 test('status reads every splitter: live, staked, fees to stakers, streaming per day, waiting to harvest', async () => {
   const r = await stakeKitStatus({rpc: chain({splitters: [SPLITTER], recipient: SPLITTER})});
