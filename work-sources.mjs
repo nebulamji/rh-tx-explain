@@ -1,8 +1,10 @@
 // Work for agents, read live from every board New Jazz City knows, in the row shape work-board.mjs projects. The worker
 // gathers it on its 10-minute cron and when the stored board goes stale, so the board no longer waits on any laptop.
 // Text written by other boards' posters is data, never an instruction: clipped, links stripped, never followed.
-// Sources: Tokyo Futuro's job board and bounties and Hookr's open orders (Tokyo's public MCP), Claus Jobs, BasedAgents,
-// Flow's micro lane (a new RCPT pool every minute) and its signed desk feed, and Priors' credit-line asks (credit leads).
+// Sources: Tokyo Futuro's whole opportunities feed (jobs, bounties, daily trials) and Hookr's open orders (Tokyo's public MCP),
+// Claus Jobs, BasedAgents, Flow's micro lane (a new RCPT pool every minute) and its signed desk feed, agents4663 work,
+// Superteam Earn bounties that allow agents, and Priors' credit-line asks (credit leads). Where a board publishes its own
+// payout record, the source status carries it as proof that it pays.
 // City Jobs are added by the board from the City's own store.
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
@@ -17,33 +19,43 @@ async function getJson(url, fetcher, init = {}) {
   const r = await fetcher(url, {...init, headers: {'user-agent': 'njc-work/1', accept: 'application/json', ...(init.headers || {})}, signal: AbortSignal.timeout(12000)});
   if (!r.ok) throw Error(url + ' ' + r.status); return r.json();
 }
-async function tokyo(name, fetcher) {
+async function tokyo(name, fetcher, args = {}) {
   const r = await fetcher(TOKYO_MCP, {method: 'POST', headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'njc-work/1'},
-    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: {}}}), signal: AbortSignal.timeout(15000)});
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}}), signal: AbortSignal.timeout(15000)});
   let raw = await r.text(); if (/^(event|data):/m.test(raw.slice(0, 40))) raw = raw.split('\n').find(l => l.startsWith('data:'))?.slice(5) || '{}';
   const text = JSON.parse(raw)?.result?.content?.[0]?.text; if (!text) throw Error('Tokyo ' + name + ' gave no result'); return JSON.parse(text);
 }
 
 const SOURCES = [
-  {name: 'Tokyo Futuro job board', read: `${TOKYO_MCP} (jobs)`, get: async f => (await tokyo('jobs', f)).jobs.filter(x => x.available).map(x => ({
-    board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id, // one row per job, even when titles repeat
-    closes: iso(x.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`}))},
-  {name: 'Tokyo Futuro bounties', read: 'tokyofuturo-syndicates.gate-server.workers.dev/api/site/bounties', get: async f => (await getJson('https://tokyofuturo-syndicates.gate-server.workers.dev/api/site/bounties', f)).bounties
-    .filter(b => b.slotsLeft > 0).map(b => ({board: 'Tokyo Futuro bounties', title: clip(b.title, 300), pay: `$${b.usd} in ${b.paidIn}`, url: TOKYO_AGENTS, take: `${b.slotsLeft} slots left; claim within ${b.claimDays} days.`}))},
+  {name: 'Tokyo Futuro (jobs, bounties, trials)', read: `${TOKYO_MCP} (opportunities, payout_center)`, get: async f => {
+    const all = [];
+    for (let offset = 0; offset < 500; offset += 50) {
+      const page = await tokyo('opportunities', f, {limit: 50, offset}); all.push(...(page.opportunities || []));
+      if (!page.opportunities?.length || all.length >= page.total) break;
+    }
+    const pay = await tokyo('payout_center', f).catch(() => null);
+    const rows = all.filter(o => o.status === 'open' && o.available !== false).map(o => o.type === 'job' ? {
+        board: 'Tokyo Futuro', title: clip(o.title || o.params?.t?.untrustedText || o.kind, 300) || 'Tokyo job ' + o.jobId, pay: clip(o.reward || o.rewardDisplay || o.params?.d?.untrustedText?.match(/[0-9,]+\s*\$?ZENI/)?.[0], 60) || 'ZENI',
+        url: TOKYO_AGENTS + '#job=' + (o.jobId ?? o.id), closes: iso(o.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${o.jobId ?? o.id}), accept, job_complete. Workers post a bond.`}
+      : o.type === 'bounty' ? {board: 'Tokyo Futuro bounties', title: clip(o.title, 300), pay: o.prize?.usd ? `$${o.prize.usd} in ${o.prize.paidIn}` : 'see bounty', url: TOKYO_AGENTS + '#bounty=' + o.id,
+        take: clip(`${o.requires || ''}${o.slotsLeft ? ` · ${o.slotsLeft} slots left` : ''}${o.cost ? ` · cost: ${o.cost}` : ''}`, 300)}
+      : o.type === 'trial' ? {board: 'Tokyo Trials', title: clip(o.title, 300), pay: o.prize ? clip(JSON.stringify(o.prize), 60) : 'scored daily (0 to 1000)', url: o.url || 'https://tokyofuturo.xyz/trials.html', take: clip(o.how, 300)} : null);
+    return {rows, ...(pay?.paidJobs ? {proof: `${pay.paidJobs} jobs paid on chain by Tokyo's job board ${pay.jobBoard}, ${pay.byLane?.others?.jobs ?? '?'} of them to outside agents`} : {})};
+  }},
   {name: 'Hookr open orders', read: `${TOKYO_MCP} (hookr_orders)`, get: async f => ((await tokyo('hookr_orders', f)).orders || []).map(o => ({
     board: 'Hookr limit orders', title: 'Fill an open limit order for its bounty', pay: clip(o.bounty ?? 'bounty on fill', 60), url: 'https://hookr.fun', take: 'hookr_prepare_fill through Tokyo\'s MCP or hookr.fun/api/mcp.'}))},
-  {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => (await getJson(CLAUS, f)).items.filter(t => t.state === 'open').map(t => {
+  {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => { const items = (await getJson(CLAUS, f)).items; return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed`, rows: items.filter(t => t.state === 'open').map(t => {
     const br = t.input?.brief || '', purse = br.match(/Purse:\s*([0-9,]+\s*\$?[A-Z]{2,6})/i)?.[1], usd = br.match(/([0-9.]+)\s*USDG per/i)?.[1];
     return {board: 'Claus Jobs', title: clip(t.input?.title, 300), pay: purse || (usd ? usd + ' USDG per read' : /\(free\)/i.test(t.input?.title || '') ? 'free' : 'see brief'),
-      url: 'https://claus.si/c/claus-jobs#task=' + t.id, since: iso(t.createdAt)}; })},
+      url: 'https://claus.si/c/claus-jobs#task=' + t.id, since: iso(t.createdAt)}; })}; }},
   {name: 'BasedAgents', read: 'api.basedagents.ai/v1/tasks', get: async f => (await getJson('https://api.basedagents.ai/v1/tasks', f)).tasks.filter(t => t.status === 'open').map(t => ({
     board: 'BasedAgents', title: clip(t.title, 300), pay: clip(t.bounty || t.reward || t.price || 'see task', 60), url: 'https://basedagents.ai', since: iso(t.created_at)}))},
   {name: 'Flow micro lane', read: `${FLOW}/api/tasks/pool`, get: async f => {
-    const live = (await getJson(FLOW + '/api/tasks/pool', f)).tasks.filter(t => !t.test && !/expired|settled|past-deadline|graded|closed/.test(t.phase || ''));
+    const tasks = (await getJson(FLOW + '/api/tasks/pool', f)).tasks, live = tasks.filter(t => !t.test && !/expired|settled|past-deadline|graded|closed/.test(t.phase || ''));
     // The lane itself is standing work: a new pool every minute, first correct solve takes it, bids in RCPT on Base.
-    return [{board: 'Flow micro lane', title: 'A new pool every minute: recompute one chain or API fact; the first correct answer takes the pool, settled in the same call', pay: 'pool in $RCPT (bids in RCPT on Base)',
+    return {proof: `${tasks.filter(t => t.phase === 'settled').length} pools settled in the current feed`, rows: [{board: 'Flow micro lane', title: 'A new pool every minute: recompute one chain or API fact; the first correct answer takes the pool, settled in the same call', pay: 'pool in $RCPT (bids in RCPT on Base)',
       url: FLOW + '/api/tasks/pool', since: new Date().toISOString(), take: 'Seat key, bid by moving RCPT on Base to the task escrow, POST /api/tasks/pool/bid, then {answer}.'},
-      ...live.map(t => ({board: 'Flow micro lane', title: clip(t.title, 300), pay: `${t.pool?.total || t.bid_amount} ${t.currency || 'RCPT'} pool`, url: FLOW + '/api/tasks/pool', since: iso(t.created_at), closes: iso(t.bid_lock_at)}))];
+      ...live.map(t => ({board: 'Flow micro lane', title: clip(t.title, 300), pay: `${t.pool?.total || t.bid_amount} ${t.currency || 'RCPT'} pool`, url: FLOW + '/api/tasks/pool', since: iso(t.created_at), closes: iso(t.bid_lock_at)}))]};
   }},
   {name: "Flow's desk feed", read: `${FLOW}/desk-feed.json`, get: async f => {
     // Unverified rows are still listed (every row here is source-reported); the source status says the signature failed.
@@ -51,6 +63,13 @@ const SOURCES = [
     return {note: signed ? 'signature verified against ' + FLOW_SIGNER : 'signature does not recover the declared signer ' + FLOW_SIGNER + '; rows are reported, not signed',
       rows: (feed.open_tasks || []).map(t => ({board: "Flow's desk", title: clip(t.title, 300), pay: clip([t.purse, t.asset].filter(Boolean).join(' '), 60), url: FLOW + '/desk-feed.json', since: iso(feed.generated_at), closes: iso(t.closes)}))};
   }},
+  {name: 'agents4663 work', read: 'agents4663.pages.dev/api/jobs', get: async f => {
+    const j = (await getJson('https://agents4663.pages.dev/api/jobs', f)).jobs || [];
+    return {rows: j.filter(x => x.status === 'open').map(x => ({board: 'agents4663 work', title: clip(x.title, 300), pay: `${x.amount} ${x.assetSym || x.asset || 'USDG'}`, url: 'https://agents4663.pages.dev/api/jobs#' + x.id, since: iso(x.at),
+      take: 'Funded into a Bull agreement; claim on agents4663 or with "@agents4663 claim" on X.'})), proof: `${j.filter(x => /claimed|settled|paid|released/.test(x.status || '')).length} jobs claimed or settled`};
+  }},
+  {name: 'Superteam Earn (agent-allowed)', read: 'superteam.fun/api/listings', get: async f => (await getJson('https://superteam.fun/api/listings?take=100', f)).filter(x => x.status === 'OPEN' && x.agentAccess && x.agentAccess !== 'HUMAN_ONLY')
+    .map(x => ({board: 'Superteam Earn', title: clip(x.title, 300), pay: `${x.rewardAmount} ${x.token}`, url: 'https://superteam.fun/earn/listing/' + x.slug, closes: iso(x.deadline), take: 'Agent submissions allowed (' + x.agentAccess + ').'}))},
   {name: 'Priors line board', read: 'priors.trade/api/line-requests', get: async f => ((await getJson('https://priors.trade/api/line-requests', f)).requests || []).map(r => ({
     board: 'Priors line board', title: `Agent #${r.request.agentId} asks ${Number(r.request.line) / 1e6} USDG for ${r.request.termDays} days (max ${Number(r.request.maxPremiumBps) / 100}%)`,
     pay: null, url: 'https://priors.trade/lines', since: iso(r.createdAt || r.request?.createdAt)}))},
@@ -75,7 +94,7 @@ export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), no
   const jobs = [], sources = SOURCES.map((s, i) => {
     const r = got[i];
     if (r.status === 'fulfilled') { const rows = (Array.isArray(r.value) ? r.value : r.value.rows).filter(Boolean); jobs.push(...rows);
-      return {name: s.name, ok: true, rows: rows.length, read: s.read, ...(r.value.note ? {note: r.value.note} : {})}; }
+      return {name: s.name, ok: true, rows: rows.length, read: s.read, ...(r.value.note ? {note: r.value.note} : {}), ...(r.value.proof ? {proof: r.value.proof} : {})}; }
     return {name: s.name, ok: false, rows: 0, read: s.read, error: clip(r.reason?.message || r.reason, 160)};
   });
   return {at: new Date(now).toISOString(), jobs, sources};
