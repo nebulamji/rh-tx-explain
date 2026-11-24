@@ -1,5 +1,6 @@
 // Holder pass: one read of everything a wallet's $JAZZ unlocks in New Jazz City, and the next steps prepared (unsigned).
-// Tiers are access and limits (tiers.mjs); staking pays a fixed share of real $JAZZ trading fees, never a promised rate.
+// $JAZZ is a utility coin. Tiers are access and limits (tiers.mjs); stakers receive a share of real $JAZZ trading fees as they
+// arrive, never a promised amount, and never described as an investment or a return.
 import {TIERS, tierOf} from './tiers.mjs';
 import {MEOWS_PER_DAY, linkMessage} from './meows.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
@@ -16,7 +17,7 @@ export function holderPass(row, {staking = null, day = new Date().toISOString().
     tier: {level: tier.level, name: tier.name}, next: next ? {name: next.name, hold: next.min, toNext: Math.max(0, next.min - (row.balance || 0))} : null,
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
     unlocks: perks(tier), tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
-    staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], pays: 'a share of $JAZZ trading fees, in USDG',
+    staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], what: 'staked $JAZZ is a utility position: it counts toward your tier and staker standing, and stakers receive a share of real $JAZZ trading fees in USDG as they arrive. Not an investment, and never a promised amount.',
         rules: 'earns from the start of the second day after a deposit; each week\'s rewards stream over the next week; lock 0, 30, 60 or 90 days for 1x, 1.25x, 1.5x or 2x; +10% a week of seniority up to +50%; unstaking takes 7 days. Only $JAZZ staked here counts toward your tier.'}
       : {live: false, note: 'The $JAZZ staking vault could not be read right now.'},
     next_steps: [
