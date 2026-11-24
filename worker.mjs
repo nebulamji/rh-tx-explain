@@ -681,7 +681,7 @@ async function chained(rows) {
 }
 // Cat ↔ City: every USDG transfer between New Jazz City (2906), the house wallet and the house Cat #1, read from the chain
 // and tagged related party. These never count as anyone's outside income (credit files, the City Score).
-const RELATED_WALLETS = ['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x1479be07e26976fd712db34f7bc1b8ac523f806e'];
+const RELATED_WALLETS = ['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb' /* house v2, 11-24 rotation */, '0x1479be07e26976fd712db34f7bc1b8ac523f806e'];
 async function cityLedger() {
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), latest = BigInt(head), from = latest > 9_000_000n ? latest - 9_000_000n : 0n;
   const pads = RELATED_WALLETS.map(a => '0x' + a.slice(2).padStart(64, '0'));

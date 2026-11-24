@@ -14,7 +14,7 @@ const get = (u, ms = 12000) => fetch(u, {headers: {accept: 'application/json', '
 // Income on the other two chains Jazz pays on. Base: USDC into the agent's own address (an EVM wallet holds the same
 // address on Base), 30 days, read from the chain in one batched request. Solana: USDC into a Solana wallet the caller
 // names (solana=<address>), the latest 30 transfers within 30 days. Own and related-party payers never count.
-const RELATED = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x1479be07e26976fd712db34f7bc1b8ac523f806e']);
+const RELATED = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb' /* house v2, 11-24 rotation */, '0x1479be07e26976fd712db34f7bc1b8ac523f806e']);
 const BASE_RPC = 'https://base-rpc.publicnode.com', BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const SOL_RPC = 'https://api.mainnet-beta.solana.com', SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
