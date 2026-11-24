@@ -3,6 +3,8 @@
 // holder, agent wallet, controller (DoJ Standard No. 1), and the wallet's ETH, USDG and $JAZZ. Holds no key, signs nothing.
 const MC = '0xca11bde05977b3631167028862be2a173976ca11', REG = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
 const RES = '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+// ERC-8217 adapter (Unruggable): it holds the identities it binds to a token; the agent's wallet is that token's own.
+const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18', REG6551 = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';
 export const PER_ROUND = 900, NEW_PER_ROUND = 200, BATCH = 150;
 const word = v => BigInt(v).toString(16).padStart(64, '0'), addr = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
 
@@ -40,6 +42,18 @@ export async function readCore(ids, call) {
       const control = c?.ok && c.data.length >= 256 ? {root: asAddr(wordAt(c.data, 0)), depth: Number(asInt(wordAt(c.data, 2))), guarded: asInt(wordAt(c.data, 3)) === 1n} : null;
       return {id, owner, wallet, separate: wallet !== owner, control};
     });
+    // Bound agents: the wallet is the bound token's own (walletOf on the collection, else its ERC-6551 AccountV3 account).
+    const bound = rows.filter(r => !r.missing && r.owner === BINDER);
+    if (bound.length) {
+      const b = decodeAggregate3(await call(MC, encodeAggregate3(bound.map(r => [BINDER, '0x4d69ebc2' + word(r.id)]))));
+      const tok = b.map(x => x?.ok && x.data.length >= 192 ? {coll: asAddr(wordAt(x.data, 1)), tokenId: asInt(wordAt(x.data, 2))} : null);
+      const has = bound.map((r, k) => [r, tok[k]]).filter(([, t]) => t);
+      const w = has.length ? decodeAggregate3(await call(MC, encodeAggregate3(has.flatMap(([, t]) => [[t.coll, '0xe0fa88e1' + word(t.tokenId)],
+        [REG6551, '0x246a0021' + addr(ACCOUNT_V3) + word(0) + word(4663) + addr(t.coll) + word(t.tokenId)]])))) : [];
+      has.forEach(([r, t], k) => { const [x, y] = w.slice(k * 2, k * 2 + 2), ok = v => v?.ok && v.data.length >= 64 && !/^0+$/.test(v.data.slice(0, 64));
+        const wallet = ok(x) ? asAddr(wordAt(x.data, 0)) : ok(y) ? asAddr(wordAt(y.data, 0)) : null;
+        if (wallet) { r.wallet = wallet; r.separate = true; r.bound = {collection: t.coll, tokenId: String(t.tokenId)}; } });
+    }
     const live = rows.filter(r => !r.missing);
     if (live.length) {
       const r2 = decodeAggregate3(await call(MC, encodeAggregate3(live.flatMap(r => [[MC, '0x4d2301cc' + addr(r.wallet)], [USDG, '0x70a08231' + addr(r.wallet)], [JAZZ, '0x70a08231' + addr(r.wallet)]]))));

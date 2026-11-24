@@ -53,3 +53,21 @@ test('chain of title: a mint recipient handing the agent on within a few blocks 
   assert.deepEqual(w.slice(0, 2).map(x => x.a[5]), ['handoff', 'transfer']);
   assert.equal(r.changesOfHands, 1);
 });
+
+test('a bound agent (held by the ERC-8217 adapter) reads the bound token\'s own wallet, not the adapter', async () => {
+  const {readCore} = await import('./title-refresh.mjs');
+  const BINDER = '000000009d62675362a58911e3f32fecf46f5e18', CAT = 'b3d33af2ce8ce0792942b487e2213ac665dd83e2', TBA = '1479be07e26976fd712db34f7bc1b8ac523f806e';
+  const tuple = (ok, data) => w(ok ? 1 : 0) + w(64) + w(data.length / 2) + data.padEnd(Math.ceil(data.length / 64) * 64, '0');
+  const answer = (to, sel) => sel === '6352211e' ? tuple(true, BINDER.padStart(64, '0')) : sel === '00339509' ? tuple(true, BINDER.padStart(64, '0'))
+    : sel === '3cfd6383' ? tuple(true, w(9) + w(1) + w(0) + w(1)) : sel === '4d69ebc2' ? tuple(true, w(0) + CAT.padStart(64, '0') + w(1))
+    : sel === 'e0fa88e1' ? tuple(false, '') : sel === '246a0021' ? tuple(true, TBA.padStart(64, '0')) : tuple(true, w(42));
+  const call = async (_, data) => {
+    const h = data.slice(10), at = i => h.slice(i * 64, i * 64 + 64), n = Number(BigInt('0x' + at(1))), out = [];
+    for (let i = 0; i < n; i++) { const p = 2 + Number(BigInt('0x' + at(2 + i))) / 32; out.push(answer('0x' + at(p).slice(24), at(p + 4).slice(0, 8))); }
+    let off = n * 32; const heads = out.map(t => { const x = w(off); off += t.length / 2; return x; });
+    return '0x' + w(32) + w(n) + heads.join('') + out.join('');
+  };
+  const [r] = await readCore([26026], call);
+  assert.equal(r.wallet, '0x' + TBA); assert.equal(r.separate, true); assert.deepEqual(r.bound, {collection: '0x' + CAT, tokenId: '1'});
+  assert.equal(r.control.guarded, true); assert.equal(r.usdg, '42');
+});
