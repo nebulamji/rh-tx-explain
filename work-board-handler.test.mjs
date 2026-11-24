@@ -5,7 +5,7 @@ const rows=[{board:'Claus Jobs',title:'Read an actual launch',pay:'1 USDG',url:'
  {board:'Priors line board',title:'Agent asks for credit',pay:'income read, 1 USDG',url:'https://example.com/read'},
  {board:"Flow's desk",title:'Whole Book (worker: JazzCat #1)',pay:'25000 RCPT',url:'https://example.com/feed'},
  {board:"Flow's desk",title:'Old listing',pay:'100 RCPT',url:'https://example.com/feed',closes:'2026-01-01T00:00:00Z'}];
-const env={USAGE:{get:async key=>key==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:rows}):null,put:async()=>{}},
+const env={USAGE:{get:async key=>key==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:rows,sources:[]}):null,put:async()=>{}},
  QDB:{prepare:()=>({all:async()=>({results:[]})})}};
 test('real REST and MCP work-board handlers share classified rows, not raw cache counts',async()=>{
  const effects=[],ctx={waitUntil:p=>effects.push(p)};
