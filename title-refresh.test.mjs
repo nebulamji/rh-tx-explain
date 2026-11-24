@@ -25,3 +25,18 @@ test('a round re-reads the stalest agents and adds new ids only up to the first 
   assert.deepEqual(r, {refreshed: 2, added: 2, highest: 12});
   assert.equal(writes[0].a.at(-1), 5);
 });
+
+test('chain of title: appends transfers since the cursor, classifies registrar handoffs, advances the cursor', async () => {
+  const {appendTransfers, REGISTRARS} = await import('./title-refresh.mjs');
+  const reg = [...REGISTRARS][0], pad = a => '0x' + a.slice(2).padStart(64, '0'), w = [];
+  const db = {prepare: sql => ({bind: (...a) => ({sql, a}), first: async () => ({v: '100'})}), batch: async b => { w.push(...b); }};
+  const logs = [
+    {topics: ['0x', pad('0x' + '0'.repeat(40)), pad('0x' + '1'.repeat(40)), '0x' + (7).toString(16).padStart(64, '0')], blockNumber: '0x65', transactionHash: '0xa'},
+    {topics: ['0x', pad(reg), pad('0x' + '2'.repeat(40)), '0x' + (7).toString(16).padStart(64, '0')], blockNumber: '0x66', transactionHash: '0xb'},
+    {topics: ['0x', pad('0x' + '2'.repeat(40)), pad('0x' + '3'.repeat(40)), '0x' + (7).toString(16).padStart(64, '0')], blockNumber: '0x67', transactionHash: '0xc'}];
+  const rpc = async m => m === 'eth_blockNumber' ? '0xc8' : logs;
+  const r = await appendTransfers({QDB: db}, {rpc});
+  assert.deepEqual(r, {from: 101, to: 200, added: 2, changesOfHands: 1});
+  assert.deepEqual(w.slice(0, 2).map(x => x.a[5]), ['handoff', 'transfer']);
+  assert.deepEqual(w.at(-1).a, ['200']);
+});
