@@ -4,6 +4,7 @@
 // Also each Priors or Longbow (Morpho Blue) loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
+const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18', REG6551 = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';
 const RELATED = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb' /* house v2, 11-24 rotation */, '0x1479be07e26976fd712db34f7bc1b8ac523f806e']);
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const KNOWN = {'0x281210097f0de7a8fb6f87310af0f089c9c8de21': 'loan', '0x8366a39cc670b4001a1121b8f6a443a643e40951': 'swap',
@@ -77,6 +78,17 @@ export async function incomeRead(target, days = 30) {
     const owner = addr(o); own.add(owner); const aw = w && w.length >= 66 ? addr(w) : null;
     if (aw && aw !== '0x0000000000000000000000000000000000000000') own.add(aw);
     wallet = aw && aw !== '0x0000000000000000000000000000000000000000' ? aw : owner;
+    // An agent held by the ERC-8217 adapter is the bound token's: its wallet is that ERC-721 token's own (walletOf, else AccountV3).
+    if (owner === BINDER) {
+      const [b] = await rpc([['eth_call', [{to: BINDER, data: '0x4d69ebc2' + id}, 'latest']]]);
+      if (b && b.length >= 194 && BigInt('0x' + b.slice(2, 66)) === 0n) {
+        const coll = '0x' + b.slice(90, 130), tok = b.slice(130, 194);
+        const [x, y] = await rpc([['eth_call', [{to: coll, data: '0xe0fa88e1' + tok}, 'latest']],
+          ['eth_call', [{to: REG6551, data: '0x246a0021' + ACCOUNT_V3.slice(2).padStart(64, '0') + '0'.repeat(64) + (4663).toString(16).padStart(64, '0') + coll.slice(2).padStart(64, '0') + tok}, 'latest']]]);
+        const pick = v => v && v.length >= 66 && !/^0x0+$/.test(v) ? addr(v) : null, tw = pick(x) || pick(y);
+        if (tw) { wallet = tw; own.add(tw); }
+      }
+    }
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
   const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
