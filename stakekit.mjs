@@ -15,7 +15,7 @@ export const CITY_WALLET = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const PONS_FACTORY = '0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
 export const PONS_ESCROW = '0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e';
 export const FOBO_HOOK = '0x0af57f62982d03066ef917acad87f771c06528ec';
-export const RIPPLES_HOOKS = ['0xba7401628167fbcd8f9db9f6ad2dda72ab41eacc', '0x237268690bd24eaaf06aceff14b2b58f75ac52acc', '0xfe6538c38b099eeeaadceb870cd5ba253231aacc',
+export const RIPPLES_HOOKS = ['0xba7401628167fbcd8f9db9f6ad2dda72ab41eacc', '0x237268690bd24eaaf06acef14b2b58f75ac52acc', '0xfe6538c38b099eeeaadceb870cd5ba253231aacc',
   '0x6172fd469e900f74ed04b1763dab4d2c2bfb6acc', '0xc759358c6b68085b2d7ed71de137f47766f36acc', '0x5df831cbb133191e06a9088aeb98b0c5fa1beacc', '0xaf59944a7d03b914567cb0272b7e588a7ae7aac4'];
 const FOBO_QUOTES = ['0x0000000000000000000000000000000000000000', '0x000de658153f47f23e92973c8eb1e89762703676', '0x5fc5360d0400a0fd4f2af552add042d716f1d168']; // ETH, $FOBO, USDG
 const ETH = '0x0000000000000000000000000000000000000000', ZERO = ETH;
@@ -59,9 +59,10 @@ export async function findLaunchpad(rpc, coin) {
   const got = await rpc(ks.map(k => k ? call(FOBO_HOOK, S.foboPools + poolId(k).slice(2)) : call(FOBO_HOOK, S.foboPools + uw(0))));
   for (let j = 0; j < ks.length; j++) {
     const p = words(got[j]);
-    if (ks[j] && p && low(asAddr(p[0])) === low(coin) && p[1] !== 0n) {
-      const k = ks[j];
-      return {launchpad: 'fobo', adapter: 3, target: FOBO_HOOK, quote: low(k.currency0), recipient: low(asAddr(p[1])), key: k,
+    // Only a key FOBO pairs as (this quote, this coin): StakeKit's splitter needs currency0 = the quote, currency1 = the coin.
+    const k = ks[j];
+    if (k && low(k.currency0) === low(FOBO_QUOTES[j]) && low(k.currency1) === low(coin) && p && low(asAddr(p[0])) === low(coin) && p[1] !== 0n) {
+      return {launchpad: 'fobo', adapter: 3, target: FOBO_HOOK, quote: low(FOBO_QUOTES[j]), recipient: low(asAddr(p[1])), key: k,
         move: splitter => ({to: FOBO_HOOK, data: S.foboMove + keyData(k) + aw(splitter)}), note: 'FOBO moves the pool\'s unclaimed creator fees with the role: claim them first to keep them.'};
     }
   }
@@ -136,13 +137,16 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
   const fields = ['coin', 'quote', 'vault', 'holderBps', 'payee', 'pending'];
   const base = !all.length ? [] : await rpc(all.flatMap(([a, ver]) => [...fields.map(f => call(a, S[f])), call(a, ver === 1 ? S.escrow : S.adapter)]));
   const per = fields.length + 1;
+  // A splitter whose fields cannot be read right now is reported as unreadable, never allowed to break the whole status.
+  const unreadable = [];
   let rows = all.map(([a, ver], i) => {
     const g = k => words(base[i * per + fields.indexOf(k)]), last = words(base[i * per + fields.length]);
+    if (['coin', 'quote', 'vault', 'holderBps', 'payee'].some(k => !g(k)?.length)) { unreadable.push(a); return null; }
     const p = g('pending') || [0n, 0n, 0n, 0n];
     const launchpad = ver === 1 ? (last?.[0] ? 'pons' : 'push') : (ADAPTER[Number(last?.[0] ?? 0n)] || 'push');
     return {splitter: a, factory: ['', 'v1', 'v2', 'v3'][ver], coin: low(asAddr(g('coin')[0])), quote: low(asAddr(g('quote')[0])), vault: low(asAddr(g('vault')[0])), launchpad,
       holderBps: Number(g('holderBps')[0]), payee: low(asAddr(g('payee')[0])), raw: p};
-  });
+  }).filter(Boolean);
   if (isAddr(coin)) rows = rows.filter(r => r.coin === low(coin));
   if (isAddr(splitter)) rows = rows.filter(r => r.splitter === low(splitter));
   const info = await tokenInfo(rpc, [...new Set(rows.flatMap(r => [r.coin, r.quote]))]);
@@ -158,7 +162,7 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
       waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals),
       ...(r.factory === 'v3' ? {feeRouter: STAKE_ROUTER, bringer: words(br)?.[0] ? low(asAddr(words(br)[0])) : null} : {})});
   }
-  return {schema: 'njc-stakekit-status/v3', chainId: 4663, stakeKit: STAKEKIT_V3, stakeKitV2: STAKEKIT_V2, stakeKitV1: STAKEKIT, feeRouter: STAKE_ROUTER, splitters: out.length, rows: out, fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
+  return {schema: 'njc-stakekit-status/v3', chainId: 4663, stakeKit: STAKEKIT_V3, stakeKitV2: STAKEKIT_V2, stakeKitV1: STAKEKIT, feeRouter: STAKE_ROUTER, splitters: out.length, rows: out, ...(unreadable.length ? {unreadable} : {}), fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
 }
 
 // $JAZZ is staked through New Jazz City's TimedStakeVault (github.com/nebulamji/stakekit, src/TimedStakeVault.sol), never

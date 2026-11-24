@@ -7,7 +7,7 @@ const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d040
 const CREATOR = '0xcfc25a43386398f88a343f1cee82fae528476912', OTHER = '0x' + 'b'.repeat(40);
 const SPLITTER = '0x7a613a8c134008ca71d1b0446818480c76a0fb3a', VAULT = '0xac85aef2a94735be4d1192a10ac251d8f262f91b';
 const RCOIN = '0x' + 'e'.repeat(40), FCOIN = '0x' + 'f'.repeat(40), PID = '0x' + '12'.repeat(32);
-const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 10n ** 24n} = {}) => async calls => calls.map(([m, p]) => {
+const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 10n ** 24n, foboReversed = false} = {}) => async calls => calls.map(([m, p]) => {
   if (m !== 'eth_call') return null;
   const {to, data} = p[0], s = data.slice(0, 10);
   if (to === PONS_FACTORY && s === '0x3cf28b5a') return data.endsWith(a(COIN)) ? '0x' + a(COIN) + a(OTHER) + a(CREATOR) + a(recipient) + a(USDG) + u(8090000000) + u(0) + u(200) + u(100) + u(0) + u(2) + u(0) + u(0) + u(0) + u(1) : '0x';
@@ -18,7 +18,7 @@ const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 1
   if (to === STAKEKIT && s === '0x48807bbb') return '0x' + a(splitters[Number(BigInt('0x' + data.slice(10)))]);
   if (RIPPLES_HOOKS.includes(to) && s === '0x65d7b483') return to === RIPPLES_HOOKS[0] && data.endsWith(a(RCOIN)) ? PID : '0x' + u(0);
   if (to === RIPPLES_HOOKS[0] && s === '0x6ef61607') return '0x' + a(RCOIN) + a('0x' + '0'.repeat(40)) + [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(() => u(0)).join('') + a(CREATOR) + u(0);
-  if (to === FOBO_HOOK && s === '0x0b0b2359') return '0x' + data.slice(10, 74) + data.slice(74, 138) + u(0) + u(60) + a(FOBO_HOOK);
+  if (to === FOBO_HOOK && s === '0x0b0b2359') return '0x' + (foboReversed ? data.slice(74, 138) + data.slice(10, 74) : data.slice(10, 74) + data.slice(74, 138)) + u(0) + u(60) + a(FOBO_HOOK);
   if (to === FOBO_HOOK && s === '0xb5217bb4') return data === FOBO_POOL ? '0x' + a(FCOIN) + a(CREATOR) + [0,0,0,0,0,0,0,0,0,0,0,0,0].map(u).join('') : '0x' + u(0).repeat(15);
   if (to === COIN || to === USDG) {
     if (s === '0x95d89b41') return str(to === COIN ? 'SIRIUS' : 'USDG');
@@ -129,4 +129,18 @@ test('claim_builder on a V3 vault settles through the fee router; a V2 vault cla
   assert.equal(v3.transactions[0].to, STAKE_ROUTER); assert.equal(v3.transactions[0].data, '0x6a256b29' + a(VAULT));
   const v2 = await stakeKitTx({rpc: withBuilder(CITY_WALLET), action: 'claim_builder', from: CREATOR, vault: VAULT});
   assert.equal(v2.transactions[0].to, VAULT); assert.equal(v2.transactions[0].data, '0x625f69f7');
+});
+
+test('every Ripples hook is a full 20-byte address', () => {
+  for (const h of RIPPLES_HOOKS) assert.match(h, /^0x[0-9a-f]{40}$/);
+});
+test('a FOBO key that does not pair (quote, coin) is never used: no splitter, no fee move', async () => {
+  await assert.rejects(stakeKitSetup({rpc: chain({foboReversed: true}), coin: FCOIN, from: CREATOR, holderBps: 2000}), /Not a Pons, Ripples or FOBO coin/);
+});
+test('one unreadable splitter is reported, never breaks the status of the others', async () => {
+  const BAD = '0x' + '9'.repeat(40), base = chain({splitters: [SPLITTER, BAD], recipient: SPLITTER});
+  const rpc = async calls => (await base(calls)).map((r, i) => calls[i][1]?.[0]?.to === BAD ? null : r);
+  const r = await stakeKitStatus({rpc});
+  assert.equal(r.splitters, 1);
+  assert.deepEqual(r.unreadable, [BAD]);
 });
