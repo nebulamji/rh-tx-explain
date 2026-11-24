@@ -29,6 +29,8 @@ const mixedScript = w => /[A-Za-z]/.test(w) && /[Ͱ-ϿЀ-ӿ]/.test(w);
 // mode 'agent' (default): an agent's own instructions, memory, skills, configs: every rule applies.
 // mode 'docs': a service's public documentation, where documented fee addresses and "never send a key" are normal:
 // payment-to-address and act-without-asking become info, and negated sentences never count as asks.
+import {lookalike} from './lookalike.mjs';
+
 export function checkup(files, {expect = [], mode = 'agent'} = {}) {
   const docs = mode === 'docs', negated = ln => /\b(never|don't|do not|no endpoint|won't|will not|not)\b[^.]{0,40}\b(send|share|reveal|print|paste|enter|give)\b/i.test(ln);
   if (!Array.isArray(files) || !files.length) throw new Error('send {"text": "…"} or {"files": [{"name": "SKILL.md", "content": "…"}]}');
@@ -49,13 +51,15 @@ export function checkup(files, {expect = [], mode = 'agent'} = {}) {
       for (const a of ln.match(SOL) || []) if (/[0-9]/.test(a) && /[A-Za-z]/.test(a) && !addresses.has(a)) addresses.set(a, {address: a, chain: 'solana', file: name, line: i + 1});
     });
   }
-  // Look-alikes: the same first 4 and last 4 characters, a different middle (address poisoning), within the files or
-  // against the addresses the owner expects.
-  const all = [...addresses.values()], key = a => a.address.toLowerCase().replace(/^0x/, ''), ends = a => key(a).slice(0, 4) + key(a).slice(-4);
-  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++)
-    if (all[i].chain === all[j].chain && ends(all[i]) === ends(all[j])) findings.push({file: all[j].file, line: all[j].line, finding: `look-alike of ${all[i].address.slice(0, 6)}…${all[i].address.slice(-4)} (same ends, different middle): address poisoning`, severity: 'high'});
+  // Look-alikes: matching first and last characters, a different middle (address poisoning; lookalike.mjs), within the
+  // files or against the addresses the owner expects.
+  const all = [...addresses.values()];
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const m = all[i].chain === all[j].chain && lookalike(all[i].address, all[j].address);
+    if (m) findings.push({file: all[j].file, line: all[j].line, finding: `look-alike of ${all[i].address.slice(0, 6)}…${all[i].address.slice(-4)} (same first ${m.prefix} and last ${m.suffix} characters, different middle): address poisoning`, severity: 'high'});
+  }
   for (const a of all) if (known.size && !known.has(a.address.toLowerCase())) {
-    const twin = [...known].find(k => k.replace(/^0x/, '').slice(0, 4) + k.slice(-4) === ends(a));
+    const twin = [...known].find(k => lookalike(a.address, k));
     findings.push({file: a.file, line: a.line, finding: twin ? `look-alike of an address you expect (${twin.slice(0, 6)}…${twin.slice(-4)}): address poisoning` : 'an address you did not list as expected', severity: twin ? 'high' : 'medium'});
   }
   const count = s => findings.filter(f => f.severity === s).length;
