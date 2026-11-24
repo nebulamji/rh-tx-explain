@@ -1226,7 +1226,8 @@ const WORK_FRESH = 15 * 60_000;
 async function refreshWork(env){ const w = await gatherWork(); if (w.sources.some(x => x.ok)) await env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}); return w; }
 async function liveWork(env, ctx){
   const c = await cachedWork(env), at = Date.parse(c?.at);
-  if (c && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
+  // A stored board without per-source status is an old push (pre-#36): gather fresh instead of serving it.
+  if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
   try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
 }
 function llmsTxt(origin) {
