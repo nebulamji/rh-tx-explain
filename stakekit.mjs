@@ -1,37 +1,74 @@
-// StakeKit: staking for any coin (github.com/nebulamji/stakekit, MIT). A coin's creator fees go to a StakeSplitter, which
-// sends a fixed share of every fee to the coin's staking vault (QHooks' open QStakeModule) and the rest to the creator.
-// Stakers earn it streamed over a day. The vault's builder share (10% of what the vault receives) pays New Jazz City.
-// This module reads every splitter and prepares unsigned transactions for the wallet that signs them; it never signs.
+// StakeKit: staking for any coin (github.com/nebulamji/stakekit, MIT). A coin's creator fees go to a splitter, which sends a
+// fixed share of every fee to the coin's staking vault (QHooks' open QStakeModule) and the rest to the creator. Stakers earn
+// it streamed over a day. The vault's builder share (10% of what the vault receives) pays New Jazz City.
+// StakeKitV2 covers Pons, Ripples and FOBO, paired with native ETH or an ERC-20 (ETH coins get a WETH vault and the creator
+// is paid ETH); v1 (Pons, ERC-20 pairs) keeps working. This module finds a coin's launchpad, reads every splitter on both
+// factories and prepares unsigned transactions for the wallet that signs them; it never signs.
+import {keccak_256} from '@noble/hashes/sha3';
 export const STAKEKIT = '0xec877e26bc5c69a1045a247b8ad9dd127cb090f5';
+export const STAKEKIT_V2 = '0xd703c119466f217baba49812a7b042044a12f548';
 export const PONS_FACTORY = '0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
 export const PONS_ESCROW = '0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e';
-const S = {create: '0x76760f79', splitterCount: '0x699cbd85', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af', vault: '0xfbfa77cf',
-  escrow: '0xe2fdcc17', holderBps: '0x918570c8', payee: '0xae90b213', pending: '0xe20ccec3', received: '0xdf0cb934', toHolders: '0x03015fe3',
-  harvest: '0x4641257d', totalStaked: '0x817b1cd2', stream: '0x2d94d8b5', staked: '0x98807d84', earned: '0x008cc262', stake: '0xa694fc3a',
-  unstake: '0x2e17de78', claim: '0x4e71d92d', exit: '0xe9fad8ee', claimBuilder: '0x625f69f7', builderPending: '0x82a981ee',
-  ponsRecord: '0x3cf28b5a', ponsMove: '0x2931861b', allowance: '0xdd62ed3e', approve: '0x095ea7b3', symbol: '0x95d89b41', decimals: '0x313ce567', balanceOf: '0x70a08231'};
+export const FOBO_HOOK = '0x0af57f62982d03066ef917acad87f771c06528ec';
+export const RIPPLES_HOOKS = ['0xba7401628167fbcd8f9db9f6ad2dda72ab41eacc', '0x237268690bd24eaaf06aceff14b2b58f75ac52acc', '0xfe6538c38b099eeeaadceb870cd5ba253231aacc',
+  '0x6172fd469e900f74ed04b1763dab4d2c2bfb6acc', '0xc759358c6b68085b2d7ed71de137f47766f36acc', '0x5df831cbb133191e06a9088aeb98b0c5fa1beacc', '0xaf59944a7d03b914567cb0272b7e588a7ae7aac4'];
+const FOBO_QUOTES = ['0x0000000000000000000000000000000000000000', '0x000de658153f47f23e92973c8eb1e89762703676', '0x5fc5360d0400a0fd4f2af552add042d716f1d168']; // ETH, $FOBO, USDG
+const ETH = '0x0000000000000000000000000000000000000000';
+const ADAPTER = ['push', 'pons', 'ripples', 'fobo'];
+const S = {create: '0x76760f79', createV2: '0xf5c076f9', splitterCount: '0x699cbd85', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af',
+  vault: '0xfbfa77cf', escrow: '0xe2fdcc17', adapter: '0x03eadcfc', target: '0xd4b83992', holderBps: '0x918570c8', payee: '0xae90b213', pending: '0xe20ccec3',
+  received: '0xdf0cb934', toHolders: '0x03015fe3', harvest: '0x4641257d', totalStaked: '0x817b1cd2', stream: '0x2d94d8b5', staked: '0x98807d84',
+  earned: '0x008cc262', stake: '0xa694fc3a', unstake: '0x2e17de78', claim: '0x4e71d92d', exit: '0xe9fad8ee', claimBuilder: '0x625f69f7',
+  builderPending: '0x82a981ee', ponsRecord: '0x3cf28b5a', ponsMove: '0x2931861b', ripplesPool: '0x65d7b483', ripplesConfig: '0x6ef61607',
+  ripplesMove: '0xed8ef7a3', foboKey: '0x0b0b2359', foboPools: '0xb5217bb4', foboMove: '0xd4b3aef0', allowance: '0xdd62ed3e', approve: '0x095ea7b3',
+  symbol: '0x95d89b41', decimals: '0x313ce567', balanceOf: '0x70a08231'};
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
-const low = a => String(a).toLowerCase(), aw = a => low(a).slice(2).padStart(64, '0'), uw = n => BigInt(n).toString(16).padStart(64, '0');
+const low = a => String(a).toLowerCase(), aw = a => low(a).slice(2).padStart(64, '0'), uw = n => BigInt.asUintN(256, BigInt(n)).toString(16).padStart(64, '0');
 const words = r => typeof r === 'string' && /^0x([0-9a-f]{64})+$/i.test(r) ? r.slice(2).match(/.{64}/g).map(w => BigInt('0x' + w)) : null;
 const asAddr = w => '0x' + w.toString(16).padStart(40, '0').slice(-40);
 const str = r => { try { const h = r.slice(2), n = parseInt(h.slice(64, 128), 16); return new TextDecoder().decode(Uint8Array.from(h.slice(128, 128 + 2 * n).match(/../g) || [], x => parseInt(x, 16))); } catch { return null; } };
 const units = (v, d) => Number(v) / 10 ** d;
 const call = (to, data, from) => ['eth_call', [{to, data, ...(from ? {from} : {})}, 'latest']];
 const tx = (from, to, data, purpose) => ({chainId: 4663, from: low(from), to: low(to), data, value: '0x0', purpose});
+const keyData = k => aw(k.currency0) + aw(k.currency1) + uw(k.fee) + uw(k.tickSpacing) + aw(k.hooks);
+const poolId = k => '0x' + Array.from(keccak_256(Uint8Array.from(keyData(k).match(/../g), x => parseInt(x, 16))), b => b.toString(16).padStart(2, '0')).join('');
 const FEE_NOTE = 'The vault\'s builder share, 10% of what the vault receives, pays New Jazz City; the creator\'s part carries no fee. No setup fee.';
 const BUY = coin => ({tool: 'qhooks_trade', arguments: {chain: '4663', token: low(coin), side: 'buy'}, note: 'Holders buy the coin through QHooks (same price and fees as on QHooks), then stake it.'});
 
-async function ponsRecord(rpc, coin) {
-  const [r] = await rpc([call(PONS_FACTORY, S.ponsRecord + aw(coin))]);
-  const w = words(r);
-  if (!w || w.length < 9 || low(asAddr(w[0])) !== low(coin)) return null;
-  return {recipient: asAddr(w[3]), pair: asAddr(w[4]), creatorTaxBps: Number(w[8])};
+// Where a coin's creator fees come from: Pons (factory record), Ripples (a launch hook knows the token), FOBO (a pool for
+// one of its quotes), or none of them (push).
+export async function findLaunchpad(rpc, coin) {
+  const [rec, ...pools] = await rpc([call(PONS_FACTORY, S.ponsRecord + aw(coin)), ...RIPPLES_HOOKS.map(h => call(h, S.ripplesPool + aw(coin)))]);
+  const w = words(rec);
+  if (w && w.length >= 9 && low(asAddr(w[0])) === low(coin))
+    return {launchpad: 'pons', adapter: 1, target: PONS_ESCROW, quote: low(asAddr(w[4])), recipient: low(asAddr(w[3])),
+      move: splitter => ({to: PONS_FACTORY, data: S.ponsMove + aw(coin) + aw(splitter)}), note: 'Fees Pons already credited to the current recipient stay with it; claim them first.'};
+  const i = pools.findIndex(r => words(r)?.[0]);
+  if (i >= 0) {
+    const hook = RIPPLES_HOOKS[i], pid = pools[i], [cfg] = await rpc([call(hook, S.ripplesConfig + pid.slice(2))]), c = words(cfg);
+    if (c && c.length >= 15) return {launchpad: 'ripples', adapter: 2, target: hook, quote: low(asAddr(c[1])), recipient: low(asAddr(c[14])),
+      move: splitter => ({to: hook, data: S.ripplesMove + pid.slice(2) + aw(splitter)}), note: 'Fees Ripples already owes the current recipient stay with it; claim them first.'};
+  }
+  const keys = await rpc(FOBO_QUOTES.map(q => call(FOBO_HOOK, S.foboKey + aw(q) + aw(coin))));
+  const ks = keys.map(r => words(r)).map(k => k && k.length >= 5 ? {currency0: asAddr(k[0]), currency1: asAddr(k[1]), fee: k[2], tickSpacing: BigInt.asIntN(24, k[3]), hooks: asAddr(k[4])} : null);
+  const got = await rpc(ks.map(k => k ? call(FOBO_HOOK, S.foboPools + poolId(k).slice(2)) : call(FOBO_HOOK, S.foboPools + uw(0))));
+  for (let j = 0; j < ks.length; j++) {
+    const p = words(got[j]);
+    if (ks[j] && p && low(asAddr(p[0])) === low(coin) && p[1] !== 0n) {
+      const k = ks[j];
+      return {launchpad: 'fobo', adapter: 3, target: FOBO_HOOK, quote: low(k.currency0), recipient: low(asAddr(p[1])), key: k,
+        move: splitter => ({to: FOBO_HOOK, data: S.foboMove + keyData(k) + aw(splitter)}), note: 'FOBO moves the pool\'s unclaimed creator fees with the role: claim them first to keep them.'};
+    }
+  }
+  return null;
 }
 
 async function tokenInfo(rpc, list) {
-  if (!list.length) return {};
-  const r = await rpc(list.flatMap(a => [call(a, S.symbol), call(a, S.decimals)]));
-  return Object.fromEntries(list.map((a, i) => [low(a), {symbol: str(r[2 * i]) || '?', decimals: words(r[2 * i + 1])?.[0] != null ? Number(words(r[2 * i + 1])[0]) : 18}]));
+  const erc = list.filter(a => low(a) !== ETH);
+  const r = erc.length ? await rpc(erc.flatMap(a => [call(a, S.symbol), call(a, S.decimals)])) : [];
+  const out = {[ETH]: {symbol: 'ETH', decimals: 18}};
+  erc.forEach((a, i) => { out[low(a)] = {symbol: str(r[2 * i]) || '?', decimals: words(r[2 * i + 1])?.[0] != null ? Number(words(r[2 * i + 1])[0]) : 18}; });
+  return out;
 }
 
 // rpc(calls) -> results in order (null on failure).
@@ -39,39 +76,55 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote}) 
   if (!isAddr(coin) || !isAddr(from)) throw Error('coin and from must be 0x addresses.');
   const bps = Number(holderBps);
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
-  const to = isAddr(payee) ? payee : from, pons = await ponsRecord(rpc, coin);
-  const pair = pons ? pons.pair : quote;
-  if (!isAddr(pair)) throw Error('Not a Pons coin: pass quote, the token its fees are paid in (e.g. USDG 0x5fc5360d0400a0fd4f2af552add042d716f1d168).');
-  const createData = S.create + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(pons ? 1 : 0);
-  const [sim] = await rpc([call(STAKEKIT, createData, from)]);
+  const to = isAddr(payee) ? payee : from, lp = await findLaunchpad(rpc, coin);
+  const pair = lp ? lp.quote : quote;
+  if (!isAddr(pair)) throw Error('Not a Pons, Ripples or FOBO coin: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
+  const adapter = lp ? lp.adapter : 0, target = lp ? lp.target : ETH;
+  const createData = S.createV2 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target);
+  const [sim] = await rpc([call(STAKEKIT_V2, createData, from)]);
   const w = words(sim);
   if (!w || w.length < 2) throw Error('StakeKit could not simulate this setup right now.');
   const splitter = low(asAddr(w[0])), vault = low(asAddr(w[1]));
-  const transactions = [tx(from, STAKEKIT, createData, `Create the splitter (${bps / 100}% of every fee to stakers, the rest to ${low(to)}) and the coin's staking vault`)];
-  if (pons) transactions.push(tx(pons.recipient, PONS_FACTORY, S.ponsMove + aw(coin) + aw(splitter), 'Point the coin\'s Pons creator fees at the splitter. One way: the splitter cannot move the stream back (Pons\'s admin keeps its 3-day-timelocked reassignment).'));
+  const transactions = [tx(from, STAKEKIT_V2, createData, `Create the splitter (${bps / 100}% of every fee to stakers, the rest to ${low(to)}) and the coin's staking vault`)];
+  if (lp) { const m = lp.move(splitter); transactions.push(tx(lp.recipient, m.to, m.data, `Point the coin's ${lp.launchpad} creator fees at the splitter. One way: the splitter cannot move them back.`)); }
   const info = await tokenInfo(rpc, [coin, pair]);
-  return {schema: 'njc-stakekit-setup/v1', chainId: 4663, coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
-    launchpad: pons ? 'pons' : 'push', holderBps: bps, payee: low(to), splitter, vault, transactions,
-    signers: pons && low(pons.recipient) !== low(from) ? `The second transaction must be signed by the coin's current fee recipient, ${low(pons.recipient)}.` : 'Sign in order.',
-    ...(pons ? {} : {push: 'Set the splitter as the coin\'s creator-fee recipient on its launchpad. This works where the launchpad pays its recipient by transfer.'}),
+  return {schema: 'njc-stakekit-setup/v2', chainId: 4663, stakeKit: STAKEKIT_V2, coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
+    launchpad: lp ? lp.launchpad : 'push', holderBps: bps, payee: low(to), splitter, vault, transactions,
+    ...(low(pair) === ETH ? {eth: 'Stakers are paid in WETH (the vault wraps it); the creator\'s part is paid in ETH.'} : {}),
+    signers: lp && low(lp.recipient) !== low(from) ? `The second transaction must be signed by the coin's current fee recipient, ${low(lp.recipient)}.` : 'Sign in order.',
+    ...(lp ? {before: lp.note} : {push: 'Set the splitter as the coin\'s creator-fee recipient on its launchpad. This works where the launchpad pays its recipient by transfer.'}),
     after: 'Anyone can call harvest() on the splitter (stake_kit_tx action harvest) to claim, split and stream; holders stake with stake_kit_tx action stake.',
     fee: FEE_NOTE, buy: BUY(coin), source: 'github.com/nebulamji/stakekit', execution: false, spendingAuthority: false};
 }
 
-export async function stakeKitStatus({rpc, coin, splitter}) {
-  const [n] = await rpc([call(STAKEKIT, S.splitterCount)]);
+async function listSplitters(rpc, factory) {
+  const [n] = await rpc([call(factory, S.splitterCount)]);
   const count = words(n)?.[0];
   if (count == null) throw Error('StakeKit could not be read right now.');
   const idx = [...Array(Number(count)).keys()];
-  const addrs = idx.length ? (await rpc(idx.map(i => call(STAKEKIT, S.splitters + uw(i))))).map(r => words(r) ? low(asAddr(words(r)[0])) : null) : [];
+  const addrs = idx.length ? (await rpc(idx.map(i => call(factory, S.splitters + uw(i))))).map(r => words(r) ? low(asAddr(words(r)[0])) : null) : [];
   if (addrs.some(a => !a)) throw Error('StakeKit splitters could not be read right now.');
-  const fields = ['coin', 'quote', 'vault', 'escrow', 'holderBps', 'payee', 'pending'];
-  const base = !addrs.length ? [] : await rpc(addrs.flatMap(a => fields.map(f => call(a, S[f]))));
-  let rows = addrs.map((a, i) => {
-    const g = k => words(base[i * fields.length + fields.indexOf(k)]);
+  return addrs;
+}
+
+async function liveOf(rpc, r) {
+  if (r.launchpad === 'push') return null;
+  const lp = await findLaunchpad(rpc, r.coin);
+  return lp ? lp.recipient === r.splitter : null;
+}
+
+export async function stakeKitStatus({rpc, coin, splitter}) {
+  const [v1, v2] = [await listSplitters(rpc, STAKEKIT), await listSplitters(rpc, STAKEKIT_V2)];
+  const all = [...v1.map(a => [a, 1]), ...v2.map(a => [a, 2])];
+  const fields = ['coin', 'quote', 'vault', 'holderBps', 'payee', 'pending'];
+  const base = !all.length ? [] : await rpc(all.flatMap(([a, ver]) => [...fields.map(f => call(a, S[f])), call(a, ver === 1 ? S.escrow : S.adapter)]));
+  const per = fields.length + 1;
+  let rows = all.map(([a, ver], i) => {
+    const g = k => words(base[i * per + fields.indexOf(k)]), last = words(base[i * per + fields.length]);
     const p = g('pending') || [0n, 0n, 0n, 0n];
-    return {splitter: a, coin: low(asAddr(g('coin')[0])), quote: low(asAddr(g('quote')[0])), vault: low(asAddr(g('vault')[0])), launchpad: g('escrow')[0] ? 'pons' : 'push',
-      holderBps: Number(g('holderBps')[0]), payee: low(asAddr(g('payee')[0])), raw: {pendingQuote: p[0], pendingCoin: p[1], escrowQuote: p[2], escrowCoin: p[3]}};
+    const launchpad = ver === 1 ? (last?.[0] ? 'pons' : 'push') : (ADAPTER[Number(last?.[0] ?? 0n)] || 'push');
+    return {splitter: a, factory: ver === 1 ? 'v1' : 'v2', coin: low(asAddr(g('coin')[0])), quote: low(asAddr(g('quote')[0])), vault: low(asAddr(g('vault')[0])), launchpad,
+      holderBps: Number(g('holderBps')[0]), payee: low(asAddr(g('payee')[0])), raw: p};
   });
   if (isAddr(coin)) rows = rows.filter(r => r.coin === low(coin));
   if (isAddr(splitter)) rows = rows.filter(r => r.splitter === low(splitter));
@@ -80,16 +133,14 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
   for (const r of rows) {
     const [rec, hol, tot, st, bp] = await rpc([call(r.splitter, S.received + aw(r.quote)), call(r.splitter, S.toHolders + aw(r.quote)), call(r.vault, S.totalStaked),
       call(r.vault, S.stream + uw(1)), call(r.vault, S.builderPending)]);
-    const pons = r.launchpad === 'pons' ? await ponsRecord(rpc, r.coin) : null;
-    const c = info[r.coin], q = info[r.quote], s = words(st) || [0n, 0n, 0n, 0n];
-    out.push({splitter: r.splitter, vault: r.vault, coin: r.coin, coinSymbol: c.symbol, quote: r.quote, quoteSymbol: q.symbol, launchpad: r.launchpad,
-      live: pons ? low(pons.recipient) === r.splitter : null, holderBps: r.holderBps, payee: r.payee,
+    const c = info[r.coin], q = info[r.quote], s = words(st) || [0n, 0n, 0n, 0n], [pq, pc, wq, wc] = r.raw;
+    out.push({splitter: r.splitter, factory: r.factory, vault: r.vault, coin: r.coin, coinSymbol: c.symbol, quote: r.quote, quoteSymbol: q.symbol,
+      vaultPaysIn: r.quote === ETH ? 'WETH' : q.symbol, launchpad: r.launchpad, live: await liveOf(rpc, r), holderBps: r.holderBps, payee: r.payee,
       totalStaked: units(words(tot)?.[0] ?? 0n, c.decimals), receivedQuote: units(words(rec)?.[0] ?? 0n, q.decimals), toStakersQuote: units(words(hol)?.[0] ?? 0n, q.decimals),
       streamingQuotePerDay: units((s[0] * 86400n) / 10n ** 18n, q.decimals), streamEnds: s[1] ? new Date(Number(s[1]) * 1000).toISOString() : null,
-      waitingToHarvest: {quote: units(r.raw.pendingQuote + r.raw.escrowQuote, q.decimals), coin: units(r.raw.pendingCoin + r.raw.escrowCoin, c.decimals)},
-      builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals)});
+      waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals)});
   }
-  return {schema: 'njc-stakekit-status/v1', chainId: 4663, stakeKit: STAKEKIT, splitters: out.length, rows: out, fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
+  return {schema: 'njc-stakekit-status/v2', chainId: 4663, stakeKit: STAKEKIT_V2, stakeKitV1: STAKEKIT, splitters: out.length, rows: out, fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
 }
 
 export async function stakeKitTx({rpc, action, from, vault, splitter, amount}) {
