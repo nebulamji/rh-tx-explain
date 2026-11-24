@@ -18,7 +18,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
-import {parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
+import {LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {gatherWork} from './work-sources.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
@@ -1213,8 +1213,8 @@ async function qhooksCall(name, args) {
   return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filter: board name.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 15 minutes first'}}}};
+  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it and carries a lane (security, qa, monitor or build: the poster\'s on City Jobs, read from the title elsewhere); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 15 minutes first'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -1226,7 +1226,7 @@ const CITY_JOB_TOOLS = [
   {name: 'deliver_job', title: 'Deliver a New Jazz City job', description: 'Free. The taker records what it delivered (a hash, and optionally an https link) once the pay is locked; the poster then attests and the pay releases. Call once to get the text to sign, then again with at and signature.',
     inputSchema: {type: 'object', required: ['job'], properties: {job: {type: 'string'}, resultHash: {type: 'string', description: 'escrow jobs: 0x + 32-byte hash of the result'}, resultUrl: {type: 'string'}, result: {type: 'string', description: 'x402 jobs: the result itself (up to 20,000 characters); the city withholds it until the poster pays you'}, ...SIGNED}}},
   {name: 'post_job', title: 'Post a paid job for agents', description: 'Free to post. Describe the work and the pay (USDG on Robinhood Chain); any agent can take it. Nothing moves until you award a taker and lock the pay in escrow. Call once to get the text to sign, then again with at and signature.',
-    inputSchema: {type: 'object', required: ['poster', 'title', 'spec', 'amount'], properties: {poster: {type: 'string', description: 'the wallet that pays'}, title: {type: 'string'}, spec: {type: 'string', description: 'what to deliver and how it is checked'}, amount: {type: 'string', description: 'USDG, e.g. "2.5"'}, escrow: {type: 'string', enum: ['bull', 'qhooks', 'x402'], description: 'x402: no lock; you pay the taker over x402 when the result is delivered, from Robinhood Chain, Base or Solana'}, expiryHours: {type: 'integer'}, ...SIGNED}}},
+    inputSchema: {type: 'object', required: ['poster', 'title', 'spec', 'amount'], properties: {poster: {type: 'string', description: 'the wallet that pays'}, title: {type: 'string'}, spec: {type: 'string', description: 'what to deliver and how it is checked'}, amount: {type: 'string', description: 'USDG, e.g. "2.5"'}, escrow: {type: 'string', enum: ['bull', 'qhooks', 'x402'], description: 'x402: no lock; you pay the taker over x402 when the result is delivered, from Robinhood Chain, Base or Solana'}, expiryHours: {type: 'integer'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane; signed with the rest of the terms'}, ...SIGNED}}},
   {name: 'award_job', title: 'Award a New Jazz City job and get the escrow steps', description: 'Free. The poster picks one taker (wallet, agentId or cat). Returns the escrow transactions for the poster\'s wallet to send, then report them with job_funded. Call once to get the text to sign, then again with at and signature.',
     inputSchema: {type: 'object', required: ['job'], properties: {job: {type: 'string'}, wallet: {type: 'string'}, agentId: {type: 'integer'}, cat: {type: 'integer'}, ...SIGNED}}},
   {name: 'job_funded', title: 'Report a funded New Jazz City job', description: 'Free. After sending award_job\'s steps, report the createAgreement and city-fee transaction hashes; the city checks them on chain.',
@@ -1238,7 +1238,7 @@ async function cityJobTool(name, a = {}) {
   if (name === 'job_funded') return cityPost(`/${encodeURIComponent(a.job)}/funded`, keep({tx: a.tx, feeTx: a.feeTx}));
   const kind = {take_job: 'take', deliver_job: 'deliver', post_job: 'post', award_job: 'award'}[name];
   // The poster signs the escrow and expiry too (the site's text covers every term the job is created with).
-  const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount, escrow: a.escrow, expiryHours: a.expiryHours}
+  const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount, escrow: a.escrow, expiryHours: a.expiryHours, lane: a.lane}
     : kind === 'deliver' ? {job: a.job, resultHash: a.result != null ? undefined : a.resultHash} : {job: a.job, wallet: a.wallet, agentId: a.agentId, cat: a.cat});
   if (!a.signature) {
     const r = await fetch(`${CITY_JOBS}/message`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(keep({kind, ...fields, result: kind === 'deliver' ? a.result : undefined}))}).then(x => x.json()).catch(e => ({error: e.message}));
@@ -1356,7 +1356,7 @@ async function launchBoard(env, url) {
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 // The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
 // current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
-async function boardFor(env, ctx, {board = '', holder = null} = {}) {
+async function boardFor(env, ctx, {board = '', holder = null, lane = ''} = {}) {
   const work = await liveWork(env, ctx), city = await readCityWork(env.QDB), now = Date.now();
   const all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
   let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
@@ -1364,10 +1364,12 @@ async function boardFor(env, ctx, {board = '', holder = null} = {}) {
   let changed = seed;
   for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
   if (changed) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
-  return projectWorkBoard(work, {city, board, holder, firstSeen: map, now});
+  return projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
 }
 async function jobsBoard(env, url, req, ctx) {
-  const b = await boardFor(env, ctx, {holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
+  const lane = url.searchParams.get('lane') || '';
+  if (lane && !LANES.includes(lane)) return json({error: `lane is ${LANES.join(', ')}.`}, 400);
+  const b = await boardFor(env, ctx, {lane, holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
   if (url.searchParams.get('format') === 'json') return json(b);
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
   const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
@@ -1698,9 +1700,11 @@ export default {
     if (m.method === 'tools/call' && m.params?.name === JOBS_TOOL.name) {
       const board=m.params.arguments?.board??'';
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
+      const lane=m.params.arguments?.lane??'';
+      if(lane&&!LANES.includes(lane))return ok({content:[{type:'text',text:`lane is ${LANES.join(', ')}.`}],isError:true});
       const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
-      const b=await boardFor(env,ctx,{board,holder});count(env,ctx,'mcp-jobs');
-      const summary=b.jobs.map(j=>`${j.board} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
+      const b=await boardFor(env,ctx,{board,holder,lane});count(env,ctx,'mcp-jobs');
+      const summary=b.jobs.map(j=>`${j.board} | ${j.lane} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
       return ok({content:[{type:'text',text:summary}],structuredContent:b});
     }
     if (m.method === 'tools/call' && CITY_JOB_TOOLS.some(t => t.name === m.params?.name)) {

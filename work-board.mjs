@@ -14,6 +14,16 @@ function deadline(value){
  if(!iso||iso.length!==1)return null;
  const at=Date.parse(iso[0]);return Number.isFinite(at)?at:null;
 }
+// Work lanes (KB 11-24): security, qa, monitor, build. A City Job carries the lane its poster signed; another board's job
+// gets one read from its title (laneSource says which), so an agent can ask the board for one lane of work.
+export const LANES=['security','qa','monitor','build'];
+export function laneOf(title){
+ const t=String(title||'');
+ if(/\b(audit|security|secure|vulnerab|exploit|pen-?test|threat|bug bounty)/i.test(t))return 'security';
+ if(/\b(qa|test|tests|testing|bug|bugs|reproduc|regression|fix)\b/i.test(t))return 'qa';
+ if(/\b(monitor|monitoring|watch|alert|alerts|track|tracking|moderat|social|engage|community manager)/i.test(t))return 'monitor';
+ return 'build';
+}
 function row(raw,now,fresh){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
  const r={board:text(raw.board,120),title:text(raw.title,600),pay:text(raw.pay,200),
@@ -22,6 +32,7 @@ function row(raw,now,fresh){
   targetCat:Number.isSafeInteger(raw.targetCat)&&raw.targetCat>0?raw.targetCat:null,
   ...(typeof raw.freeze==='string'&&/^[0-9a-f]{64}$/.test(raw.freeze)?{freeze:raw.freeze}:{}),
   ...(text(raw.take,400)?{take:text(raw.take,400)}:{}),
+  lane:LANES.includes(raw.lane)?raw.lane:laneOf(raw.title),laneSource:LANES.includes(raw.lane)?'poster':'title',
   fundingVerified:false,acceptanceVerified:false,sourceState:'reported'};
  if(!publicLink(r.url))return {...r,url:null,kind:'held',reason:'public-source-link-unqualified'};
  const due=deadline(r.closes);
@@ -41,12 +52,14 @@ export function parseWorkCache(raw){
 export async function readCityWork(db){
  try{
   if(!db)return {status:'unavailable',jobs:[]};
-  const {results}=await db.prepare("SELECT id,title,amount,asset,hire_cat FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101").all();
+  // lane was added 11-24; a database without the column yet answers without it.
+  const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
+  const {results}=await q('id,title,amount,asset,hire_cat,lane').catch(()=>q('id,title,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
   const jobs=results.map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
-    ...(j.hire_cat?{targetCat:j.hire_cat}:{})};
+    ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{})};
   });
   return {status:'observed',jobs};
  }catch{return {status:'unavailable',jobs:[]};}
@@ -55,12 +68,13 @@ export async function readCityWork(db){
 // to when the board first saw it; without a verified holder, work first seen inside the window is counted, not listed.
 export const FIRST_LOOK_MS=15*60_000;
 export const workKey=r=>JSON.stringify([r.board,r.url,r.title]);
-export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null}={}){
+export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
+ if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
  const cached=list(cache?.jobs),at=time(cache?.at),fresh=!!cached&&Number.isFinite(at)&&at<=now+60000&&now-at<=MAX_AGE;
  const cityRows=list(city?.jobs),cityFresh=city?.status==='observed'&&!!cityRows;
  const observed=[...(cached??[]).map(x=>row(x,now,fresh)),...(cityRows??[]).map(x=>row(x,now,cityFresh))]
-  .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase()));
+  .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase())).filter(x=>!lane||x.lane===lane);
  const seen=new Set(),rows=observed.filter(r=>{const key=JSON.stringify([r.board,r.url,r.title]);if(seen.has(key))return false;seen.add(key);return true;});
  const select=kind=>rows.filter(r=>r.kind===kind),work=select('work');
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
