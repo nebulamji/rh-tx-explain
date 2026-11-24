@@ -46,7 +46,7 @@ export async function readCore(ids, call) {
     const bound = rows.filter(r => !r.missing && r.owner === BINDER);
     if (bound.length) {
       const b = decodeAggregate3(await call(MC, encodeAggregate3(bound.map(r => [BINDER, '0x4d69ebc2' + word(r.id)]))));
-      const tok = b.map(x => x?.ok && x.data.length >= 192 ? {coll: asAddr(wordAt(x.data, 1)), tokenId: asInt(wordAt(x.data, 2))} : null);
+      const tok = b.map(x => x?.ok && x.data.length >= 192 && asInt(wordAt(x.data, 0)) === 0n ? {coll: asAddr(wordAt(x.data, 1)), tokenId: asInt(wordAt(x.data, 2))} : null); // ERC-721 only
       const has = bound.map((r, k) => [r, tok[k]]).filter(([, t]) => t);
       const w = has.length ? decodeAggregate3(await call(MC, encodeAggregate3(has.flatMap(([, t]) => [[t.coll, '0xe0fa88e1' + word(t.tokenId)],
         [REG6551, '0x246a0021' + addr(ACCOUNT_V3) + word(0) + word(4663) + addr(t.coll) + word(t.tokenId)]])))) : [];
