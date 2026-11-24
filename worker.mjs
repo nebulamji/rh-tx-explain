@@ -8,6 +8,7 @@ import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg} from './legs.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
+import {revenueTokens} from './revenue-tokens.mjs';
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
 import {EVM,solRpc} from './chains.mjs';
@@ -900,7 +901,18 @@ async function jazzHoldersCached(env, ctx) {
 const JAZZ_HOLDERS_TOOL = {name: 'jazz_holders', title: '$JAZZ holders and how long they have held', description: 'Free. Read from Robinhood Chain: every wallet holding $JAZZ (a Cat\'s own wallet included), its balance, when it first received JAZZ, since when it has held, and since when it has stayed at or above the 100K holder minimum (holding age, for seniority). Pass address for one wallet. Cached up to 5 minutes.',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet; omit for every holder'}}, additionalProperties: false}};
 
-const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+// Hookr revenue tokens: income by source (doors vs bonus), creator top-ups flagged; cached 600s.
+async function revenueTokensCached(env, ctx) {
+  const cache = globalThis.caches?.default, key = new Request('https://revenue-tokens.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  if (hit) return hit.json();
+  const r = await revenueTokens({rpc: calls => rpcBatch(calls, OFFICIAL)});
+  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=600'}})).catch(() => {}));
+  return r;
+}
+const REVENUE_TOKENS_TOOL = {name: 'revenue_tokens', title: 'Hookr revenue tokens: real income vs creator top-ups', description: 'Free. Read from Robinhood Chain: every Hookr revenue token (both tokenizer releases), its creator, and the income its holders were paid by asset, split into what its doors delivered (sync) and bonus deposits. A bonus from the token\'s own creator is flagged: it raises the income holders see without any pool, fee or agent earning it. Pass token for one. Cached up to 10 minutes.',
+  inputSchema: {type: 'object', properties: {token: {type: 'string', description: '0x revenue token; omit for every one'}}, additionalProperties: false}};
+const revenueTokenRow = (r, t) => { const x = r.tokens.find(k => k.token === String(t).toLowerCase()); if (!x) throw Error('Not a Hookr revenue token: ' + t); return {...x, asOfBlock: r.asOfBlock, note: r.note}; };
+const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1200,6 +1212,7 @@ function llmsTxt(origin) {
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: what $JAZZ trading has paid New Jazz City (3.3% creator tax per trade), claimed and unclaimed, curve buys and the live curve price, read from Robinhood Chain.`, `- jazz_holders({address?}) or GET ${origin}/jazz/holders?address=0x…: every $JAZZ holder (a Cat's own wallet included), balance, first received, holding since, and since when at or above the 100K minimum (holding age), read from Robinhood Chain.`, `- GET ${origin}/x402/credit-certificate?cat=<n> | ?agent=<id> | ?wallet=0x…: 0.25 USD over x402 (Robinhood Chain, Base or Solana). The credit file, its canonical sha256 and New Jazz City's EIP-712 signature; signer and types at ${origin}/.well-known/agent-credit-file.json, every certificate at ${origin}/certificates.json. The file is read before payment settles, so a failed read is never charged.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
+    `## Hookr revenue tokens`, ``, `- revenue_tokens({token?}) or GET ${origin}/hookr/revenue-tokens[?token=0x…]: every Hookr revenue token, its creator, and its holders' income by asset, split into what its doors delivered and bonus deposits; a bonus from the token's own creator is flagged. Free.`, ``,
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
@@ -1332,6 +1345,7 @@ export default {
       return json({schema: 'njc-credit-certificate/v1', id: row.id, file: JSON.parse(row.file), fileHash: row.file_hash, issuedAt: new Date(row.issued_at * 1000).toISOString(), subject: {kind: row.subject_kind, id: row.subject},
         signer: row.signer, signature: row.signature, typedData: {domain: CERT_DOMAIN, types: CERT_TYPES, primaryType: 'CreditCertificate', message: {fileHash: row.file_hash, issuedAt: row.issued_at, subjectKind: row.subject_kind, subject: row.subject}},
         payment: {network: row.network, tx: row.pay_tx, payer: row.payer}}); } }
+    if (url.pathname === '/hookr/revenue-tokens' && req.method === 'GET') { count(env, ctx, 'revenue-tokens'); try { const r = await revenueTokensCached(env, ctx); const t = url.searchParams.get('token'); return json(t ? revenueTokenRow(r, t) : r); } catch (e) { return json({error: e.message, execution: false}, /Not a Hookr/.test(e.message) ? 404 : 503); } }
     if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? holderRow(r, a) : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/jazz/fees' && req.method === 'GET') { count(env, ctx, 'jazz-fees'); try { return json(await jazzFeesCached(env, ctx)); } catch (e) { return json({error: e.message, execution: false}, 503); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
@@ -1424,6 +1438,10 @@ export default {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === REVENUE_TOKENS_TOOL.name) {
+      try { const r = await revenueTokensCached(env, ctx), t = m.params.arguments?.token, out = t ? revenueTokenRow(r, t) : r; return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === JAZZ_HOLDERS_TOOL.name) {
       try { const r = await jazzHoldersCached(env, ctx), a = m.params.arguments?.address, out = a ? holderRow(r, a) : r; return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
