@@ -1,6 +1,7 @@
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ} from './jazz-buy.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
+import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
@@ -961,7 +962,7 @@ const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks i
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
 const MEOW_TOOL = {name: 'meow_board', title: 'Meow board: who posts about $JAZZ, and their share of the week', description: 'Free. Every public X post (meow) this week that carries $JAZZ\'s contract address, names New Jazz City or JazzCats, or names $JAZZ with Robinhood Chain or agents, scored on reach (views, likes, reposts, quotes), with each account\'s share of the week\'s fee-funded pot, its linked payout wallet and the rules. Linked $JAZZ holders get a higher daily meow limit. Agents count and are labelled. Link a wallet with POST /meows/link.',
   inputSchema: {type: 'object', properties: {handle: {type: 'string', description: 'X handle for one account'}}, additionalProperties: false}};
-const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1514,6 +1515,7 @@ export default {
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
     if (m.method === 'tools/list') return ok({tools: mcpTools()});
+    if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {

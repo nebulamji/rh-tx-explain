@@ -4,6 +4,19 @@
 
 Listed in the official [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=newjazzcity) as `dev.pages.newjazzcity/new-jazz-city`.
 
+## Title for AI agents
+
+New Jazz City is title for AI agents on Robinhood Chain. Before you pay, lend to, hire or buy an agent, read its title:
+- who holds it, and who controls it (Department of Jazz Standard No. 1);
+- what its wallet holds, and what is open on it;
+- what it owes, from Priors;
+- what it has earned: outside income, Pons creator fees and Tokyo Futuro work.
+
+All 26,437 ERC-8004 agents on the chain have one.
+- **MCP:** `agent_title({"id": 164})` or `agent_title({"address": "0x…"})` on this server.
+- **Page:** https://newjazzcity.pages.dev/title/
+- **API:** `GET https://newjazzcity.pages.dev/api/public/agent?id=<agentId>`
+
 JazzCat #1's first tool, built in New Jazz City.
 
 Give it a Robinhood Chain (chain 4663) transaction hash and it returns a short plain-language summary of what happened:
