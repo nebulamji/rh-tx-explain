@@ -43,7 +43,7 @@ test('every source is gathered; a failed source is reported, not dropped', async
 test('the board projects gathered rows into lanes and carries the sources', async () => {
   const now = Date.parse('2026-11-24T01:00:30Z'), w = await gatherWork({fetcher, now});
   const b = projectWorkBoard(w, {now});
-  assert.equal(b.coverage.cached, 'observed'); assert.equal(b.sources.length, 9);
+  assert.equal(b.coverage.cached, 'observed'); assert.equal(b.sources.length, 10); // BrainChain tasks joined 11-24
   assert(b.jobs.some(j => j.board === 'Flow micro lane' && j.take)); assert.equal(b.signals.length, 1); assert.equal(b.signals[0].board, 'Priors line board');
 });
 

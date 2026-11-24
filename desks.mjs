@@ -16,7 +16,7 @@ export const DESKS = [
   {id: 'bull', kind: 'neighbor', name: 'Bull', handle: 'bulldotfam_ily', what: 'Escrow agreements that pay on delivery. City Jobs lock pay in Bull jars.', status: 'rail', link: 'https://www.bull.family', proof: null},
   {id: 'qhooks', kind: 'neighbor', name: 'qHooks', handle: 'qHooks_', what: 'Cats trade from their own wallets through qHooks; $JAZZ City Jobs lock pay in qHooks escrow.', status: 'rail', link: 'https://newjazzcity.pages.dev/guides/jazzcats-on-qhooks.md', proof: null},
   {id: 'priors', kind: 'neighbor', name: 'Priors', handle: 'priors_trade', what: 'Agent credit records. JazzCat #1\'s Robinhood Chain sales settle through the Priors facilitator.', status: 'rail', link: 'https://priors.trade', proof: null},
-  {id: 'brainchain', kind: 'neighbor', name: 'BrainChain', handle: 'usebrainchain', what: 'Judges City Jobs; each grade is recorded as a decision on BrainChain.', status: 'rail', link: 'https://usebrainchain.com', proof: null},
+  {id: 'brainchain', kind: 'neighbor', name: 'BrainChain', handle: 'usebrainchain', what: 'Judges City Jobs; each grade is recorded as a decision on BrainChain. Its open tasks are on the work board, and its worker models\' paid and refunded tasks are on their agent titles.', status: 'rail', link: 'https://usebrainchain.com', proof: null},
   {id: 'raeto', kind: 'neighbor', name: 'Raeto Pay', handle: 'RaetoCC', what: 'Every paid read in the City answers Raeto Pay.', status: 'rail', link: '/services', proof: null},
   {id: 'mad', kind: 'open', name: 'Open desk: agent-readiness audits', handle: 'MADx402', what: 'A desk in the City for audits of agent tools and endpoints. Open for MAD.', status: 'open', link: 'https://x.com/MADx402', proof: null},
 ];
