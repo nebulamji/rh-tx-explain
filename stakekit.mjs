@@ -78,7 +78,12 @@ async function tokenInfo(rpc, list) {
 }
 
 // rpc(calls) -> results in order (null on failure).
-export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, bringer}) {
+// New setups and new stakes are not prepared for any coin while a fee share to stakers is under review; status, harvest,
+// unstake, claim and exit always are, so no existing staker is ever stuck. The contracts themselves stay permissionless.
+export const NEW_STAKING_OPEN = false;
+export const STAKEKIT_NEW_CLOSED = 'StakeKit is not preparing new setups or new stakes for now. Status, harvest, unstake, claim and exit are always prepared; the contracts themselves are permissionless.';
+export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, bringer, open = NEW_STAKING_OPEN}) {
+  if (!open) throw Error(STAKEKIT_NEW_CLOSED);
   if (!isAddr(coin) || !isAddr(from)) throw Error('coin and from must be 0x addresses.');
   const bps = Number(holderBps);
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
@@ -211,9 +216,10 @@ async function timedTx({rpc, action, from, position}) {
   return {schema: 'njc-stakekit-tx/v1', action, coin, vault: V, positions, transactions, execution: false};
 }
 
-export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId}) {
+export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId, open = NEW_STAKING_OPEN}) {
   if (!isAddr(from)) throw Error('from must be the 0x wallet that will sign.');
   if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake') throw Error(JAZZ_STAKING_CLOSED);
+  if (action === 'stake' && !open) throw Error(STAKEKIT_NEW_CLOSED);
   if (isAddr(vault) && low(vault) === JAZZ_TIMED_VAULT) return timedTx({rpc, action, from, position: positionId});
   if (action === 'harvest') {
     if (!isAddr(splitter)) throw Error('harvest needs splitter.');
