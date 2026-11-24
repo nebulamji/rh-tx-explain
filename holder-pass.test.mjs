@@ -33,6 +33,7 @@ test('holder pass: tier, seniority, unlocks, staking off until switched on, and 
   const p = holderPass({address: '0x' + 'c'.repeat(40), balance: 1_200_000, staked: 0, daysAboveMinimum: 40}, {day: '2026-11-24'});
   assert.equal(p.tier.name, 'Player'); assert.equal(p.next.name, 'Bandleader'); assert.equal(p.seniority.step, 1);
   assert.equal(p.unlocks.freePaidReadsPerDay, 100); assert.equal(p.unlocks.firstLookOnNewJobsMinutes, 15); assert.equal(p.unlocks.meowsPerDay, 5);
+  assert.equal(p.unlocks.cityJobsFirstCall, false); assert.equal(p.tiers.find(t => t.name === 'Bandleader').cityJobsFirstCall, true);
   assert.equal(p.staking.live, false); assert(p.next_steps.some(s => s.call?.tool === 'buy_jazz')); assert(!p.next_steps.some(s => s.call?.tool === 'stake_kit_tx'));
   const s = holderPass({address: '0x' + 'c'.repeat(40), balance: 50, daysAboveMinimum: null}, {staking: {splitter: '0x1', vault: '0x2'}});
   assert.equal(s.tier.name, 'none'); assert.equal(s.unlocks.firstLookOnNewJobsMinutes, 0); assert.equal(s.staking.live, true);

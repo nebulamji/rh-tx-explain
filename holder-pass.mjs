@@ -4,7 +4,9 @@ import {TIERS, tierOf} from './tiers.mjs';
 import {MEOWS_PER_DAY, linkMessage} from './meows.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
 const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? 15 : 0, meowsPerDay: MEOWS_PER_DAY[t.level],
-  cityJobs: t.level >= 1 ? 'first call on every new City Job, and post City Jobs with no city fee' : null, catPriority: t.level >= 1 ? 'your Cats with more $JAZZ in their own wallet take City work first' : null});
+  // City Jobs first call follows the site's tier table (functions/_lib/tiers.js): Bandleader and Headliner only.
+  cityJobs: t.level >= 1 ? (t.level >= 3 ? 'first call on every new City Job, and post City Jobs with no city fee' : 'post City Jobs with no city fee') : null,
+  cityJobsFirstCall: t.level >= 3, catPriority: t.level >= 1 ? 'your Cats with more $JAZZ in their own wallet take City work first' : null});
 // row: holderRow(...) from jazz-holders.mjs; staking: {splitter, vault, position} or null when $JAZZ staking is not switched on.
 // sign: the site's exact holder-key message for today (/api/city/holder?address=…), which uses the checksummed address.
 export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null} = {}) {
