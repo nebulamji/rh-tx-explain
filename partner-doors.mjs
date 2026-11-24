@@ -26,7 +26,12 @@ export function partnerDoors({partner, ...args} = {}) {
   if (partner && !list.length) throw Error(`partner is one of ${PARTNERS.map(p => p.id).join(', ')}.`);
   return {schema: 'njc-partner-doors/v1', ref: REF,
     partners: list.map(p => ({id: p.id, name: p.name, handle: p.handle, agentId: p.agentId, payTo: p.payTo, networks: p.networks, discovery: p.discovery, referral: p.referral,
-      doors: p.doors.map(d => ({url: withRef(p.base, d.path, Object.fromEntries(Object.entries(d.args).map(([k, v]) => [k, args[k] ?? v]))), price: d.price, what: d.what}))})),
+      // A placeholder example (0x…) is left out of the URL; `needs` names what the caller adds.
+      doors: p.doors.map(d => {
+        const filled = Object.entries(d.args).map(([k, v]) => [k, args[k] ?? (String(v).includes('…') ? null : v)]);
+        const needs = filled.filter(([, v]) => v == null).map(([k]) => k);
+        return {url: withRef(p.base, d.path, Object.fromEntries(filled)), price: d.price, what: d.what, ...(needs.length ? {needs} : {})};
+      })})),
     how: 'Call the door URL; it answers 402 with its x402 terms; pay from your own wallet and retry with the payment. Keep ref=newjazzcity in the URL.',
     custody: false, execution: false};
 }
