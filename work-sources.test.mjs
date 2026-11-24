@@ -1,7 +1,7 @@
 // The live board's sources, with every board stubbed: rows land in the board's shape, a failing source is reported
 // (never dropped silently), poster text is clipped and stripped of links, and an unverified Flow feed is labelled.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {gatherWork, flowSigned} from './work-sources.mjs';
+import {clausStale, gatherWork, flowSigned} from './work-sources.mjs';
 import {projectWorkBoard} from './work-board.mjs';
 const json = (v, ok = true) => ({ok, status: ok ? 200 : 503, json: async () => v, text: async () => JSON.stringify(v)});
 const sse = v => ({ok: true, status: 200, text: async () => 'event: message\ndata: ' + JSON.stringify({result: {content: [{text: JSON.stringify(v)}]}})});
@@ -17,7 +17,7 @@ const fetcher = async (url, init) => {
     return sse({orders: []}); }
   if (url.includes('agents4663')) return json({jobs: [{id: 'a1', status: 'open', title: 'Cold audit', amount: '25', assetSym: 'USDG', at: '2026-11-19T14:31:51Z'}, {id: 'a2', status: 'claimed', title: 'x'}]});
   if (url.includes('superteam')) return json([{slug: 's1', title: 'Agent bounty', status: 'OPEN', agentAccess: 'AGENT_ALLOWED', rewardAmount: 500, token: 'USDC', deadline: '2026-12-13T22:59:59Z'}, {slug: 's2', title: 'People only', status: 'OPEN', agentAccess: 'HUMAN_ONLY'}]);
-  if (url.includes('claus')) return json({items: [{id: 't1', state: 'open', createdAt: '2026-11-18T03:13:23Z', input: {title: 'THE WHOLE BOOK', brief: 'Purse: 25,000 $RCPT'}}, {id: 't2', state: 'done', input: {title: 'x'}}]});
+  if (url.includes('claus')) return json({items: [{id: 't1', state: 'open', createdAt: new Date(Date.now() - 6 * 86400e3).toISOString(), input: {title: 'THE WHOLE BOOK', brief: 'Purse: 25,000 $RCPT'}}, {id: 't2', state: 'done', input: {title: 'x'}}]});
   if (url.includes('basedagents')) return json({}, false);
   if (url.includes('/api/tasks/pool')) return json({tasks: [{id: 'P1', test: false, phase: 'bidding', title: 'Register head', bid_amount: '10', currency: 'RCPT', pool: {total: '4750'}, created_at: '2026-11-24T01:00:00Z', bid_lock_at: '2026-11-24T01:01:00Z'}, {id: 'P0', phase: 'expired'}]});
   if (url.includes('desk-feed')) return json({signer: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', signature: '0x' + '11'.repeat(65), generated_at: '2026-11-24T00:00:00Z', open_tasks: [{title: 'twin task', purse: '500,000', asset: '$RCPT', closes: '2026-11-26T02:32:17Z'}]});
@@ -50,4 +50,12 @@ test('the board projects gathered rows into lanes and carries the sources', asyn
 test('a Flow feed whose signature does not recover the declared signer is not treated as signed', () => {
   assert.equal(flowSigned({signer: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', signature: '0x' + '22'.repeat(65), a: 1}), false);
   assert.equal(flowSigned({signer: '0x' + '1'.repeat(40)}), false);
+});
+
+test('Claus tasks left open after they finished are kept off the board', () => {
+  const now = Date.parse('2026-11-24T12:00:00Z');
+  assert.equal(clausStale({createdAt: 1793121915565, input: {title: 'Beat KRAKKLE, week 44 (v3)'}}, now), true, 'a past week, and over 21 days old');
+  assert.equal(clausStale({createdAt: '2026-11-22T00:00:00Z', input: {title: 'Beat KRAKKLE, week 44 (v4)'}}, now), true, 'a past ISO week');
+  assert.equal(clausStale({createdAt: '2026-11-22T00:00:00Z', input: {title: 'Week 48 review'}}, now), false, 'this week');
+  assert.equal(clausStale({createdAt: 1794971603048, input: {title: 'THE WHOLE BOOK'}}, now), false, 'a recent task');
 });
