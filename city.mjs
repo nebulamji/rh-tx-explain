@@ -9,6 +9,7 @@
 // takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay and kittens are reported, not enforced, here.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 import {tierOf} from './tiers.mjs';
+import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
 const CALLBOOK = '0xca249d64bc49fb33182c46939816dc4bae0f8189';
@@ -66,7 +67,18 @@ async function grantHolds(env, c) {
   return null;
 }
 
-export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w))}) {
+// Default skill reader: the catalog from the site, then one Multicall3 per Cat for what its wallet holds.
+const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11';
+function skillReader(env, origin) {
+  let cat;
+  return async (wallet, level) => {
+    cat ??= skillCatalog(origin).catch(() => []);
+    const skills = await cat; if (!skills.length) return new Set();
+    const r = await call(env, MULTICALL3, encodeBalances(skills.map(s => s.collection), wallet));
+    return activeReads(skills, decodeBalances(r, skills.length), level);
+  };
+}
+export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
   const report = {enrolled: 0, dropped: [], took: [], delivered: [], released: [], refunded: [], errors: []};
   if (!db) return {...report, errors: ['no city database bound']};
@@ -99,25 +111,31 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     const byCat = new Map(live.map(c => [c.cat, c]));
     // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
     // Cat works one job at a time, so more jobs means more Cats. Read for the least busy MAX_TIER_READS Cats; others count as 0.
-    const tier = new Map();
+    // Skills (KB 11-24): a Cat with the job's skill equipped (and in one of its tier's slots) goes before one without.
+    const tier = new Map(), skill = new Map();
+    skillsOf ??= skillReader(env, env.CITY_ORIGIN || 'https://newjazzcity.pages.dev');
     if (open.length) for (const [c] of [...load.entries()].filter(([c]) => !HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase())).sort((a, b) => a[1] - b[1]).slice(0, MAX_TIER_READS)) {
-      try { const w = await catWallet(String(c)); const r = await jazzOf(w); tier.set(c, tierOf(r && r !== '0x' ? BigInt(r) : 0n).level); } catch { /* unread counts as 0 */ }
+      try {
+        const w = await catWallet(String(c)); const r = await jazzOf(w); const level = tierOf(r && r !== '0x' ? BigInt(r) : 0n).level; tier.set(c, level);
+        skill.set(c, await skillsOf(w, level).catch(() => new Set()));
+      } catch { /* unread counts as 0 and no skills */ }
     }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
       if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat}]; continue; }
       if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
+      const has = c => skill.get(c)?.has(j.read) ? 1 : 0;
       const able = [...load.entries()].filter(([c]) => allows(modes.get(c), j));
       if (!j.hire_cat && !able.length) { (report.skippedByModes ||= []).push({job: j.id, kind: jobKind(j)}); continue; }
-      const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || (tier.get(b[0]) || 0) - (tier.get(a[0]) || 0) || a[1] - b[1] || a[0] - b[0])[0];
+      const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || has(b[0]) - has(a[0]) || (tier.get(b[0]) || 0) - (tier.get(a[0]) || 0) || a[1] - b[1] || a[0] - b[0])[0];
       try {
         const c = byCat.get(cat);
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }
         const wallet = await catWallet(String(cat));
         await db.prepare('INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) VALUES (?,?,?,?,?,?,?,?)')
           .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0).run();
-        load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat});
+        load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
   }

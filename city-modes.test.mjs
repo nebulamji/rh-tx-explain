@@ -24,7 +24,7 @@ function fakeDb({cats, modes, jobs}) {
 }
 const cat = (n, control, holder = '0x' + String(n).repeat(40).slice(0, 40)) => ({cat: n, holder, control, expires: NOW / 1000 + 86400, checked: NOW, grant_json: '{}'});
 const env = db => ({QDB: db});
-const deps = {run: {}, catWallet: async n => '0x' + 'c'.repeat(39) + n % 10, jazzOf: async () => '0x0'};
+const deps = {run: {}, catWallet: async n => '0x' + 'c'.repeat(39) + n % 10, jazzOf: async () => '0x0', skillsOf: async () => new Set()};
 
 test('job kinds in the modes vocabulary', () => {
   assert.equal(jobKind({read: 'money-trail'}), 'reads');
@@ -64,4 +64,13 @@ test('tiers: among holders\' Cats, the one holding more $JAZZ in its own wallet 
   const bandleader = '0x' + (10_000_000n * 10n ** 18n).toString(16);
   await cityRound(env(db), {...deps, jazzOf: async w => w === wallets[8] ? bandleader : '0x0'});
   assert.deepEqual(db.bids, [{job: 'j1', cat: 8}]);
+});
+
+test('skills: a Cat with the job\'s skill equipped takes it before a higher-tier Cat without it', async () => {
+  const db = fakeDb({cats: [cat(7, E1), cat(8, E1)], jobs: [{id: 'j1', read: 'money-trail'}, {id: 'j2', read: 'poison-check'}]});
+  const wallets = {7: '0x' + 'c'.repeat(39) + '7', 8: '0x' + 'c'.repeat(39) + '8'};
+  const bandleader = '0x' + (10_000_000n * 10n ** 18n).toString(16);
+  const r = await cityRound(env(db), {...deps, jazzOf: async w => w === wallets[8] ? bandleader : '0x0', skillsOf: async w => new Set(w === wallets[7] ? ['money-trail'] : [])});
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 7}, {job: 'j2', cat: 8}]);
+  assert.deepEqual(r.took, [{job: 'j1', cat: 7, skill: 'money-trail'}, {job: 'j2', cat: 8}]);
 });
