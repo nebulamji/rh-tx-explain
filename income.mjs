@@ -92,13 +92,19 @@ export async function incomeRead(target, days = 30) {
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
   const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
-  const logs = [], sent = [], mBorrow = [], mRepay = [];
+  const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set();
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
     const range = {fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16)};
     const [l, o, mb, mr] = await rpc([['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, null, pad(wallet)]}]], ['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, pad(wallet)]}]],
       ['eth_getLogs', [{address: MORPHO, ...range, topics: [BORROW, null, pad(wallet)]}]], ['eth_getLogs', [{address: MORPHO, ...range, topics: [REPAY, null, null, pad(wallet)]}]]]);
-    if (l) logs.push(...l); if (o) sent.push(...o); if (mb) mBorrow.push(...mb); if (mr) mRepay.push(...mr);
+    // Income is the read: a window whose incoming transfers can't be read fails the read (nothing is charged), never a silent
+    // gap. Outgoing and loan windows that fail are named in partial (round-2 review).
+    if (!Array.isArray(l)) throw new Error('Incoming transfers could not be read right now; nothing was charged.');
+    logs.push(...l);
+    for (const [arr, got, what] of [[sent, o, 'outgoing transfers'], [mBorrow, mb, 'Longbow borrows'], [mRepay, mr, 'Longbow repays']]) {
+      if (Array.isArray(got)) arr.push(...got); else partial.add(what);
+    }
   }
   // A transfer the agent's own wallet started (a withdrawal, refund or claim from a vault, jar or escrow) is its own money
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
@@ -131,7 +137,8 @@ export async function incomeRead(target, days = 30) {
     for (const x of loans.loops) { x.borrow.at = at.get(x.borrow.block) || null; if (x.repay) { x.repay.at = at.get(x.repay.block) || null; if (x.borrow.at && x.repay.at) x.daysOpen = Math.round((Date.parse(x.repay.at) - Date.parse(x.borrow.at)) / 864e5 * 10) / 10; } }
     flags.push(loans.summary);
   }
-  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)},
+  if (partial.size) flags.push(`partial read: ${[...partial].join(', ')} could not be read for part of the window`);
+  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, ...(partial.size ? {partial: [...partial]} : {}),
     income: {outsideUsdg: sum('outside'), outsidePayers: n('outside')}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
     payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',

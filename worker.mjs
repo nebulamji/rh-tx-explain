@@ -58,7 +58,10 @@ const short = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '?';
 async function rpcBatch(calls, list = RPCS) {
   for (let i = 0; ; i++) {
     const RPC = list[i % list.length];
-    const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
+    // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
+    let r;
+    try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))}); }
+    catch (e) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (' + (e?.message || 'network error') + ')'); }
     if (r.status === 429 && i < 7) { await new Promise(res => setTimeout(res, 400 * (i + 1))); continue; }
     const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (HTTP ' + r.status + ')'); }
     const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
@@ -1255,6 +1258,7 @@ const PAID_RUN = {
   'base-verdict': [q => baseVerdict(q.get('token'), 'https://njc-tx-explain.departmentofjazz.workers.dev'), r => baseVerdictReq(r)],
   'base-trail': [q => baseTrail(q.get('token')), r => baseTrailReq(r)],
   'halt-check': [q => haltCheck(q.get('symbol')), r => haltReq(r)],
+  'riff': [q => riff(q.get('token'), q.get('cat')), r => riffReq(r)], // listed in PAID_TOOLS; the MCP paid call had no runner (round-2 review)
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],

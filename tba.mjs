@@ -2,7 +2,8 @@
 // spend from it. Three answers from the chain: who owns it now (the holder of the NFT it is bound to), which callers
 // still hold a permission (live under the current owner, or dormant under a past owner and back if the NFT returns),
 // and the lock and selector overrides. Reads the chain only.
-const RPCS = {base: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'], robinhood: ['https://rpc.mainnet.chain.robinhood.com']};
+// Robinhood Chain reads go through the city's read proxy first: the official node refuses Cloudflare's egress (round-2 review).
+const RPCS = {base: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'], robinhood: ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com']};
 const CHAIN_ID = {base: 8453, robinhood: 4663};
 const PERM = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5', OVR = '0x2c722487e90aca38ec1b074c3403210bd2bfb769b4da7f12f7bf0b9e37517c18', LOCK = '0xa7b24c66dd3269a292a60b3facdbb8f3e7557d1e19e64d99e0d6ee7250be63ad';
 const ZERO = '0x0000000000000000000000000000000000000000';

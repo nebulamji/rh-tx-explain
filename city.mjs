@@ -60,7 +60,7 @@ async function grantHolds(env, c) {
   const r = await call(env, RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
   if (!r || r.length < 2 + 64 * 4) return 'unreadable';
   const root = '0x' + r.slice(2 + 24, 66), fp = '0x' + r.slice(66, 130), guarded = BigInt('0x' + r.slice(194, 258)) === 1n;
-  if (!guarded) return 'unreadable';
+  if (!guarded) return 'unguarded'; // the Cat's control is not guarded: its grant can't be enforced, so it stops
   if (root.toLowerCase() !== c.holder.toLowerCase() || fp.toLowerCase() !== c.control.toLowerCase()) return 'changed hands';
   const digest = JSON.parse(c.grant_json).digest;
   if (digest && BigInt(await call(env, CALLBOOK, '0x6eb7be80' + digest.slice(2)) || '0x0') === 1n) return 'revoked';
@@ -87,6 +87,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   const live = [];
   const recheck = async c => {
     const why = await grantHolds(env, c);
+    // A read that failed says nothing about the grant: skip the Cat this round, keep it enrolled, recheck next round
+    // (round-2 review: a flaky RPC used to deactivate Cats).
+    if (why === 'unreadable') { (report.skipped ??= []).push({cat: c.cat, why: 'grant unreadable this round'}); return false; }
     await db.prepare(`UPDATE city_cats SET ${why ? 'active=0, ' : ''}checked=? WHERE cat=?`).bind(t0, c.cat).run();
     c.checked = t0; if (why) report.dropped.push({cat: c.cat, why});
     return !why;
