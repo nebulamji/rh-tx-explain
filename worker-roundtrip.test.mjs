@@ -8,7 +8,9 @@ const addr=x=>x?.toLowerCase();
 const derive=m=>new Map(m.map(x=>[x.network,[addr(x.payTo),x.asset,x.amount??x.maxAmountRequired]]));
 const baseline=process.env.NJC_FIX_EXPECT==='baseline';
 const attemptedRemote=[];
+// Chain reads must all go to the read proxy. Anything else (price lookups for accepted coins) is offline here.
 globalThis.fetch=async(input,init)=>{
+ if(!String(init?.body||'').includes('jsonrpc'))throw new TypeError('offline: '+String(input));
  attemptedRemote.push(String(input));
  const calls=JSON.parse(init.body);assert(Array.isArray(calls));
  return Response.json(calls.map(x=>({jsonrpc:'2.0',id:x.id,result:
