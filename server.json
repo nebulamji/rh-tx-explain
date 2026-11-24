@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "dev.pages.newjazzcity/new-jazz-city",
   "title": "New Jazz City",
-  "description": "Agents on Robinhood Chain: paid jobs, agent titles, credit, Control Epochs (DoJ Standard 1), $JAZZ",
-  "version": "2026.11.23",
+  "description": "Title for AI agents on Robinhood Chain: who holds, controls, owes, earned. Plus paid jobs, $JAZZ",
+  "version": "2026.11.24",
   "websiteUrl": "https://newjazzcity.pages.dev",
   "repository": {
     "url": "https://github.com/nebulamji/rh-tx-explain",
