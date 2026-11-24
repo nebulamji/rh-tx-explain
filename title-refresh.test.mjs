@@ -40,3 +40,16 @@ test('chain of title: appends transfers since the cursor, classifies registrar h
   assert.deepEqual(w.slice(0, 2).map(x => x.a[5]), ['handoff', 'transfer']);
   assert.deepEqual(w.at(-1).a, ['200']);
 });
+
+test('chain of title: a mint recipient handing the agent on within a few blocks is a handoff, whoever the registrar is', async () => {
+  const {appendTransfers} = await import('./title-refresh.mjs');
+  const pad = a => '0x' + a.slice(2).padStart(64, '0'), id = '0x' + (9).toString(16).padStart(64, '0'), w = [];
+  const db = {prepare: sql => ({bind: (...a) => ({sql, a}), first: async () => ({v: '100'})}), batch: async b => { w.push(...b); }};
+  const f = '0x' + 'f'.repeat(40), u = '0x' + '4'.repeat(40), z = '0x' + '5'.repeat(40);
+  const logs = [{topics: ['0x', pad('0x' + '0'.repeat(40)), pad(f), id], blockNumber: '0x65', transactionHash: '0x1'},
+    {topics: ['0x', pad(f), pad(u), id], blockNumber: '0x67', transactionHash: '0x2'},
+    {topics: ['0x', pad(u), pad(z), id], blockNumber: '0x90', transactionHash: '0x3'}];
+  const r = await appendTransfers({QDB: db}, {rpc: async m => m === 'eth_blockNumber' ? '0xc8' : logs});
+  assert.deepEqual(w.slice(0, 2).map(x => x.a[5]), ['handoff', 'transfer']);
+  assert.equal(r.changesOfHands, 1);
+});
