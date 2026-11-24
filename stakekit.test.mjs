@@ -1,0 +1,76 @@
+// StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
+import test from 'node:test'; import assert from 'node:assert/strict';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, PONS_FACTORY} from './stakekit.mjs';
+const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
+const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
+const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+const CREATOR = '0xcfc25a43386398f88a343f1cee82fae528476912', OTHER = '0x' + 'b'.repeat(40);
+const SPLITTER = '0x7a613a8c134008ca71d1b0446818480c76a0fb3a', VAULT = '0xac85aef2a94735be4d1192a10ac251d8f262f91b';
+const chain = ({splitters = [], recipient = CREATOR, allowance = 0n, balance = 10n ** 24n} = {}) => async calls => calls.map(([m, p]) => {
+  if (m !== 'eth_call') return null;
+  const {to, data} = p[0], s = data.slice(0, 10);
+  if (to === PONS_FACTORY && s === '0x3cf28b5a') return data.endsWith(a(COIN)) ? '0x' + a(COIN) + a(OTHER) + a(CREATOR) + a(recipient) + a(USDG) + u(8090000000) + u(0) + u(200) + u(100) + u(0) + u(2) + u(0) + u(0) + u(0) + u(1) : '0x';
+  if (to === STAKEKIT && s === '0x76760f79') return '0x' + a(SPLITTER) + a(VAULT);
+  if (to === STAKEKIT && s === '0x699cbd85') return '0x' + u(splitters.length);
+  if (to === STAKEKIT && s === '0x48807bbb') return '0x' + a(splitters[Number(BigInt('0x' + data.slice(10)))]);
+  if (to === COIN || to === USDG) {
+    if (s === '0x95d89b41') return str(to === COIN ? 'SIRIUS' : 'USDG');
+    if (s === '0x313ce567') return '0x' + u(to === COIN ? 18 : 6);
+    if (s === '0xdd62ed3e') return '0x' + u(allowance);
+    if (s === '0x70a08231') return '0x' + u(balance);
+  }
+  if (to === SPLITTER) return {'0x11df9995': '0x' + a(COIN), '0x999b93af': '0x' + a(USDG), '0xfbfa77cf': '0x' + a(VAULT), '0xe2fdcc17': '0x' + a('0xd3afeb2a57f70ef218aa82451c51b2fb0416ac9e'),
+    '0x918570c8': '0x' + u(3000), '0xae90b213': '0x' + a(CREATOR), '0xe20ccec3': '0x' + u(0) + u(0) + u(16_574681) + u(0), '0xdf0cb934': '0x' + u(100_000000), '0x03015fe3': '0x' + u(30_000000)}[s] ?? null;
+  if (to === VAULT) return {'0x817b1cd2': '0x' + u(10n ** 24n), '0x2d94d8b5': '0x' + u((27_000000n * 10n ** 18n) / 86400n) + u(1795600000) + u(27_000000) + u(0), '0x82a981ee': '0x' + u(0) + u(3_000000),
+    '0xfc0c546a': '0x' + a(COIN), '0x98807d84': '0x' + u(5n * 10n ** 23n), '0x008cc262': '0x' + u(0) + u(1_250000)}[s] ?? null;
+  return null;
+});
+
+test('setup on a Pons coin: create, then the current recipient points the fees at the splitter', async () => {
+  const r = await stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 2500});
+  assert.equal(r.launchpad, 'pons'); assert.equal(r.splitter, SPLITTER); assert.equal(r.vault, VAULT); assert.equal(r.quoteSymbol, 'USDG');
+  assert.equal(r.transactions.length, 2);
+  assert.equal(r.transactions[0].to, STAKEKIT);
+  assert.equal(r.transactions[0].data, '0x76760f79' + a(COIN) + a(USDG) + u(2500) + a(CREATOR) + u(1));
+  assert.equal(r.transactions[1].to, PONS_FACTORY); assert.equal(r.transactions[1].from, CREATOR);
+  assert.equal(r.transactions[1].data, '0x2931861b' + a(COIN) + a(SPLITTER));
+  assert.match(r.transactions[1].purpose, /One way/);
+  assert.equal(r.buy.tool, 'qhooks_trade'); assert.equal(r.execution, false);
+});
+test('setup names the real recipient when someone else asks; bad inputs are refused', async () => {
+  const r = await stakeKitSetup({rpc: chain({recipient: OTHER}), coin: COIN, from: CREATOR, holderBps: 1000});
+  assert.equal(r.transactions[1].from, OTHER); assert.match(r.signers, /current fee recipient/);
+  await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 0}), /holderBps/);
+  await assert.rejects(stakeKitSetup({rpc: chain(), coin: COIN, from: CREATOR, holderBps: 10001}), /holderBps/);
+  await assert.rejects(stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons coin: pass quote/);
+  const push = await stakeKitSetup({rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500, quote: USDG});
+  assert.equal(push.launchpad, 'push'); assert.equal(push.transactions.length, 1); assert.ok(push.push);
+  assert.equal(push.transactions[0].data.slice(-64), u(0));
+});
+test('status reads every splitter: live, staked, fees to stakers, streaming per day, waiting to harvest', async () => {
+  const r = await stakeKitStatus({rpc: chain({splitters: [SPLITTER], recipient: SPLITTER})});
+  assert.equal(r.splitters, 1);
+  const [x] = r.rows;
+  assert.equal(x.live, true); assert.equal(x.holderBps, 3000); assert.equal(x.coinSymbol, 'SIRIUS');
+  assert.equal(x.totalStaked, 1_000_000); assert.equal(x.receivedQuote, 100); assert.equal(x.toStakersQuote, 30);
+  assert.ok(Math.abs(x.streamingQuotePerDay - 27) < 1e-6); assert.equal(x.waitingToHarvest.quote, 16.574681); assert.equal(x.builderPendingQuote, 3);
+  assert.equal((await stakeKitStatus({rpc: chain({splitters: [SPLITTER], recipient: OTHER})})).rows[0].live, false);
+  assert.equal((await stakeKitStatus({rpc: chain({splitters: [SPLITTER]}), coin: OTHER})).splitters, 0);
+});
+test('stake approves exactly the amount when needed; claim, exit, harvest and claim_builder are one call each', async () => {
+  const s = await stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
+  assert.deepEqual(s.transactions.map(t => t.data.slice(0, 10)), ['0x095ea7b3', '0xa694fc3a']);
+  assert.equal(s.transactions[0].data, '0x095ea7b3' + a(VAULT) + u(1000));
+  assert.equal(s.position.staked, (5n * 10n ** 23n).toString()); assert.deepEqual(s.position.earned, ['0', '1250000']);
+  const s2 = await stakeKitTx({rpc: chain({allowance: 10n ** 30n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'});
+  assert.equal(s2.transactions.length, 1);
+  await assert.rejects(stakeKitTx({rpc: chain({balance: 1n}), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'}), /qhooks_trade/);
+  for (const [action, sel] of [['claim', '0x4e71d92d'], ['exit', '0xe9fad8ee'], ['claim_builder', '0x625f69f7']])
+    assert.equal((await stakeKitTx({rpc: chain(), action, from: CREATOR, vault: VAULT})).transactions[0].data, sel);
+  assert.equal((await stakeKitTx({rpc: chain(), action: 'harvest', from: OTHER, splitter: SPLITTER})).transactions[0].data, '0x4641257d');
+  await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '0'}), /amount/);
+  await assert.rejects(stakeKitTx({rpc: chain(), action: 'nope', from: CREATOR, vault: VAULT}), /action is one of/);
+});
+test('a failed read is an error, never an empty list', async () => {
+  await assert.rejects(stakeKitStatus({rpc: async calls => calls.map(() => null)}), /could not be read/);
+});
