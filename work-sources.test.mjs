@@ -1,0 +1,43 @@
+// The live board's sources, with every board stubbed: rows land in the board's shape, a failing source is reported
+// (never dropped silently), poster text is clipped and stripped of links, and an unverified Flow feed is labelled.
+import test from 'node:test'; import assert from 'node:assert/strict';
+import {gatherWork, flowSigned} from './work-sources.mjs';
+import {projectWorkBoard} from './work-board.mjs';
+const json = (v, ok = true) => ({ok, status: ok ? 200 : 503, json: async () => v, text: async () => JSON.stringify(v)});
+const sse = v => ({ok: true, status: 200, text: async () => 'event: message\ndata: ' + JSON.stringify({result: {content: [{text: JSON.stringify(v)}]}})});
+const fetcher = async (url, init) => {
+  if (String(url).includes('/mcp')) { const name = JSON.parse(init.body).params.name;
+    return name === 'jobs' ? sse({jobs: [{id: 7, available: true, kind: 'report', rewardDisplay: '1200 ZENI', deadline: 1795700000, params: {t: {untrustedText: 'Say who was paid https://evil.example on one job'}}}, {id: 8, available: false}]})
+      : sse({orders: []}); }
+  if (url.includes('bounties')) return json({bounties: [{title: 'Mint 2 operatives', usd: 5, paidIn: 'ETH', slotsLeft: 3, claimDays: 7}, {title: 'full', slotsLeft: 0}]});
+  if (url.includes('claus')) return json({items: [{id: 't1', state: 'open', createdAt: '2026-11-18T03:13:23Z', input: {title: 'THE WHOLE BOOK', brief: 'Purse: 25,000 $RCPT'}}, {id: 't2', state: 'done', input: {title: 'x'}}]});
+  if (url.includes('basedagents')) return json({}, false);
+  if (url.includes('/api/tasks/pool')) return json({tasks: [{id: 'P1', test: false, phase: 'bidding', title: 'Register head', bid_amount: '10', currency: 'RCPT', pool: {total: '4750'}, created_at: '2026-11-24T01:00:00Z', bid_lock_at: '2026-11-24T01:01:00Z'}, {id: 'P0', phase: 'expired'}]});
+  if (url.includes('desk-feed')) return json({signer: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', signature: '0x' + '11'.repeat(65), generated_at: '2026-11-24T00:00:00Z', open_tasks: [{title: 'twin task', purse: '500,000', asset: '$RCPT', closes: '2026-11-26T02:32:17Z'}]});
+  if (url.includes('line-requests')) return json({requests: [{request: {agentId: 9, line: '25000000', termDays: 7, maxPremiumBps: 300}}]});
+  throw Error('unexpected ' + url);
+};
+
+test('every source is gathered; a failed source is reported, not dropped', async () => {
+  const w = await gatherWork({fetcher, now: Date.parse('2026-11-24T01:00:30Z')});
+  const s = Object.fromEntries(w.sources.map(x => [x.name, x]));
+  assert.equal(s.BasedAgents.ok, false); assert.match(s.BasedAgents.error, /503/);
+  assert.equal(s['Tokyo Futuro job board'].rows, 1); assert.equal(s['Tokyo Futuro bounties'].rows, 1); assert.equal(s['Claus Jobs'].rows, 1);
+  assert.equal(s['Flow micro lane'].rows, 2); // the standing lane plus one live pool
+  assert.match(s["Flow's desk feed"].note, /does not recover/);
+  const tokyo = w.jobs.find(j => j.board === 'Tokyo Futuro');
+  assert.equal(tokyo.title, 'Say who was paid on one job'); assert.equal(tokyo.pay, '1200 ZENI'); assert.match(tokyo.take, /job_ticket \(job 7\)/);
+  assert.equal(w.jobs.find(j => j.board === 'Claus Jobs').pay, '25,000 $RCPT');
+});
+
+test('the board projects gathered rows into lanes and carries the sources', async () => {
+  const now = Date.parse('2026-11-24T01:00:30Z'), w = await gatherWork({fetcher, now});
+  const b = projectWorkBoard(w, {now});
+  assert.equal(b.coverage.cached, 'observed'); assert.equal(b.sources.length, 8);
+  assert(b.jobs.some(j => j.board === 'Flow micro lane' && j.take)); assert.equal(b.signals.length, 1); assert.equal(b.signals[0].board, 'Priors line board');
+});
+
+test('a Flow feed whose signature does not recover the declared signer is not treated as signed', () => {
+  assert.equal(flowSigned({signer: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', signature: '0x' + '22'.repeat(65), a: 1}), false);
+  assert.equal(flowSigned({signer: '0x' + '1'.repeat(40)}), false);
+});
