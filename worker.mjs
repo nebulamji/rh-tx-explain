@@ -505,7 +505,8 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
     {name: 'MCP', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/mcp', version: '2025-06-18'},
     {name: 'web', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/'}],
   x402Support: true, active: true, supportedTrust: ['reputation'],
-  registrations: [{agentId: 26063, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}, {agentId: 26026, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: 'first registration, held by Adapter; no agent wallet'}],
+  registrations: [{agentId: 26026, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: 'the Cat\'s agent: bound to the Cat, so it goes with whoever holds it; its wallet is the Cat\'s own'},
+    {agentId: 26063, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: 'earlier registration, held in the Cat\'s wallet; its record carries over'}],
   agentWallet: 'eip155:4663:' + '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e'};
 
 // Every Cat sells via ?cat=N. RH uses its canonical ERC-6551 wallet unless current project ownership routes to the City treasury.
@@ -530,7 +531,9 @@ async function catWallet(n) {
   if (!owner || owner === '0x' || !acct) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');
   const wallet = '0x' + acct.slice(26); catWallets.set(n, wallet); return wallet;
 }
-const CAT_AGENTS = {'1': 26063, '2': 26078, '3': 26079}; // ERC-8004 agent IDs whose agentWallet is the Cat's own 6551 wallet
+// Each Cat's one agent: the ERC-8004 identity bound to the Cat at activation (it follows whoever holds the Cat), listed with
+// the house Cats' earlier registrations so readers know they are the same agent (KB 11-24: one Cat, one agent).
+const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': [26063], '2': [26078], '3': [26079]};
 const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
   description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base pays the holder's bound Base account or, failing that, the current plain-wallet holder; Solana pays the house receiver for project-owned Cats or the Solana account the current holder bound (cat_bind_leg). Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
   image: `https://jazzcatsfun.pages.dev/agents/${n}.svg`,
@@ -538,7 +541,7 @@ const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/e
     {name: 'MCP', endpoint: `${origin}/mcp?cat=${n}`, version: '2025-06-18'}, {name: 'web', endpoint: origin + '/'}],
   x402Support: true, active: true, supportedTrust: ['reputation'], agentWallet: 'eip155:4663:' + wallet,
   token: {chainId: 4663, contract: GENESIS, tokenId: n, account: 'ERC-6551 AccountV3, owned by whoever holds the Cat'},
-  ...(CAT_AGENTS[n] ? {registrations: [{agentId: CAT_AGENTS[n], agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}]} : {})});
+  ...(CAT_AGENTS[n] ? {registrations: [CAT_AGENTS[n], ...(EARLIER_AGENTS[n] || [])].map(agentId => ({agentId, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}))} : {})});
 
 // A Cat's ownership facts on Robinhood Chain: its holder, its ownership epoch (Control Epochs) and its own wallet.
 async function catFacts(n) {
