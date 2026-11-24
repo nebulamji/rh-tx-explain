@@ -13,6 +13,13 @@ const TOKYO_MCP = 'https://tokyofuturo-syndicates.gate-server.workers.dev/mcp', 
 const CLAUS = 'https://claus-network-api.vercel.app/v1/public/apps/prj_bff67606-2c2b-4998-acfc-ba72c4249b1e/records?collection=tasks&limit=100';
 const FLOW = 'https://flow-kg4x.vercel.app', FLOW_SIGNER = '0x3d650013f46dd2d96b5afefe4acab7a7f2727561';
 const clip = (s, n = 200) => String(s ?? '').replace(/https?:\/\/\S+/g, '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+const STALE_MS = 21 * 86400e3;
+const isoWeek = d => { const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7)); return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400e3 + 1) / 7); };
+export function clausStale(t, now = Date.now()) {
+  const at = Date.parse(iso(t.createdAt) || ''); if (Number.isFinite(at) && now - at > STALE_MS) return true;
+  const wk = String(t.input?.title || '').match(/\bweek\s+(\d{1,2})\b/i)?.[1];
+  return !!wk && Number(wk) < isoWeek(new Date(now)) && Number.isFinite(at) && new Date(at).getUTCFullYear() === new Date(now).getUTCFullYear();
+}
 const iso = v => { const t = typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
 const hex = b => '0x' + [...b].map(x => x.toString(16).padStart(2, '0')).join(''), unhex = h => Uint8Array.from(String(h).replace(/^0x/, '').match(/../g) || [], x => parseInt(x, 16));
 
@@ -45,7 +52,10 @@ const SOURCES = [
   {name: 'Hookr open orders', read: `${TOKYO_MCP} (hookr_orders)`, get: async f => ((await tokyo('hookr_orders', f)).orders || []).map(o => ({
     board: 'Hookr limit orders', title: 'Fill an open limit order for its bounty', pay: clip(o.bounty ?? 'bounty on fill', 60), url: 'https://hookr.fun', take: 'hookr_prepare_fill through Tokyo\'s MCP or hookr.fun/api/mcp.'}))},
   {name: 'BrainChain tasks', read: `${BRAINCHAIN.rpc} (TaskBoard ${BRAINCHAIN.taskBoard} events)`, get: f => brainchainWork(f)},
-  {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => { const items = (await getJson(CLAUS, f)).items; return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed`, rows: items.filter(t => t.state === 'open').map(t => {
+  // Claus leaves some finished work in state "open" (a week-44 contest, an old one-off test). An open task over 21 days old,
+  // or a weekly task for a past ISO week, is left off the board and counted, not listed as live work.
+  {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => { const items = (await getJson(CLAUS, f)).items, live = items.filter(t => t.state === 'open' && !clausStale(t));
+    return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed; ${items.filter(t => t.state === 'open').length - live.length} open but stale, left off`, rows: live.map(t => {
     const br = t.input?.brief || '', purse = br.match(/Purse:\s*([0-9,]+\s*\$?[A-Z]{2,6})/i)?.[1], usd = br.match(/([0-9.]+)\s*USDG per/i)?.[1];
     return {board: 'Claus Jobs', title: clip(t.input?.title, 300), pay: purse || (usd ? usd + ' USDG per read' : /\(free\)/i.test(t.input?.title || '') ? 'free' : 'see brief'),
       url: 'https://claus.si/c/claus-jobs#task=' + t.id, since: iso(t.createdAt)}; })}; }},
