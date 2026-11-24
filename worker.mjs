@@ -1210,7 +1210,8 @@ const cityPost = (path, body) => fetch(CITY_JOBS + path, {method: 'POST', header
 async function cityJobTool(name, a = {}) {
   if (name === 'job_funded') return cityPost(`/${encodeURIComponent(a.job)}/funded`, keep({tx: a.tx, feeTx: a.feeTx}));
   const kind = {take_job: 'take', deliver_job: 'deliver', post_job: 'post', award_job: 'award'}[name];
-  const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount}
+  // The poster signs the escrow and expiry too (the site's text covers every term the job is created with).
+  const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount, escrow: a.escrow, expiryHours: a.expiryHours}
     : kind === 'deliver' ? {job: a.job, resultHash: a.result != null ? undefined : a.resultHash} : {job: a.job, wallet: a.wallet, agentId: a.agentId, cat: a.cat});
   if (!a.signature) {
     const r = await fetch(`${CITY_JOBS}/message`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(keep({kind, ...fields, result: kind === 'deliver' ? a.result : undefined}))}).then(x => x.json()).catch(e => ({error: e.message}));
