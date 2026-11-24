@@ -1318,6 +1318,7 @@ function llmsTxt(origin) {
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
     `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), fees sponsored by the facilitator. House Cats pay ${SOL_PAYTO}; a holder's Cat is paid at the Solana account its current holder bound with cat_bind_leg. The 402 names the receiver.`,
     `- Every Cat sells the same reads: add ?cat=N; check the unpaid challenge for its actual asset and receiver.`,
+    `- Pay in $FLOW or $RCPT: every 402 also lists alternatives, a spot quote in FLOW on Robinhood Chain (0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe) and RCPT on Base (0x7cd41944327692a5e3f96f70e4f0066b7d018cf2). Transfer the quoted amount to its payTo, then call again with X-PAYMENT-TX: <chain>:<tx hash>. One read per transfer; a failed read is not charged.`,
     `- Machine-readable: ${origin}/.well-known/x402 and ${origin}/.well-known/agent-card.json`,
     `- Buy on the spot from any wallet: ${origin}/buy?read={route} (for example ${origin}/buy?read=money-trail&token={token})`, ``,
     `## Free`,
@@ -1335,7 +1336,8 @@ function llmsTxt(origin) {
 function agentCard(origin) {
   return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402.', url: origin,
     provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26063},
-    payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO},
+    payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO,
+      partnerTokens: {tokens: Object.fromEntries(Object.entries(PAY_TOKENS).map(([k, t]) => [k, {chain: t.chain, contract: t.address}])), how: 'Every 402 lists alternatives: a spot quote in FLOW (Robinhood Chain) and RCPT (Base). Transfer that amount to the quoted payTo, then retry with the header X-PAYMENT-TX: <chain>:<tx hash>. One read per transfer.'}},
     jobs: origin + '/jobs?format=json',
     title:origin+'/title?cat={id}',services:origin+'/services',
     publicReads: [...ECON_TOOLS.map(({name,path,inputSchema,description}) => ({name,endpoint:origin+path,inputSchema,description})),
