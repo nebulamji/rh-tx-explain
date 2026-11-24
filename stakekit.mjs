@@ -169,10 +169,10 @@ export const JAZZ_TIMED_VAULT = '0x280eef094c68f6d6c33100f7890a25bffd89f0fb';
 export const JAZZ_DIRECT_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
 const TV = {coin: '0x11df9995', positionsOf: '0xf867d46b', position: '0xf7a95a9e', earned: '0x4d6ed8c4', deposit: '0x845603a6',
   requestUnstake: '0x23095721', withdraw: '0x2e1a7d4d', claim: '0x6ba4c138', harvest: '0x4641257d'};
-const LOCKS = [0, 30, 60, 90], COOLDOWN_S = 7 * 86400;
-// Paused 11-24 before any deposit: $JAZZ staking reopens on its long-term vault (locks up to 730 days), so no one is locked
-// into this one as it is replaced. Unstake and claim stay open.
-const DEPOSITS_PAUSED = true;
+const COOLDOWN_S = 7 * 86400;
+// TimedStakeVault v1 is retired (11-24): it had 0 positions, its epoch roll can pay a base unit more than it queued, and it
+// has no owner or pause, so these tools never build a deposit into it. $JAZZ staking reopens on its long-term vault.
+export const JAZZ_STAKING_CLOSED = '$JAZZ staking reopens soon on its long-term vault, with locks up to 730 days; new deposits are closed until then.';
 const isoS = s => s ? new Date(Number(s) * 1000).toISOString() : null;
 const uintArray = r => { const w = words(r); if (!w || w.length < 2) return null; const n = Number(w[1]); return w.length >= 2 + n ? w.slice(2, 2 + n) : null; };
 
@@ -190,18 +190,9 @@ export async function timedPositions(rpc, owner) {
   return {coin: low(asAddr(words(c)[0])), positions};
 }
 
-async function timedTx({rpc, action, from, amount, lockDays = 0, position}) {
+async function timedTx({rpc, action, from, position}) {
   const V = JAZZ_TIMED_VAULT, {coin, positions} = await timedPositions(rpc, from), live = positions.filter(p => !p.withdrawn), transactions = [];
-  const rules = 'Earns from the start of the second day after it lands; this week\'s rewards stream next week; locked lockDays from then (0, 30, 60, 90 days: 1x, 1.25x, 1.5x, 2x), +10% a week of seniority up to +50%; unstaking takes 7 days.';
-  if (action === 'stake' && DEPOSITS_PAUSED) throw Error('$JAZZ staking reopens soon on its long-term vault, with locks up to 730 days; new deposits are paused until then.');
-  if (action === 'stake') {
-    if (!/^[0-9]+$/.test(String(amount || '')) || BigInt(amount) === 0n) throw Error('amount is raw units of $JAZZ.');
-    if (!LOCKS.includes(Number(lockDays))) throw Error('lockDays is 0, 30, 60 or 90.');
-    const [al, bal] = await rpc([call(coin, S.allowance + aw(from) + aw(V)), call(coin, S.balanceOf + aw(from))]);
-    if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much $JAZZ. Buy it with buy_jazz first.');
-    if ((words(al)?.[0] ?? 0n) < BigInt(amount)) transactions.push(tx(from, coin, S.approve + aw(V) + uw(amount), 'Approve exactly this amount to the $JAZZ staking vault'));
-    transactions.push(tx(from, V, TV.deposit + uw(amount) + uw(Number(lockDays)), `Stake $JAZZ, locked ${Number(lockDays)} days. ${rules}`));
-  } else if (action === 'unstake' || action === 'exit') {
+  if (action === 'unstake' || action === 'exit') {
     const p = live.find(x => x.id === String(position ?? ''));
     if (!p) throw Error('unstake needs position: one of your position ids ' + (live.map(x => x.id).join(', ') || '(none)') + '.');
     if (!p.unstakeRequested) {
@@ -213,15 +204,14 @@ async function timedTx({rpc, action, from, amount, lockDays = 0, position}) {
     if (!live.length) throw Error('No $JAZZ staking positions for this wallet yet.');
     transactions.push(tx(from, V, TV.claim + uw(32) + uw(live.length) + live.map(p => uw(p.id)).join(''), 'Claim what your positions have earned'));
   } else if (action === 'harvest') transactions.push(tx(from, V, TV.harvest, 'Collect the vault\'s share from $JAZZ\'s StakeKit vault into next week\'s rewards. Anyone can call it.'));
-  else throw Error('action is one of stake, unstake, claim, harvest for $JAZZ.');
-  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: V, rules, positions, transactions, ...(action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
+  else throw Error('action is one of unstake, claim, harvest for this retired vault.');
+  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: V, positions, transactions, execution: false};
 }
 
-export async function stakeKitTx({rpc, action, from, vault, splitter, amount, lockDays, position: positionId}) {
+export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId}) {
   if (!isAddr(from)) throw Error('from must be the 0x wallet that will sign.');
-  if (isAddr(vault) && low(vault) === JAZZ_TIMED_VAULT) return timedTx({rpc, action, from, amount, lockDays, position: positionId});
-  if (isAddr(vault) && low(vault) === JAZZ_DIRECT_VAULT && action === 'stake')
-    throw Error(`$JAZZ is staked through New Jazz City's staking vault: use vault ${JAZZ_TIMED_VAULT} with lockDays 0, 30, 60 or 90.`);
+  if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake') throw Error(JAZZ_STAKING_CLOSED);
+  if (isAddr(vault) && low(vault) === JAZZ_TIMED_VAULT) return timedTx({rpc, action, from, position: positionId});
   if (action === 'harvest') {
     if (!isAddr(splitter)) throw Error('harvest needs splitter.');
     return {schema: 'njc-stakekit-tx/v1', action, transactions: [tx(from, splitter, S.harvest, 'Claim the coin\'s fees, split them, stream the stakers\' share and pay the creator. Anyone can call it.')], execution: false};
