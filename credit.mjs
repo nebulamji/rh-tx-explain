@@ -56,7 +56,10 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
   const bull = wallet ? await get(BULL + wallet) : null;
   const repaid = a?.record?.loansRepaid ?? 0, defaulted = Boolean(a?.record?.defaulted);
   const [base, sol] = await Promise.all([baseIncome(wallet).catch(e => ({chain: 'base', error: e.message})), solana ? solanaIncome(solana).catch(e => ({chain: 'solana', error: e.message})) : null]);
-  const outside = (income?.income?.outsideUsdg ?? 0) + (base?.outsideUsdc ?? 0) + (sol?.outsideUsdc ?? 0);
+  // A caller-named Solana wallet is shown but not counted: nothing proves the agent controls it, and counting it would let
+  // anyone point a lender at an exchange hot wallet's inflows (code review 11-24).
+  if (sol && !sol.error) Object.assign(sol, {counted: false, note: 'Shown, not counted toward income or the limit: the agent has not proven it controls this Solana wallet.'});
+  const outside = (income?.income?.outsideUsdg ?? 0) + (base?.outsideUsdc ?? 0);
   const limit = defaulted ? 0 : Math.min(50, Math.round((5 * repaid + 0.1 * outside) * 100) / 100);
   const jobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));
   return {
