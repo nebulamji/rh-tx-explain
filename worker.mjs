@@ -28,6 +28,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, tokenOffers, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint} from './checkpoint.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
@@ -769,10 +770,12 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
+  const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = parsePaymentTx(req.headers.get('x-payment-tx'));
+  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
-  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
-  if (!header) return offer('Payment required');
+  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
+  if (!header) return offer('Payment required', 402, await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo}).catch(() => []));
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
@@ -798,6 +801,26 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
   if (!st.success) return offer(st.errorReason || 'Settlement failed');
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
+}
+
+// A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
+// fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
+// the claim, so the same transfer can retry the same URL; nothing is charged for a read that didn't run.
+async function tokenPaid(url, work, {cat, usd, payTx, payTo}) {
+  const symbol = Object.keys(PAY_TOKENS).find(s => PAY_TOKENS[s].chain === payTx.chain);
+  if (!payTo) return json({error: `This Cat has no ${payTx.chain} payee; pay in USDG over x402.`, paid: false}, 402);
+  const db = HOLDER_ENV?.QDB; if (!db?.prepare) return json({error: 'Token payments are unavailable here; pay over x402.', paid: false}, 503);
+  let need; try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); }
+  const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
+  const v = await verifyTokenPayment(payTx, {symbol, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
+  if (!v.ok) return json({error: v.reason, paid: false}, 402);
+  await db.prepare(TOKEN_PAYMENTS).run();
+  const claim = await db.prepare('INSERT OR IGNORE INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind(v.tx, symbol, v.payer, v.value, url.pathname + url.search, Date.now()).run();
+  if (!claim.meta?.changes) return json({error: 'This payment transaction was already used for a read.', paid: false}, 409);
+  let result; try { result = await work(); } catch (e) {
+    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+    return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX.'}, 400); }
+  return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }
 
 // City Jobs paid over x402 (the site's escrow 'x402'). The taker has delivered to the city; this sells the result for the
