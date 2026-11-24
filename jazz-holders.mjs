@@ -5,8 +5,9 @@
 // returns what was staked without restarting the clock. Read-only; no signer, claim or allocation.
 import {JAZZ, JAZZ_CURVE, JAZZ_MINT_BLOCK} from './jazz-fees.mjs';
 export const HOLDER_MINIMUM = 100000;
-// qHooks' QStakeModule for (JAZZ, USDG, no builder) at its deterministic address; no code there yet reads as nothing staked.
-export const JAZZ_STAKE_VAULT = '0xd12687a6a5bd1bff77fbe93fe1548639e254a0fa';
+// $JAZZ's StakeKit vault: qHooks' QStakeModule for (JAZZ, USDG, builder 2906 at 10%), StakeKit.vaultFor(JAZZ, USDG) on
+// 0xEC877E26bc5c69A1045A247b8aD9DD127cb090f5. No code there yet reads as nothing staked.
+export const JAZZ_STAKE_VAULT = '0x413fb80d4bc6e53a31b2fc7db1107d9a19741427';
 const STAKED = '0x98807d84'; // staked(address)
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const SKIP = new Set([JAZZ_CURVE, JAZZ_STAKE_VAULT, '0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
