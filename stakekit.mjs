@@ -18,9 +18,9 @@ export const FOBO_HOOK = '0x0af57f62982d03066ef917acad87f771c06528ec';
 export const RIPPLES_HOOKS = ['0xba7401628167fbcd8f9db9f6ad2dda72ab41eacc', '0x237268690bd24eaaf06aceff14b2b58f75ac52acc', '0xfe6538c38b099eeeaadceb870cd5ba253231aacc',
   '0x6172fd469e900f74ed04b1763dab4d2c2bfb6acc', '0xc759358c6b68085b2d7ed71de137f47766f36acc', '0x5df831cbb133191e06a9088aeb98b0c5fa1beacc', '0xaf59944a7d03b914567cb0272b7e588a7ae7aac4'];
 const FOBO_QUOTES = ['0x0000000000000000000000000000000000000000', '0x000de658153f47f23e92973c8eb1e89762703676', '0x5fc5360d0400a0fd4f2af552add042d716f1d168']; // ETH, $FOBO, USDG
-const ETH = '0x0000000000000000000000000000000000000000';
+const ETH = '0x0000000000000000000000000000000000000000', ZERO = ETH;
 const ADAPTER = ['push', 'pons', 'ripples', 'fobo'];
-const S = {create: '0x76760f79', createV2: '0xf5c076f9', createV3: '0x82e51c7f', settle: '0x6a256b29', bringerOf: '0x85bbfa4a', qhooksOwed: '0xb3978648', splitterCount: '0x699cbd85', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af',
+const S = {create: '0x76760f79', createV2: '0xf5c076f9', createV3: '0x82e51c7f', settle: '0x6a256b29', bringerOf: '0x85bbfa4a', qhooksOwed: '0xb3978648', splitterCount: '0x699cbd85', isVault: '0x652b9b41', splitters: '0x48807bbb', coin: '0x11df9995', quote: '0x999b93af',
   vault: '0xfbfa77cf', escrow: '0xe2fdcc17', adapter: '0x03eadcfc', target: '0xd4b83992', holderBps: '0x918570c8', payee: '0xae90b213', pending: '0xe20ccec3',
   received: '0xdf0cb934', toHolders: '0x03015fe3', harvest: '0x4641257d', totalStaked: '0x817b1cd2', stream: '0x2d94d8b5', staked: '0x98807d84',
   earned: '0x008cc262', stake: '0xa694fc3a', unstake: '0x2e17de78', claim: '0x4e71d92d', exit: '0xe9fad8ee', claimBuilder: '0x625f69f7',
@@ -85,7 +85,7 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, b
   const pair = lp ? lp.quote : quote;
   if (!isAddr(pair)) throw Error('Not a Pons, Ripples or FOBO coin: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
   const adapter = lp ? lp.adapter : 0, target = lp ? lp.target : ETH;
-  const by = isAddr(bringer) ? low(bringer) : CITY_WALLET;
+  const by = isAddr(bringer) ? low(bringer) : ZERO; // no bringer named: none is recorded, and the router pays that part to New Jazz City
   const createData = S.createV3 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target) + aw(by);
   const [sim] = await rpc([call(STAKEKIT_V3, createData, from)]);
   const w = words(sim);
@@ -94,14 +94,23 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, b
   const transactions = [tx(from, STAKEKIT_V3, createData, `Create the splitter (${bps / 100}% of every fee to stakers, the rest to ${low(to)}) and the coin's staking vault`)];
   if (lp) { const m = lp.move(splitter); transactions.push(tx(lp.recipient, m.to, m.data, `Point the coin's ${lp.launchpad} creator fees at the splitter. One way: the splitter cannot move them back.`)); }
   const info = await tokenInfo(rpc, [coin, pair]);
-  return {schema: 'njc-stakekit-setup/v3', chainId: 4663, stakeKit: STAKEKIT_V3, bringer: by,
-    bringerNote: lp && low(lp.recipient) === low(from) ? 'The bringer is named because this setup is signed by the coin\'s fee recipient; it earns 20% of the vault\'s builder share for good.' : 'The bringer is named only when the coin\'s fee recipient signs the first transaction.', coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
+  return {schema: 'njc-stakekit-setup/v3', chainId: 4663, stakeKit: STAKEKIT_V3, bringer: by === ZERO ? null : by,
+    bringerNote: by === ZERO ? 'No bringer named, so none is recorded: that 20% of the vault\'s builder share goes to New Jazz City.' : lp && low(lp.recipient) === low(from) ? 'The bringer is named because this setup is signed by the coin\'s fee recipient; it earns 20% of the vault\'s builder share for good.' : 'The bringer is named only when the coin\'s fee recipient signs the first transaction.', coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
     launchpad: lp ? lp.launchpad : 'push', holderBps: bps, payee: low(to), splitter, vault, transactions,
     ...(low(pair) === ETH ? {eth: 'Stakers are paid in WETH (the vault wraps it); the creator\'s part is paid in ETH.'} : {}),
     signers: lp && low(lp.recipient) !== low(from) ? `The second transaction must be signed by the coin's current fee recipient, ${low(lp.recipient)}.` : 'Sign in order.',
     ...(lp ? {before: lp.note} : {push: 'Set the splitter as the coin\'s creator-fee recipient on its launchpad. This works where the launchpad pays its recipient by transfer.'}),
     after: 'Anyone can call harvest() on the splitter (stake_kit_tx action harvest) to claim, split and stream; holders stake with stake_kit_tx action stake.',
     fee: FEE_NOTE, buy: BUY(coin), source: 'github.com/nebulamji/stakekit', execution: false, spendingAuthority: false};
+}
+
+// The V3 fee router registers every V3 vault; V1 and V2 vaults are read off their factories' splitters.
+async function isStakeKitVault(rpc, vault) {
+  const [v3] = await rpc([call(STAKE_ROUTER, S.isVault + aw(vault))]);
+  if (words(v3)?.[0] === 1n) return true;
+  const splitters = [...await listSplitters(rpc, STAKEKIT), ...await listSplitters(rpc, STAKEKIT_V2)];
+  if (!splitters.length) return false;
+  return (await rpc(splitters.map(a => call(a, S.vault)))).some(r => words(r) && low(asAddr(words(r)[0])) === low(vault));
 }
 
 async function listSplitters(rpc, factory) {
@@ -168,6 +177,8 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount}) {
   const [tk, st, er] = await rpc([call(vault, '0xfc0c546a'), call(vault, S.staked + aw(from)), call(vault, S.earned + aw(from))]);
   const coin = words(tk) ? low(asAddr(words(tk)[0])) : null;
   if (!coin) throw Error('No staking vault at that address yet (stake_kit_setup creates it).');
+  // Only a vault a StakeKit factory made: anything else that answers token() could be an attacker contract dressed as a vault.
+  if (!await isStakeKitVault(rpc, vault).catch(() => false)) throw Error('That address is not a StakeKit vault; take the vault from stake_kit_status.');
   const position = {staked: (words(st)?.[0] ?? 0n).toString(), earned: (words(er) || [0n, 0n]).map(String)};
   const transactions = [];
   if (action === 'stake' || action === 'unstake') {

@@ -44,8 +44,14 @@ contract ReadEscrow {
     error BadInput();
     error TransferFailed();
 
+    error Unsafe();
+
+    /// @dev RETIRED, must not deploy (review 2026-11-24, audits/slime-review-2026-11-24.md): it pays a reader for any
+    /// claimed read with no proof the read happened. A replacement needs a signed attestation from the requester or the
+    /// Worker before paying out.
     constructor(IERC20 _usdg) {
         usdg = _usdg;
+        if (block.chainid != 0) revert Unsafe(); // always (no chain has id 0); written so the immutables still compile
     }
 
     function deskId(address funder, address vault) public pure returns (bytes32) {

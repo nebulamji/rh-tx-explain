@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quoteRaw, parsePaymentTx, verifyTokenPayment, tokenOffers, PAY_TOKENS} from './token-pay.mjs';
+import {quoteRaw, parsePaymentTx, verifyTokenPayment, tokenOffers, tokenPayMessage, PAY_TOKENS} from './token-pay.mjs';
 
 const PAYTO = '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', HASH = '0x' + 'ab'.repeat(32);
 const word = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
@@ -35,4 +35,8 @@ test('offers carry both partner tokens with live prices, and skip a token withou
   const o = await tokenOffers({usd: 1, payTo: PAYTO, basePayTo: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906'}, fetcher);
   assert.deepEqual(o.map(x => x.token), ['FLOW']);
   assert.equal(o[0].amountRaw, (40000n * 10n ** 18n).toString());
+});
+
+test('the payer signs a message bound to the tx and the read it pays for', () => {
+  assert.equal(tokenPayMessage({chain: 'robinhood', hash: HASH}, '/x402/money-trail?token=0x1'), `New Jazz City read robinhood:${HASH} /x402/money-trail?token=0x1`);
 });
