@@ -161,7 +161,7 @@ const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = 
 // New Jazz City's wallet (env CITY_WALLET). When set, sales by house-held Cats (Cat #1 and any Cat the house or the
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
 let CITY_WALLET = null, CERT_KEY = null;
-const HOUSE = new Set(['0xb7e507034618e122aef4a032d1678453b3c9f60b', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
+const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 async function houseCat(n) { return HOUSE.has(((await catHolderEOA(n)) || '').toLowerCase()); }
 const LEDGER_PRICE = '50000'; // 0.05 USDG (6 decimals)
 const ledgerReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: LEDGER_PRICE, resource,

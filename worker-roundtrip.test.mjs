@@ -17,7 +17,7 @@ globalThis.fetch=async(input,init)=>{
  return Response.json(calls.map(x=>({jsonrpc:'2.0',id:x.id,result:
   x.method==='eth_chainId'?'0x'+(4663).toString(16):
   x.method==='eth_getBlockByNumber'?{number:'0x100',hash:'0x'+'a'.repeat(64),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)}:
-  x.method==='eth_call'?'0x'+'0'.repeat(24)+'b7e507034618e122aef4a032d1678453b3c9f60b':x.method==='eth_getCode'?'0x':null})));
+  x.method==='eth_call'?'0x'+'0'.repeat(24)+'ff122dfec6029510aa36996ec6f5a67c84d75bdb':x.method==='eth_getCode'?'0x':null})));
 };
 const {default:worker}=await import('./worker.mjs');
 const req=(path,args,env={CITY_WALLET:CITY})=>worker.fetch(new Request(origin+path,
