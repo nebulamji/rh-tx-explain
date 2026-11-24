@@ -16,12 +16,13 @@ export function holderPass(row, {staking = null, day = new Date().toISOString().
     tier: {level: tier.level, name: tier.name}, next: next ? {name: next.name, hold: next.min, toNext: Math.max(0, next.min - (row.balance || 0))} : null,
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
     unlocks: perks(tier), tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
-    staking: staking ? {live: true, splitter: staking.splitter, vault: staking.vault, position: staking.position || null, pays: 'a fixed share of every $JAZZ trade\'s creator fee, in USDG, streamed over 24 hours'}
-      : {live: false, note: 'Staking switches on when New Jazz City points $JAZZ creator fees at its StakeKit splitter.'},
+    staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], pays: 'a share of $JAZZ trading fees, in USDG',
+        rules: 'earns from the start of the second day after a deposit; each week\'s rewards stream over the next week; lock 0, 30, 60 or 90 days for 1x, 1.25x, 1.5x or 2x; +10% a week of seniority up to +50%; unstaking takes 7 days. Only $JAZZ staked here counts toward your tier.'}
+      : {live: false, note: 'The $JAZZ staking vault could not be read right now.'},
     next_steps: [
       {do: 'buy $JAZZ', call: {tool: 'buy_jazz', arguments: {usdg: '1', trader: row.address}}},
       {do: 'use the holder key on paid reads and the jobs board', sign: sign || `Jazz holder ${row.address} ${day}`, signFrom: 'https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, send: 'header x-jazz-holder: <address>.<signature> (the MCP jobs_board takes it as the holder argument)'},
-      ...(staking ? [{do: 'stake $JAZZ', call: {tool: 'stake_kit_tx', arguments: {action: 'stake', from: row.address, vault: staking.vault, amount: '<JAZZ in wei>'}}}] : []),
+      ...(staking ? [{do: 'stake $JAZZ (it still counts toward your tier)', call: {tool: 'stake_kit_tx', arguments: {action: 'stake', from: row.address, vault: staking.vault, amount: '<JAZZ in wei>', lockDays: 90}}}] : []),
       {do: 'get paid for meows', post: '/meows/link', sign: linkMessage('<your X handle>', day)}],
     execution: false};
 }
