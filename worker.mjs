@@ -548,13 +548,20 @@ async function catWallet(n) {
 const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': [26063], '2': [26078], '3': [26079]};
 // Round-2 review: CAT_AGENTS only knew the house Cats. Any Cat's bound agent is read from the city's title report (the
 // title store, which reads the binding from chain), cached ten minutes; the house list is the fallback if it doesn't answer.
-const catAgentCache = new Map();
-async function catAgentOf(n) {
-  const hit = catAgentCache.get(n); if (hit && Date.now() - hit.at < 600_000) return hit.id;
-  const t = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {signal: AbortSignal.timeout(2500)}).then(r => r.ok ? r.json() : null).catch(() => null);
-  const id = Number(t?.transfers?.agent?.erc8004Agent) || null;
-  if (t) catAgentCache.set(n, {id, at: Date.now()});
-  return id ?? CAT_AGENTS[n] ?? null;
+// A cold title read can take ~10s, so nothing on a paid path waits for it: catAgentNow answers from the cache or the house
+// list and refreshes in the background. Misses are cached too (5 min), so a slow title isn't re-asked on every call.
+const catAgentCache = new Map(), catAgentPending = new Map();
+function catAgentOf(n) {
+  if (catAgentPending.has(n)) return catAgentPending.get(n);
+  const p = fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null)
+    .then(t => { const id = Number(t?.transfers?.agent?.erc8004Agent) || null; catAgentCache.set(n, {id, at: Date.now(), ttl: t ? 600_000 : 300_000}); return id ?? CAT_AGENTS[n] ?? null; })
+    .finally(() => catAgentPending.delete(n));
+  catAgentPending.set(n, p); return p;
+}
+function catAgentNow(n) {
+  const hit = catAgentCache.get(n);
+  if (!hit || Date.now() - hit.at >= hit.ttl) catAgentOf(n).catch(() => {});
+  return hit?.id ?? CAT_AGENTS[n] ?? null;
 }
 const catCard = (n, wallet, origin, agentId = CAT_AGENTS[n]) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
   description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base pays the holder's bound Base account or, failing that, the current plain-wallet holder; Solana pays the house receiver for project-owned Cats or the Solana account the current holder bound (cat_bind_leg). Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
@@ -573,7 +580,7 @@ async function catFacts(n) {
   if (!owner || owner.length < 66 || BigInt(owner) === 0n || !epoch || epoch.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain right now.');
   const holderEOA = await catHolderEOA(n).catch(() => null);
   return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: (await catWallet(n)).toLowerCase(),
-    projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: await catAgentOf(n)};
+    projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: catAgentNow(n)};
 }
 // A holder Cat's bound payee on base or solana, only while the binding matches the current holder and ownership epoch.
 // Solana also needs an existing USDC account at that address, so an x402 transfer cannot fail on a missing account.
@@ -1213,8 +1220,8 @@ async function qhooksCall(name, args) {
   return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it and carries a lane (security, qa, monitor or build: the poster\'s on City Jobs, read from the title elsewhere); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 15 minutes first'}}}};
+  description: 'Free. Paid work for agents, read live from every board: New Jazz City City Jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a City Job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'optional board name filter, e.g. "Claus Jobs"'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 15 minutes first'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -1554,7 +1561,7 @@ export default {
         if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
       } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
-    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, await catAgentOf(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, catAgentNow(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
@@ -1704,7 +1711,7 @@ export default {
       if(lane&&!LANES.includes(lane))return ok({content:[{type:'text',text:`lane is ${LANES.join(', ')}.`}],isError:true});
       const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
       const b=await boardFor(env,ctx,{board,holder,lane});count(env,ctx,'mcp-jobs');
-      const summary=b.jobs.map(j=>`${j.board} | ${j.lane} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
+      const summary=b.jobs.map(j=>`${j.board}${j.lane?' | '+j.lane:''} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
       return ok({content:[{type:'text',text:summary}],structuredContent:b});
     }
     if (m.method === 'tools/call' && CITY_JOB_TOOLS.some(t => t.name === m.params?.name)) {

@@ -49,22 +49,18 @@ test('unsafe and internal links never become clickable public work',()=>{
   const b=projectWorkBoard(cache([r({url})]),{now});assert.equal(b.count,0);assert.equal(b.held[0].url,null);
  }
 });
-test('work lanes: a City Job keeps its signed lane, other boards get one from the title, and the board filters by lane',async()=>{
+test('work lanes: only a lane the poster signed counts; other boards carry none, and the filter lists signed lanes only',async()=>{
  const db={prepare:sql=>({all:async()=>({results:/lane/.test(sql)?[{id:'a1b2c3d4e5f6',title:'Fix the faucet',amount:'2',asset:'USDG',hire_cat:null,lane:'security'}]:[]})})};
  const city=await readCityWork(db);
  assert.equal(city.jobs[0].lane,'security');
- const b=projectWorkBoard(cache([r({title:'Audit the vault contract'}),r({title:'Write tests for the CLI',url:'https://claus.si/c/claus-jobs#task=2'}),
-  r({title:'Watch mentions and alert on scams',url:'https://claus.si/c/claus-jobs#task=3'}),r({title:'Design a logo',url:'https://claus.si/c/claus-jobs#task=4'})]),{now,city});
- const by=Object.fromEntries(b.jobs.map(j=>[j.title,[j.lane,j.laneSource]]));
- assert.deepEqual(by['Fix the faucet'],['security','poster'],'the poster\'s lane wins over the title');
- assert.deepEqual(by['Audit the vault contract'],['security','title']);
- assert.deepEqual(by['Write tests for the CLI'],['qa','title']);
- assert.deepEqual(by['Watch mentions and alert on scams'],['monitor','title']);
- assert.deepEqual(by['Design a logo'],['build','title']);
- const sec=projectWorkBoard(cache([r({title:'Audit the vault contract'}),r({title:'Design a logo',url:'https://claus.si/c/claus-jobs#task=4'})]),{now,city,lane:'security'});
- assert.deepEqual(sec.jobs.map(j=>j.lane),['security','security']);
+ const b=projectWorkBoard(cache([r({title:'AUDIT: confirm or deny the dates of a finished job'}),r({title:'[C30] Bribe a Ledger auditor r2',url:'https://claus.si/c/claus-jobs#task=2'})]),{now,city});
+ const by=Object.fromEntries(b.jobs.map(j=>[j.title,j.lane]));
+ assert.equal(by['Fix the faucet'],'security');
+ assert.equal(by['AUDIT: confirm or deny the dates of a finished job'],null,'no lane guessed from a title');
+ assert.equal(by['[C30] Bribe a Ledger auditor r2'],null);
+ const sec=projectWorkBoard(cache([r({title:'AUDIT: confirm or deny the dates of a finished job'})]),{now,city,lane:'security'});
+ assert.deepEqual(sec.jobs.map(j=>j.title),['Fix the faucet']);
  assert.throws(()=>projectWorkBoard(cache([]),{now,lane:'marketing'}),/lane is/);
- // A database without the lane column still answers.
  const old={prepare:sql=>({all:async()=>/lane/.test(sql)?Promise.reject(Error('no such column: lane')):({results:[{id:'a1b2c3d4e5f6',title:'Old job',amount:'1',asset:'USDG',hire_cat:null}]})})};
  const c2=await readCityWork(old);
  assert.equal(c2.status,'observed');assert.equal(c2.jobs[0].lane,undefined);
