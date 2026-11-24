@@ -74,3 +74,32 @@ export async function refreshTitles(env, {call = publicCall, read = ids => readC
   for (let i = 0; i < writes.length; i += 100) await db.batch(writes.slice(i, i + 100));
   return {refreshed: keep.filter(r => r.id <= max).length, added: keep.filter(r => r.id > max).length, highest: Math.max(max, ...keep.map(r => r.id))};
 }
+
+// Chain of title: append ERC-8004 identity transfers since the stored cursor. A transfer from a known registrar is the
+// handoff of a new agent to its first holder; anything else is a change of hands.
+export const REGISTRARS = new Set(["0x103040545ac5031a11e8c03dd11324c7333a13c7", "0x3c7d246e1a2eaaa6a6002cf503315152068f055e", "0x4e48859094f1b746682ceed90b1388e16933eb14", "0x62d304d1df6b102c43470a4b27f53bc4c009575c", "0x830a8b346acae3f16c396be3725267b075fc08b3", "0xafe3f3ad96710fdad753a6c8641011f8fcb904e6", "0xdc7a139c58701faac4b1c0b209989f1230ae5489", "0xe6942c8bf6cdb60dcc9d105265a0fd1297b61d38"]);
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', MAX_SPAN = 200000;
+const LOG_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com'];
+async function rpcAny(method, params) {
+  for (const u of LOG_RPCS) {
+    try { const j = await (await fetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();
+      if (j.result !== undefined) return j.result; } catch {}
+  }
+  throw Error('no RPC answered ' + method);
+}
+export const classify = from => REGISTRARS.has(from) ? 'handoff' : 'transfer';
+export async function appendTransfers(env, {rpc = rpcAny} = {}) {
+  const db = env.QDB; if (!db) return {error: 'no city database bound'};
+  const cur = Number((await db.prepare("SELECT v FROM title_meta WHERE k='transfers_cursor'").first().catch(() => null))?.v || 0);
+  if (!cur) return {skipped: 'no cursor'};
+  const head = parseInt(await rpc('eth_blockNumber', []), 16), to = Math.min(head, cur + MAX_SPAN);
+  if (to <= cur) return {from: cur, to, added: 0};
+  const logs = await rpc('eth_getLogs', [{address: REG, topics: [TRANSFER], fromBlock: '0x' + (cur + 1).toString(16), toBlock: '0x' + to.toString(16)}]);
+  const rows = logs.filter(l => !/^0x0{64}$/.test(l.topics[1])).map(l => ({id: Number(BigInt(l.topics[3])), block: parseInt(l.blockNumber, 16), tx: l.transactionHash,
+    from: '0x' + l.topics[1].slice(26), to: '0x' + l.topics[2].slice(26)}));
+  const stmt = db.prepare('INSERT OR REPLACE INTO agent_transfers (id,block,tx,from_addr,to_addr,kind) VALUES (?,?,?,?,?,?)');
+  const writes = rows.map(r => stmt.bind(r.id, r.block, r.tx, r.from, r.to, classify(r.from)));
+  writes.push(db.prepare("INSERT OR REPLACE INTO title_meta (k,v) VALUES ('transfers_cursor',?)").bind(String(to)));
+  for (let i = 0; i < writes.length; i += 100) await db.batch(writes.slice(i, i + 100));
+  return {from: cur + 1, to, added: rows.length, changesOfHands: rows.filter(r => classify(r.from) === 'transfer').length};
+}
