@@ -75,3 +75,21 @@ test('a bound agent (held by the ERC-8217 adapter) reads the bound token\'s own 
     ? call(to, data).then(h => h.replace(w(0) + CAT.padStart(64, '0'), w(1) + CAT.padStart(64, '0'))) : call(to, data));
   assert.equal(s.wallet, '0x' + BINDER); assert.equal(s.bound, undefined);
 });
+
+test('price at transfer: ETH the transaction sent, and USDG paid by its sender or the new holder only', async () => {
+  const {moneyIn, priceTransfers} = await import('./title-refresh.mjs');
+  const T = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+  const pad = a => '0x' + a.slice(2).padStart(64, '0'), amt = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
+  const buyer = '0x' + 'b'.repeat(40), holder = '0x' + 'c'.repeat(40), seller = '0x' + 'd'.repeat(40), other = '0x' + 'e'.repeat(40);
+  const rc = {logs: [
+    {address: USDG, topics: [T, pad(buyer), pad(seller)], data: amt(9_900_000)}, {address: USDG, topics: [T, pad(buyer), pad(other)], data: amt(100_000)},
+    {address: USDG, topics: [T, pad(other), pad(seller)], data: amt(5_000_000)}, // a third party's leg is not the price
+    {address: '0x' + '1'.repeat(40), topics: [T, pad(buyer), pad(seller)], data: amt(7)}]}; // another token
+  assert.deepEqual(moneyIn({from: buyer, value: '0x10'}, rc, holder), {ethWei: '16', usdgPaid: '10000000'});
+  assert.deepEqual(moneyIn({from: other, value: '0x0'}, {logs: [{address: USDG, topics: [T, pad(holder), pad(seller)], data: amt(4_000_000)}]}, holder), {ethWei: '0', usdgPaid: '4000000'});
+  const ran = [];
+  const db = {prepare: sql => ({all: async () => ({results: [{tx: '0xa', holder}, {tx: '0xb', holder}]}), bind: (...a) => ({run: async () => ran.push(a)})})};
+  const rpc = async (m, [h]) => h === '0xb' ? null : m === 'eth_getTransactionByHash' ? {from: buyer, value: '0x0'} : rc;
+  assert.deepEqual(await priceTransfers({QDB: db}, {rpc}), {read: 2, priced: 1}); // 0xb unreadable: left for the next round
+  assert.deepEqual(ran, [['0', '10000000', '0xa']]);
+});
