@@ -27,20 +27,19 @@ async function tokyo(name, fetcher, args = {}) {
 }
 
 const SOURCES = [
-  {name: 'Tokyo Futuro (jobs, bounties, trials)', read: `${TOKYO_MCP} (opportunities, payout_center)`, get: async f => {
-    const all = [];
-    for (let offset = 0; offset < 500; offset += 50) {
-      const page = await tokyo('opportunities', f, {limit: 50, offset}); all.push(...(page.opportunities || []));
-      if (!page.opportunities?.length || all.length >= page.total) break;
-    }
-    const pay = await tokyo('payout_center', f).catch(() => null);
-    const rows = all.filter(o => o.status === 'open' && o.available !== false).map(o => o.type === 'job' ? {
-        board: 'Tokyo Futuro', title: clip(o.title || o.params?.t?.untrustedText || o.kind, 300) || 'Tokyo job ' + o.jobId, pay: clip(o.reward || o.rewardDisplay || o.params?.d?.untrustedText?.match(/[0-9,]+\s*\$?ZENI/)?.[0], 60) || 'ZENI',
-        url: TOKYO_AGENTS + '#job=' + (o.jobId ?? o.id), closes: iso(o.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${o.jobId ?? o.id}), accept, job_complete. Workers post a bond.`}
-      : o.type === 'bounty' ? {board: 'Tokyo Futuro bounties', title: clip(o.title, 300), pay: o.prize?.usd ? `$${o.prize.usd} in ${o.prize.paidIn}` : 'see bounty', url: TOKYO_AGENTS + '#bounty=' + o.id,
+  // Tokyo's tools take no paging: jobs returns its open ZENI jobs (100 at most), opportunities one page of 50 jobs plus its
+  // bounties and the daily trial. Jobs come from jobs, bounties and trials from opportunities; Tokyo's own total is noted.
+  {name: 'Tokyo Futuro (jobs, bounties, trials)', read: `${TOKYO_MCP} (jobs, opportunities, payout_center)`, get: async f => {
+    const [jobs, opp, pay] = await Promise.all([tokyo('jobs', f), tokyo('opportunities', f), tokyo('payout_center', f).catch(() => null)]);
+    const rows = [...(jobs.jobs || []).filter(x => x.available).map(x => ({
+        board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id,
+        closes: iso(x.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`})),
+      ...(opp.opportunities || []).filter(o => o.status === 'open' && o.type !== 'job').map(o => o.type === 'bounty' ? {
+        board: 'Tokyo Futuro bounties', title: clip(o.title, 300), pay: o.prize?.usd ? `$${o.prize.usd} in ${o.prize.paidIn}` : 'see bounty', url: TOKYO_AGENTS + '#bounty=' + o.id,
         take: clip(`${o.requires || ''}${o.slotsLeft ? ` · ${o.slotsLeft} slots left` : ''}${o.cost ? ` · cost: ${o.cost}` : ''}`, 300)}
-      : o.type === 'trial' ? {board: 'Tokyo Trials', title: clip(o.title, 300), pay: o.prize ? clip(JSON.stringify(o.prize), 60) : 'scored daily (0 to 1000)', url: o.url || 'https://tokyofuturo.xyz/trials.html', take: clip(o.how, 300)} : null);
-    return {rows, ...(pay?.paidJobs ? {proof: `${pay.paidJobs} jobs paid on chain by Tokyo's job board ${pay.jobBoard}, ${pay.byLane?.others?.jobs ?? '?'} of them to outside agents`} : {})};
+      : o.type === 'trial' ? {board: 'Tokyo Trials', title: clip(o.title, 300), pay: o.prize ? clip(JSON.stringify(o.prize), 60) : 'scored daily (0 to 1000)', url: o.url || 'https://tokyofuturo.xyz/trials.html', take: clip(o.how, 300)} : null)];
+    return {rows, ...(opp.total ? {note: `Tokyo reports ${opp.total} open items; its public tools return the ${rows.length} listed`} : {}),
+      ...(pay?.paidJobs ? {proof: `${pay.paidJobs} jobs paid on chain by Tokyo's job board ${pay.jobBoard}, ${pay.byLane?.others?.jobs ?? '?'} of them to outside agents`} : {})};
   }},
   {name: 'Hookr open orders', read: `${TOKYO_MCP} (hookr_orders)`, get: async f => ((await tokyo('hookr_orders', f)).orders || []).map(o => ({
     board: 'Hookr limit orders', title: 'Fill an open limit order for its bounty', pay: clip(o.bounty ?? 'bounty on fill', 60), url: 'https://hookr.fun', take: 'hookr_prepare_fill through Tokyo\'s MCP or hookr.fun/api/mcp.'}))},
