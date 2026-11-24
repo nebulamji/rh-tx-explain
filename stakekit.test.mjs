@@ -108,6 +108,26 @@ test('$JAZZ stakes are closed before any read: neither the retired timed vault n
   for (const vault of [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT])
     await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: CREATOR, vault, amount: '1000'}), e => e.message === JAZZ_STAKING_CLOSED);
 });
+test('an existing $JAZZ staker is never stuck: unstake, claim and exit are prepared against its StakeKit vault, and the refusal says the vault cannot be paused', async () => {
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', S = 54_867n * 10n ** 18n;
+  const live = async calls => calls.map(([, p]) => {
+    const {to, data} = p[0];
+    if (to === STAKE_ROUTER) return '0x' + u(1);                              // isVault: the V3 router registered it
+    if (data.startsWith('0xfc0c546a')) return '0x' + a(JAZZ);                 // token()
+    if (data.startsWith('0x98807d84')) return '0x' + u(S);                    // staked(from)
+    if (data.startsWith('0x008cc262')) return '0x' + u(0) + u(726768);        // earned(from)
+    return '0x' + u(0);
+  });
+  const un = await stakeKitTx({rpc: live, action: 'unstake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(S)});
+  assert.equal(un.transactions.length, 1); assert.equal(un.transactions[0].to, JAZZ_DIRECT_VAULT); assert.ok(un.transactions[0].data.startsWith('0x2e17de78'));
+  const cl = await stakeKitTx({rpc: live, action: 'claim', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(cl.transactions[0].data, '0x4e71d92d'); assert.deepEqual(cl.position.earned, ['0', '726768']);
+  const ex = await stakeKitTx({rpc: live, action: 'exit', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(ex.transactions[0].data, '0xe9fad8ee');
+  for (const r of [un, cl, ex]) { assert.equal(r.execution, false); assert.equal(r.buy, undefined); }
+  assert.match(JAZZ_STAKING_CLOSED, /no owner and no pause/); assert.match(JAZZ_STAKING_CLOSED, /unstake, claim and exit/);
+  assert.doesNotMatch(JAZZ_STAKING_CLOSED, /soon|reopen|730|paused until/i);
+});
 test('the retired timed vault still lets anyone harvest and members leave or claim', async () => {
   const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
   const empty = async calls => calls.map(([, p]) => p[0].data.startsWith('0x11df9995') ? '0x' + a(JAZZ) : '0x' + u(32) + u(0));

@@ -50,7 +50,7 @@ const chainWith = (logs, onCall) => async calls => Promise.all(calls.map(async (
   if (m === 'eth_getLogs') return logs.filter(l => BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock));
   return (await rpc([[m, p]]))[0];
 }));
-test('staking through New Jazz City\'s vault is not an exit: staked JAZZ counts as held, the holding age keeps running, rewards add, income sent in is no one\'s stake', async () => {
+test('a TimedStakeVault read (vault: the retired wrapper) still replays: staked JAZZ counts as held, the holding age keeps running, rewards add, income sent in is no one\'s stake', async () => {
   const V = JAZZ_TIMED_VAULT, C = '0x' + 'c'.repeat(40);
   const logs = [...LOGS,
     tx(9, 1, A, V, 100_000),            // A stakes 100K of 110K on day 9
@@ -59,20 +59,34 @@ test('staking through New Jazz City\'s vault is not an exit: staked JAZZ counts 
     tx(10, 0, V, A, 2_000),             // A claims 2K of JAZZ rewards
     tx(10, 1, V, A, 40_000),            // then withdraws a 40K position: the vault still holds 60K for A
   ];
-  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, timedVault({1: {owner: A, amount: 60_000}, 2: {owner: A, amount: 40_000, withdrawn: true}}))});
+  const r = await jazzHolders({vault: V, clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, timedVault({1: {owner: A, amount: 60_000}, 2: {owner: A, amount: 40_000, withdrawn: true}}))});
   const a = r.rows.find(x => x.address === A), c = r.rows.find(x => x.address === C);
   assert.equal(r.stakeVault, V); assert.equal(r.rows.some(x => x.address === V), false);
   assert.equal(a.balance, 112000); assert.equal(a.staked, 60000); assert.equal(a.daysAboveMinimum, 2); assert.equal(a.daysHolding, 9);
   assert.equal(c.balance, 1000); assert.equal(c.staked, 0);
 });
-test('JAZZ staked straight into the StakeKit vault, around the staking rules, does not count as held', async () => {
+// $JAZZ's StakeKit vault: staked(who) is one word.
+const directVault = stakes => ([m, p]) => {
+  if (m !== 'eth_call') return undefined;
+  const {to, data} = p[0]; assert.equal(to, JAZZ_STAKE_VAULT); assert.ok(data.startsWith('0x98807d84'));
+  return '0x' + u64(BigInt(stakes['0x' + data.slice(-40)] || 0) * 10n ** 18n);
+};
+test('by default JAZZ staked in $JAZZ\'s StakeKit vault counts as held, like the site\'s holder check: no tier is lost by staking, nothing counted twice', async () => {
   const logs = [...LOGS, tx(9, 1, A, JAZZ_STAKE_VAULT, 100_000)]; // A stakes 100K of 110K directly
-  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, timedVault({}))});
+  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, directVault({[A]: 100_000}))});
   const a = r.rows.find(x => x.address === A);
-  assert.equal(a.balance, 10000); assert.equal(a.staked, 0); assert.equal(a.aboveMinimum, false);
+  assert.equal(r.stakeVault, JAZZ_STAKE_VAULT);
+  assert.equal(a.balance, 110000); assert.equal(a.staked, 100000); assert.equal(a.aboveMinimum, true); assert.equal(a.daysAboveMinimum, 2);
   assert.equal(r.rows.some(x => x.address === JAZZ_STAKE_VAULT), false);
 });
+test('the retired TimedStakeVault is never a holder, and what it deposits into the StakeKit vault is no one\'s stake', async () => {
+  const W = JAZZ_TIMED_VAULT, logs = [...LOGS, tx(9, 1, A, W, 10_000), tx(9, 2, W, JAZZ_STAKE_VAULT, 10_000)];
+  const r = await jazzHolders({clock: () => (T0 + 10 * DAY) * 1000, rpc: chainWith(logs, directVault({}))});
+  const a = r.rows.find(x => x.address === A);
+  assert.equal(a.balance, 100000); assert.equal(a.staked, 0);
+  assert.equal(r.rows.some(x => x.address === W || x.address === JAZZ_STAKE_VAULT), false);
+});
 test('a failed staked read is an error, never a missing stake', async () => {
-  const logs = [...LOGS, tx(9, 1, A, JAZZ_TIMED_VAULT, 100_000)];
+  const logs = [...LOGS, tx(9, 1, A, JAZZ_STAKE_VAULT, 100_000)];
   await assert.rejects(jazzHolders({rpc: chainWith(logs, ([m]) => m === 'eth_call' ? null : undefined)}), /Staked balances could not be read/);
 });

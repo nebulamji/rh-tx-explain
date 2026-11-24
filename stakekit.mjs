@@ -165,18 +165,17 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
   return {schema: 'njc-stakekit-status/v3', chainId: 4663, stakeKit: STAKEKIT_V3, stakeKitV2: STAKEKIT_V2, stakeKitV1: STAKEKIT, feeRouter: STAKE_ROUTER, splitters: out.length, rows: out, ...(unreadable.length ? {unreadable} : {}), fee: FEE_NOTE, source: 'github.com/nebulamji/stakekit', execution: false};
 }
 
-// $JAZZ is staked through New Jazz City's TimedStakeVault (github.com/nebulamji/stakekit, src/TimedStakeVault.sol), never
-// straight into $JAZZ's StakeKit vault: a 7-day funding cycle, earning from the start of the second day after a deposit,
-// 0/30/60/90-day locks (1x, 1.25x, 1.5x, 2x), seniority up to +50%, and a 7-day unstake cooldown. Its coin sits staked in the
-// StakeKit vault, so these tools build no direct $JAZZ stake there.
+// $JAZZ's StakeKit vault (JAZZ_DIRECT_VAULT) is QHooks' QStakeModule: no owner, no pause, no lockup. Its creator-fee splitter
+// sends it 20% of every $JAZZ creator fee. These tools prepare no new $JAZZ stake into it or into the retired TimedStakeVault,
+// and keep preparing unstake, claim and exit so no existing staker is ever stuck.
 export const JAZZ_TIMED_VAULT = '0x280eef094c68f6d6c33100f7890a25bffd89f0fb';
 export const JAZZ_DIRECT_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
 const TV = {coin: '0x11df9995', positionsOf: '0xf867d46b', position: '0xf7a95a9e', earned: '0x4d6ed8c4', deposit: '0x845603a6',
   requestUnstake: '0x23095721', withdraw: '0x2e1a7d4d', claim: '0x6ba4c138', harvest: '0x4641257d'};
 const COOLDOWN_S = 7 * 86400;
 // TimedStakeVault v1 is retired (11-24): it had 0 positions, its epoch roll can pay a base unit more than it queued, and it
-// has no owner or pause, so these tools never build a deposit into it. $JAZZ staking reopens on its long-term vault.
-export const JAZZ_STAKING_CLOSED = '$JAZZ staking reopens soon on its long-term vault, with locks up to 730 days; new deposits are closed until then.';
+// has no owner or pause, so these tools never build a deposit into it.
+export const JAZZ_STAKING_CLOSED = "New Jazz City's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
 const isoS = s => s ? new Date(Number(s) * 1000).toISOString() : null;
 const uintArray = r => { const w = words(r); if (!w || w.length < 2) return null; const n = Number(w[1]); return w.length >= 2 + n ? w.slice(2, 2 + n) : null; };
 
