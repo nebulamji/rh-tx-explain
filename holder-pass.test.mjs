@@ -19,12 +19,13 @@ test('first look: a new job is counted, not listed, for the open board, and list
 });
 
 test('verifyHolder accepts today\'s signed proof and never touches the read quota', async () => {
-  const addr = '0x' + 'b'.repeat(40), day = new Date(now).toISOString().slice(0, 10);
+  const addr = '0x' + 'b'.repeat(40), day = new Date(now).toISOString().slice(0, 10), at = Math.floor(now / 1000) - 5;
   const fetcher = async url => ({ok: true, redirected: false, headers: {get: () => 'application/json'},
     body: new Response(JSON.stringify(String(url).endsWith('/api/city') ? {jazz: '0x1f243c6638a6becd787f326b240227687a3835bc'}
-      : {holder: true, address: addr, day, balance: (2_000_000n * 10n ** 18n).toString(), min: (100_000n * 10n ** 18n).toString()})).body});
+      : {holder: true, address: addr, day, at, validUntil: at + 600, balance: (2_000_000n * 10n ** 18n).toString(), min: (100_000n * 10n ** 18n).toString()})).body});
   let touched = false; const env = {JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc', QDB: {prepare: () => { touched = true; }}};
-  const v = await verifyHolder(addr + '.0x' + '1'.repeat(130), env, {fetcher, clock: () => now});
+  const v = await verifyHolder(addr + '.' + at + '.0x' + '1'.repeat(130), env, {fetcher, clock: () => now});
+  assert.equal(await verifyHolder(addr + '.0x' + '1'.repeat(130), env, {fetcher, clock: () => now}), null, 'the old day-long key is refused');
   assert.equal(v.address, addr); assert.equal(v.tier.name, 'Player'); assert.equal(touched, false);
   assert.equal(await verifyHolder('not-a-signature', env, {fetcher, clock: () => now}), null);
 });
