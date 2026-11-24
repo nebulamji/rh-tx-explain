@@ -546,14 +546,24 @@ async function catWallet(n) {
 // Each Cat's one agent: the ERC-8004 identity bound to the Cat at activation (it follows whoever holds the Cat), listed with
 // the house Cats' earlier registrations so readers know they are the same agent (KB 11-24: one Cat, one agent).
 const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': [26063], '2': [26078], '3': [26079]};
-const catCard = (n, wallet, origin) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
+// Round-2 review: CAT_AGENTS only knew the house Cats. Any Cat's bound agent is read from the city's title report (the
+// title store, which reads the binding from chain), cached ten minutes; the house list is the fallback if it doesn't answer.
+const catAgentCache = new Map();
+async function catAgentOf(n) {
+  const hit = catAgentCache.get(n); if (hit && Date.now() - hit.at < 600_000) return hit.id;
+  const t = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {signal: AbortSignal.timeout(2500)}).then(r => r.ok ? r.json() : null).catch(() => null);
+  const id = Number(t?.transfers?.agent?.erc8004Agent) || null;
+  if (t) catAgentCache.set(n, {id, at: Date.now()});
+  return id ?? CAT_AGENTS[n] ?? null;
+}
+const catCard = (n, wallet, origin, agentId = CAT_AGENTS[n]) => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #' + n,
   description: `JazzCat #${n}, New Jazz City: an on-chain jazz cat on Robinhood Chain that sells chain reads to agents over x402. The unpaid challenge specifies the actual receiver: the Cat wallet on RH for outside-owned Cats, or the City treasury for project-owned Cats. Base pays the holder's bound Base account or, failing that, the current plain-wallet holder; Solana pays the house receiver for project-owned Cats or the Solana account the current holder bound (cat_bind_leg). Full check of any address (2.70 USDG), credit-line read (0.90 USDG), money trail for any coin (0.90 USDG), USDG ledger for any address (0.05 USDG), free transaction explainer and agent-control check.`,
   image: `https://jazzcatsfun.pages.dev/agents/${n}.svg`,
   services: [...['line-read', 'money-trail', 'ledger', 'transfer-read', 'halt-check'].map(r => ({name: 'x402', endpoint: `${origin}/x402/${r}?cat=${n}`, version: '1'})),
     {name: 'MCP', endpoint: `${origin}/mcp?cat=${n}`, version: '2025-06-18'}, {name: 'web', endpoint: origin + '/'}],
   x402Support: true, active: true, supportedTrust: ['reputation'], agentWallet: 'eip155:4663:' + wallet,
   token: {chainId: 4663, contract: GENESIS, tokenId: n, account: 'ERC-6551 AccountV3, owned by whoever holds the Cat'},
-  ...(CAT_AGENTS[n] ? {registrations: [CAT_AGENTS[n], ...(EARLIER_AGENTS[n] || [])].map(agentId => ({agentId, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}))} : {})});
+  ...(agentId ? {registrations: [agentId, ...(EARLIER_AGENTS[n] || [])].map(agentId => ({agentId, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}))} : {})});
 
 // A Cat's ownership facts on Robinhood Chain: its holder, its ownership epoch (Control Epochs) and its own wallet.
 async function catFacts(n) {
@@ -563,7 +573,7 @@ async function catFacts(n) {
   if (!owner || owner.length < 66 || BigInt(owner) === 0n || !epoch || epoch.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain right now.');
   const holderEOA = await catHolderEOA(n).catch(() => null);
   return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: (await catWallet(n)).toLowerCase(),
-    projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: CAT_AGENTS[n] ?? null};
+    projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: await catAgentOf(n)};
 }
 // A holder Cat's bound payee on base or solana, only while the binding matches the current holder and ownership epoch.
 // Solana also needs an existing USDC account at that address, so an x402 transfer cannot fail on a missing account.
@@ -595,7 +605,11 @@ async function cardRegistrations(n, env) {
   const facts = await catFacts(n).catch(() => null); if (!facts) return [];
   return rows.filter(r => String(r.epoch) === facts.epoch && r.holder === facts.owner).map(r => ({agentId: Number(r.agent_id), agentRegistry: 'eip155:' + EVM[r.chain].chainId + ':' + REGISTRY_8004}));
 }
-const withRegs = (card, extra) => extra.length ? {...card, registrations: [...(card.registrations || []), ...extra]} : card;
+const withRegs = (card, extra) => {
+  if (!extra.length) return card;
+  const seen = new Set(), registrations = [...(card.registrations || []), ...extra].filter(r => { const k = r.agentRegistry + ':' + r.agentId; return !seen.has(k) && seen.add(k); });
+  return {...card, registrations};
+};
 const CAT_ID = {type: 'integer', minimum: 1, maximum: 5678};
 const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'Where $JAZZ creator fees go', description: 'Free. Read from Robinhood Chain at one block: the 3.3% creator tax every $JAZZ trade pays into the Pons fee escrow, and its route. Before 2026-11-24 05:39 UTC it was credited to the City wallet (and claimed); since then to StakeKit\'s splitter, whose permissionless harvest() sends 20% to the $JAZZ staking vault and 80% to its payee in one transaction. The vault keeps a 10% builder share and streams the rest to stakers. Per asset, raw amounts in USDG, every leg reconciled; plus curve trades and the live curve price. $JAZZ is a utility token (tiers and access). Any amount to stakers depends entirely on trading, is never promised, and may be zero. Not an investment.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
@@ -1538,7 +1552,7 @@ export default {
         if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
       } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
-    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, await catAgentOf(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
