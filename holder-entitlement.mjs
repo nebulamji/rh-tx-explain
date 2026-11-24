@@ -2,6 +2,7 @@
 // or a non-atomic KV quota. No signing, payment, or runtime schema creation.
 const CITY='https://newjazzcity.pages.dev';
 export const OFFICIAL_JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
+import {tierOf} from './tiers.mjs';
 const uint=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,77})$/.test(x);
 const hostFetch=(...args)=>globalThis.fetch(...args);
 async function read(url,fetcher){
@@ -22,12 +23,15 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
  const address=match[1],signature=match[2],day=new Date(clock()).toISOString().slice(0,10),wallet=address.toLowerCase();
  const raw=String(env.JAZZ_FREE_CALLS??20);
  if(!/^[1-9][0-9]{0,3}$/.test(raw)||Number(raw)>1000)return null;
- const cap=Number(raw);
+ const base=Number(raw);
+ let cap=base;
  try{
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
   const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,signature}),fetcher);
   if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  // Tiers (KB 11-24): Member keeps JAZZ_FREE_CALLS; Player, Bandleader and Headliner read more. Never above 1000 a day.
+  const tier=tierOf(proof.balance);if(tier.level>=2)cap=Math.min(1000,Math.max(base,tier.reads));
   // Preserve consumed calls during cutover. The legacy boolean never grants
   // access; only its nonnegative usage floor is retained. Do not run the old
   // writer concurrently after production promotion.
@@ -37,6 +41,6 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
   const used=await env.QDB.prepare(`INSERT INTO njc_holder_read_quota(wallet,day,used) VALUES (?,?,?)
    ON CONFLICT(wallet,day) DO UPDATE SET used=MAX(used,?)+1 WHERE MAX(used,?) < ? RETURNING used`).bind(wallet,day,floor+1,floor,floor,cap).first();
   if(!Number.isSafeInteger(used?.used)||used.used<1||used.used>cap)return null;
-  return {address:wallet,left:cap-used.used};
+  return {address:wallet,left:cap-used.used,tier:tier.name};
  }catch{return null;}
 }

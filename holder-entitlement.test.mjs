@@ -5,13 +5,13 @@ import {readFile} from 'node:fs/promises';
 import {consumeHolderRead,OFFICIAL_JAZZ} from './holder-entitlement.mjs';
 const wallet='0x'+'a'.repeat(40),signature='0x'+'b'.repeat(130),now=Date.parse('2026-11-22T12:00:00Z');
 const request=(sig=signature)=>new Request('https://public.example/x402/ledger',{headers:{'x-jazz-holder':wallet+'.'+sig}});
-async function fixture(t){
+async function fixture(t,balance='100000000000000000000000'){
  const db=new DatabaseSync(':memory:');db.exec(await readFile(new URL('./migrations/0001-holder-read-quota.sql',import.meta.url),'utf8'));t.after(()=>db.close());
  const env={JAZZ_TOKEN:OFFICIAL_JAZZ,QDB:{prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args)??null};}};}}};
  const seen=[];let eligible=true;
  const fetcher=async(url,opts)=>{seen.push(String(url));assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual');
   if(String(url).endsWith('/api/city'))return Response.json({jazz:OFFICIAL_JAZZ});
-  return eligible?Response.json({holder:true,address:wallet,day:'2026-11-22',balance:'100000000000000000000000',min:'100000000000000000000000'}):Response.json({holder:false},{status:401});};
+  return eligible?Response.json({holder:true,address:wallet,day:'2026-11-22',balance,min:'100000000000000000000000'}):Response.json({holder:false},{status:401});};
  return {env,db,seen,fetcher,clock:()=>now,decline:()=>{eligible=false;}};
 }
 test('real SQLite atomic quota admits exactly 20 concurrent calls, not 20 per request or process',async t=>{
@@ -50,4 +50,13 @@ test('migration preserves the legacy consumed quota without trusting its cached 
  f.env.USAGE.get=async()=>JSON.stringify({holder:true,used:0});
  assert.equal(await consumeHolderRead(request(),f.env,f),null);
  f.decline();assert.equal(await consumeHolderRead(request(),f.env,f),null);
+});
+
+test('tiers: a Player wallet (1M $JAZZ) gets 100 free reads a day, a Bandleader 1000, a Member keeps the base 20',async t=>{
+ const player=await fixture(t,'1000000000000000000000000'),p=await Promise.all(Array.from({length:130},()=>consumeHolderRead(request(),player.env,player)));
+ assert.equal(p.filter(Boolean).length,100);assert.equal(p.find(Boolean).tier,'Player');
+ const band=await fixture(t,'10000000000000000000000000'),b=await consumeHolderRead(request(),band.env,band);
+ assert.equal(b.left,999);assert.equal(b.tier,'Bandleader');
+ const member=await fixture(t),m=await consumeHolderRead(request(),member.env,member);
+ assert.equal(m.left,19);assert.equal(m.tier,'Member');
 });

@@ -24,7 +24,7 @@ function fakeDb({cats, modes, jobs}) {
 }
 const cat = (n, control, holder = '0x' + String(n).repeat(40).slice(0, 40)) => ({cat: n, holder, control, expires: NOW / 1000 + 86400, checked: NOW, grant_json: '{}'});
 const env = db => ({QDB: db});
-const deps = {run: {}, catWallet: async n => '0x' + 'c'.repeat(39) + n % 10};
+const deps = {run: {}, catWallet: async n => '0x' + 'c'.repeat(39) + n % 10, jazzOf: async () => '0x0'};
 
 test('job kinds in the modes vocabulary', () => {
   assert.equal(jobKind({read: 'money-trail'}), 'reads');
@@ -56,4 +56,12 @@ test('when no live Cat may do a job, it is left open and reported', async () => 
   const db = fakeDb({cats: [cat(5, E1)], modes: [{cat: 5, epoch: E1, params: JSON.stringify({work: ['verify']})}], jobs: [{id: 'j1', read: 'money-trail'}]});
   const r = await cityRound(env(db), deps);
   assert.deepEqual(db.bids, []); assert.deepEqual(r.skippedByModes, [{job: 'j1', kind: 'reads'}]);
+});
+
+test('tiers: among holders\' Cats, the one holding more $JAZZ in its own wallet takes the job first', async () => {
+  const db = fakeDb({cats: [cat(7, E1), cat(8, E1)], jobs: [{id: 'j1', read: 'money-trail'}]});
+  const wallets = {7: '0x' + 'c'.repeat(39) + '7', 8: '0x' + 'c'.repeat(39) + '8'};
+  const bandleader = '0x' + (10_000_000n * 10n ** 18n).toString(16);
+  await cityRound(env(db), {...deps, jazzOf: async w => w === wallets[8] ? bandleader : '0x0'});
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 8}]);
 });
