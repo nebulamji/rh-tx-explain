@@ -1,0 +1,211 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {orbioConnect, orbioCallback, connectMessage, askMessage, ORBIO, DEFAULT_MODEL} from './orbio.mjs';
+import {budgetMessage, SPEND_SQL} from './orbio-budget.mjs';
+import {SETS, SET_MODEL, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, AUTOPLAY_MAX, offerText, offerSet, offerFloor, saleTerms, sellSet} from './orbio-sets.mjs';
+
+const HOLDER = '0x' + 'a'.repeat(40), BUYER = '0x' + 'b'.repeat(40), FP1 = '0x' + '1'.repeat(64), FP2 = '0x' + '2'.repeat(64);
+const KEY = Buffer.alloc(32, 7).toString('base64'), TOKEN = '0x' + 'd'.repeat(40);
+function d1(db) {
+  return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid)}}; };
+    return {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
+      run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; }};
+}
+const MODELS = {data: [SET_MODEL, DEFAULT_MODEL].map(id => ({id, pricing: {prompt: '0.0000001', completion: '0.0000005'}, architecture: {output_modalities: ['text']}}))};
+// Orbio with each tool's answer and cost set per test.
+function fixture(t, {now = 1795600000} = {}) {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', clock: now * 1000, calls: [], issued: 0, available: '5000000',
+    chat: {cost: 0.0004, answer: 'The answer [1].'},
+    tools: {'web.search': {cost: '0.006600', result: {results: [{url: 'https://a.example/x', title: 'A', description: 'about A'}, {url: 'https://b.example', title: 'B', description: 'about B'}]}},
+      'social.x.posts': {cost: '0.055000', result: {query: 'q', tweets: [{id_str: '1', full_text: 'jazz is live', favorite_count: 3, user: {screen_name: 'cat', followers_count: 10}}]}},
+      'chain.read': {cost: '0.000013', result: {result: {tokenBalances: [{contractAddress: TOKEN.toUpperCase(), tokenBalance: '0x01'}], transfers: [{to: TOKEN, asset: 'USDG', value: 1, hash: '0xh'}], name: 'Jazz', symbol: 'JAZZ', decimals: 18}}},
+      'text.decide': {cost: '0.000018', result: {model: 'sage', answers: {coordinated: {noul: 0.7}, building: {noul: 0.6}}}},
+      'media.image': {cost: '0.088000', result: {status: 'completed', images: [{url: 'https://img.example/1.png'}]}}},
+    toolStatus: {}};
+  const fetcher = async (url, init = {}) => {
+    const u = String(url), body = init.body ? (/json/.test(init.headers?.['content-type'] || '') ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : null;
+    state.calls.push({url: u, body});
+    if (u === ORBIO.token) { state.issued++; return Response.json({access_token: 'at' + state.issued, refresh_token: 'rt' + state.issued, expires_in: 3600, scope: 'openid wallet balance inference tools'}); }
+    if (u === ORBIO.revoke) return new Response(null, {status: 200});
+    if (u === ORBIO.userinfo) return Response.json({sub: 'u1', wallet_address: HOLDER});
+    if (u === ORBIO.models) return Response.json(MODELS);
+    if (u === ORBIO.gateway + '/key') return Response.json({balance: {available_micro_usd: state.available, used_micro_usd: '0'}, app: {fee_bps: 1000}});
+    if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: state.chat.answer}}], usage: {cost: state.chat.cost}});
+    if (u.startsWith(ORBIO.gateway + '/tools/')) {
+      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length)), s = state.toolStatus[name] ?? 200, a = state.tools[name];
+      if (s !== 200) return Response.json({error: {code: 'invalid_request'}}, {status: s});
+      return Response.json({id: 'call_' + name, tool: name, status: 'completed', result: a.result, cost: {credit: a.cost}}); }
+    return new Response('no', {status: 404});
+  };
+  const deps = {db: d1(db), fetcher, clock: () => state.clock, leaseWaitMs: 20,
+    config: {clientId: 'app', clientSecret: 'shh', redirectUri: 'https://city.example/orbio/callback', tokenKey: KEY},
+    facts: async () => ({owner: state.owner, epoch: state.epoch}), control: async () => ({fingerprint: state.fingerprint, guarded: true}),
+    signedBy: async (account, message, signature) => signature === 'sig:' + account.toLowerCase() + ':' + message};
+  const sign = (who, message) => 'sig:' + who.toLowerCase() + ':' + message;
+  return {db, deps, state, sign, now};
+}
+const sec = f => Math.floor(f.state.clock / 1000);
+const spent = f => f.state.calls.filter(x => /\/chat\/completions$|\/tools\//.test(x.url));
+const ledger = f => f.db.prepare('SELECT * FROM njc_orbio_spend ORDER BY seq').all();
+const asHolder = (f, extra = {}, who = f.state.owner) => { const at = sec(f) - 5; return {...extra, at, signature: f.sign(who, askMessage({cat: '7', holder: f.state.owner, at}))}; };
+async function connected(f) {
+  const at = f.now - 10, c = await orbioConnect('7', {at, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at}))}, f.deps);
+  await orbioCallback({code: 'c', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+}
+function sold(f) { f.state.owner = BUYER; f.state.fingerprint = FP2; f.state.epoch = '4'; }
+const sold_ = sold;
+
+test('the public list shows the sets and the text to sign, never a deliverable', async t => {
+  const f = fixture(t); await connected(f);
+  const s = await setsStatus('7', f.deps);
+  assert.deepEqual(s.sets.map(x => x.name), Object.keys(SETS));
+  assert.equal(s.sign, askMessage({cat: '7', holder: HOLDER, at: f.now}));
+  await playSet('7', 'research', asHolder(f, {args: {question: 'what is new jazz city?'}}), f.deps);
+  const after = await setsStatus('7', f.deps);
+  assert.equal(after.played.length, 1);
+  assert.equal(after.played[0].set, 'research');
+  assert.doesNotMatch(JSON.stringify(after), /The answer|a\.example/);
+});
+
+test('research: a web search then one model call, both receipted, the deliverable sealed and readable by the holder', async t => {
+  const f = fixture(t); await connected(f);
+  const r = await playSet('7', 'research', asHolder(f, {args: {question: 'who pays agents on Robinhood Chain?'}}), f.deps);
+  assert.equal(r.deliverable.answer, 'The answer [1].');
+  assert.deepEqual(r.deliverable.sources.map(s => s.url), ['https://a.example/x', 'https://b.example']);
+  const calls = spent(f);
+  assert.deepEqual(calls.map(c => c.url.split('/').pop()), ['web.search', 'completions']);
+  assert.equal(calls[1].body.model, SET_MODEL);
+  for (const c of calls) assert.ok(Number(c.body.max_cost) <= 0.15, 'every step capped by what is left of the set');
+  assert.equal(ledger(f).length, 2);
+  assert.deepEqual(r.spend.receipts, ledger(f).map(x => x.seq));
+  const row = f.db.prepare('SELECT sealed FROM njc_orbio_sets').get();
+  assert.doesNotMatch(row.sealed, /answer/);
+  const back = await readSet('7', asHolder(f, {id: r.id}), f.deps);
+  assert.deepEqual(back.deliverable, r.deliverable);
+  assert.equal(back.digest, r.digest);
+});
+
+test('only the holder\'s signature or the runtime plays a set, and bad arguments stop it before anything is spent', async t => {
+  const f = fixture(t); await connected(f);
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q'}}, BUYER), f.deps), e => e.status === 401);
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {}}), f.deps), e => e.status === 400);
+  await assert.rejects(playSet('7', 'token', asHolder(f, {args: {token: 'nope'}}), f.deps), e => e.status === 400);
+  await assert.rejects(playSet('7', 'gig', asHolder(f, {}), f.deps), /not a set/);
+  assert.equal(spent(f).length, 0);
+  const r = await playSet('7', 'pulse', {args: {query: 'jazz'}}, f.deps, {runtime: true});
+  assert.equal(r.deliverable.posts[0].author, 'cat');
+  assert.equal(ledger(f)[0].via, 'runtime');
+});
+
+test('a set never spends past its cap: once the cap is used up it stops, and what ran stays on the record', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['social.x.posts'].cost = '0.300000'; // the pulse set's whole $0.30 cap in one step
+  await assert.rejects(playSet('7', 'pulse', asHolder(f, {args: {query: 'jazz'}}), f.deps), e => e.status === 402 && /cap/.test(e.message));
+  assert.deepEqual(spent(f).map(c => c.url.split('/').pop()), ['social.x.posts']);
+  assert.equal(ledger(f).length, 1);
+  let stored = 0; try { stored = f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_sets').get().n; } catch {}
+  assert.equal(stored, 0, 'an unfinished set stores no deliverable');
+});
+
+test('token check: a chain read Orbio refuses is left out, the rest of the set still plays', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.toolStatus['chain.read'] = 400;
+  const r = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
+  assert.equal(r.deliverable.metadata, null);
+  assert.equal(r.deliverable.odds.coordinated.noul, 0.7);
+  assert.equal(r.deliverable.read, 'The answer [1].');
+});
+
+test('wallet brief defaults to the holder\'s own wallet; portrait returns the image', async t => {
+  const f = fixture(t); await connected(f);
+  const w = await playSet('7', 'wallet', asHolder(f, {args: {}}), f.deps);
+  assert.equal(w.deliverable.address, HOLDER);
+  assert.equal(w.deliverable.holdings[0].token, TOKEN);
+  const p = await playSet('7', 'portrait', asHolder(f, {args: {style: 'blue note cover'}}), f.deps);
+  assert.deepEqual(p.deliverable.images, ['https://img.example/1.png']);
+  assert.match(p.deliverable.prompt, /JazzCat #7.*blue note cover/);
+});
+
+test('a seller\'s sets stay with the seller: the buyer cannot read them and plays from zero', async t => {
+  const f = fixture(t); await connected(f);
+  const r = await playSet('7', 'research', asHolder(f, {args: {question: 'q?'}}), f.deps);
+  sold(f);
+  await assert.rejects(readSet('7', asHolder(f, {id: r.id}), f.deps), e => e.status === 404);
+  assert.equal((await setsStatus('7', f.deps)).played.length, 0);
+});
+
+test('autoplay: the holder signs a schedule, the round plays it once a turn on the runtime, and a sale ends it', async t => {
+  const f = fixture(t); await connected(f);
+  const q = {set: 'pulse', every: 'daily', args: {query: 'new jazz city'}}, text = await autoplayText('7', q, f.deps);
+  await assert.rejects(autoplaySet('7', {...q, at: text.at, signature: f.sign(BUYER, text.sign)}, f.deps), e => e.status === 401);
+  await assert.rejects(autoplaySet('7', {...q, args: {query: 'other'}, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps), e => e.status === 401);
+  const s = await autoplaySet('7', {...q, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps);
+  const first = await autoplayRound(f.deps);
+  assert.equal(first.played, 1);
+  assert.equal(ledger(f).at(-1).via, 'runtime');
+  assert.equal((await autoplayRound(f.deps)).due, 0, 'not due again until its next turn');
+  f.state.clock += 86400 * 1000;
+  assert.equal((await autoplayRound(f.deps)).played, 1);
+  const st = await setsStatus('7', f.deps);
+  assert.equal(st.autoplay[0].id, s.id);
+  assert.equal(st.autoplay[0].every, 'daily');
+  assert.doesNotMatch(JSON.stringify(st.autoplay), /new jazz city/);
+  sold(f); f.state.clock += 86400 * 1000;
+  const after = await autoplayRound(f.deps);
+  assert.equal(after.ended, 1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay').get().n, 0);
+});
+
+test('autoplay: a spent budget waits for the next turn; three schedules at most; the holder stops one', async t => {
+  const f = fixture(t); await connected(f);
+  const save = async (q, who = HOLDER) => { const x = await autoplayText('7', q, f.deps); return autoplaySet('7', {...q, at: x.at, signature: f.sign(who, x.sign)}, f.deps); };
+  const ids = [];
+  for (let i = 0; i < AUTOPLAY_MAX; i++) ids.push((await save({set: 'research', every: '6h', args: {question: 'q' + i}})).id);
+  await assert.rejects(save({set: 'research', every: '6h', args: {question: 'more'}}), e => e.status === 409);
+  const bt = sec(f); // spend the whole day's budget, so the round's sets wait
+  f.db.exec(SPEND_SQL);
+  f.db.exec(`INSERT INTO njc_orbio_spend(cat,holder,at,kind,name,max_cost,cost,ok,fee_bps,via) VALUES (7,'${HOLDER}',${bt},'model','x',1000000,1000000,1,0,'holder')`);
+  const r = await autoplayRound(f.deps);
+  assert.equal(r.played, 0);
+  assert.equal(r.waiting, 2);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay').get().n, AUTOPLAY_MAX, 'a budget refusal never deletes a schedule');
+  assert.match(f.db.prepare('SELECT last FROM njc_orbio_autoplay WHERE last IS NOT NULL').get().last, /^waiting: /);
+  const stop = await autoplayText('7', {stop: ids[0]}, f.deps);
+  assert.equal((await autoplaySet('7', {stop: ids[0], at: stop.at, signature: f.sign(HOLDER, stop.sign)}, f.deps)).stopped, true);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay').get().n, AUTOPLAY_MAX - 1);
+  void budgetMessage;
+});
+
+test('offers: the holder sells a set at a signed price never below its cap plus the app fee; a sale ends it', async t => {
+  const f = fixture(t); await connected(f);
+  assert.equal(offerFloor('research'), 165_000);
+  await assert.rejects(offerText('7', {set: 'research', price: '0.10'}, f.deps), /at least \$0\.165/);
+  const x = await offerText('7', {set: 'research', price: '0.50'}, f.deps);
+  assert.match(x.sign, /Set: research\nPrice: \$0\.50/);
+  await assert.rejects(offerSet('7', {set: 'research', price: '0.40', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps), e => e.status === 401, 'the signed price is the price');
+  await offerSet('7', {set: 'research', price: '0.50', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps);
+  assert.deepEqual((await setsStatus('7', f.deps)).forSale.map(o => [o.set, o.price]), [['research', '0.50']]);
+  await assert.rejects(saleTerms('7', 'pulse', {query: 'x'}, f.deps), e => e.status === 404);
+  await assert.rejects(saleTerms('7', 'research', {}, f.deps), e => e.status === 400, 'bad arguments refused before any payment is asked for');
+  const terms = await saleTerms('7', 'research', {question: 'is jazz live?'}, f.deps);
+  assert.equal(terms.price, 500_000);
+  const sold = await sellSet('7', 'research', terms.args, f.deps);
+  assert.equal(sold.deliverable.answer, 'The answer [1].');
+  assert.equal(f.db.prepare('SELECT via FROM njc_orbio_sets').get().via, 'sold');
+  assert.ok(ledger(f).every(r => r.via === 'runtime'), 'a sold set spends within the holder\'s budget, as the runtime');
+  sold_(f);
+  await assert.rejects(saleTerms('7', 'research', {question: 'q'}, f.deps), e => e.status === 404, 'the seller\'s offer does not pass to the buyer');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_offers').get().n, 0);
+});
+
+test('offers: a wallet brief for sale needs the buyer\'s address; the holder stops an offer', async t => {
+  const f = fixture(t); await connected(f);
+  const x = await offerText('7', {set: 'wallet', price: '0.25'}, f.deps);
+  await offerSet('7', {set: 'wallet', price: '0.25', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps);
+  await assert.rejects(saleTerms('7', 'wallet', {}, f.deps), /address is required/);
+  const stop = await offerText('7', {set: 'wallet', stop: true}, f.deps);
+  assert.equal((await offerSet('7', {set: 'wallet', stop: true, at: stop.at, signature: f.sign(HOLDER, stop.sign)}, f.deps)).stopped, true);
+  assert.deepEqual((await setsStatus('7', f.deps)).forSale, []);
+});

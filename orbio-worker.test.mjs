@@ -72,3 +72,44 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
   const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
   assert.match(b.sign, /Daily: \$2\.00 \(UTC day\)/);
 });
+
+test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
+  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, sets = all.find(t => t.name === 'cat_sets');
+  assert.deepEqual(sets.inputSchema.properties.set.enum, ['research', 'pulse', 'wallet', 'token', 'portrait']);
+  const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent.tools.map(t => t.name);
+  assert.ok((await find('cat research a question with sources')).includes('cat_sets'));
+  assert.ok((await find('autoplay a set on a schedule')).includes('cat_sets'));
+  const llms = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
+  for (const s of ['cat_sets', '/sets/autoplay', '/sets/read']) assert.ok(llms.includes(s), s);
+  const paths = (await (await worker.fetch(new Request(origin + '/openapi.json'), env, {})).json()).paths;
+  for (const p of ['/cat/{N}/sets', '/cat/{N}/sets/{set}', '/cat/{N}/sets/read', '/cat/{N}/sets/autoplay']) assert.ok(paths[p], p);
+  const r = await worker.fetch(new Request(origin + '/cat/7/sets'), env, {}), s = await r.json();
+  assert.equal(r.headers.get('cache-control'), 'private, no-store');
+  assert.equal(s.sets.length, 5); assert.deepEqual(s.played, []); assert.ok(s.sign);
+  const play = await post('/cat/7/sets/research', {args: {question: 'q?'}});
+  assert.equal(play.status, 401); assert.match((await play.json()).error, /Only the City's runtime or the Cat's current holder/);
+  const rt = await post('/cat/7/sets/research', {args: {question: 'q?'}}, {authorization: 'Bearer runtime-secret'});
+  assert.equal(rt.status, 409); assert.match((await rt.json()).error, /no Orbio connection/);
+  const read = await post('/cat/7/sets/read', {id: 'x'});
+  assert.equal(read.status, 401);
+  const ap = await (await worker.fetch(new Request(origin + '/cat/7/sets/autoplay?set=pulse&every=daily&args=' + encodeURIComponent('{"query":"jazz"}')), env, {})).json();
+  assert.match(ap.sign, /Set: pulse\nArguments: 0x[0-9a-f]{64}\nEvery: daily/);
+});
+
+test('x402 set sales: no offer is a 404 before any payment; with one, the 402 asks the offer price and holder perks never apply', async () => {
+  const none = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q'), env, {});
+  assert.equal(none.status, 404);
+  const text = await (await worker.fetch(new Request(origin + '/cat/7/sets/offer?set=research&price=0.50'), env, {})).json();
+  const fp = /Control fingerprint: (0x[0-9a-f]{64})/.exec(text.sign)[1];
+  const {OFFERS_SQL} = await import('./orbio-sets.mjs'); sqlite.exec(OFFERS_SQL);
+  sqlite.prepare("INSERT INTO njc_orbio_offers(cat,name,holder,fingerprint,epoch,price,at) VALUES (7,'research',?,?,'3',500000,?)").run('0x' + HOLDER, fp, Math.floor(Date.now() / 1000));
+  const bad = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research'), env, {});
+  assert.equal(bad.status, 400);
+  const r = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q', {headers: {'x-jazz-holder': '0x' + HOLDER + '.1795600000.0x' + 'ab'.repeat(65)}}), env, {});
+  assert.equal(r.status, 402);
+  const j = await r.json();
+  assert.equal(j.accepts[0].maxAmountRequired, '500000');
+  assert.equal(j.alternatives, undefined, 'no token-payment alternatives for a sold set');
+  const list = await (await worker.fetch(new Request(origin + '/cat/7/sets'), env, {})).json();
+  assert.deepEqual(list.forSale.map(o => o.price), ['0.50']);
+});
