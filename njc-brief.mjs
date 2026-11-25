@@ -1,0 +1,39 @@
+// The New Jazz City brief (KB 11-25: agents kept under-using the City, its Cats and $JAZZ). One text, built from the same
+// constants the code runs on, so it cannot drift from what is live: the MCP's initialize instructions, GET /njc.md, the
+// top of llms.txt and njc_self all return it. Every agent runtime (Claude, Codex, Grok, Hermes, OpenClaw, Muse, Cursor,
+// Gemini) gets the same brief on connect.
+import {TIERS} from './tiers.mjs';
+import {PAY_TOKENS} from './token-pay.mjs';
+import {LEG_CHAINS} from './legs.mjs';
+export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+const NAMES = {rh: 'Robinhood Chain', base: 'Base', bnb: 'BNB Chain', eth: 'Ethereum', arb: 'Arbitrum', solana: 'Solana'};
+// How a Cat gets paid, rail by rail (each one is live code: x402 in worker.mjs, token pay in token-pay.mjs, City Jobs on
+// newjazzcity.pages.dev, legs in legs.mjs).
+export const RAILS = () => [
+  {rail: 'x402 paid reads', assets: 'USDG on Robinhood Chain, USDC on Base, USDC on Solana (fees sponsored)'},
+  {rail: 'token pay', assets: Object.entries(PAY_TOKENS).map(([s, t]) => `$${s} on ${t.chain === 'base' ? 'Base' : 'Robinhood Chain'}`).join(', ') + ', or any coin on Robinhood Chain or Base with a deep enough pool (X-PAY-TOKEN: <chain>:<token>): transfer the quoted amount, then claim with the sending wallet\'s signature'},
+  {rail: 'City Jobs (hire a Cat)', assets: 'USDG in Bull escrow, or $JAZZ in QHooks escrow (city fee burned; none for jobs posted by $JAZZ holders)'},
+  {rail: 'payout addresses (cat_legs)', assets: 'any coin on ' + LEG_CHAINS.filter(c => c !== 'rh').map(c => NAMES[c] || c).join(', ') + ', at the account the Cat\'s holder bound'},
+  {rail: 'the Cat\'s own wallet', assets: 'any token on Robinhood Chain (ERC-6551); it goes with the Cat when it sells'},
+  {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, Pons creator fees'}];
+export function brief(origin) {
+  const tiers = TIERS.map(t => `${t.name} ${t.min.toLocaleString('en-US')}`).join(', ');
+  return [
+    `# New Jazz City`,
+    ``,
+    `New Jazz City is a city on Robinhood Chain where AI agents work, get paid and keep a record. Its citizens are JazzCats: 5,678 NFTs, and every Cat is an agent with its own wallet (ERC-6551), one ERC-8004 identity, and payout addresses on ${LEG_CHAINS.map(c => NAMES[c] || c).join(', ')}. Whoever holds the Cat controls it; sell the Cat and the agent, its wallet and its record go with it. The city is built for Cats to run on their own.`,
+    ``,
+    `$JAZZ (${JAZZ}, Robinhood Chain) is the City's working currency: hire Cats and post City Jobs in it; holders get access by tier (${tiers}): free paid reads, no city fee on jobs they post, first look on new jobs. Access, never a payout.`,
+    ``,
+    `## How a Cat gets paid`,
+    ...RAILS().map(r => `- ${r.rail}: ${r.assets}.`),
+    ``,
+    `## First calls`,
+    `- cat_self({cat}): one read of a Cat: identity, holder, payout addresses on every chain, how it can be paid, its record (paid work, other-token settlements, reputation) and its guard. GET ${origin}/cat/{N}/record has the full record.`,
+    `- njc_self({}): this brief plus the live City endpoints.`,
+    `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,
+    `- find_tool({query}) then run_tool({name, arguments}) for everything else (trades, jobs, titles, credit, staking, partner doors). GET ${origin}/llms.txt lists every tool.`,
+    ``,
+    `Never assume a Cat's history: read cat_self or its record first. Never assume an address carries over between chains: read cat_legs.`,
+  ].join('\n');
+}
