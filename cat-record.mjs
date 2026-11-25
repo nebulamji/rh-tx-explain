@@ -1,0 +1,60 @@
+// A JazzCat's record in one read (audit 2026-11-25, ops/companyos/AUDIT-2026-11-25-CAT-RECORD.md): what the Cat was paid
+// for, joined by what each payment was for, never by which wallet it landed in. A holder with several Cats can share one
+// payout account, and a house-held Cat's sales settle to the City wallet, so a wallet read alone cannot split income
+// per Cat. Sources, each kept apart and named:
+//   book:       the Book's rows for this Cat; paid work and zero-amount anchors (verdict roots, checkups) are counted apart
+//   chain:      USDG into the Cat's own Robinhood Chain wallet over 30 days, by payer (income.mjs), for comparison
+//   inKind:     house-recorded settlements paid in a token other than USDG, each with its chain, amount and proof
+//   tokenPaid:  reads paid in $FLOW or $RCPT that name this Cat (token_payments)
+//   reputation: from the Cat's title, each naming the registration it scores
+// A token counts as USD only at what a pool could pay; a negotiated mark is shown, never added to a total.
+export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
+const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
+export const IN_KIND = {
+  1: [
+    {label: 'Batch 2 half-settlement (FlowExecutor): 42 money trails', token: 'RCPT', tokenAddress: RCPT, chainId: 8453, amount: '82465956.905561',
+      to: CITY, toIs: 'the City wallet, this house-held Cat\'s payee on Base', tx: '0x798293fc0a09af673ca6ba4a431a97628e7c79af090ec32cf5b8c35a38076b8f',
+      via: {from: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', through: '0x725c7b9e3f5d1839a864fc6c65d22a6e90550f7e', tx: '0xce6b95c2e1918ec4985b528b2e0c8db78d27d51d1dc1950162750304c57024bd'}, date: '2026-11-23',
+      mark: {usdg: 15.2, by: 'agreed with Flow for half of Batch 2 (30.40 USDG)'}, usd: null,
+      note: 'Not counted as USD: RCPT\'s only pool held about 5.54 USDC on 2026-11-24. New Jazz City\'s City wallet holds about 8.2% of RCPT\'s supply.'},
+    {label: 'Door Task No. 001, first exact solve (FlowExecutor)', token: 'RCPT', tokenAddress: RCPT, chainId: 8453, amount: '10000',
+      to: '0x1479be07e26976fd712db34f7bc1b8ac523f806e', toIs: 'this Cat\'s address on Base, where no account is deployed: may not be spendable', tx: null, date: 'by 2026-11-24',
+      mark: null, usd: null, note: 'House-recorded; transfer proof pending. Balance read on Base: 10,000 RCPT at this address.'}]};
+const sum = rows => Math.round(rows.reduce((t, r) => t + Number(r.amount || 0), 0) * 1e6) / 1e6;
+const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[1] || null;
+// rows: this Cat's Book rows; income: incomeRead of the Cat's own wallet (or {error}); title: the public title's data (or
+// null); tokenPaid: token_payments rows naming this Cat; inKind: IN_KIND[cat].
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], at = new Date().toISOString()}) {
+  const paid = rows.filter(r => Number(r.amount) > 0), anchors = rows.length - paid.length;
+  const byBuyer = new Map();
+  for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
+  const chainPayers = income?.error ? null : (income?.payers || []).filter(p => p.kind === 'outside');
+  // where the Book and the chain disagree, list it rather than pick one: a Book row can repeat a payment, and the chain
+  // only sees what reached the Cat's own wallet (not sales settled to the City wallet or a holder's bound account)
+  const differ = [];
+  if (chainPayers) {
+    const chain = new Map(chainPayers.map(p => [String(p.payer).toLowerCase(), p.usdg]));
+    for (const k of new Set([...byBuyer.keys(), ...chain.keys()])) {
+      const b = Math.round((byBuyer.get(k)?.usdg || 0) * 1e6) / 1e6, c = Math.round((chain.get(k) || 0) * 1e6) / 1e6;
+      if (Math.abs(b - c) > 1e-6) differ.push({payer: k, bookUsdg: b, chainUsdg: c});
+    }
+  }
+  const agent = title?.transfers?.agent || null;
+  return {
+    schema: 'njc-cat-record/v1', cat: Number(cat), wallet, observedAt: at,
+    rule: 'Joined by what each payment was for. USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
+    paidWork: {source: 'the Book (ReceiptBook v1 rows 1-242, v2 after), rows for this Cat with an amount', rows: paid.length, usdgReported: sum(paid),
+      byPayer: [...byBuyer.values()].map(b => ({...b, usdg: Math.round(b.usdg * 1e6) / 1e6})).sort((a, b) => b.usdg - a.usdg),
+      note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.'},
+    anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
+    chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
+      differsFromBook: differ} : {error: income?.error || 'not read'},
+    inKind: inKind.map(x => ({...x})),
+    tokenPaid: {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: tokenPaid.length, payments: tokenPaid.slice(0, 50)},
+    reputation: agent ? {agent: agent.erc8004Agent ?? null,
+      reviews: agent.reviews || null,
+      trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
+      credit: agent.credit ? {...agent.credit, scoresRegistration: regOf(agent.credit.source)} : null,
+      note: 'Where a source scores an earlier registration of this Cat\'s agent, it says so in scoresRegistration; it is the same Cat.'} : null,
+  };
+}
