@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commitmentOf, houseRule, marketCode, callPlan, catCalls, CAT_CALLS_TOOLS, CALL_BOOK} from './cat-calls.mjs';
+import {commitmentOf, HOUSE_CATS, marketCode, callPlan, catCalls, CAT_CALLS_TOOLS, CALL_BOOK} from './cat-calls.mjs';
 
 // The same commitment the Call Book computes (checked against commitmentOf on mainnet by jazzcats scripts/cat-calls-rule.mjs).
 test('commitment matches the Call Book', () => {
@@ -8,9 +8,8 @@ test('commitment matches the Call Book', () => {
   assert.equal(commitmentOf('HL:ETH', false, 1, '0x' + '01'.repeat(32)), '0xea527fe261b20e0918b6a85492fc0170c63479e80205ca47baeccfda71f6e96f');
 });
 
-test('house Cats keep the rules they have called by (sizes 3, 3, 1)', () => {
-  assert.deepEqual([1, 2, 3].map(c => houseRule(c).says), ['fades the last 15 minutes', 'follows the last 15 minutes', 'follows the last 5 minutes']);
-  assert.deepEqual([1, 2, 3].map(c => houseRule(c).size), [3, 3, 1]);
+test('house Cats are public by personality only (no rule, window or size)', () => {
+  assert.deepEqual(HOUSE_CATS, {1: 'the contrarian', 2: 'the chaser', 3: 'the hothead'});
 });
 
 test('market codes', () => {
@@ -49,6 +48,6 @@ test('plan: blockers for an unguarded Cat or a wallet that does not control it',
 test('cat_calls reads the public board and adds a house Cat\'s rule', async () => {
   let asked;
   const out = await catCalls({cat: 2}, {fetchImpl: async u => { asked = u; return new Response(JSON.stringify({cat: 2, lifetime: {settled: 6}})); }});
-  assert.match(asked, /cat=2$/);assert.equal(out.lifetime.settled, 6);assert.equal(out.rule.market, 'SOL');assert.match(out.note, /not advice/);
+  assert.match(asked, /cat=2$/);assert.equal(out.lifetime.settled, 6);assert.equal(out.houseCat, 'the chaser');assert.equal(out.rule, undefined, 'no strategy on a public read');assert.match(out.note, /not advice/);
   assert.deepEqual(CAT_CALLS_TOOLS.map(t => t.name), ['cat_calls', 'cat_call_plan']);
 });
