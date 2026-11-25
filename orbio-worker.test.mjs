@@ -101,10 +101,14 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
   assert.equal(none.status, 404);
   const text = await (await worker.fetch(new Request(origin + '/cat/7/sets/offer?set=research&price=0.50'), env, {})).json();
   const fp = /Control fingerprint: (0x[0-9a-f]{64})/.exec(text.sign)[1];
-  const {OFFERS_SQL} = await import('./orbio-sets.mjs'); sqlite.exec(OFFERS_SQL);
+  const {OFFERS_SQL, CLAIMS_SQL} = await import('./orbio-sets.mjs'); sqlite.exec(OFFERS_SQL); sqlite.exec(CLAIMS_SQL);
+  const {GRANTS_SQL} = await import('./orbio.mjs'); sqlite.exec(GRANTS_SQL);
   sqlite.prepare("INSERT INTO njc_orbio_offers(cat,name,holder,fingerprint,epoch,price,at) VALUES (7,'research',?,?,'3',500000,?)").run('0x' + HOLDER, fp, Math.floor(Date.now() / 1000));
   const bad = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research'), env, {});
   assert.equal(bad.status, 400);
+  const off = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q'), env, {});
+  assert.equal(off.status, 409, 'not connected to Orbio: refused before any 402');
+  sqlite.prepare("INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at) VALUES (7,?,?,'3',NULL,'x','sealed',?,0,?)").run('0x' + HOLDER, fp, Math.floor(Date.now() / 1000) + 3600, Math.floor(Date.now() / 1000));
   const r = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q', {headers: {'x-jazz-holder': '0x' + HOLDER + '.1795600000.0x' + 'ab'.repeat(65)}}), env, {});
   assert.equal(r.status, 402);
   const j = await r.json();
@@ -112,4 +116,9 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
   assert.equal(j.alternatives, undefined, 'no token-payment alternatives for a sold set');
   const list = await (await worker.fetch(new Request(origin + '/cat/7/sets'), env, {})).json();
   assert.deepEqual(list.forSale.map(o => o.price), ['0.50']);
+  // a payer with a sale already running is refused before the payment is even verified
+  const from = '0x' + 'e'.repeat(40);
+  sqlite.prepare('INSERT INTO njc_orbio_sale_claims(cat,payer,at) VALUES (7,?,?)').run(from, Math.floor(Date.now() / 1000));
+  const busy = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q', {headers: {'x-payment': btoa(JSON.stringify({x402Version: 1, payload: {authorization: {from}}}))}}), env, {});
+  assert.equal(busy.status, 409); assert.match((await busy.json()).error, /already running/);
 });

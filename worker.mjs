@@ -13,7 +13,7 @@ import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
-import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet} from './orbio-sets.mjs';
+import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {partnerDoors} from './partner-doors.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
@@ -1708,12 +1708,17 @@ export default {
       const cat = url.searchParams.get('cat') || '', name = url.searchParams.get('set') || '', deps = orbioDeps(env);
       if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
       let terms; try { terms = await saleTerms(cat, name, Object.fromEntries(url.searchParams), deps); }
-      catch (e) { return json({error: e.message, paid: false}, [400, 404].includes(e.status) ? e.status : 503); }
+      catch (e) { return json({error: e.message, paid: false}, [400, 404, 409].includes(e.status) ? e.status : 503); }
       const setReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: String(terms.price), resource, description: terms.description, mimeType: 'application/json',
         payTo: CAT1_WALLET, maxTimeoutSeconds: 300, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', extra: {name: 'Global Dollar', version: '1'}});
       // No holder perks or token payments here: a sold set spends the seller's Orbio balance, so only a verified USDG/USDC
       // payment runs it, and it settles only after the set is delivered.
-      return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false}); }
+      const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+      if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false});
+      const payer = await salePayer(header);
+      if (!await saleClaim(env.QDB, cat, payer, Math.floor(Date.now() / 1000))) return json({error: 'A sale to this payer from this Cat is already running; wait for it to finish. Nothing was charged.', paid: false}, 409);
+      try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false}); }
+      finally { await saleRelease(env.QDB, cat, payer); } }
     if (url.pathname === '/x402/riff' && req.method === 'GET') return paid(req, url, () => riff(url.searchParams.get('token'), url.searchParams.get('cat')), riffReq);
     if (url.pathname === '/x402/ledger' && req.method === 'GET') return paid(req, url, () => ledger(url.searchParams.get('address'), url.searchParams.get('days')));
     if (url.pathname === '/agents/cat1.json') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env)));

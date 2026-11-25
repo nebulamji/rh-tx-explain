@@ -12,7 +12,7 @@
 // only when the set is delivered, so a set that fails is never charged. The price can never be below the set's cap plus
 // the app fee, so a sale never costs the holder more than it pays. Offers end when the Cat sells.
 import {orbioAsk, orbioTool, seal, unseal, askMessage} from './orbio.mjs';
-import {APP_FEE_BPS, BPS, parseUsd, usd} from './orbio-budget.mjs';
+import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
 
 export const SET_MODEL = 'anthropic/claude-haiku-5.5';
 export const AUTOPLAY_EVERY = Object.freeze({'6h': 21600, '12h': 43200, daily: 86400, weekly: 604800});
@@ -23,6 +23,8 @@ export const SETS_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_orbio_sets_cat ON 
 export const OFFER_FLOOR_MARGIN = 0, OFFER_MAX = 50_000_000;
 export const OFFERS_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_offers(cat INTEGER NOT NULL, name TEXT NOT NULL, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
  epoch TEXT NOT NULL, price INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cat, name))`;
+export const CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_sale_claims(cat INTEGER NOT NULL, payer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cat, payer))';
+export const CLAIM_TTL_S = 600;
 export const AUTOPLAY_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_autoplay(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
  epoch TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, every INTEGER NOT NULL, next_at INTEGER NOT NULL, last_at INTEGER, last TEXT, at INTEGER NOT NULL)`;
 
@@ -35,7 +37,7 @@ const randomId = () => hex(crypto.getRandomValues(new Uint8Array(12)));
 const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 const missing = e => /no such table/i.test(e?.message || '');
-async function tables(db) { for (const q of [SETS_SQL, SETS_INDEX_SQL, AUTOPLAY_SQL, OFFERS_SQL]) await db.prepare(q).run(); }
+async function tables(db) { for (const q of [SETS_SQL, SETS_INDEX_SQL, AUTOPLAY_SQL, OFFERS_SQL, CLAIMS_SQL]) await db.prepare(q).run(); }
 
 // Arguments, checked before anything is spent.
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -103,7 +105,7 @@ export const SETS = Object.freeze({
       return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',
-    args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000,
+    args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000, sellable: false, // a slow render could settle before the buyer can collect it
     check: a => ({style: a.style == null || a.style === '' ? 'smoky late-night club, warm stage light' : text(a.style, 'style', 200)}),
     async play(run, a, ctx) {
       const prompt = `JazzCat #${ctx.cat}, a cat jazz musician with an instrument, ${a.style}. Original art, no text.`;
@@ -130,6 +132,7 @@ const catalog = () => Object.entries(SETS).map(([name, s]) => ({name, title: s.t
 // gets what is left of the set's cap as its max_cost. A soft step that Orbio refuses is left out of the deliverable
 // instead of ending the set; a budget, balance or connection refusal always ends it.
 async function perform(cat, name, input, auth, deps, {runtime, via}) {
+  const keep = via !== 'sold'; // a sold set's content is the buyer's: the seller keeps its digest and cost, never what was asked
   const set = setOf(name), facts = await deps.facts(cat), args = set.check(input || {}, {holder: facts.owner, cat: Number(cat)});
   const receipts = []; let charged = 0, fee = APP_FEE_BPS;
   const left = () => set.cap - Math.ceil(charged * BPS / (BPS + fee));
@@ -151,7 +154,7 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
   await tables(deps.db);
   await deps.db.prepare('INSERT INTO njc_orbio_sets(id,cat,holder,name,at,via,charged,receipts,status,digest,sealed) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, Number(cat), lower(facts.owner), name, at, via, charged, JSON.stringify(receipts), deliverable.job ? 'rendering' : 'done', digest,
-      await seal(deliverable, deps.config.tokenKey)).run();
+      keep ? await seal(deliverable, deps.config.tokenKey) : '').run();
   return {schema: 'njc-cat-set/v1', cat: Number(cat), set: name, id, at, deliverable, digest,
     spend: {charged: usd(charged), cap: usd(set.cap), receipts, note: 'Every step is a receipt on the Cat\'s record (compute). Charged includes the app fee.'},
     paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
@@ -193,6 +196,7 @@ export async function readSet(cat, {id, at, signature} = {}, deps, {runtime = fa
   let r = null; try { r = await deps.db.prepare('SELECT id,name,at,charged,receipts,status,digest,sealed FROM njc_orbio_sets WHERE id=? AND cat=? AND holder=?').bind(String(id ?? ''), Number(cat), holder).first(); }
   catch (e) { if (!missing(e)) throw e; }
   if (!r) throw fail('No set ' + clip(id, 30) + ' for JazzCat #' + cat + ' under its current holder. A seller\'s sets stay with the seller.', 404);
+  if (!r.sealed) throw fail('That set was sold: its content went to the buyer and is not kept. Its digest and cost are on /cat/' + cat + '/sets.', 403);
   return {schema: 'njc-cat-set/v1', cat: Number(cat), set: r.name, id: r.id, at: r.at, deliverable: await unseal(r.sealed, deps.config.tokenKey), digest: r.digest,
     spend: {charged: usd(r.charged), receipts: JSON.parse(r.receipts)}};
 }
@@ -276,6 +280,7 @@ export const offerMessage = ({cat, holder, fingerprint, name, price, at}) => ['N
   'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
 export const offerStopMessage = ({cat, holder, name, at}) => ['New Jazz City: stop selling this set', `Cat: #${cat}`, `Holder: ${lower(holder)}`, `Set: ${name}`, `At: ${at}`].join('\n');
 function priceOf(name, price, deps) {
+  if (setOf(name).sellable === false) throw fail(`The ${name} set is for the holder only; it is not sold to other agents.`, 400);
   const p = parseUsd(price, 'price'), floor = offerFloor(name, deps.config?.feeBps);
   if (p < floor) throw fail(`The ${name} set sells for at least $${usd(floor)}: its cap plus the app fee, so a sale never costs the holder more than it pays.`, 400);
   if (p > OFFER_MAX) throw fail('A set sells for at most $' + usd(OFFER_MAX) + '.', 400);
@@ -327,10 +332,37 @@ export async function saleTerms(cat, name, query, deps) {
   if (!offer) throw fail(`JazzCat #${cat} does not sell the ${name} set. GET /cat/${cat}/sets lists what it sells.`, 404);
   if (name === 'wallet' && !query?.address) throw fail('address is required: the wallet you want briefed.', 400);
   const args = set.check(query || {}, {holder: offer.holder, cat: Number(cat)});
-  return {price: offer.price, args, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance; you are charged only when it is delivered.`};
+  // Before a buyer is asked to pay: the Cat runs on its holder's Orbio balance now, and today's budget and the last known
+  // balance can cover the whole set, so a sale is never offered that cannot be played.
+  let grant = null; try { grant = await deps.db.prepare('SELECT holder FROM njc_orbio_grants WHERE cat=?').bind(Number(cat)).first(); } catch (e) { if (!missing(e)) throw e; }
+  if (!grant || lower(grant.holder) !== offer.holder) throw fail(`JazzCat #${cat} is not running on its holder's Orbio balance right now, so it cannot sell sets. Nothing was charged.`, 409);
+  const need = offerFloor(name, deps.config?.feeBps), now = sec(deps.clock());
+  const budget = await budgetNow(deps.db, cat, {holder: offer.holder, fingerprint: offer.fingerprint, epoch: offer.epoch}, now);
+  if (budget.left < need) throw fail(`JazzCat #${cat}'s Orbio budget cannot cover the ${name} set right now. Try again after its budget resets. Nothing was charged.`, 409);
+  const bal = await loadBalance(deps.db, cat, offer.holder).catch(() => null);
+  if (bal?.available != null && bal.available < set.cap) throw fail(`JazzCat #${cat}'s holder's Orbio balance cannot cover the ${name} set right now. Nothing was charged.`, 409);
+  return {price: offer.price, args, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance; you are charged only when it is delivered. The seller keeps only a digest and the cost, never what you asked.`};
 }
 // The work behind a sale, after the buyer's payment is verified and before it settles.
 export async function sellSet(cat, name, args, deps) {
   const done = await perform(cat, name, args, {}, deps, {runtime: true, via: 'sold'});
   return {schema: 'njc-cat-set-sold/v1', cat: done.cat, set: done.set, id: done.id, deliverable: done.deliverable, digest: done.digest, playedOn: 'the seller\'s Orbio balance'};
+}
+
+// One sale at a time per payer per Cat: the claim is taken before the payment is verified and released after it settles
+// (or fails), so one wallet cannot verify several authorizations in parallel and get sets that only one of them pays for.
+export async function saleClaim(db, cat, payer, now) {
+  await db.prepare(CLAIMS_SQL).run();
+  await db.prepare('DELETE FROM njc_orbio_sale_claims WHERE at<?').bind(now - CLAIM_TTL_S).run();
+  const r = await db.prepare('INSERT OR IGNORE INTO njc_orbio_sale_claims(cat,payer,at) VALUES (?,?,?)').bind(Number(cat), lower(payer), now).run();
+  return !!r?.meta?.changes;
+}
+export async function saleRelease(db, cat, payer) {
+  await db.prepare('DELETE FROM njc_orbio_sale_claims WHERE cat=? AND payer=?').bind(Number(cat), lower(payer)).run().catch(() => {});
+}
+// The payer named in an x402 payment header (EVM authorization.from), else a hash of the header itself.
+export async function salePayer(header) {
+  try { const p = JSON.parse(decodeURIComponent(escape(atob(header)))), from = p?.payload?.authorization?.from ?? p?.payload?.from;
+    if (typeof from === 'string' && ADDRESS.test(from)) return lower(from); } catch {}
+  return 'h:' + await sha(String(header));
 }

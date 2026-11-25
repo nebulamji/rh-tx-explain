@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioConnect, orbioCallback, connectMessage, askMessage, ORBIO, DEFAULT_MODEL} from './orbio.mjs';
 import {budgetMessage, SPEND_SQL} from './orbio-budget.mjs';
-import {SETS, SET_MODEL, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, AUTOPLAY_MAX, offerText, offerSet, offerFloor, saleTerms, sellSet} from './orbio-sets.mjs';
+import {SETS, SET_MODEL, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, AUTOPLAY_MAX, offerText, offerSet, offerFloor, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 
 const HOLDER = '0x' + 'a'.repeat(40), BUYER = '0x' + 'b'.repeat(40), FP1 = '0x' + '1'.repeat(64), FP2 = '0x' + '2'.repeat(64);
 const KEY = Buffer.alloc(32, 7).toString('base64'), TOKEN = '0x' + 'd'.repeat(40);
@@ -193,7 +193,9 @@ test('offers: the holder sells a set at a signed price never below its cap plus 
   assert.equal(terms.price, 500_000);
   const sold = await sellSet('7', 'research', terms.args, f.deps);
   assert.equal(sold.deliverable.answer, 'The answer [1].');
-  assert.equal(f.db.prepare('SELECT via FROM njc_orbio_sets').get().via, 'sold');
+  const row = f.db.prepare('SELECT via, sealed, digest FROM njc_orbio_sets').get();
+  assert.equal(row.via, 'sold'); assert.equal(row.sealed, '', 'the seller keeps no copy of what the buyer asked'); assert.equal(row.digest, sold.digest);
+  await assert.rejects(readSet('7', asHolder(f, {id: sold.id}), f.deps), e => e.status === 403);
   assert.ok(ledger(f).every(r => r.via === 'runtime'), 'a sold set spends within the holder\'s budget, as the runtime');
   sold_(f);
   await assert.rejects(saleTerms('7', 'research', {question: 'q'}, f.deps), e => e.status === 404, 'the seller\'s offer does not pass to the buyer');
@@ -208,4 +210,31 @@ test('offers: a wallet brief for sale needs the buyer\'s address; the holder sto
   const stop = await offerText('7', {set: 'wallet', stop: true}, f.deps);
   assert.equal((await offerSet('7', {set: 'wallet', stop: true, at: stop.at, signature: f.sign(HOLDER, stop.sign)}, f.deps)).stopped, true);
   assert.deepEqual((await setsStatus('7', f.deps)).forSale, []);
+});
+
+test('sales: portrait is never sold; a Cat that is not connected or whose budget cannot cover the set is refused before any payment', async t => {
+  const f = fixture(t);
+  await assert.rejects(offerText('7', {set: 'portrait', price: '1'}, f.deps), /holder only/);
+  const x = await offerText('7', {set: 'research', price: '0.50'}, f.deps);
+  await offerSet('7', {set: 'research', price: '0.50', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps);
+  await assert.rejects(saleTerms('7', 'research', {question: 'q'}, f.deps), e => e.status === 409 && /not running on its holder's Orbio balance/.test(e.message));
+  await connected(f);
+  assert.equal((await saleTerms('7', 'research', {question: 'q'}, f.deps)).price, 500_000);
+  f.db.exec(SPEND_SQL);
+  f.db.exec(`INSERT INTO njc_orbio_spend(cat,holder,at,kind,name,max_cost,cost,ok,fee_bps,via) VALUES (7,'${HOLDER}',${sec(f)},'model','x',900000,900000,1,0,'holder')`);
+  await assert.rejects(saleTerms('7', 'research', {question: 'q'}, f.deps), e => e.status === 409 && /budget/.test(e.message));
+});
+
+test('sales: one claim per payer per Cat at a time, named by the authorization\'s from address', async t => {
+  const f = fixture(t), now = f.now;
+  const header = btoa(JSON.stringify({x402Version: 1, payload: {authorization: {from: '0x' + 'E'.repeat(40), nonce: '0x01'}}}));
+  const payer = await salePayer(header);
+  assert.equal(payer, '0x' + 'e'.repeat(40));
+  assert.match(await salePayer('not base64 json'), /^h:0x[0-9a-f]{64}$/);
+  const [a, b] = await Promise.all([saleClaim(f.deps.db, 7, payer, now), saleClaim(f.deps.db, 7, payer, now)]);
+  assert.deepEqual([a, b].sort(), [false, true], 'two parallel sales from one payer: exactly one runs');
+  assert.equal(await saleClaim(f.deps.db, 8, payer, now), true, 'another Cat is a separate sale');
+  await saleRelease(f.deps.db, 7, payer);
+  assert.equal(await saleClaim(f.deps.db, 7, payer, now), true);
+  assert.equal(await saleClaim(f.deps.db, 7, payer, now + 601), true, 'a claim left by a crashed request expires');
 });
