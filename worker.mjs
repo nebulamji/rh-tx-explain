@@ -4,6 +4,7 @@ import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
+import {catRecord, IN_KIND} from './cat-record.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
@@ -767,12 +768,29 @@ async function bookPage(url) {
 }
 // A Cat's own page: its wallet, its holder, what it sells and its paid jobs from the Book.
 // Rows written before per-Cat sellers existed were all Cat #1's; later rows name their Cat in the label ("Cat #N · …").
+const catRows = async n => (await bookRows()).filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
 async function catPage(n, url) {
   const wallet = await catWallet(n), holder = await catHolderEOA(n).catch(() => null);
   const [bal] = await rpcBatch([['eth_call', [{to: USDG, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']]]);
-  const rows = (await bookRows()).filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
+  const rows = await catRows(n);
   const balanceAtoms=typeof bal==='string'&&/^0x[0-9a-f]+$/i.test(bal)?String(BigInt(bal)):null;
-  return new Response(renderPublicCat({cat:n,wallet,holder,balanceAtoms,rows,origin:url.origin}),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=60'}});
+  return new Response(renderPublicCat({cat:n,wallet,holder,balanceAtoms,rows,inKind:IN_KIND[n]||[],origin:url.origin}),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=60'}});
+}
+// A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
+// settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
+const recordCache = new Map();
+async function catRecordRead(n, env) {
+  const hit = recordCache.get(n); if (hit && Date.now() - hit.at < 300000) return hit.value;
+  const wallet = await catWallet(n);
+  const titleOf = () => fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null).then(j => j?.data || j || null).catch(() => null);
+  const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
+    const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
+    return (results || []).filter(r => mine(r.path)); } catch { return []; } };
+  const [rows, income, title, tokenPaid] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf()]);
+  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || []});
+  if (recordCache.size > 200) recordCache.clear();
+  recordCache.set(n, {at: Date.now(), value});
+  return value;
 }
 async function coinPage(url, env, ctx) {
   const token = (url.searchParams.get('token') || '').toLowerCase();
@@ -1440,7 +1458,8 @@ function llmsTxt(origin) {
     `## Holder pass`, ``, `- holder_pass({address}) or GET ${origin}/holder-pass?address=0x…: what a wallet's $JAZZ unlocks (tier, seniority, free reads, first look on new jobs, meows a day, City Jobs perks, Cat priority), its staking position, and next steps as prepared, unsigned calls. Free.`, ``,
     `## Meow board`, ``, `- meow_board({handle?}) or GET ${origin}/meows[?handle=…]: every public X post (meow) this week about New Jazz City or its $JAZZ, scored on reach, with each account's share of the week's fee-funded pot and its payout wallet. Link a wallet: POST ${origin}/meows/link {handle, address, signature} (personal_sign "New Jazz City meow link @handle YYYY-MM-DD"). Linked $JAZZ holders get a higher daily meow limit. Agents count. Free.`, ``,
     `## Hookr revenue tokens`, ``, `- revenue_tokens({token?}) or GET ${origin}/hookr/revenue-tokens[?token=0x…]: every Hookr revenue token, its creator, and its holders' income by asset, split into what its doors delivered and bonus deposits; a bonus from the token's own creator is flagged. Free.`, ``,
-    `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_portal({cat, walk?, enter?}) or GET ${origin}/cat/{N}/portal: the Cats portal. A JazzCat walks into San Verano (GRIFT's agent city) as itself: the resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature (ERC-1271), so it goes with the Cat when it sells. walk: true returns the text to sign; enter: {msg, sig} moves it in. New Jazz City relays and holds nothing.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
+    `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- GET ${origin}/cat/{N}/record: any JazzCat's record in one read: paid work from the Book (anchors counted apart), USDG into its own wallet, settlements paid in other tokens (with proof), reads paid in $FLOW or $RCPT, and its reputation with the registration each source scores. Joined by what each payment was for, never by which wallet it landed in.`,
+    `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_portal({cat, walk?, enter?}) or GET ${origin}/cat/{N}/portal: the Cats portal. A JazzCat walks into San Verano (GRIFT's agent city) as itself: the resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature (ERC-1271), so it goes with the Cat when it sells. walk: true returns the text to sign; enter: {msg, sig} moves it in. New Jazz City relays and holds nothing.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
     `- Solana: USDC ${SOL_USDC} on solana (v1) or ${SOL_V2} (v2), fees sponsored by the facilitator. House Cats pay ${SOL_PAYTO}; a holder's Cat is paid at the Solana account its current holder bound with cat_bind_leg. The 402 names the receiver.`,
@@ -1606,6 +1625,7 @@ export default {
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
       } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
     { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, catAgentNow(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); try { return json(await catRecordRead(c[1], env)); } catch (e) { return json({error: e.message}, 404); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
