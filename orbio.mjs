@@ -4,12 +4,26 @@
 // Rule G): when control of the Cat changes (a sale, a sale and buy-back, any change higher on its ownership path), the
 // City revokes it at Orbio and deletes it, so a seller's balance never pays for a buyer's Cat. Tokens are kept sealed
 // (AES-GCM); nothing here holds a key that moves funds.
+// v2 (11-25, ORBIO-THESIS-v2 B1): every call carries max_cost and passes the holder's budget first (orbio-budget.mjs),
+// tools run from an allowlist, each call is a sequenced receipt on the Cat's record, the session renews before it
+// expires, and the holder can buy CREDIT for their own balance as unsigned transactions (orbio-credit.mjs).
+import {APP_FEE_BPS, BPS, MICRO, BUDGET_WINDOW_S, budgetMessage, budgetNow, budgetView, budgetRefusal, charged, credit, loadBalance, loadBudget,
+  parseUsd, release, reserve, resolveBudget, saveBalance, saveBudget, settle, usd} from './orbio-budget.mjs';
+import {creditPlan} from './orbio-credit.mjs';
 
 export const ORBIO = Object.freeze({authorize: 'https://www.orbio.so/oauth/authorize', token: 'https://www.orbio.so/api/oauth/token',
-  revoke: 'https://www.orbio.so/api/oauth/revoke', userinfo: 'https://www.orbio.so/api/oauth/userinfo', gateway: 'https://api.orbio.so/api/v1'});
+  revoke: 'https://www.orbio.so/api/oauth/revoke', userinfo: 'https://www.orbio.so/api/oauth/userinfo', gateway: 'https://api.orbio.so/api/v1',
+  models: 'https://www.orbio.so/api/v1/models'});
 export const SCOPE = 'openid wallet balance inference tools';
 export const CONNECT_WINDOW_S = 900, STATE_TTL_S = 600, ASK_WINDOW_S = 600, LEASE_S = 30;
-export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, MAX_PROMPT_CHARS = 60000;
+// Renew a session this long before it expires; the cron sweep renews anything expiring within its window.
+export const REFRESH_EARLY_S = 300, SWEEP_WINDOW_S = 900, SWEEP_LIMIT = 10, KEY_TTL_S = 60, MODELS_TTL_S = 3600;
+export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, MIN_TOKENS = 16, MAX_PROMPT_CHARS = 60000, MAX_ARGS_BYTES = 32768;
+// The tools a Cat may run on its holder's balance, by Orbio's exact names (orbio.so/api/v1/tools), each with its own
+// cap in micro-USD: web search and scrape, X reads, chain reads, text.decide, image generation and collecting a slow
+// image. Never publishing (social.post), video or infrastructure.
+export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10_000, 'social.x.posts': 250_000, 'social.x.profile': 120_000,
+  'social.x.lookup': 170_000, 'chain.read': 10_000, 'text.decide': 10_000, 'media.image': 250_000, 'media.status': 1_000});
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
  epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`;
 export const STATES_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_states(state TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
@@ -22,6 +36,7 @@ const b64url = b => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const random = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const challengeOf = async verifier => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
+const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
 
 export const connectMessage = ({cat, fingerprint, holder, at}) => ['New Jazz City: run my JazzCat on my Orbio balance', `Cat: #${cat}`,
   `Control fingerprint: ${fingerprint}`, `Holder: ${lower(holder)}`, 'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
@@ -29,9 +44,11 @@ export const disconnectMessage = ({cat, holder, at}) => ['New Jazz City: stop ru
   `Holder: ${lower(holder)}`, `At: ${at}`].join('\n');
 export const askMessage = ({cat, holder, at}) => ['New Jazz City: my JazzCat may ask Orbio for the next 10 minutes', `Cat: #${cat}`,
   `Holder: ${lower(holder)}`, `At: ${at}`].join('\n');
+export {budgetMessage};
 
-// deps: {db, fetcher, clock, config: {clientId, clientSecret, redirectUri, tokenKey}, facts(cat) -> {owner, epoch},
-//        control(cat) -> {fingerprint}, signedBy(account, message, signature) -> bool}
+// deps: {db, fetcher, clock, config: {clientId, clientSecret, redirectUri, tokenKey, feeBps?}, facts(cat) -> {owner, epoch},
+//        control(cat) -> {fingerprint}, signedBy(account, message, signature) -> bool,
+//        and for CREDIT: rpc(calls), sendCheck(from, to), listed(address)}
 function configured(deps) {
   const c = deps.config || {};
   if (!c.clientId || !c.clientSecret || !c.redirectUri || !c.tokenKey) throw Error('The City\'s Orbio app is not set up yet.');
@@ -56,6 +73,11 @@ async function tokenCall(params, deps) {
   const body = await r.json().catch(() => ({}));
   return {ok: r.ok && typeof body.access_token === 'string', status: r.status, ...body};
 }
+// One request to Orbio. Never throws: a timeout or a dropped connection is status 0.
+async function orbioCall(deps, url, init) {
+  try { const r = await deps.fetcher(url, init), j = await r.json().catch(() => null); return {status: r.status, ok: r.ok, j, headers: r.headers}; }
+  catch { return {status: 0, ok: false, j: null, headers: null}; }
+}
 async function loadGrant(db, cat) {
   try { return await db.prepare('SELECT cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at FROM njc_orbio_grants WHERE cat=?').bind(Number(cat)).first(); }
   catch (e) { if (/no such table/i.test(e?.message || '')) return null; throw e; }
@@ -77,45 +99,172 @@ async function liveGrant(cat, deps) {
   const row = await loadGrant(deps.db, cat); if (!row) return {row: null};
   // The fingerprint, and also the Cat's own ownership epoch and holder: Genesis's epoch rises on every transfer, so a sale
   // and buy-back stays dead even under a resolver that would hand the old fingerprint back.
-  let now, facts; try { [now, facts] = await Promise.all([deps.control(cat), deps.facts(cat)]); } catch { throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.'); }
-  if (!now?.fingerprint || facts?.epoch == null || !facts?.owner) throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.');
+  let now, facts; try { [now, facts] = await Promise.all([deps.control(cat), deps.facts(cat)]); } catch { throw fail('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.', 503); }
+  if (!now?.fingerprint || facts?.epoch == null || !facts?.owner) throw fail('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.', 503);
   if (lower(now.fingerprint) !== lower(row.fingerprint) || String(facts.epoch) !== String(row.epoch) || lower(facts.owner) !== lower(row.holder)) {
     await endGrant(cat, deps, row); return {row: null, ended: 'Control of the Cat changed since its holder connected Orbio, so the connection was revoked (Standard No. 1, Rule G).'}; }
   return {row};
 }
-// A fresh access token, refreshing under a lease: Orbio's refresh tokens are single use, and presenting one twice
-// disconnects the person, so only the request that wins the lease refreshes, and it saves the new pair before using it.
-async function accessFor(row, deps) {
-  const c = deps.config, now = sec(deps.clock());
-  if (row.expires - 60 > now) return (await unseal(row.sealed, c.tokenKey)).access;
+const noGrant = (cat, live) => fail(live.ended || 'JazzCat #' + cat + ' has no Orbio connection. Its holder connects one from /cat/' + cat + '/orbio.', live.ended ? 401 : 409);
+// A fresh access token. It renews `early` seconds before expiry, under a lease: Orbio's refresh tokens are single use,
+// and presenting one twice disconnects the person, so only the request that wins the lease refreshes, and it saves the
+// new pair before using it. A refusal that is final (invalid_grant: the person disconnected the app, or the refresh token
+// was spent) ends the connection here too. Anything else (Orbio down, a timeout, the City's own app credentials) keeps
+// it: the current token is used while it still works, otherwise the call is refused and nothing is spent.
+async function accessFor(row, deps, {early = REFRESH_EARLY_S, force = false} = {}) {
+  const c = deps.config, now = sec(deps.clock()), working = row.expires - 30 > now;
+  if (!force && row.expires - early > now) return (await unseal(row.sealed, c.tokenKey)).access;
   const won = await deps.db.prepare('UPDATE njc_orbio_grants SET lease=? WHERE cat=? AND lease<? AND sealed=?').bind(now + LEASE_S, row.cat, now, row.sealed).run();
   if (!won?.meta?.changes) {
-    await new Promise(r => setTimeout(r, 1500));
+    await new Promise(r => setTimeout(r, deps.leaseWaitMs ?? 1500));
     const again = await loadGrant(deps.db, row.cat);
     if (again && again.sealed !== row.sealed && again.expires - 60 > sec(deps.clock())) return (await unseal(again.sealed, c.tokenKey)).access;
-    throw Error('The Cat\'s Orbio session is renewing; try again in a few seconds.');
+    if (!force && working && again?.sealed === row.sealed) return (await unseal(row.sealed, c.tokenKey)).access;
+    throw fail('The Cat\'s Orbio session is renewing; try again in a few seconds. Nothing was spent.', 503, {degraded: true});
   }
-  const t = await unseal(row.sealed, c.tokenKey), r = await tokenCall({grant_type: 'refresh_token', refresh_token: t.refresh}, deps);
+  const t = await unseal(row.sealed, c.tokenKey);
+  let r; try { r = await tokenCall({grant_type: 'refresh_token', refresh_token: t.refresh}, deps); } catch { r = {ok: false, status: 0}; }
   if (!r.ok) {
-    if (r.error === 'invalid_grant') { await deps.db.prepare('DELETE FROM njc_orbio_grants WHERE cat=? AND sealed=?').bind(row.cat, row.sealed).run(); throw Error('Orbio ended this connection; the holder can connect again.'); }
-    await deps.db.prepare('UPDATE njc_orbio_grants SET lease=0 WHERE cat=?').bind(row.cat).run();
-    throw Error('Orbio did not renew the session (' + r.status + '); try again.');
+    if (r.error === 'invalid_grant') {
+      await endGrant(row.cat, deps, row);
+      throw fail('Orbio ended this connection, so it is closed here too; nothing was spent. The holder connects again from /cat/' + row.cat + '/orbio.', 401);
+    }
+    await deps.db.prepare('UPDATE njc_orbio_grants SET lease=0 WHERE cat=? AND sealed=?').bind(row.cat, row.sealed).run();
+    if (!force && working) return t.access;
+    throw fail('Orbio could not renew the Cat\'s session just now; nothing was spent. Try again shortly.', 503, {degraded: true});
   }
   const sealed = await seal({access: r.access_token, refresh: r.refresh_token || t.refresh}, c.tokenKey);
   await deps.db.prepare('UPDATE njc_orbio_grants SET sealed=?,expires=?,lease=0 WHERE cat=?').bind(sealed, now + Number(r.expires_in || 3600), row.cat).run();
   return r.access_token;
 }
+// Runs one gateway request with the token; a 401 (Orbio expired the token early) renews once and tries again, since a
+// 401 means nothing ran.
+async function withToken(row, token, deps, send) {
+  const r = await send(token); if (r.status !== 401) return r;
+  const fresh = await loadGrant(deps.db, row.cat); if (!fresh) throw noGrant(row.cat, {});
+  return send(await accessFor(fresh, deps, {force: true}));
+}
+
+// What Orbio's answer says the call cost, in micro-USD: the tool body's cost.credit, the X-Orbio-Cost header, or a chat
+// answer's usage.cost. Null when it did not say (or the job is still running): the reservation then stays at the cap.
+function micro(v, up = true) {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? (up ? Math.ceil(v * MICRO - 1e-6) : Math.floor(v * MICRO + 1e-6)) : null;
+  if (typeof v !== 'string' || !/^\d{1,9}(\.\d{1,12})?$/.test(v)) return null;
+  const [w, f = ''] = v.split('.'), frac = Number((f + '0'.repeat(12)).slice(0, 12)) / MICRO;
+  return Number(w) * MICRO + (up ? Math.ceil(frac) : Math.floor(frac));
+}
+function costOf(res) {
+  const j = res.j || {};
+  if (j.status === 'running' || j.cost?.status === 'settling') return null;
+  return micro(j.cost?.credit) ?? micro(res.headers?.get?.('x-orbio-cost') ?? undefined) ?? micro(j.usage?.cost);
+}
+// Orbio's refusals, said plainly. Never the provider's own text; only its short error code.
+function refusal(cat, res, maxCost) {
+  const raw = String(res.j?.error?.code ?? res.j?.code ?? ''), code = /^[a-z0-9_]{1,40}$/i.test(raw) && !/^(orbio_|sk)/i.test(raw) ? raw : null, s = res.status, param = res.j?.error?.param;
+  const e = (message, status, charged = 0) => fail(message, status, {degraded: true, charged, ...(code ? {orbioCode: code} : {})});
+  if (param === 'max_cost' && s === 400) return e('Orbio did not accept the call\'s max_cost on this route, so nothing ran and nothing was charged. New Jazz City never calls Orbio without one; this needs a fix on the City\'s side.', 502);
+  if (/insufficient_budget|max_cost|over_cap|cost_limit/i.test(raw) || param === 'max_cost')
+    return e(`This call would cost more than its cap ($${usd(maxCost)}), so Orbio ran nothing and nothing was charged. Ask for less (a lower limit), or the holder raises the per-call cap at /cat/${cat}/orbio/budget.`, 402);
+  if (s === 402 || /^ORB0[23]$|insufficient_quota|insufficient_balance|wallet_not_activated/i.test(raw))
+    return e(`The holder's Orbio balance cannot cover this call; nothing was charged. The holder tops it up (GET /cat/${cat}/orbio/credit?usd=5 builds a CREDIT purchase for their own wallet) and tries again.`, 402);
+  if (s === 401) return e(`Orbio no longer accepts this Cat's connection; nothing was charged. The holder connects again from /cat/${cat}/orbio.`, 401);
+  if (s === 403) return e(`The holder's Orbio connection does not allow this call; nothing was charged. The holder connects again from /cat/${cat}/orbio.`, 403);
+  if (s === 429) return e('Orbio is busy right now; nothing was charged. Try again in a minute.', 429);
+  if (s >= 400 && s < 500) return e(`Orbio refused the request as written${code ? ' (' + code + ')' : ''}; nothing was charged. Check the arguments against https://www.orbio.so/api/v1/tools or /api/v1/models.`, 400);
+  if (s === 503) return e('Orbio is unavailable right now; nothing was charged. Try again shortly.', 503);
+  if (s >= 200 && s < 300) return e('Orbio answered without a result. If it ran, it cost at most its cap ($' + usd(maxCost) + '), and it is counted at that.', 502, null);
+  return e('Orbio is unavailable right now. If the call ran, it cost at most its cap ($' + usd(maxCost) + '), and it is counted at that. Try again shortly.', 503, null);
+}
+
+// The balance and the app fee, from GET /api/v1/key (balance scope), at most once a minute per Cat. Saved for the
+// Cat's public page, which never calls Orbio itself.
+const keyCache = new WeakMap();
+async function keyRead(cat, holder, token, deps) {
+  const now = sec(deps.clock()), per = keyCache.get(deps.fetcher) ?? new Map(); keyCache.set(deps.fetcher, per);
+  const hit = per.get(Number(cat)); if (hit && hit.holder === lower(holder) && now - hit.at < KEY_TTL_S) return hit;
+  const res = await orbioCall(deps, ORBIO.gateway + '/key', {headers: {authorization: 'Bearer ' + token}, signal: AbortSignal.timeout(10000)});
+  if (!res.ok || !res.j?.balance) return null;
+  const b = res.j.balance, int = v => /^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null;
+  const k = {holder: lower(holder), at: now, available: int(b.available_micro_usd) ?? micro(b.available, false), used: int(b.used_micro_usd) ?? micro(b.used, false),
+    feeBps: Number.isSafeInteger(res.j.app?.fee_bps) ? res.j.app.fee_bps : null};
+  per.set(Number(cat), k);
+  await saveBalance(deps.db, cat, holder, k, now).catch(() => {});
+  return k;
+}
+// A chat model's price per token in micro-USD, at its highest tier, from Orbio's public catalogue (kept an hour).
+const modelCache = new WeakMap();
+async function modelPrice(model, deps) {
+  const now = sec(deps.clock()); let c = modelCache.get(deps.fetcher);
+  if (!c || now - c.at > MODELS_TTL_S) {
+    const res = await orbioCall(deps, ORBIO.models, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)});
+    if (res.ok && Array.isArray(res.j?.data)) { c = {at: now, by: new Map(res.j.data.map(m => [m?.id, m]))}; modelCache.set(deps.fetcher, c); }
+    else if (!c) throw fail('Orbio\'s price list could not be read just now, so the call\'s cost cannot be capped; nothing was called. Try again shortly.', 503, {degraded: true});
+  }
+  const m = c.by.get(model);
+  if (!m) throw fail('Orbio has no model ' + model + '. GET https://www.orbio.so/api/v1/models lists them.', 400);
+  const p = m.pricing || {}, tiers = [p, ...(Array.isArray(p.overrides) ? p.overrides : [])];
+  const top = k => Math.max(...tiers.map(t => Number(t?.[k])).filter(Number.isFinite)), out = m.architecture?.output_modalities;
+  const prompt = top('prompt'), completion = top('completion');
+  if (!(prompt >= 0) || !(completion >= 0) || (Array.isArray(out) && !out.includes('text'))) throw fail(model + ' has no per-token text price, so its cost cannot be capped. Pick a chat model.', 400);
+  return {prompt: prompt * MICRO, completion: completion * MICRO};
+}
+
+// Only the City's runtime (its own secret) or the Cat's current holder (a signed askMessage under 10 minutes old) can
+// spend a Cat's Orbio balance, since it is the holder's money.
+async function authorize(cat, {at, signature}, deps, runtime) {
+  if (runtime) return 'runtime';
+  const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
+  if (!Number.isSafeInteger(t) || t > now + 60 || now - t > ASK_WINDOW_S || typeof signature !== 'string'
+    || !(await deps.signedBy(facts.owner, askMessage({cat, holder: facts.owner, at: t}), signature)))
+    throw fail(`Only the City's runtime or the Cat's current holder (${facts.owner}, signing the ask text under 10 minutes old) can spend this Cat's Orbio balance.`, 401);
+  return 'holder';
+}
+// One Orbio call on the holder's balance, in order: Rule G, the budget (before Orbio is touched), the session, the
+// balance and fee, a reservation of the whole cap, the call with max_cost, and its receipt.
+async function spendCall(cat, {kind, name, via, plan, send, done}, deps) {
+  const live = await liveGrant(cat, deps); if (!live.row) throw noGrant(cat, live);
+  const row = live.row, ctl = {holder: row.holder, fingerprint: row.fingerprint, epoch: row.epoch}, now = sec(deps.clock());
+  const budget = await budgetNow(deps.db, cat, ctl, now);
+  if (budget.left <= 0) throw budgetRefusal(cat, budget);
+  const token = await accessFor(row, deps), key = await keyRead(cat, row.holder, token, deps);
+  const fee = Math.max(Number(deps.config.feeBps ?? APP_FEE_BPS), key?.feeBps ?? 0);
+  if (key?.available === 0) throw refusal(cat, {status: 402, j: null}, 0);
+  let room = Math.floor(budget.left * BPS / (BPS + fee)); if (key?.available != null) room = Math.min(room, key.available);
+  const p = plan(room, budget);
+  const seq = await reserve(deps.db, {cat, holder: row.holder, kind, name, maxCost: p.maxCost, feeBps: fee, via, now, budget});
+  if (seq == null) throw budgetRefusal(cat, await budgetNow(deps.db, cat, ctl, now));
+  let res; try { res = await withToken(row, token, deps, t => send(t, p)); }
+  catch (e) { await release(deps.db, seq).catch(() => {}); throw e; } // the session could not be renewed: nothing reached Orbio
+  if (!res.ok || !done(res)) { const e = refusal(cat, res, p.maxCost); await settle(deps.db, seq, {ok: 0, cost: res.ok ? costOf(res) : e.charged}); throw e; }
+  const cost = costOf(res); await settle(deps.db, seq, {ok: 1, cost});
+  const after = await budgetNow(deps.db, cat, ctl, sec(deps.clock())).catch(() => null);
+  return {res, p, spend: {receipt: seq, maxCost: usd(p.maxCost), cost: cost == null ? null : usd(cost), charged: usd(charged(cost ?? p.maxCost, fee)), appFeeBps: fee,
+    ...(after ? {left: {today: usd(Math.max(0, after.daily - after.today)), thisMonth: usd(Math.max(0, after.monthly - after.month))}} : {}),
+    note: cost == null ? 'Orbio did not report this call\'s cost, so it counts at its cap.' : 'At Orbio\'s reported cost, plus the app fee.'}};
+}
+const tooMuch = (cat, what) => fail(`${what} would cost more than this call may spend under JazzCat #${cat}'s budget, so nothing was called. Ask for less, or its holder raises the cap at /cat/${cat}/orbio/budget.`, 402, {degraded: true});
 
 export async function orbioStatus(cat, deps) {
   const facts = await deps.facts(cat), control = await deps.control(cat).catch(() => null);
   let live = {row: null}; try { if (deps.db?.prepare) live = await liveGrant(cat, deps); } catch (e) { live = {row: null, note: e.message}; }
   const at = sec(deps.clock()), fingerprint = control?.fingerprint ?? null;
+  let budget = null, balance = null;
+  if (deps.db?.prepare && fingerprint) try { budget = budgetView(await budgetNow(deps.db, cat, {holder: facts.owner, fingerprint, epoch: facts.epoch}, at), cat); } catch {}
+  if (live.row) try { const b = await loadBalance(deps.db, cat, live.row.holder);
+    if (b) balance = {available: b.available == null ? null : usd(b.available), used: b.used == null ? null : usd(b.used), appFeeBps: b.fee_bps, readAt: new Date(b.at * 1000).toISOString(),
+      note: 'As Orbio reported it at the Cat\'s last call. This page never calls Orbio.'}; } catch {}
   return {schema: 'njc-cat-orbio/v1', cat: Number(cat), holder: facts.owner, controlFingerprint: fingerprint,
     connected: !!live.row, ...(live.row ? {since: live.row.at, scope: live.row.scope} : {}),
     ...(live.ended ? {ended: live.ended} : {}), ...(live.note ? {note: live.note} : {}),
     ...(!live.row && fingerprint ? {connect: {sign: connectMessage({cat, fingerprint, holder: facts.owner, at}), at,
       how: `The Cat's holder (${facts.owner}) personal_signs this exact text, then POSTs {at, signature} to /cat/${cat}/orbio/connect within 15 minutes and opens the authorizeUrl it returns to sign in with Orbio.`}} : {}),
-    terms: 'The Cat\'s model and tool calls run on the holder\'s own Orbio balance through New Jazz City\'s Orbio app; Orbio shows the app\'s fee on its sign-in screen. The connection ends when control of the Cat changes, or when the holder disconnects.'};
+    ...(live.row ? {balance, ask: {sign: askMessage({cat, holder: facts.owner, at}), at,
+      how: `The holder personal_signs this text and sends {at, signature} with POST /cat/${cat}/orbio/ask or /tool for the next 10 minutes. The City runtime calls under the same budget.`}} : {}),
+    budget, tools: Object.keys(ORBIO_TOOLS),
+    calls: {ask: `POST /cat/${cat}/orbio/ask {messages, model?, max_tokens?, max_cost?, at, signature}`, tool: `POST /cat/${cat}/orbio/tool {name, arguments, max_cost?, at, signature}`,
+      budget: `GET /cat/${cat}/orbio/budget?daily=&monthly=&perCall= then POST it signed`, credit: `GET /cat/${cat}/orbio/credit?usd=10 (unsigned, for the holder's own wallet)`,
+      record: `/cat/${cat}/record (compute)`, disconnect: `POST /cat/${cat}/orbio/disconnect {at, signature}`},
+    terms: 'The Cat\'s model and tool calls run on the holder\'s own Orbio balance through New Jazz City\'s Orbio app; Orbio shows the app\'s fee on its sign-in screen. Every call carries a cost cap (max_cost) and passes the holder\'s daily, monthly and per-call budget first; each one is a receipt on the Cat\'s record. The connection ends when control of the Cat changes, or when the holder disconnects.'};
 }
 
 export async function orbioConnect(cat, {at, signature} = {}, deps) {
@@ -159,8 +308,9 @@ export async function orbioCallback({code, state, error} = {}, deps) {
   await deps.db.prepare(`INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at) VALUES (?,?,?,?,?,?,?,?,0,?)
    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,epoch=excluded.epoch,wallet=excluded.wallet,scope=excluded.scope,sealed=excluded.sealed,expires=excluded.expires,lease=0,at=excluded.at`)
     .bind(s.cat, s.holder, s.fingerprint, s.epoch, wallet, String(r.scope || SCOPE), sealed, now + Number(r.expires_in || 3600), now).run();
+  await keyRead(s.cat, s.holder, r.access_token, deps).catch(() => null); // the first balance, for the Cat's page
   return {schema: 'njc-cat-orbio-connected/v1', cat: s.cat, connected: true, holder: s.holder, controlFingerprint: s.fingerprint, orbioWallet: wallet,
-    note: 'JazzCat #' + s.cat + ' now runs on your Orbio balance. It ends when control of the Cat changes, or when you disconnect.'};
+    note: 'JazzCat #' + s.cat + ' now runs on your Orbio balance, within its budget ($1 a day and $10 a month until you set your own). It ends when control of the Cat changes, or when you disconnect.'};
 }
 
 export async function orbioDisconnect(cat, {at, signature} = {}, deps) {
@@ -172,27 +322,105 @@ export async function orbioDisconnect(cat, {at, signature} = {}, deps) {
   return {schema: 'njc-cat-orbio/v1', cat: Number(cat), connected: false, ended: await endGrant(cat, deps)};
 }
 
-// The Cat asks a model on its holder's Orbio balance. Callers: the City's runtime (its own secret) or the Cat's holder
-// (a signed askMessage under 10 minutes old). Never anyone else, since it spends the holder's balance.
-export async function orbioAsk(cat, {model, messages, max_tokens, at, signature} = {}, deps, {runtime = false} = {}) {
+// The Cat asks a model on its holder's Orbio balance. The cost is capped before the call: the prompt is priced at an
+// upper bound of its tokens (UTF-8 bytes / 2, plus 8 a message) and the model's highest per-token rate, and max_tokens
+// is cut so the prompt and the whole answer fit under the cap, which is sent as max_cost as well.
+export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, signature} = {}, deps, {runtime = false} = {}) {
   configured(deps);
-  if (!runtime) {
-    const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
-    if (!Number.isSafeInteger(t) || t > now + 60 || now - t > ASK_WINDOW_S || typeof signature !== 'string'
-      || !(await deps.signedBy(facts.owner, askMessage({cat, holder: facts.owner, at: t}), signature)))
-      throw Error(`Only the City's runtime or the Cat's current holder (${facts.owner}, signing the ask text under 10 minutes old) can spend this Cat's Orbio balance.`);
-  }
+  const via = await authorize(cat, {at, signature}, deps, runtime);
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
-    throw Error('messages is 1-50 {role: system|user|assistant, content: string}.');
-  if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw Error('messages are over ' + MAX_PROMPT_CHARS + ' characters.');
-  const live = await liveGrant(cat, deps);
-  if (!live.row) throw Error(live.ended || 'JazzCat #' + cat + ' has no Orbio connection. Its holder connects one from /cat/' + cat + '/orbio.');
-  const token = await accessFor(live.row, deps), want = typeof model === 'string' && /^[a-z0-9-]+\/[a-z0-9.:-]+$/i.test(model) ? model : DEFAULT_MODEL;
-  const r = await deps.fetcher(ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
-    headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
-    body: JSON.stringify({model: want, messages, max_tokens: Math.min(Number(max_tokens) || 1024, MAX_TOKENS)})});
-  const j = await r.json().catch(() => null);
-  if (!r.ok || !j?.choices?.length) throw Error('Orbio answered ' + r.status + ': ' + String(j?.error?.message || j?.error || '').slice(0, 160));
+    throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
+  if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw fail('messages are over ' + MAX_PROMPT_CHARS + ' characters.', 400);
+  const want = typeof model === 'string' && /^[a-z0-9~-]+\/[a-z0-9.:-]+$/i.test(model) ? model : DEFAULT_MODEL;
+  const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
+  const price = await modelPrice(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
+  const promptTokens = Math.ceil(body.reduce((n, m) => n + enc.encode(m.content).length, 0) / 2) + 8 * body.length, promptCost = Math.ceil(promptTokens * price.prompt);
+  const {res, p, spend} = await spendCall(cat, {kind: 'model', name: want, via,
+    plan: room => {
+      const cap = ceiling == null ? room : Math.min(room, ceiling);
+      const fit = price.completion > 0 ? Math.floor((cap - promptCost) / price.completion) : MAX_TOKENS;
+      const maxTokens = Math.min(Math.max(1, Math.floor(Number(max_tokens)) || 1024), MAX_TOKENS, fit);
+      if (!(maxTokens >= MIN_TOKENS)) throw tooMuch(cat, 'This prompt and its answer');
+      return {maxTokens, maxCost: Math.max(1, Math.ceil(promptCost + maxTokens * price.completion))};
+    },
+    send: (token, p) => orbioCall(deps, ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
+      headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
+      body: JSON.stringify({model: want, messages: body, max_tokens: p.maxTokens, max_cost: credit(p.maxCost)})}),
+    done: res => Array.isArray(res.j?.choices) && res.j.choices.length > 0}, deps);
+  const j = res.j;
   return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: j.choices[0].message?.content ?? '', usage: j.usage ?? null,
-    paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
+    maxTokens: p.maxTokens, spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
+}
+
+// The Cat runs one Orbio tool from the allowlist on its holder's balance. Its cap is the smallest of the tool's own cap,
+// the caller's max_cost, what the budget has left and the balance; Orbio refuses before running anything quoted above it.
+export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, signature} = {}, deps, {runtime = false} = {}) {
+  configured(deps);
+  const via = await authorize(cat, {at, signature}, deps, runtime);
+  if (!Object.hasOwn(ORBIO_TOOLS, name)) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('arguments is an object, as the tool\'s schema at https://www.orbio.so/api/v1/tools describes.', 400);
+  const {max_cost: _drop, ...input} = args; // only the City sets max_cost
+  if (enc.encode(JSON.stringify(input)).length > MAX_ARGS_BYTES) throw fail('arguments are over ' + MAX_ARGS_BYTES + ' bytes.', 400);
+  const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
+  const {res, spend} = await spendCall(cat, {kind: 'tool', name, via,
+    plan: room => { const maxCost = Math.min(ORBIO_TOOLS[name], room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
+    send: (token, p) => orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
+      headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})}),
+    done: () => true}, deps);
+  const j = res.j || {};
+  return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
+    result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
+}
+
+// The holder's budget for the Cat's Orbio calls: the text to sign (GET), and setting it with the signature (POST).
+async function holderControl(cat, deps) {
+  const [facts, ctl] = await Promise.all([deps.facts(cat), deps.control(cat)]);
+  if (!ctl?.fingerprint) throw fail('Control of JazzCat #' + cat + ' could not be read just now. Try again.', 503);
+  return {facts, ctl: {holder: facts.owner, fingerprint: ctl.fingerprint, epoch: facts.epoch}};
+}
+export async function orbioBudgetText(cat, q = {}, deps) {
+  if (!deps.db?.prepare) throw Error('Orbio connection storage unavailable.');
+  const {ctl} = await holderControl(cat, deps), now = sec(deps.clock()), b = resolveBudget(q, await loadBudget(deps.db, cat, ctl));
+  return {schema: 'njc-cat-orbio-budget/v1', cat: Number(cat), holder: ctl.holder, current: budgetView(await budgetNow(deps.db, cat, ctl, now), cat),
+    proposed: {daily: usd(b.daily), monthly: usd(b.monthly), perCall: usd(b.perCall)}, sign: budgetMessage({cat, ...ctl, ...b, at: now}), at: now,
+    how: `The Cat's holder (${ctl.holder}) personal_signs this exact text, then POSTs {daily, monthly, perCall, at, signature} to /cat/${cat}/orbio/budget within 15 minutes.`};
+}
+export async function orbioBudget(cat, {daily, monthly, perCall, at, signature} = {}, deps) {
+  if (!deps.db?.prepare) throw Error('Orbio connection storage unavailable.');
+  const now = sec(deps.clock()), t = Number(at), {ctl} = await holderControl(cat, deps);
+  if (!Number.isSafeInteger(t) || t > now + 60 || now - t > BUDGET_WINDOW_S) throw fail('at must be the time in the budget text you signed, within the last 15 minutes.', 401);
+  const b = resolveBudget({daily, monthly, perCall}, await loadBudget(deps.db, cat, ctl));
+  if (typeof signature !== 'string' || !(await deps.signedBy(ctl.holder, budgetMessage({cat, ...ctl, ...b, at: t}), signature)))
+    throw fail(`That signature is not the Cat's current holder (${ctl.holder}) signing the budget text from GET /cat/${cat}/orbio/budget.`, 401);
+  await saveBudget(deps.db, cat, ctl, b, t);
+  return {schema: 'njc-cat-orbio-budget/v1', cat: Number(cat), set: true, budget: budgetView(await budgetNow(deps.db, cat, ctl, now), cat)};
+}
+
+// Buy CREDIT for the holder's own Orbio balance: unsigned, and only when the Orbio account connected to the Cat signs in
+// with the holder's own wallet, since CREDIT activates to the wallet it names.
+export async function orbioCredit(cat, {usd: amount, slippageBps} = {}, deps) {
+  configured(deps);
+  const live = await liveGrant(cat, deps); if (!live.row) throw noGrant(cat, live);
+  const {wallet, holder} = live.row;
+  if (!wallet) throw fail(`The Orbio account connected to JazzCat #${cat} signs in with email, not a wallet. CREDIT activates to a wallet's Orbio account, and Orbio email and wallet accounts are separate, so nothing was built. The holder connects Orbio signed in with the holder's wallet (${holder}).`, 409);
+  if (lower(wallet) !== lower(holder)) throw fail(`The Orbio account connected to JazzCat #${cat} signs in with a different wallet than the Cat's holder (${holder}). CREDIT bought here activates to the holder's wallet, which that account cannot spend, so nothing was built.`, 409);
+  return creditPlan({cat, holder, usd: amount, slippageBps: slippageBps == null || slippageBps === '' ? 100 : Number(slippageBps)}, deps);
+}
+
+// The cron's sweep: renew sessions that expire soon, so a Cat that sits idle stays connected, and end the ones whose
+// Cat changed hands (Rule G) without waiting for a call.
+export async function orbioSweep(deps, {limit = SWEEP_LIMIT, within = SWEEP_WINDOW_S} = {}) {
+  configured(deps);
+  const now = sec(deps.clock()); let rows = [];
+  try { rows = (await deps.db.prepare('SELECT cat,sealed FROM njc_orbio_grants WHERE expires<? ORDER BY expires LIMIT ?').bind(now + within, limit).all()).results || []; }
+  catch (e) { if (!/no such table/i.test(e?.message || '')) throw e; }
+  const out = {schema: 'njc-orbio-sweep/v1', checked: rows.length, renewed: 0, ended: 0, failed: 0};
+  for (const r of rows) {
+    try {
+      const live = await liveGrant(r.cat, deps); if (!live.row) { out.ended++; continue; }
+      await accessFor(live.row, deps, {early: within});
+      const after = await loadGrant(deps.db, r.cat); after && after.sealed !== live.row.sealed ? out.renewed++ : out.failed++;
+    } catch (e) { e?.status === 401 ? out.ended++ : out.failed++; }
+  }
+  return out;
 }

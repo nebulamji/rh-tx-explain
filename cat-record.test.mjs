@@ -43,3 +43,15 @@ test('the card splits paid work from anchors and lists in-kind settlements with 
   assert.match(html, /Paid in other tokens/); assert.match(html, /82,465,956\.9\d* RCPT/); assert.match(html, /basescan\.org\/tx\/0x798293fc/);
   assert.match(html, /proof pending/); assert.match(html, /\/cat\/1\/record/);
 });
+
+test('compute spent joins the record in order: paid -> settled -> spent, or names that it was not read', () => {
+  const compute = {calls: 2, settled: 2, spentUsd: '0.0123', head: '0x' + 'ab'.repeat(32), receipts: [{n: 1, kind: 'model'}, {n: 2, kind: 'tool'}], pending: []};
+  const jobs = [{job: 'j1', pay: '1.5', asset: 'USDG'}, {job: 'j2', pay: '2', asset: 'USDG'}];
+  const r = catRecord({cat: '1', wallet: W, rows, income, title, cityJobs: jobs, compute});
+  assert.equal(r.compute.calls, 2); assert.match(r.compute.source, /njc_orbio_spend/); assert.equal(r.compute.head, compute.head);
+  assert.equal(r.flow.order, 'paid -> settled -> spent');
+  assert.equal(r.flow.paid.usdg, 4); assert.deepEqual(r.flow.settled.byAsset, {USDG: 3.5}); assert.equal(r.flow.spent.usd, '0.0123');
+  const none = catRecord({cat: '2', wallet: W, rows: [], income: {error: 'x'}, title: null});
+  assert.deepEqual(none.compute, {error: 'not read'}); assert.equal(none.flow.spent, null); assert.equal(none.flow.settled, null);
+  assert.ok(!/earn/i.test(JSON.stringify(r.flow)));
+});
