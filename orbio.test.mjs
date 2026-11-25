@@ -13,7 +13,7 @@ function d1(db) {
 }
 function fixture(t, {now = 1795600000} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const state = {fingerprint: FP1, owner: HOLDER, clock: now * 1000, calls: [], issued: 0};
+  const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', guarded: true, clock: now * 1000, calls: [], issued: 0};
   const fetcher = async (url, init = {}) => {
     const u = String(url), body = init.body ? (/json/.test(init.headers?.['content-type'] || '') ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : null;
     state.calls.push({url: u, auth: init.headers?.authorization, body});
@@ -25,7 +25,7 @@ function fixture(t, {now = 1795600000} = {}) {
   };
   const deps = {db: d1(db), fetcher, clock: () => state.clock,
     config: {clientId: 'orbio_app_1', clientSecret: 'shh', redirectUri: 'https://city.example/orbio/callback', tokenKey: KEY},
-    facts: async () => ({owner: state.owner, epoch: '3'}), control: async () => ({fingerprint: state.fingerprint}),
+    facts: async () => ({owner: state.owner, epoch: state.epoch}), control: async () => ({fingerprint: state.fingerprint, guarded: state.guarded}),
     signedBy: async (account, message, signature) => signature === 'sig:' + account.toLowerCase() + ':' + message};
   const sign = (who, message) => 'sig:' + who.toLowerCase() + ':' + message;
   return {db, deps, state, sign, now};
@@ -92,6 +92,19 @@ test('Rule G: once control of the Cat changes, the connection is revoked at Orbi
   assert.equal(f.state.calls.filter(x => x.url.startsWith(ORBIO.gateway)).length, 0);
   const s = await orbioStatus('7', f.deps);
   assert.equal(s.connected, false); assert.equal(s.connect.sign, connectMessage({cat: '7', fingerprint: FP2, holder: OTHER, at: f.now}));
+});
+
+test('a sale and buy-back stays dead even if the fingerprint comes back the same', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.epoch = '5';
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /Control of the Cat changed/);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
+  assert.equal(f.state.calls.filter(x => x.url.startsWith(ORBIO.gateway)).length, 0);
+});
+
+test('connect is refused on an unguarded ownership path', async t => {
+  const f = fixture(t), at = f.now - 10; f.state.guarded = false;
+  await assert.rejects(orbioConnect('7', {at, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at}))}, f.deps), /not guarded/);
 });
 
 test('an unreadable control fingerprint refuses the call but keeps the connection', async t => {

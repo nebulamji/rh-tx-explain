@@ -75,9 +75,12 @@ export async function endGrant(cat, deps, row) {
 // A fingerprint that cannot be read refuses the call but keeps the connection (fail closed, not destructive).
 async function liveGrant(cat, deps) {
   const row = await loadGrant(deps.db, cat); if (!row) return {row: null};
-  let now; try { now = await deps.control(cat); } catch { throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.'); }
-  if (!now?.fingerprint) throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.');
-  if (lower(now.fingerprint) !== lower(row.fingerprint)) { await endGrant(cat, deps, row); return {row: null, ended: 'Control of the Cat changed since its holder connected Orbio, so the connection was revoked (Standard No. 1, Rule G).'}; }
+  // The fingerprint, and also the Cat's own ownership epoch and holder: Genesis's epoch rises on every transfer, so a sale
+  // and buy-back stays dead even under a resolver that would hand the old fingerprint back.
+  let now, facts; try { [now, facts] = await Promise.all([deps.control(cat), deps.facts(cat)]); } catch { throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.'); }
+  if (!now?.fingerprint || facts?.epoch == null || !facts?.owner) throw Error('Control of JazzCat #' + cat + ' could not be read just now; nothing was spent. Try again.');
+  if (lower(now.fingerprint) !== lower(row.fingerprint) || String(facts.epoch) !== String(row.epoch) || lower(facts.owner) !== lower(row.holder)) {
+    await endGrant(cat, deps, row); return {row: null, ended: 'Control of the Cat changed since its holder connected Orbio, so the connection was revoked (Standard No. 1, Rule G).'}; }
   return {row};
 }
 // A fresh access token, refreshing under a lease: Orbio's refresh tokens are single use, and presenting one twice
@@ -108,7 +111,7 @@ export async function orbioStatus(cat, deps) {
   let live = {row: null}; try { if (deps.db?.prepare) live = await liveGrant(cat, deps); } catch (e) { live = {row: null, note: e.message}; }
   const at = sec(deps.clock()), fingerprint = control?.fingerprint ?? null;
   return {schema: 'njc-cat-orbio/v1', cat: Number(cat), holder: facts.owner, controlFingerprint: fingerprint,
-    connected: !!live.row, ...(live.row ? {since: live.row.at, orbioWallet: live.row.wallet, scope: live.row.scope} : {}),
+    connected: !!live.row, ...(live.row ? {since: live.row.at, scope: live.row.scope} : {}),
     ...(live.ended ? {ended: live.ended} : {}), ...(live.note ? {note: live.note} : {}),
     ...(!live.row && fingerprint ? {connect: {sign: connectMessage({cat, fingerprint, holder: facts.owner, at}), at,
       how: `The Cat's holder (${facts.owner}) personal_signs this exact text, then POSTs {at, signature} to /cat/${cat}/orbio/connect within 15 minutes and opens the authorizeUrl it returns to sign in with Orbio.`}} : {}),
@@ -120,6 +123,7 @@ export async function orbioConnect(cat, {at, signature} = {}, deps) {
   if (!Number.isSafeInteger(t) || t > now + 60 || now - t > CONNECT_WINDOW_S) throw Error('at must be the time in the text you signed, within the last 15 minutes.');
   const [facts, control] = await Promise.all([deps.facts(cat), deps.control(cat)]);
   if (!control?.fingerprint) throw Error('Control of JazzCat #' + cat + ' could not be read just now. Try again.');
+  if (control.guarded === false) throw Error('JazzCat #' + cat + '\'s ownership path is not guarded, and Standard No. 1 (Rule G) refuses a grant on an unguarded path.');
   const message = connectMessage({cat, fingerprint: control.fingerprint, holder: facts.owner, at: t});
   if (typeof signature !== 'string' || !(await deps.signedBy(facts.owner, message, signature)))
     throw Error(`That signature is not the Cat's current holder (${facts.owner}) signing the text from GET /cat/${cat}/orbio.`);
@@ -143,8 +147,8 @@ export async function orbioCallback({code, state, error} = {}, deps) {
   if (error) throw Error('Orbio sign-in was not completed (' + String(error).slice(0, 60) + ').');
   if (s.exp < now) throw Error('That sign-in took longer than 10 minutes. Start again from /cat/' + s.cat + '/orbio.');
   if (typeof code !== 'string' || !code) throw Error('Missing code.');
-  const control = await deps.control(s.cat);
-  if (!control?.fingerprint || lower(control.fingerprint) !== s.fingerprint) throw Error('Control of JazzCat #' + s.cat + ' changed during sign-in, so nothing was connected.');
+  const [control, facts] = await Promise.all([deps.control(s.cat), deps.facts(s.cat)]);
+  if (!control?.fingerprint || lower(control.fingerprint) !== s.fingerprint || String(facts?.epoch) !== s.epoch || lower(facts?.owner) !== s.holder) throw Error('Control of JazzCat #' + s.cat + ' changed during sign-in, so nothing was connected.');
   const r = await tokenCall({grant_type: 'authorization_code', code, redirect_uri: c.redirectUri, code_verifier: s.verifier}, deps);
   if (!r.ok || !r.refresh_token) throw Error('Orbio did not complete the connection (' + r.status + ').');
   let wallet = null;
