@@ -44,7 +44,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await call('tools/list')).json()).result.tools;
- assert.equal(listing.length,46);
+ assert.equal(listing.length,47);
  assert(listing.some(t=>t.name==='partner_doors'));
  assert(listing.some(t=>t.name==='agent_title'));
  assert(listing.some(t=>t.name==='holder_pass'));
