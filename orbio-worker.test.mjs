@@ -1,0 +1,74 @@
+// Orbio app v2 through the real worker: the MCP lists and finds the new tools, the docs name them, and every route that
+// spends a holder's balance refuses a caller who is neither the holder nor the City runtime. Synthetic chain only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+
+const word = n => BigInt(n).toString(16).padStart(64, '0'), HOLDER = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
+// Every chain read answers: ownerOf and account() an address, the ownership epoch 3, and the control resolver a
+// guarded path. Anything that is not a chain read is offline.
+globalThis.fetch = async (input, init) => {
+  if (!String(init?.body || '').includes('jsonrpc')) return new Response('offline', {status: 404});
+  const body = JSON.parse(init.body), one = x => ({jsonrpc: '2.0', id: x.id, result:
+    x.method === 'eth_chainId' ? '0x1237' : x.method === 'eth_getBlockByNumber' ? {number: '0x100', hash: '0x' + 'a'.repeat(64), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)}
+    : x.method === 'eth_getCode' ? '0x' : x.method !== 'eth_call' ? null
+    : /^0x(6352211e|246a0021)/.test(x.params[0].data) ? '0x' + word(0) .slice(0, 24) + HOLDER
+    : x.params[0].data.startsWith('0x957b389a') ? '0x' + word(3)
+    : '0x' + '0'.repeat(24) + HOLDER + '1'.repeat(64) + word(1) + word(1)});
+  return Response.json(Array.isArray(body) ? body.map(one) : one(body));
+};
+const {default: worker} = await import('./worker.mjs');
+function d1(db) {
+  return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid)}}; };
+    return {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
+      run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; }};
+}
+const sqlite = new DatabaseSync(':memory:');
+const env = {QDB: d1(sqlite), ORBIO_CLIENT_ID: 'orbio_app_test', ORBIO_CLIENT_SECRET: 'shh', ORBIO_TOKEN_KEY: Buffer.alloc(32, 7).toString('base64'), ORBIO_RUNTIME_SECRET: 'runtime-secret'};
+const origin = 'https://fixture.example';
+const mcp = (body, q = '', headers = {}) => worker.fetch(new Request(origin + '/mcp' + q, {method: 'POST', headers, body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), env, {}).then(r => r.json());
+const post = (path, body, headers = {}) => worker.fetch(new Request(origin + path, {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)}), env, {});
+
+test('the MCP lists cat_orbio_ask and cat_orbio_tool, and find_tool finds them', async () => {
+  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, by = n => all.find(t => t.name === n);
+  for (const n of ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool']) assert.ok(by(n), n);
+  assert.deepEqual(by('cat_orbio_tool').inputSchema.properties.name.enum, ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status']);
+  assert.ok(by('cat_orbio').inputSchema.properties.budget && by('cat_orbio').inputSchema.properties.credit);
+  const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent.tools.map(t => t.name);
+  assert.ok((await find('ask a model on orbio')).includes('cat_orbio_ask'));
+  assert.ok((await find('orbio web search')).includes('cat_orbio_tool'));
+  assert.ok((await find('buy CREDIT orbio budget')).includes('cat_orbio'));
+  const slim = (await mcp({method: 'tools/list'})).result.tools;
+  assert.ok(slim.length <= 15);
+});
+
+test('llms.txt and the OpenAPI document name the new routes', async () => {
+  const llms = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
+  for (const s of ['cat_orbio_ask', 'cat_orbio_tool', '/orbio/budget', '/orbio/credit?usd=', 'media.image']) assert.ok(llms.includes(s), s);
+  const paths = (await (await worker.fetch(new Request(origin + '/openapi.json'), env, {})).json()).paths;
+  for (const p of ['/cat/{N}/orbio/ask', '/cat/{N}/orbio/tool', '/cat/{N}/orbio/budget', '/cat/{N}/orbio/credit']) assert.ok(paths[p], p);
+});
+
+test('spend routes refuse anyone who is not the holder or the City runtime, before anything else', async () => {
+  for (const [path, body] of [['/cat/7/orbio/ask', {messages: [{role: 'user', content: 'hi'}]}], ['/cat/7/orbio/tool', {name: 'web.search', arguments: {query: 'x'}}], ['/cat/7/orbio/budget', {daily: '100'}]]) {
+    const r = await post(path, body), j = await r.json();
+    assert.equal(r.status, 401, path); assert.equal(r.headers.get('cache-control'), 'private, no-store');
+    assert.ok(/Only the City's runtime or the Cat's current holder|within the last 15 minutes/.test(j.error), path + ': ' + j.error);
+  }
+  const wrong = await post('/cat/7/orbio/ask', {messages: [{role: 'user', content: 'hi'}]}, {authorization: 'Bearer not-the-secret'});
+  assert.equal(wrong.status, 401);
+  const viaMcp = (await mcp({method: 'tools/call', params: {name: 'cat_orbio_tool', arguments: {cat: 7, name: 'web.search', arguments: {query: 'x'}}}})).result;
+  assert.equal(viaMcp.isError, true); assert.match(viaMcp.content[0].text, /Only the City's runtime/);
+  // the runtime passes auth and is stopped only by the missing connection; nothing reached Orbio
+  const rt = await post('/cat/7/orbio/tool', {name: 'web.search', arguments: {query: 'x'}}, {authorization: 'Bearer runtime-secret'});
+  assert.equal(rt.status, 409); assert.match((await rt.json()).error, /no Orbio connection/);
+});
+
+test('GET /cat/N/orbio shows the budget, tools and call routes while disconnected', async () => {
+  const r = await worker.fetch(new Request(origin + '/cat/7/orbio'), env, {}), s = await r.json();
+  assert.equal(r.headers.get('cache-control'), 'private, no-store');
+  assert.equal(s.connected, false); assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00');
+  assert.ok(s.tools.includes('chain.read')); assert.match(s.calls.tool, /\/cat\/7\/orbio\/tool/); assert.ok(s.connect.sign);
+  const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
+  assert.match(b.sign, /Daily: \$2\.00 \(UTC day\)/);
+});

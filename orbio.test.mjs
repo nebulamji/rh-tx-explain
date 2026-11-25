@@ -1,34 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioAsk, connectMessage, askMessage, disconnectMessage, seal, unseal, ORBIO, DEFAULT_MODEL} from './orbio.mjs';
+import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, DEFAULT_MODEL, MAX_TOKENS} from './orbio.mjs';
+import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
+import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
 const HOLDER = '0x' + 'a'.repeat(40), OTHER = '0x' + 'b'.repeat(40), FP1 = '0x' + '1'.repeat(64), FP2 = '0x' + '2'.repeat(64);
 const KEY = Buffer.alloc(32, 7).toString('base64');
 // D1's prepare/bind/first/run/all over a real SQLite.
 function d1(db) {
-  return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
+  return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid)}}; };
     const self = {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
       run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; return self; }};
 }
-function fixture(t, {now = 1795600000} = {}) {
+const MODELS = {data: [
+  {id: DEFAULT_MODEL, pricing: {prompt: '0.000002', completion: '0.00001'}, architecture: {output_modalities: ['text']}},
+  {id: 'anthropic/claude-opus-x', pricing: {prompt: '0.00001', completion: '0.0001'}, architecture: {output_modalities: ['text']}},
+  {id: 'anthropic/claude-tiered', pricing: {prompt: '0.000001', completion: '0.000005', overrides: [{min_prompt_tokens: 100000, prompt: '0.000004', completion: '0.00002'}]}, architecture: {output_modalities: ['text']}},
+  {id: 'acme/image-only', pricing: {prompt: '0', completion: '0', image: '0.04'}, architecture: {output_modalities: ['image']}}]};
+// Orbio's endpoints, with knobs for each test: refresh refusals, chat and tool answers, the balance, the price list.
+function fixture(t, {now = 1795600000, wallet = '0x' + 'C'.repeat(40)} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', guarded: true, clock: now * 1000, calls: [], issued: 0};
+  const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', guarded: true, clock: now * 1000, calls: [], issued: 0, wallet,
+    refresh: null, models: true, key: {available: '5000000', used: '1000', fee: 1000, status: 200},
+    chat: {status: 200, echo: true, cost: undefined, header: undefined, error: null}, tool: {status: 200, body: null, header: undefined, throws: false}};
   const fetcher = async (url, init = {}) => {
     const u = String(url), body = init.body ? (/json/.test(init.headers?.['content-type'] || '') ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : null;
     state.calls.push({url: u, auth: init.headers?.authorization, body});
-    if (u === ORBIO.token) { state.issued++; return Response.json({access_token: 'orbio_at_' + state.issued, refresh_token: 'orbio_rt_' + state.issued, expires_in: 3600, scope: 'openid wallet balance inference tools'}); }
+    if (u === ORBIO.token) {
+      if (body.grant_type === 'refresh_token' && state.refresh) return Response.json(state.refresh.error ? {error: state.refresh.error} : {}, {status: state.refresh.status});
+      state.issued++; return Response.json({access_token: 'orbio_at_' + state.issued, refresh_token: 'orbio_rt_' + state.issued, expires_in: 3600, scope: 'openid wallet balance inference tools'}); }
     if (u === ORBIO.revoke) return new Response(null, {status: 200});
-    if (u === ORBIO.userinfo) return Response.json({sub: 'u1', wallet_address: '0x' + 'C'.repeat(40)});
-    if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: 'ok from ' + init.headers.authorization}}], usage: {total_tokens: 12}});
+    if (u === ORBIO.userinfo) return Response.json({sub: 'u1', ...(state.wallet ? {wallet_address: state.wallet} : {email: 'cat@example.com'})});
+    if (u === ORBIO.models) return state.models ? Response.json(MODELS) : new Response('down', {status: 502});
+    if (u === ORBIO.gateway + '/key') return state.key.status !== 200 ? new Response('no', {status: state.key.status})
+      : Response.json({object: 'key', balance: {currency: 'USD', available: '5', used: '0.001', available_micro_usd: state.key.available, used_micro_usd: state.key.used}, app: {client_id: 'orbio_app_1', fee_bps: state.key.fee}});
+    if (u === ORBIO.gateway + '/chat/completions') {
+      if (state.chat.status !== 200) return Response.json({error: state.chat.error || {message: 'internal kaboom ' + init.headers.authorization, code: 'server_error'}}, {status: state.chat.status});
+      return Response.json({model: body.model, choices: [{message: {content: state.chat.echo ? 'ok from ' + init.headers.authorization : 'ok'}}], usage: {total_tokens: 12, ...(state.chat.cost != null ? {cost: state.chat.cost} : {})}},
+        {headers: state.chat.header ? {'x-orbio-cost': state.chat.header} : {}}); }
+    if (u.startsWith(ORBIO.gateway + '/tools/')) {
+      if (state.tool.throws) throw new TypeError('network down');
+      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length));
+      return Response.json(state.tool.body ?? {id: 'call_1', tool: name, status: 'completed', result: {ok: true}}, {status: state.tool.status, headers: state.tool.header ? {'x-orbio-cost': state.tool.header} : {}}); }
     return new Response('no', {status: 404});
   };
-  const deps = {db: d1(db), fetcher, clock: () => state.clock,
+  const deps = {db: d1(db), fetcher, clock: () => state.clock, leaseWaitMs: 20,
     config: {clientId: 'orbio_app_1', clientSecret: 'shh', redirectUri: 'https://city.example/orbio/callback', tokenKey: KEY},
     facts: async () => ({owner: state.owner, epoch: state.epoch}), control: async () => ({fingerprint: state.fingerprint, guarded: state.guarded}),
     signedBy: async (account, message, signature) => signature === 'sig:' + account.toLowerCase() + ':' + message};
   const sign = (who, message) => 'sig:' + who.toLowerCase() + ':' + message;
   return {db, deps, state, sign, now};
+}
+// Calls that spend a balance (models and tools); /key, sign-in and refresh do not.
+const spent = f => f.state.calls.filter(x => /\/chat\/completions$|\/tools\//.test(x.url));
+const rows = f => { try { return f.db.prepare('SELECT * FROM njc_orbio_spend ORDER BY seq').all(); } catch { return []; } };
+const asHolder = (f, extra = {}) => { const at = sec(f) - 5; return {...extra, at, signature: f.sign(f.state.owner, askMessage({cat: '7', holder: f.state.owner, at}))}; };
+const sec = f => Math.floor(f.state.clock / 1000);
+async function setBudget(f, q) {
+  const text = await orbioBudgetText('7', q, f.deps);
+  return orbioBudget('7', {...q, at: text.at, signature: f.sign(f.state.owner, text.sign)}, f.deps);
 }
 async function connected(f) {
   const at = f.now - 10, c = await orbioConnect('7', {at, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at}))}, f.deps);
@@ -89,7 +121,7 @@ test('Rule G: once control of the Cat changes, the connection is revoked at Orbi
   const rv = f.state.calls.find(x => x.url === ORBIO.revoke);
   assert.equal(rv.body.token, 'orbio_rt_1'); assert.equal(rv.body.token_type_hint, 'refresh_token');
   assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
-  assert.equal(f.state.calls.filter(x => x.url.startsWith(ORBIO.gateway)).length, 0);
+  assert.equal(spent(f).length, 0);
   const s = await orbioStatus('7', f.deps);
   assert.equal(s.connected, false); assert.equal(s.connect.sign, connectMessage({cat: '7', fingerprint: FP2, holder: OTHER, at: f.now}));
 });
@@ -99,7 +131,7 @@ test('a sale and buy-back stays dead even if the fingerprint comes back the same
   f.state.epoch = '5';
   await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /Control of the Cat changed/);
   assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
-  assert.equal(f.state.calls.filter(x => x.url.startsWith(ORBIO.gateway)).length, 0);
+  assert.equal(spent(f).length, 0);
 });
 
 test('connect is refused on an unguarded ownership path', async t => {
@@ -137,10 +169,309 @@ test('nothing runs before the City\'s Orbio app is configured', async t => {
   const f = fixture(t); f.deps.config = {};
   await assert.rejects(orbioConnect('7', {at: f.now, signature: 'x'}, f.deps), /not set up yet/);
   await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /not set up yet/);
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'x'}}, f.deps, {runtime: true}), /not set up yet/);
+  await assert.rejects(orbioCredit('7', {usd: '5'}, f.deps), /not set up yet/);
 });
 
 test('sealed tokens round-trip and fail under another key', async () => {
   const s = await seal({access: 'a', refresh: 'r'}, KEY);
   assert.deepEqual(await unseal(s, KEY), {access: 'a', refresh: 'r'});
   await assert.rejects(unseal(s, Buffer.alloc(32, 9).toString('base64')));
+});
+
+// ---- v2: refresh, spend control, tools, ledger, CREDIT, degrade (ORBIO-THESIS-v2 B1) ----
+
+test('refresh: a session renews 5 minutes before it expires, saving the new single-use refresh token first', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.clock += (3600 - 200) * 1000; // 200s left: inside the early window
+  const r = await orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  const refreshes = f.state.calls.filter(x => x.url === ORBIO.token && x.body.grant_type === 'refresh_token');
+  assert.equal(refreshes.length, 1); assert.equal(refreshes[0].body.refresh_token, 'orbio_rt_1');
+  assert.equal(r.answer, 'ok from Bearer orbio_at_2');
+  assert.deepEqual(await unseal(f.db.prepare('SELECT sealed FROM njc_orbio_grants WHERE cat=7').get().sealed, KEY), {access: 'orbio_at_2', refresh: 'orbio_rt_2'});
+});
+
+test('refresh: a final refusal (invalid_grant) ends the grant cleanly, revoked and deleted, and nothing is spent', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.refresh = {status: 400, error: 'invalid_grant'}; f.state.clock += 3700 * 1000;
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), e => e.status === 401 && /Orbio ended this connection/.test(e.message));
+  assert.ok(f.state.calls.some(x => x.url === ORBIO.revoke));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
+  assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+  assert.equal((await orbioStatus('7', f.deps)).connected, false);
+});
+
+test('refresh: an Orbio outage keeps the grant; the current token is used while it works, otherwise nothing is spent', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.refresh = {status: 503};
+  f.state.clock += (3600 - 100) * 1000; // still valid for 100s
+  const r = await orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.equal(r.answer, 'ok from Bearer orbio_at_1');
+  assert.equal(f.db.prepare('SELECT lease FROM njc_orbio_grants WHERE cat=7').get().lease, 0);
+  f.state.clock += 200 * 1000; // now expired
+  const before = spent(f).length;
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), e => e.status === 503 && e.degraded && /could not renew/.test(e.message));
+  assert.equal(spent(f).length, before);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 1);
+});
+
+test('refresh: the cron sweep renews sessions that expire soon and ends a sold Cat\'s grant without waiting for a call', async t => {
+  const f = fixture(t); await connected(f);
+  assert.deepEqual(await orbioSweep(f.deps), {schema: 'njc-orbio-sweep/v1', checked: 0, renewed: 0, ended: 0, failed: 0});
+  f.state.clock += (3600 - 600) * 1000;
+  const s = await orbioSweep(f.deps);
+  assert.equal(s.checked, 1); assert.equal(s.renewed, 1);
+  assert.deepEqual(await unseal(f.db.prepare('SELECT sealed FROM njc_orbio_grants WHERE cat=7').get().sealed, KEY), {access: 'orbio_at_2', refresh: 'orbio_rt_2'});
+  f.state.fingerprint = FP2; f.state.owner = OTHER; f.state.clock += 3300 * 1000;
+  assert.equal((await orbioSweep(f.deps)).ended, 1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
+});
+
+test('max_cost: every Orbio call carries one as fixed six-decimal CREDIT, and a caller can only lower it', async t => {
+  const f = fixture(t); await connected(f);
+  const ask = await orbioAsk('7', {messages: [{role: 'user', content: 'price this job'}]}, f.deps, {runtime: true});
+  const chat = spent(f).at(-1).body;
+  assert.match(chat.max_cost, /^\d+\.\d{6}$/); assert.equal(chat.max_tokens, 1024);
+  // 15 tokens at most for the prompt (2 micro-USD each) + 1024 answer tokens at 10: under the default $0.25 per call less the 10% fee
+  assert.equal(chat.max_cost, '0.010270'); assert.equal(ask.spend.maxCost, '0.01027');
+  assert.deepEqual(Object.keys(chat).sort(), ['max_cost', 'max_tokens', 'messages', 'model']);
+  await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz', max_cost: '50'}}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.max_cost, '0.050000'); // the tool's cap, not the caller's 50
+  await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}, max_cost: '0.004'}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.max_cost, '0.004000');
+  await orbioTool('7', {name: 'media.image', arguments: {prompt: 'a cat'}}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.max_cost, '0.227272'); // $0.25 per call, of which 10% is the app fee
+  // a pricey model gets max_tokens cut so the whole answer fits under the cap
+  await orbioAsk('7', {model: 'anthropic/claude-opus-x', max_tokens: MAX_TOKENS, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  const opus = spent(f).at(-1).body;
+  assert.ok(opus.max_tokens < MAX_TOKENS && opus.max_tokens > 2000);
+  assert.ok(Number(opus.max_cost) <= 0.227272 && Number(opus.max_cost) >= opus.max_tokens * 0.0001);
+  assert.ok(spent(f).every(c => /^\d+\.\d{6}$/.test(c.body.max_cost)));
+  // prices are taken at the model's highest tier
+  await orbioAsk('7', {model: 'anthropic/claude-tiered', max_tokens: 100, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.max_cost, '0.002036'); // 9 tokens at most for 'hi' at 4 + 100 at 20 micro-USD
+  await assert.rejects(orbioAsk('7', {model: 'acme/image-only', messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /no per-token text price/);
+});
+
+test('budget: defaults are $1 a day, $10 a month and $0.25 a call; a spent day refuses before Orbio is called', async t => {
+  const f = fixture(t); await connected(f);
+  const s = await orbioStatus('7', f.deps);
+  assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00'); assert.equal(s.budget.monthly, '10.00'); assert.equal(s.budget.perCall, '0.25');
+  for (let i = 0; i < 4; i++) await orbioTool('7', {name: 'media.image', arguments: {prompt: 'cat ' + i}}, f.deps, {runtime: true}); // no cost reported: each counts at its cap
+  assert.equal(spent(f).length, 4);
+  await assert.rejects(orbioTool('7', {name: 'chain.read', arguments: {method: 'eth_blockNumber', params: []}}, f.deps, {runtime: true}),
+    e => e.status === 402 && e.degraded && /today's budget is spent \(\$1\.00 of \$1\.00; it resets at 00:00 UTC\)/.test(e.message) && /Nothing was called/.test(e.message));
+  assert.equal(spent(f).length, 4); assert.equal(rows(f).length, 4);
+});
+
+test('budget: a spent month refuses on a new day', async t => {
+  const f = fixture(t); await connected(f);
+  await setBudget(f, {daily: '0.25', monthly: '0.5', perCall: '0.25'});
+  await orbioTool('7', {name: 'media.image', arguments: {prompt: 'a'}}, f.deps, {runtime: true});
+  f.state.clock += 86400 * 1000; await orbioTool('7', {name: 'media.image', arguments: {prompt: 'b'}}, f.deps, {runtime: true});
+  f.state.clock += 86400 * 1000;
+  await assert.rejects(orbioTool('7', {name: 'web.scrape', arguments: {url: 'https://example.com'}}, f.deps, {runtime: true}), /this month's budget is spent \(\$0\.50 of \$0\.50; it resets on the 1st, UTC\)/);
+  assert.equal(spent(f).length, 2);
+});
+
+test('budget: parallel calls cannot pass it together; one reservation wins and the rest are refused', async t => {
+  const f = fixture(t); await connected(f);
+  await setBudget(f, {daily: '0.3', monthly: '1', perCall: '0.25'});
+  const all = await Promise.allSettled([1, 2, 3, 4, 5].map(i => orbioTool('7', {name: 'media.image', arguments: {prompt: 'cat ' + i}}, f.deps, {runtime: true})));
+  assert.equal(all.filter(r => r.status === 'fulfilled').length, 1);
+  assert.ok(all.filter(r => r.status === 'rejected').every(r => r.reason.status === 402 && /budget/.test(r.reason.message)));
+  assert.equal(spent(f).length, 1); assert.equal(rows(f).length, 1);
+});
+
+test('budget: the holder sets it by signature; a stranger, a replayed older text and amounts past the ceiling are refused', async t => {
+  const f = fixture(t);
+  const text = await orbioBudgetText('7', {daily: '2', monthly: '20', perCall: '0.5'}, f.deps);
+  assert.equal(text.sign, budgetMessage({cat: '7', fingerprint: FP1, holder: HOLDER, daily: 2_000_000, monthly: 20_000_000, perCall: 500_000, at: text.at}));
+  assert.match(text.sign, /Daily: \$2\.00 \(UTC day\)\nMonthly: \$20\.00 \(UTC month\)\nPer call: \$0\.50/);
+  const q = {daily: '2', monthly: '20', perCall: '0.5', at: text.at};
+  await assert.rejects(orbioBudget('7', {...q, signature: f.sign(OTHER, text.sign)}, f.deps), e => e.status === 401);
+  await assert.rejects(orbioBudget('7', {...q, daily: '3', signature: f.sign(HOLDER, text.sign)}, f.deps), e => e.status === 401); // amounts are in the signed text
+  const set = await orbioBudget('7', {...q, signature: f.sign(HOLDER, text.sign)}, f.deps);
+  assert.equal(set.budget.source, 'holder'); assert.equal(set.budget.daily, '2.00');
+  await assert.rejects(orbioBudget('7', {...q, signature: f.sign(HOLDER, text.sign)}, f.deps), /already set/);
+  const old = {daily: '9', monthly: '20', perCall: '0.5', at: text.at - 30};
+  await assert.rejects(orbioBudget('7', {...old, signature: f.sign(HOLDER, budgetMessage({cat: '7', fingerprint: FP1, holder: HOLDER, daily: 9e6, monthly: 20e6, perCall: 5e5, at: old.at}))}, f.deps), /already set/);
+  await assert.rejects(orbioBudgetText('7', {daily: '1000'}, f.deps), /daily is from/);
+  await assert.rejects(orbioBudgetText('7', {perCall: '3'}, f.deps), /perCall must be at most daily/);
+  await assert.rejects(orbioBudgetText('7', {daily: '1e3'}, f.deps), /dollar amount/);
+  await assert.rejects(orbioBudget('7', {...q, at: text.at - 2000, signature: 'x'}, f.deps), /within the last 15 minutes/);
+});
+
+test('budget: after a sale the buyer starts at the defaults and from zero, never the seller\'s settings', async t => {
+  const f = fixture(t); await connected(f);
+  await setBudget(f, {daily: '5', monthly: '50', perCall: '1'});
+  await orbioTool('7', {name: 'media.image', arguments: {prompt: 'a'}}, f.deps, {runtime: true});
+  assert.equal((await orbioStatus('7', f.deps)).budget.spent.today, '0.275'); // the image's own $0.25 cap, plus the 10% app fee
+  f.state.owner = OTHER; f.state.fingerprint = FP2; f.state.epoch = '4';
+  const s = await orbioStatus('7', f.deps);
+  assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00'); assert.equal(s.budget.spent.today, '0.00');
+});
+
+test('tools: only the allowlist runs, by Orbio\'s exact names; nothing else reaches Orbio or the ledger', async t => {
+  const f = fixture(t); await connected(f);
+  assert.deepEqual(Object.keys(ORBIO_TOOLS), ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status']);
+  for (const name of ['social.post', 'media.video', 'web_search', 'workspace.create', 'toString', undefined])
+    await assert.rejects(orbioTool('7', {name, arguments: {}}, f.deps, {runtime: true}), /not one of the Orbio tools a Cat may run/);
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: ['q']}, f.deps, {runtime: true}), /arguments is an object/);
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'x'.repeat(40000)}}, f.deps, {runtime: true}), /bytes/);
+  assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+  const r = await orbioTool('7', {name: 'chain.read', arguments: {method: 'eth_blockNumber', params: []}}, f.deps, {runtime: true});
+  assert.equal(r.tool, 'chain.read'); assert.equal(spent(f).at(-1).url, ORBIO.gateway + '/tools/chain.read');
+  // a stranger cannot run a tool on the holder's balance; the holder's signed ask text can
+  await assert.rejects(orbioTool('7', {name: 'chain.read', arguments: {}}, f.deps), e => e.status === 401 && /Only the City's runtime or the Cat's current holder/.test(e.message));
+  assert.equal((await orbioTool('7', {name: 'chain.read', arguments: {method: 'eth_blockNumber', params: []}, ...asHolder(f)}, f.deps)).tool, 'chain.read');
+});
+
+test('ledger: every call is a receipt; Orbio\'s cost when it says, the cap when it does not, zero when it refused, the cap on a timeout', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.chat.cost = 0.0012;
+  await orbioAsk('7', {messages: [{role: 'user', content: 'secret prompt words'}]}, f.deps, {runtime: true});
+  f.state.tool.body = {id: 't1', status: 'completed', result: {}, cost: {credit: '0.0011', status: 'settled'}};
+  await orbioTool('7', {name: 'web.search', arguments: {query: 'private query'}}, f.deps, {runtime: true});
+  f.state.tool.body = null; f.state.tool.header = '0.000013';
+  await orbioTool('7', {name: 'chain.read', arguments: {method: 'eth_blockNumber', params: []}}, f.deps, {runtime: true});
+  f.state.tool.header = undefined; f.state.tool.status = 402; f.state.tool.body = {error: {code: 'ORB03', message: 'empty'}};
+  await assert.rejects(orbioTool('7', {name: 'web.scrape', arguments: {url: 'https://example.com'}}, f.deps, {runtime: true}), e => e.status === 402 && /balance cannot cover/.test(e.message));
+  f.state.tool = {status: 200, body: null, header: undefined, throws: true};
+  await assert.rejects(orbioTool('7', {name: 'text.decide', arguments: {state: 'x', questions: {}}}, f.deps, {runtime: true}), e => e.status === 503 && /counted at that/.test(e.message));
+  const r = rows(f);
+  assert.deepEqual(r.map(x => [x.seq, x.cat, x.holder, x.kind, x.name, x.cost, x.ok, x.fee_bps, x.via]), [
+    [1, 7, HOLDER, 'model', DEFAULT_MODEL, 1200, 1, 1000, 'runtime'], [2, 7, HOLDER, 'tool', 'web.search', 1100, 1, 1000, 'runtime'],
+    [3, 7, HOLDER, 'tool', 'chain.read', 13, 1, 1000, 'runtime'], [4, 7, HOLDER, 'tool', 'web.scrape', 0, 0, 1000, 'runtime'], [5, 7, HOLDER, 'tool', 'text.decide', null, 0, 1000, 'runtime']]);
+  assert.ok(r.every(x => x.max_cost > 0 && x.at === f.now));
+  assert.ok(!JSON.stringify(r).includes('secret prompt') && !JSON.stringify(r).includes('private query')); // the ledger holds names, never prompts or arguments
+  const l = await spendLedger(f.deps.db, '7');
+  assert.equal(l.calls, 5); assert.equal(l.settled, 5); assert.match(l.head, /^0x[0-9a-f]{64}$/); assert.equal(l.receipts.at(-1).hash, l.head);
+  assert.deepEqual(l.receipts.map(x => x.n), [1, 2, 3, 4, 5]);
+  assert.equal(l.spentUsd, (charged(1200, 1000) + charged(1100, 1000) + charged(13, 1000) + 0 + charged(10_000, 1000)) / 1e6 + ''); // the timeout counts at text.decide's whole cap
+  assert.equal(l.byKind.model.calls, 1); assert.equal(l.byKind.tool.calls, 4);
+  assert.equal((await spendLedger(f.deps.db, '7')).head, l.head); // the same rows hash to the same head
+});
+
+test('CREDIT: built only for the holder\'s own wallet; another wallet or an email account builds nothing', async t => {
+  const f = fixture(t); let reads = 0;
+  f.deps.rpc = async () => { reads++; return []; }; f.deps.sendCheck = async () => { reads++; return {verdict: 'UNKNOWN'}; };
+  await connected(f); // the fixture's Orbio account signs in with 0xccc…, not the holder
+  await assert.rejects(orbioCredit('7', {usd: '10'}, f.deps), e => e.status === 409 && /different wallet than the Cat's holder/.test(e.message) && !e.message.includes('0x' + 'c'.repeat(40)));
+  const g = fixture(t, {wallet: null}); g.deps.rpc = f.deps.rpc; g.deps.sendCheck = f.deps.sendCheck; await connected(g);
+  await assert.rejects(orbioCredit('7', {usd: '10'}, g.deps), /signs in with email, not a wallet/);
+  assert.equal(reads, 0);
+  await assert.rejects(orbioCredit('8', {usd: '10'}, fixture(t).deps), /no Orbio connection/);
+});
+
+const W = n => BigInt(n).toString(16).padStart(64, '0');
+function creditChain(f, {allowance = 3_000_000n, creditOut = 19_047_671n, usdgSpent = 10_000_000n, verdict = 'UNKNOWN'} = {}) {
+  f.state.wallet = HOLDER; const seen = [];
+  f.deps.sendCheck = async (from, to) => { seen.push(['send', from, to]); return {verdict, why: verdict === 'BLOCKED' ? 'Looks like a payee this wallet paid.' : 'never paid', poisonedHistory: []}; };
+  f.deps.listed = () => null;
+  f.deps.rpc = async calls => calls.map(([m, [p]]) => { seen.push([m, p?.to, p?.data?.slice(0, 10)]);
+    if (m === 'eth_chainId') return '0x1237';
+    if (p.data === '0x2f779805') return '0x' + W(64);
+    if (p.data.startsWith('0x70a08231')) return '0x' + W(20_000_000);
+    if (p.data.startsWith('0xdd62ed3e')) return '0x' + W(allowance);
+    if (p.data.startsWith('0x578850c3')) return '0x' + [creditOut, usdgSpent, 0, 2, usdgSpent < 10_000_000n ? 1 : 0, 18_094_775, 952_384].map(W).join('');
+    return null; });
+  return seen;
+}
+test('CREDIT: send check first, an exact approval, buyAndActivate to the same wallet, never signed or sent', async t => {
+  const f = fixture(t), seen = creditChain(f); await connected(f);
+  const p = await orbioCredit('7', {usd: '10'}, f.deps);
+  assert.deepEqual(seen[0], ['send', HOLDER, EXCHANGE]);
+  assert.equal(p.holder, HOLDER); assert.equal(p.beneficiary, HOLDER); assert.deepEqual(p.contracts, {exchange: EXCHANGE, credit: CREDIT, usdg: USDG});
+  assert.equal(p.execution, false); assert.equal(p.signed, false); assert.equal(p.broadcast, false); assert.equal(p.custody, false);
+  assert.deepEqual(p.transactions.map(x => [x.to, x.data.slice(0, 10), x.from, x.chainId, x.value]), [[USDG, '0x095ea7b3', HOLDER, 4663, '0x0'], [USDG, '0x095ea7b3', HOLDER, 4663, '0x0'], [EXCHANGE, '0x6ebadb6e', HOLDER, 4663, '0x0']]);
+  assert.equal(p.transactions[0].data, '0x095ea7b3' + EXCHANGE.slice(2).padStart(64, '0') + W(0)); // the earlier allowance is reset first
+  assert.equal(p.transactions[1].data, '0x095ea7b3' + EXCHANGE.slice(2).padStart(64, '0') + W(10_000_000)); // then exactly the amount
+  const min = 19_047_671n * 9900n / 10000n;
+  assert.equal(p.transactions[2].data, '0x6ebadb6e' + W(10_000_000) + W(min) + HOLDER.slice(2).padStart(64, '0') + W(32));
+  assert.equal(p.quote.minCreditOutAtoms, String(min)); assert.equal(p.quote.creditedAtoms, '18094775'); assert.equal(p.quote.partial, false); assert.equal(p.quote.stop, 'BudgetSpent');
+  assert.ok(!/discount|save|return|yield|earn/i.test(JSON.stringify(p)));
+  const q = fixture(t); creditChain(q, {allowance: 50_000_000n, usdgSpent: 4_000_000n, creditOut: 7_000_000n}); await connected(q);
+  const part = await orbioCredit('7', {usd: '10', slippageBps: '50'}, q.deps);
+  assert.equal(part.transactions.length, 1); assert.equal(part.quote.partial, true); assert.equal(part.quote.stop, 'LiquidityExhausted'); assert.equal(part.quote.slippageBps, 50);
+  await assert.rejects(orbioCredit('7', {usd: '0.5'}, q.deps), /at least 1/);
+  await assert.rejects(orbioCredit('7', {usd: '10', slippageBps: '900'}, q.deps), /slippageBps/);
+});
+
+test('CREDIT: a BLOCKED send check or a listed contract builds nothing', async t => {
+  const f = fixture(t), seen = creditChain(f, {verdict: 'BLOCKED'}); await connected(f);
+  await assert.rejects(orbioCredit('7', {usd: '10'}, f.deps), /Send check BLOCKED/);
+  assert.ok(!seen.some(x => x[0] === 'eth_call'));
+  f.deps.listed = a => a === EXCHANGE ? {kind: 'look-alike'} : null;
+  await assert.rejects(orbioCredit('7', {usd: '10'}, f.deps), /blocklist/);
+  f.deps.listed = () => null; f.deps.sendCheck = async () => { throw Error('rpc down'); };
+  await assert.rejects(orbioCredit('7', {usd: '10'}, f.deps), e => e.status === 503 && /send check could not read/.test(e.message));
+});
+
+test('Rule G still holds: after a sale, ask, tool and CREDIT all refuse, the grant is revoked and nothing is spent', async t => {
+  const f = fixture(t); creditChain(f); await connected(f);
+  f.state.owner = OTHER; f.state.fingerprint = FP2; f.state.epoch = '4';
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'x'}}, f.deps, {runtime: true}), e => e.status === 401 && /Control of the Cat changed/.test(e.message));
+  assert.ok(f.state.calls.some(x => x.url === ORBIO.revoke));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM njc_orbio_grants').get().n, 0);
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /no Orbio connection/);
+  await assert.rejects(orbioCredit('7', {usd: '10'}, f.deps), /no Orbio connection/);
+  // the seller's old ask signature does not reach the buyer's Cat either
+  const at = f.now - 5;
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {}, at, signature: f.sign(HOLDER, askMessage({cat: '7', holder: HOLDER, at}))}, f.deps), e => e.status === 401);
+  assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+});
+
+test('degrade: Orbio down, busy, over the cap or out of balance gives a plain message, never the provider\'s text', async t => {
+  const f = fixture(t); await connected(f);
+  const ask = () => orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  f.state.chat.status = 500;
+  await assert.rejects(ask(), e => e.status === 503 && e.degraded && /Orbio is unavailable/.test(e.message) && !/kaboom|orbio_at_/.test(e.message));
+  f.state.chat.status = 503; await assert.rejects(ask(), e => e.charged === 0 && /nothing was charged/.test(e.message));
+  f.state.chat.status = 429; await assert.rejects(ask(), e => e.status === 429 && /busy/.test(e.message));
+  f.state.chat.status = 402; f.state.chat.error = {code: 'insufficient_budget', message: 'quote 0.5 above max_cost'};
+  await assert.rejects(ask(), e => e.status === 402 && /cost more than its cap/.test(e.message) && e.orbioCode === 'insufficient_budget' && !/quote 0\.5/.test(e.message));
+  f.state.chat.error = {code: 'insufficient_quota', message: 'empty'}; await assert.rejects(ask(), /balance cannot cover/);
+  f.state.chat.status = 400; f.state.chat.error = {code: 'invalid_request', param: 'max_cost', message: 'unknown field'};
+  await assert.rejects(ask(), e => e.status === 502 && /did not accept the call's max_cost/.test(e.message));
+  assert.deepEqual(rows(f).map(r => [r.ok, r.cost]), [[0, null], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
+  // an empty balance (read from /key) refuses before the call
+  f.state.chat = {status: 200, echo: false}; f.state.key.available = '0'; f.state.clock += 61 * 1000;
+  const before = spent(f).length;
+  await assert.rejects(ask(), e => e.status === 402 && /balance cannot cover/.test(e.message)); assert.equal(spent(f).length, before);
+  // the price list down on a cold start: nothing is called
+  const g = fixture(t); g.state.models = false; await connected(g);
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, g.deps, {runtime: true}), e => e.status === 503 && /price list could not be read/.test(e.message));
+  assert.equal(spent(g).length, 0);
+});
+
+test('no route ever returns or throws a token or the app secret', async t => {
+  const f = fixture(t); f.state.chat.echo = false; creditChain(f); const out = [];
+  const grab = async p => { try { out.push(JSON.stringify(await p)); } catch (e) { out.push(e.message, JSON.stringify(e)); } };
+  await grab(orbioStatus('7', f.deps)); await connected(f).then(r => out.push(JSON.stringify(r)));
+  await grab(orbioStatus('7', f.deps)); await grab(orbioBudgetText('7', {}, f.deps)); await grab(setBudget(f, {daily: '2'}));
+  await grab(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}));
+  await grab(orbioTool('7', {name: 'web.search', arguments: {query: 'x'}}, f.deps, {runtime: true}));
+  await grab(orbioCredit('7', {usd: '10'}, f.deps)); await grab(orbioAsk('7', {messages: []}, f.deps));
+  f.state.chat.status = 500; await grab(orbioAsk('7', {messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}));
+  f.state.refresh = {status: 400, error: 'invalid_grant'}; f.state.clock += 3700 * 1000;
+  await grab(orbioTool('7', {name: 'web.search', arguments: {query: 'x'}}, f.deps, {runtime: true}));
+  await grab(spendLedger(f.deps.db, '7'));
+  assert.ok(out.length >= 12);
+  for (const o of out) assert.ok(!/orbio_at_|orbio_rt_|shh|Basic /.test(o), o.slice(0, 200));
+});
+
+test('the public status shows the budget, the tools and the last balance, and never calls Orbio itself', async t => {
+  const f = fixture(t);
+  const before = await orbioStatus('7', f.deps);
+  assert.equal(before.connected, false); assert.equal(before.budget.source, 'default'); assert.deepEqual(before.tools, Object.keys(ORBIO_TOOLS));
+  assert.match(before.calls.credit, /\/cat\/7\/orbio\/credit\?usd=/); assert.equal(before.balance, undefined);
+  await connected(f); f.state.calls.length = 0;
+  const s = await orbioStatus('7', f.deps);
+  assert.equal(f.state.calls.length, 0);
+  assert.equal(s.connected, true); assert.equal(s.balance.available, '5.00'); assert.equal(s.balance.appFeeBps, 1000);
+  assert.equal(s.ask.sign, askMessage({cat: '7', holder: HOLDER, at: f.now}));
+  assert.ok(!JSON.stringify(s).includes('0x' + 'c'.repeat(40))); // the holder's Orbio wallet stays private
+  f.state.clock += 3700 * 1000; f.state.calls.length = 0; await orbioStatus('7', f.deps);
+  assert.equal(f.state.calls.length, 0); // an expired session is not renewed by a public read
 });

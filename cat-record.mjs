@@ -7,6 +7,8 @@
 //   inKind:     house-recorded settlements paid in a token other than USDG, each with its chain, amount and proof
 //   tokenPaid:  reads paid in $FLOW or $RCPT that name this Cat (token_payments)
 //   reputation: from the Cat's title, each naming the registration it scores
+//   compute:    every Orbio call the Cat made on its holder's balance (orbio-budget.mjs spendLedger), in order, hashed
+//               into one head; with paid work and released City Jobs it reads paid -> settled -> spent
 // A token counts as USD only at what a pool could pay; a negotiated mark is shown, never added to a total.
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
@@ -24,7 +26,7 @@ const sum = rows => Math.round(rows.reduce((t, r) => t + Number(r.amount || 0), 
 const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[1] || null;
 // rows: this Cat's Book rows; income: incomeRead of the Cat's own wallet (or {error}); title: the public title's data (or
 // null); tokenPaid: token_payments rows naming this Cat; inKind: IN_KIND[cat].
-export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, at = new Date().toISOString()}) {
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, at = new Date().toISOString()}) {
   const paid = rows.filter(r => Number(r.amount) > 0), anchors = rows.length - paid.length;
   const byBuyer = new Map();
   for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
@@ -59,5 +61,10 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
       credit: agent.credit ? {...agent.credit, scoresRegistration: regOf(agent.credit.source)} : null,
       note: 'Where a source scores an earlier registration of this Cat\'s agent, it says so in scoresRegistration; it is the same Cat.'} : null,
+    compute: compute ? {source: 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through New Jazz City\'s Orbio app', ...compute} : {error: 'not read'},
+    flow: {order: 'paid -> settled -> spent',
+      paid: {usdg: sum(paid), source: 'paidWork (the Book)'},
+      settled: cityJobs ? {released: cityJobs.length, byAsset: cityJobs.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {}), source: 'cityJobs (released from escrow)'} : null,
+      spent: compute ? {usd: compute.spentUsd, calls: compute.calls, head: compute.head, source: 'compute (Orbio, on the holder\'s balance)'} : null},
   };
 }

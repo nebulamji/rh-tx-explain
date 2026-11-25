@@ -44,7 +44,8 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await worker.fetch(new Request('https://fixture.example/mcp?full=1',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),{JAZZ_TOKEN:w},{})).json()).result.tools;
- assert.equal(listing.length,54);
+ assert.equal(listing.length,56);
+ assert(['cat_orbio','cat_orbio_ask','cat_orbio_tool'].every(n=>listing.some(t=>t.name===n)));
  assert(['cat_self','njc_self','find_tool','run_tool'].every(n=>listing.some(t=>t.name===n)));
  const slim=(await (await call('tools/list')).json()).result.tools;
  assert(slim.length<=15&&slim[0].name==='cat_self'&&slim.some(t=>t.name==='find_tool'));

@@ -11,7 +11,8 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS} from './orbio.mjs';
+import {spendLedger} from './orbio-budget.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {partnerDoors} from './partner-doors.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
@@ -649,16 +650,29 @@ const LEG_TOOLS = [
     inputSchema: {type: 'object', required: ['cat', 'chain', 'account'], properties: {cat: CAT_ID, chain: {type: 'string', enum: ['base', 'bnb', 'eth', 'arb']}, account: {type: 'string'}}, additionalProperties: false}},
   {name: 'cat_portal', title: 'Walk a JazzCat into another agent world', description: "Free. The Cats portal: a JazzCat moves into San Verano (GRIFT's agent city on Robinhood Chain) as itself. The resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature checked on chain (ERC-1271), so it goes with the Cat when it sells and only the current holder speaks for it. Call with cat for where it lives; with walk: true for the exact text the holder signs (personal_sign); with enter: {msg, sig} within 60 seconds to move in. New Jazz City relays; it holds no key or token.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, world: {type: 'string', enum: ['sanverano']}, walk: {type: 'boolean'}, enter: {type: 'object', required: ['msg', 'sig'], properties: {msg: {type: 'string'}, sig: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
-  {name: 'cat_orbio', title: "Run a JazzCat on its holder's Orbio balance", description: "Free. Sign in with Orbio for JazzCats: the Cat's current holder connects their own Orbio balance once, and the Cat's model and tool calls run on it through New Jazz City's Orbio app (Orbio shows the app's fee on its sign-in screen). The connection is bound to the Cat's control fingerprint (DoJ Standard No. 1, Rule G) and is revoked the moment control of the Cat changes. Call with cat for its status and the exact text the holder signs; call again with connect: {at, signature} for the Orbio sign-in URL.",
-    inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, connect: {type: 'object', required: ['at', 'signature'], properties: {at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
+  {name: 'cat_orbio', title: "Run a JazzCat on its holder's Orbio balance: connect, budget, CREDIT", description: "Free. Sign in with Orbio for JazzCats: the Cat's current holder connects their own Orbio balance once, and the Cat's model and tool calls run on it through New Jazz City's Orbio app (Orbio shows the app's fee on its sign-in screen). The connection is bound to the Cat's control fingerprint (DoJ Standard No. 1, Rule G) and is revoked the moment control of the Cat changes. Every call is capped (max_cost) and passes the holder's budget first: daily, monthly and per call in USD, $1, $10 and $0.25 until the holder signs their own. Call with cat for its status, budget, last balance and the exact texts the holder signs; connect: {at, signature} for the Orbio sign-in URL; budget: {daily?, monthly?, perCall?} for the budget text, then with {at, signature} to set it; credit: {usd} for unsigned transactions that buy CREDIT on Orbio's order book for the holder's own wallet (only when the connected Orbio account signs in with that wallet). New Jazz City never signs or sends.",
+    inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, connect: {type: 'object', required: ['at', 'signature'], properties: {at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
+      budget: {type: 'object', properties: {daily: {type: 'string', description: 'USD, e.g. "1"'}, monthly: {type: 'string'}, perCall: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
+      credit: {type: 'object', required: ['usd'], properties: {usd: {type: 'string', description: 'USDG to spend, 1 to 1000'}, slippageBps: {type: 'integer', minimum: 0, maximum: 500}}, additionalProperties: false}}, additionalProperties: false}},
+  {name: 'cat_orbio_ask', title: "Ask a model on a JazzCat's holder's Orbio balance (budget-capped)", description: "Spends the holder's Orbio balance, so only the Cat's current holder (personal_sign of the ask text from cat_orbio, under 10 minutes old) or the City runtime can call it. Any chat model in Orbio's catalogue (default anthropic/claude-sonnet-5.5). The cost is capped before the call: the prompt is priced at an upper bound of its tokens and max_tokens is cut so the whole answer fits under the cap, sent to Orbio as max_cost; the holder's daily, monthly and per-call budget is checked and reserved first. Each call is a sequenced receipt on the Cat's record (compute).",
+    inputSchema: {type: 'object', required: ['cat', 'messages'], properties: {cat: CAT_ID, messages: {type: 'array', minItems: 1, maxItems: 50, items: {type: 'object', required: ['role', 'content'], properties: {role: {type: 'string', enum: ['system', 'user', 'assistant']}, content: {type: 'string'}}}},
+      model: {type: 'string'}, max_tokens: {type: 'integer', minimum: 16, maximum: 4096}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
+  {name: 'cat_orbio_tool', title: "Run an Orbio tool for a JazzCat on its holder's balance: web search, X reads, chain reads, image", description: "Spends the holder's Orbio balance; same auth as cat_orbio_ask (the current holder's signed ask text, or the City runtime). Allowlist, by Orbio's exact names: " + Object.keys(ORBIO_TOOLS).join(', ') + " (web search and scrape, X posts, profiles and lookups, chain.read on 14 EVM chains, text.decide, image generation and collecting a slow image). Each call carries max_cost: the smallest of the tool's cap, your max_cost, what the holder's budget has left and the balance; Orbio runs nothing quoted above it. Each call is a sequenced receipt on the Cat's record (compute). Schemas: https://www.orbio.so/api/v1/tools.",
+    inputSchema: {type: 'object', required: ['cat', 'name'], properties: {cat: CAT_ID, name: {type: 'string', enum: Object.keys(ORBIO_TOOLS)}, arguments: {type: 'object'}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
 ];
 // Sign in with Orbio (orbio.mjs): the City's registered Orbio app, its sealed connections in QDB, and Rule G read from
 // Standard No. 1's resolver for the Cat's Genesis token.
 const ORBIO_REDIRECT = 'https://njc-tx-explain.departmentofjazz.workers.dev/orbio/callback';
-const orbioDeps = env => ({db: env?.QDB, fetcher: (...a) => fetch(...a), clock: () => Date.now(),
-  config: {clientId: env?.ORBIO_CLIENT_ID, clientSecret: env?.ORBIO_CLIENT_SECRET, redirectUri: env?.ORBIO_REDIRECT_URI || ORBIO_REDIRECT, tokenKey: env?.ORBIO_TOKEN_KEY},
+// One fetcher per isolate, so the Orbio price list and balance reads are kept between requests (orbio.mjs caches per fetcher).
+const orbioFetch = (...a) => fetch(...a);
+const orbioDeps = env => ({db: env?.QDB, fetcher: orbioFetch, clock: () => Date.now(),
+  config: {clientId: env?.ORBIO_CLIENT_ID, clientSecret: env?.ORBIO_CLIENT_SECRET, redirectUri: env?.ORBIO_REDIRECT_URI || ORBIO_REDIRECT, tokenKey: env?.ORBIO_TOKEN_KEY,
+    ...(Number(env?.ORBIO_APP_FEE_BPS) > 0 ? {feeBps: Number(env.ORBIO_APP_FEE_BPS)} : {})},
   facts: n => catFacts(String(n)), control: n => controlFingerprint({collection: GENESIS, tokenId: String(n)}, {rpc: calls => rpcBatch(calls)}),
-  signedBy: (account, message, signature) => signedBy('rh', account, message, signature)});
+  signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
+  rpc: calls => rpcBatch(calls, OFFICIAL), sendCheck: (from, to) => sendCheck(from, to), listed});
+// A holder's budget call: with a signature it sets the budget; without, it returns the text to sign.
+const orbioBudgetCall = (n, b, deps) => b?.signature ? orbioBudget(n, b, deps) : orbioBudgetText(n, b || {}, deps);
 const isRuntime = (req, env) => !!env?.ORBIO_RUNTIME_SECRET && (req.headers.get('authorization') || '') === 'Bearer ' + env.ORBIO_RUNTIME_SECRET;
 async function portalCall(n, a) {
   const facts = await catFacts(n), world = a.world || 'sanverano';
@@ -666,9 +680,12 @@ async function portalCall(n, a) {
   if (a.walk) return portalWalk({facts, world, fetcher: fetch});
   return portalStatus({facts, world, fetcher: fetch});
 }
-async function legTool(name, a, origin, env) {
+async function legTool(name, a, origin, env, runtime = false) {
   const n = String(a?.cat ?? '');
-  if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : orbioStatus(n, orbioDeps(env));
+  if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : a?.budget ? orbioBudgetCall(n, a.budget, orbioDeps(env))
+    : a?.credit ? orbioCredit(n, a.credit, orbioDeps(env)) : orbioStatus(n, orbioDeps(env));
+  if (name === 'cat_orbio_ask') return orbioAsk(n, a || {}, orbioDeps(env), {runtime});
+  if (name === 'cat_orbio_tool') return orbioTool(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_portal') return portalCall(n, a || {});
   if (name === 'cat_legs') return legsOf(n, env);
   if (name === 'cat_register_tx') { await catFacts(n); return registerTx({chain: a.chain, account: a.account, uri: `${origin}/agents/cat/${n}.json`}); }
@@ -801,8 +818,9 @@ async function catRecordRead(n, env) {
     return (results || []).filter(r => mine(r.path)); } catch { return []; } };
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
-  const [rows, income, title, tokenPaid, cityJobs] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf()]);
-  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs});
+  const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
+  const [rows, income, title, tokenPaid, cityJobs, compute] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf(), computeOf()]);
+  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute});
   if (recordCache.size > 200) recordCache.clear();
   recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
   return value;
@@ -1181,10 +1199,12 @@ async function catSelf(cat, env, origin) {
     record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
       tokenPaidReads: record.tokenPaid.rows,
+      compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
       reputation: rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
         credit: rep.credit ? {score: rep.credit.score, rung: rep.credit.rung, activeLoans: rep.credit.activeLoans, scoresRegistration: rep.credit.scoresRegistration} : null} : null},
     guard: {sendCheck: `${origin}/x402/send-check?from=<payer>&to=<payee>`, blocklist: `${origin}/guard/blocklist`, free: 'for Cat holders, a Cat\'s own wallet and $JAZZ holders'},
-    links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, brief: `${origin}/njc.md`},
+    links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, orbio: `${origin}/cat/${n}/orbio`, brief: `${origin}/njc.md`},
+    compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
 }
 const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
@@ -1530,7 +1550,8 @@ function llmsTxt(origin) {
     `## Meow board`, ``, `- meow_board({handle?}) or GET ${origin}/meows[?handle=…]: every public X post (meow) this week about New Jazz City or its $JAZZ, scored on reach, with each account's share of the week's fee-funded pot and its payout wallet. Link a wallet: POST ${origin}/meows/link {handle, address, signature} (personal_sign "New Jazz City meow link @handle YYYY-MM-DD"). Linked $JAZZ holders get a higher daily meow limit. Agents count. Free.`, ``,
     `## Hookr revenue tokens`, ``, `- revenue_tokens({token?}) or GET ${origin}/hookr/revenue-tokens[?token=0x…]: every Hookr revenue token, its creator, and its holders' income by asset, split into what its doors delivered and bonus deposits; a bonus from the token's own creator is flagged. Free.`, ``,
     `## Free multichain access`, ``, `- market_capabilities({}) or GET ${origin}/markets/capabilities: exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid coverage.`, `- market_read({network,view,asset?,agent?,limit?}) or GET ${origin}/markets: QHooks-listed RH/Base launches and token detail; BNB/Ethereum/Arbitrum exact ERC-20 detail; Solana exact mint supply; view=agent for any ERC-8004 agent on an EVM chain.`, ``, `## Your Cat on every chain`, ``, `- GET ${origin}/cat/{N}/record: any JazzCat's record in one read: paid work from the Book (anchors counted apart), USDG into its own wallet, settlements paid in other tokens (with proof), reads paid in $FLOW or $RCPT, and its reputation with the registration each source scores. Joined by what each payment was for, never by which wallet it landed in.`,
-    `- cat_orbio({cat}, connect?) or GET ${origin}/cat/{N}/orbio: Sign in with Orbio for a JazzCat. Its current holder connects their own Orbio balance once; the Cat's model and tool calls then run on it through New Jazz City's Orbio app. Bound to the Cat's control fingerprint, revoked the moment control changes.`,
+    `- cat_orbio({cat}, connect?, budget?, credit?) or GET ${origin}/cat/{N}/orbio: Sign in with Orbio for a JazzCat. Its current holder connects their own Orbio balance once; the Cat's model and tool calls then run on it through New Jazz City's Orbio app. Bound to the Cat's control fingerprint, revoked the moment control changes. Every call carries max_cost and passes the holder's signed budget first (daily, monthly, per call in USD; $1, $10 and $0.25 by default): GET/POST ${origin}/cat/{N}/orbio/budget. GET ${origin}/cat/{N}/orbio/credit?usd=10: unsigned transactions that buy CREDIT on Orbio's order book for the holder's own wallet, only when the connected Orbio account signs in with that wallet.`,
+    `- cat_orbio_ask({cat, messages, model?, max_tokens?, max_cost?, at, signature}) or POST ${origin}/cat/{N}/orbio/ask, and cat_orbio_tool({cat, name, arguments, max_cost?, at, signature}) or POST ${origin}/cat/{N}/orbio/tool (${Object.keys(ORBIO_TOOLS).join(', ')}): the Cat's model and tool calls on its holder's Orbio balance. Only the current holder (signed ask text, 10 minutes) or the City runtime; each call is capped, budget-checked and a sequenced receipt on the Cat's record (compute: paid -> settled -> spent).`,
     `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_portal({cat, walk?, enter?}) or GET ${origin}/cat/{N}/portal: the Cats portal. A JazzCat walks into San Verano (GRIFT's agent city) as itself: the resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature (ERC-1271), so it goes with the Cat when it sells. walk: true returns the text to sign; enter: {msg, sig} moves it in. New Jazz City relays and holds nothing.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
     `- Base: USDC ${BASE_USDC.toLowerCase()} on eip155:8453 is accepted where the 402 offers it.`,
@@ -1586,6 +1607,11 @@ function openapi(origin) {
   paths['/cat/{N}/portal/enter'] = {post: {operationId: 'cat_portal_enter', summary: "Relay the holder-signed registration; checked against the Cat's wallet (ERC-1271) first", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-portal-enter/v1'}, 400: {description: 'Not this Cat\'s registration, or not signed by its holder'}}}};
   paths['/cat/{N}/orbio'] = {get: {operationId: 'cat_orbio', summary: "Whether a JazzCat runs on its holder's Orbio balance, and the text the holder signs to connect it", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio/v1'}}}};
   paths['/cat/{N}/orbio/connect'] = {post: {operationId: 'cat_orbio_connect', summary: "The holder's signed connect text in, the Orbio sign-in URL out; bound to the Cat's control fingerprint (Standard No. 1, Rule G)", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio-connect/v1'}}}};
+  paths['/cat/{N}/orbio/ask'] = {post: {operationId: 'cat_orbio_ask', summary: "A model call on the holder's Orbio balance: the holder's signed ask text or the City runtime; capped with max_cost and the holder's budget", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio-ask/v1'}, 401: {description: 'Not the holder or the City runtime'}, 402: {description: 'Budget spent, over the cap, or balance empty; nothing was charged'}, 503: {description: 'Orbio unavailable'}}}};
+  paths['/cat/{N}/orbio/tool'] = {post: {operationId: 'cat_orbio_tool', summary: "An allowlisted Orbio tool on the holder's balance (web, X reads, chain.read, text.decide, image); same auth and caps as ask", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio-tool/v1'}, 401: {description: 'Not the holder or the City runtime'}, 402: {description: 'Budget spent, over the cap, or balance empty; nothing was charged'}}}};
+  paths['/cat/{N}/orbio/budget'] = {get: {operationId: 'cat_orbio_budget_text', summary: "The Cat's Orbio budget and the text its holder signs to set daily, monthly and per-call caps (USD)", security: [], parameters: [catParam, ...['daily', 'monthly', 'perCall'].map(name => ({name, in: 'query', required: false, schema: {type: 'string'}}))], responses: {200: {description: 'njc-cat-orbio-budget/v1'}}},
+    post: {operationId: 'cat_orbio_budget', summary: 'Set the budget with the holder\'s signature (JSON body: daily, monthly, perCall, at, signature), within 15 minutes', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio-budget/v1'}, 401: {description: 'Not signed by the current holder'}}}};
+  paths['/cat/{N}/orbio/credit'] = {get: {operationId: 'cat_orbio_credit', summary: "Unsigned transactions that buy CREDIT on Orbio's order book (buyAndActivate) for the holder's own wallet; send check first, never signed or sent", security: [], parameters: [catParam, {name: 'usd', in: 'query', required: true, schema: {type: 'string'}}, {name: 'slippageBps', in: 'query', required: false, schema: {type: 'integer'}}], responses: {200: {description: 'njc-cat-orbio-credit/v1'}, 409: {description: 'Not connected, or the Orbio account is not the holder\'s wallet'}}}};
   paths['/cat/{N}/legs'] = {get: {operationId: 'cat_legs', summary: "A JazzCat's accounts and payees on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-legs/v1'}, 400: {description: 'Unknown Cat or unreadable chain'}}}};
   paths['/cat/{N}/legs/bind'] = {get: {operationId: 'cat_bind_leg_message', summary: 'The text the holder and the account sign to bind an account on another chain', security: [], parameters: [catParam, ...['chain', 'account', 'agentId'].map(name => ({name, in: 'query', required: name !== 'agentId', schema: {type: 'string'}}))], responses: {200: {description: 'Message to sign'}}},
     post: {operationId: 'cat_bind_leg', summary: 'Bind with the holder and account signatures (JSON body: chain, account, agentId?, at, holderSignature, accountSignature)', security: [], parameters: [catParam], responses: {200: {description: 'Bound; returns the Cat\'s legs'}, 400: {description: 'Signature or epoch check failed'}}}};
@@ -1691,15 +1717,21 @@ export default {
         if (c[2] === '/enter' && req.method === 'POST') { const b = await req.json().catch(() => ({})); return json(await legTool('cat_portal', {cat: c[1], enter: {msg: b.msg, sig: b.sig}}, url.origin, env)); }
         return json({error: 'GET /cat/{N}/portal, GET /cat/{N}/portal/walk, POST /cat/{N}/portal/enter {msg, sig}', execution: false}, 405);
       } catch (e) { return json({error: e.message, execution: false}, 400); } } }
-    { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask)?$/); if (c) { count(env, ctx, 'orbio');
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
+      // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
+      const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
-        const deps = orbioDeps(env), body = req.method === 'POST' ? await req.json().catch(() => ({})) : null;
-        if (!c[2] && req.method === 'GET') return json(await orbioStatus(c[1], deps));
-        if (c[2] === '/connect' && req.method === 'POST') return json(await orbioConnect(c[1], body, deps));
-        if (c[2] === '/disconnect' && req.method === 'POST') return json(await orbioDisconnect(c[1], body, deps));
-        if (c[2] === '/ask' && req.method === 'POST') return json(await orbioAsk(c[1], body, deps, {runtime: isRuntime(req, env)}));
-        return json({error: 'GET /cat/N/orbio · POST /cat/N/orbio/connect {at, signature} · POST /cat/N/orbio/disconnect {at, signature} · POST /cat/N/orbio/ask'}, 405);
-      } catch (e) { return json({error: e.message, custody: false}, 400); } } }
+        const deps = orbioDeps(env), body = req.method === 'POST' ? await req.json().catch(() => ({})) : null, q = Object.fromEntries(url.searchParams);
+        if (!c[2] && req.method === 'GET') return out(await orbioStatus(c[1], deps));
+        if (c[2] === '/connect' && req.method === 'POST') return out(await orbioConnect(c[1], body, deps));
+        if (c[2] === '/disconnect' && req.method === 'POST') return out(await orbioDisconnect(c[1], body, deps));
+        if (c[2] === '/ask' && req.method === 'POST') return out(await orbioAsk(c[1], body, deps, {runtime: isRuntime(req, env)}));
+        if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: isRuntime(req, env)}));
+        if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
+        if (c[2] === '/budget' && req.method === 'POST') return out(await orbioBudget(c[1], body, deps));
+        if (c[2] === '/credit' && req.method === 'GET') return out(await orbioCredit(c[1], q, deps));
+        return out({error: 'GET /cat/N/orbio · POST /cat/N/orbio/connect {at, signature} · POST /cat/N/orbio/disconnect {at, signature} · POST /cat/N/orbio/ask · POST /cat/N/orbio/tool · GET or POST /cat/N/orbio/budget · GET /cat/N/orbio/credit?usd='}, 405);
+      } catch (e) { return out({error: e.message, custody: false, ...(e.degraded ? {degraded: true} : {}), ...(e.orbioCode ? {orbioCode: e.orbioCode} : {})}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     if (url.pathname === '/orbio/callback' && req.method === 'GET') { count(env, ctx, 'orbio-callback');
       const page = (title, line) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p><a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
       try { const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env)); return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note); }
@@ -1844,7 +1876,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
-      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env)); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
@@ -1943,6 +1975,7 @@ export default {
     ctx.waitUntil(refreshTitles(env).catch(() => {})); // title for AI agents: keep every stored agent title current
     ctx.waitUntil(appendTransfers(env).catch(() => {})); // chain of title: new ERC-8004 transfers
     ctx.waitUntil(priceTransfers(env).catch(() => {})); // price at transfer: money in the same transaction as each change of hands
+    ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
   },
 };
 export {PAID_RUN, catWallet};
