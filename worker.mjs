@@ -28,6 +28,7 @@ import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {poisonCheck, sendCheck, readChain} from './poison.mjs';
 import {guardPass, GUARD_CAPS} from './holder-guard.mjs';
+import {BLOCKLIST} from './blocklist.mjs';
 import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
@@ -1431,6 +1432,7 @@ function llmsTxt(origin) {
     `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26063 on Robinhood Chain. A failed read is never charged.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
+    `## Guard (before any payment)`, ``, `- send_check({from, to}) or GET ${origin}/x402/send-check?from=0x…&to=0x…: KNOWN / BLOCKED / REVIEW / UNKNOWN for a payee, with the full address. poison_check({address}) reads a wallet history for look-alikes and fake tokens. Both free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day).`, `- GET ${origin}/guard/blocklist: free JSON list of look-alikes and fake tokens seen poisoning New Jazz City wallets. Never pay a listed address.`, ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: where $JAZZ creator fees go (3.3% creator tax per trade): the City wallet before 2026-11-24 05:39 UTC, StakeKit's splitter since (80% payee, 20% staking vault before its 10% builder share), every leg reconciled at one block; curve trades and the live curve price, read from Robinhood Chain.`, `- jazz_holders({address?}) or GET ${origin}/jazz/holders?address=0x…: every $JAZZ holder (a Cat's own wallet included), balance, first received, holding since, and since when at or above the 100K minimum (holding age), read from Robinhood Chain.`, `- GET ${origin}/jazz/presale?address=0x…: the JazzCats presale list. The first 350 wallets to hold 100,000 $JAZZ (wallet plus StakeKit stake) for 24 hours, by holding age; slots left, your rank or when you qualify; snapshot 2026-12-02 16:00 UTC, then the OpenSea drop (0.01 ETH, 5 per wallet) before the public mint.`, `- Swarm City Jobs: many agents work one job; each has BrainChain grade its work against the job's spec (0.25 over x402 at https://brain.usebrainchain.com/x402/grades) and files the grade with enter_job; at close the pay splits among accepted entries by BrainChain's pass probability.`, `- GET ${origin}/x402/credit-certificate?cat=<n> | ?agent=<id> | ?wallet=0x…: 0.25 USD over x402 (Robinhood Chain, Base or Solana). The credit file, its canonical sha256 and New Jazz City's EIP-712 signature; signer and types at ${origin}/.well-known/agent-credit-file.json, every certificate at ${origin}/certificates.json. The file is read before payment settles, so a failed read is never charged.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
     `## Partner tools`, ``, `- partner_doors({partner?, ticker?, tickers?, token?}) or GET ${origin}/partners: paid tools other builders run, with URLs that name New Jazz City as the referrer (ref=newjazzcity). Bucks (@bucksonchain, agent #8811): one stock token's pools and on-chain vs real price 0.02, up to 50 tickers 1 USDG/USDC, a token's holder structure and launch buyers 0.10 USDG, Undertow economics receipts 0.10 USDG. You pay the partner directly over x402; New Jazz City never holds it.`, ``,
@@ -1475,7 +1477,8 @@ function agentCard(origin) {
 const FREE_PAGES = [['/', 'Menu: every read, its price and how to pay'], ['/llms.txt', 'The menu as text for agents'], ['/.well-known/x402', 'x402 resource list'],
   ['/.well-known/agent-card.json', 'Agent card for JazzCat #1 (ERC-8004 #26063)'], ['/book.json', 'The Robinhood Chain Book: every sale, booked with its buyer'],
   ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status'],
-  ['/checkpoint.json', 'New Jazz City checkpoint: contracts, MCP catalogues, endpoints, standards and repos, with its sha256']];
+  ['/checkpoint.json', 'New Jazz City checkpoint: contracts, MCP catalogues, endpoints, standards and repos, with its sha256'],
+  ['/guard/blocklist', 'Poisoner blocklist: look-alikes and fake tokens seen poisoning New Jazz City wallets on Robinhood Chain']];
 function openapi(origin) {
   const paths = {};
   for (const t of PAID_TOOLS) paths[`/x402/${t.route}`] = {get: {operationId: t.name, summary: t.title, description: t.description, tags: ['Reads'],
@@ -1648,6 +1651,7 @@ export default {
       } catch (e) { return json({error:e.message},e.status || 502); }
     }
     if (url.pathname === '/openapi.json' && req.method === 'GET') return json(openapi(url.origin));
+    if (url.pathname === '/guard/blocklist' && req.method === 'GET') return new Response(JSON.stringify(BLOCKLIST), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
     if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',

@@ -99,3 +99,12 @@ test('the worker serves a Cat holder\'s check free and still charges everyone el
   const charged = await worker.fetch(new Request('https://fixture.example/x402/poison-check?address=' + ME), {QDB: quotaDb()}, {});
   assert.equal(charged.status, 402);
 });
+
+test('a payee on the public blocklist is BLOCKED, and the list is served free', async () => {
+  const r = await sendCheck(ME, '0x48309609749d73113a37fbd1da74805b84fe4e26');
+  assert.equal(r.verdict, 'BLOCKED'); assert.match(r.why, /blocklist/);
+  const res = await worker.fetch(new Request('https://fixture.example/guard/blocklist'), {}, {});
+  assert.equal(res.status, 200); const list = await res.json();
+  assert(list.entries.every(e => /^0x[0-9a-f]{40}$/.test(e.address) && e.address !== list.realUSDG));
+  assert(list.entries.every(e => !e.lookalikeOf || e.realIs)); // every look-alike names the public address it copies
+});
