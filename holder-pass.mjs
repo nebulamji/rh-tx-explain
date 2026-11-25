@@ -3,8 +3,9 @@
 // arrive, never a promised amount, and never described as an investment or a return.
 import {TIERS, tierOf} from './tiers.mjs';
 import {MEOWS_PER_DAY, linkMessage} from './meows.mjs';
+import {FIRST_LOOK_MS} from './work-board.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
-const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? 15 : 0, meowsPerDay: MEOWS_PER_DAY[t.level],
+const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? FIRST_LOOK_MS / 60_000 : 0, meowsPerDay: MEOWS_PER_DAY[t.level],
   // City Jobs first call follows the site's tier table (functions/_lib/tiers.js): Bandleader and Headliner only.
   cityJobs: t.level >= 1 ? (t.level >= 3 ? 'first call on every new City Job, and post City Jobs with no city fee' : 'post City Jobs with no city fee') : null,
   cityJobsFirstCall: t.level >= 3, catPriority: t.level >= 1 ? 'your Cats with more $JAZZ in their own wallet take City work first' : null});
