@@ -4,6 +4,7 @@
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
 import {lookalike, skeleton} from './lookalike.mjs';
+import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const REAL = {'0x5fc5360d0400a0fd4f2af552add042d716f1d168': 'USDG'}; // canonical tokens on Robinhood Chain, by contract
@@ -113,13 +114,16 @@ async function read(address) {
   seen.delete(me);
   const lookalikes = [];
   for (const s of seen) for (const r of real) { const m = lookalike(s, r); if (m) lookalikes.push({real: r, fake: s, sameEnds: ends(r), sameFirst: m.prefix, sameLast: m.suffix, realMiddle: r.slice(6, 14), fakeMiddle: s.slice(6, 14)}); }
+  // on New Jazz City's public blocklist: a counterparty or a token seen poisoning the City's wallets
+  const blocklisted = [...new Set([...seen, ...tokens])].map(listed).filter(Boolean);
   const flags = [];
+  if (blocklisted.length) flags.push(`${blocklisted.length} address(es) from New Jazz City's poisoner blocklist in this history`);
   if (lookalikes.length) flags.push(`${lookalikes.length} lookalike address(es) in this history: pay only the full address`);
   if (poisoned.length) flags.push(`${poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`);
   const result = {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
     realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
-    lookalikes, poisoned: poisoned.slice(0, 25), flags,
-    verdict: lookalikes.length || poisoned.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
+    lookalikes, poisoned: poisoned.slice(0, 25), blocklisted, flags,
+    verdict: lookalikes.length || poisoned.length || blocklisted.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
     by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
   return {me, result, known, seen, poisoned};
 }
@@ -136,8 +140,10 @@ export async function sendCheck(from, to) {
   const alikeSeen = [...seen].filter(s => s !== dest && !known.payees.has(s) && lookalike(dest, s));
   const planted = poisoned.some(p => p.from === dest || p.to === dest);
   const full = a => ({address: a, ...(known.payees.get(a) ? {lastPaid: known.payees.get(a)} : {})});
+  const onList = listed(dest);
   let verdict, why;
-  if (dest === me) { verdict = 'REVIEW'; why = 'This is the paying wallet itself.'; }
+  if (onList) { verdict = 'BLOCKED'; why = `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`; }
+  else if (dest === me) { verdict = 'REVIEW'; why = 'This is the paying wallet itself.'; }
   else if (alikeKnown.length && !paid) { verdict = 'BLOCKED'; why = `Looks like ${alikeKnown[0]}, an address this wallet has paid, but it is a different address. Do not send.`; }
   else if (planted && !paid) { verdict = 'BLOCKED'; why = 'This address shows up in this wallet\'s history only through fake tokens or transfers this wallet never sent. Do not send.'; }
   else if (alikeKnown.length) { verdict = 'REVIEW'; why = `This wallet has paid both this address and a look-alike (${alikeKnown[0]}). Confirm the full address with the payee before sending.`; }
