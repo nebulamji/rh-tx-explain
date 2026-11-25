@@ -30,12 +30,12 @@ import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {poisonCheck, sendCheck, readChain} from './poison.mjs';
 import {guardPass, GUARD_CAPS} from './holder-guard.mjs';
-import {BLOCKLIST} from './blocklist.mjs';
+import {BLOCKLIST, listed} from './blocklist.mjs';
 import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, baseRpc, parsePaymentTx, quoteRaw, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 // The token-quote seal: HMAC-SHA256 keyed from the worker's secret, domain-separated. No secret, no pinned quotes (the
 // retry is then checked against a fresh quote with 5% slack, as before).
 async function quoteSeal(text) {
@@ -864,11 +864,14 @@ async function paid(req, url, work, reqOf = ledgerReq) {
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = parsePaymentTx(req.headers.get('x-payment-tx'));
-  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
+  const payToken = parsePayToken(req.headers.get('x-pay-token'));
+  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payToken, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
+  if (payToken && !req.headers.get('x-payment')) return anyCoinOffer(url, {usd, payToken, payTo: payToken.chain === 'base' ? baseReq?.payTo : requirement.payTo});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
-  if (!header) return offer('Payment required', 402, await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []));
+  if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
+    {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
@@ -899,8 +902,22 @@ async function paid(req, url, work, reqOf = ledgerReq) {
 // A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
 // fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
 // the claim, so the same transfer can retry the same URL; nothing is charged for a read that didn't run.
-async function tokenPaid(url, work, {cat, usd, payTx, sig, payTo, quote}) {
-  const symbol = Object.keys(PAY_TOKENS).find(s => PAY_TOKENS[s].chain === payTx.chain);
+const tokenRpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
+// A quote in any coin with a deep enough pool (token-pay.mjs anyCoin): pinned and sealed like a $FLOW/$RCPT quote.
+async function anyCoinOffer(url, {usd, payToken, payTo}) {
+  if (!payTo) return json({error: `This Cat has no ${payToken.chain} payee; pay in USDG over x402.`}, 402);
+  let coin; try { coin = await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: e.message, paid: false}, 402); }
+  const raw = quoteRaw(usd, coin.priceUsd, coin.decimals), expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS, path = url.pathname + url.search;
+  const quote = `ANY.${raw}.${expires}.${await SEAL()(quoteText({symbol: coin.id, raw: raw.toString(), to: payTo, path, expires}))}`;
+  return json({x402Version: 1, error: 'Payment required', alternatives: [{token: coin.symbol, contract: coin.address, chain: coin.chain, chainId: coin.chainId, payTo, amountRaw: raw.toString(), priceUsd: coin.priceUsd,
+    poolLiquidityUsd: coin.liquidityUsd, usd, validSeconds: QUOTE_SECONDS, quote, how: `Transfer at least amountRaw of this token to payTo on ${coin.chain}, then call this URL again with X-PAY-TOKEN (the same), X-PAYMENT-QUOTE: <quote>, X-PAYMENT-TX: ${coin.chain}:<tx hash> and X-PAYMENT-SIG: the sending wallet's personal_sign of "New Jazz City read ${coin.chain}:<tx hash> ${path}".`}]}, 402);
+}
+async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payTo, quote}) {
+  if (payToken && payToken.chain !== payTx.chain) return json({error: 'X-PAY-TOKEN and X-PAYMENT-TX name different chains.', paid: false}, 402);
+  const any = payToken ? {id: `ANY:${payToken.chain}:${payToken.address}`, token: {chain: payToken.chain, address: payToken.address}} : null;
+  if (any && !quote) return json({error: 'Any-coin payments need the pinned quote: send X-PAYMENT-QUOTE from the 402.', paid: false}, 402);
+  if (any && listed(payToken.address)) return json({error: 'That token is on New Jazz City\'s poisoner blocklist.', paid: false}, 402);
+  const symbol = any ? any.id : Object.keys(PAY_TOKENS).find(s => PAY_TOKENS[s].chain === payTx.chain);
   if (!payTo) return json({error: `This Cat has no ${payTx.chain} payee; pay in USDG over x402.`, paid: false}, 402);
   const db = HOLDER_ENV?.QDB; if (!db?.prepare) return json({error: 'Token payments are unavailable here; pay over x402.', paid: false}, 503);
   // A pinned quote from the 402 (X-PAYMENT-QUOTE) fixes the amount; without one, a fresh quote with 5% slack, as before.
@@ -909,7 +926,7 @@ async function tokenPaid(url, work, {cat, usd, payTx, sig, payTo, quote}) {
   let need = pinned?.raw;
   if (need == null) { try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); } }
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
-  const v = await verifyTokenPayment(payTx, {symbol, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
+  const v = await verifyTokenPayment(payTx, {symbol, token: any?.token, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
   if (pinned && v.at > pinned.expires) return json({error: 'The transfer landed after its quote expired; request a fresh 402 and pay that quote.', paid: false}, 402);
   // Only the wallet that sent the transfer can spend it: a hash copied off the chain, or someone else's transfer to the payee, pays for nothing.

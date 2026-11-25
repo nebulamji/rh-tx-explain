@@ -45,10 +45,36 @@ export function quoteRaw(usd, priceUsd, decimals = 18) {
 export const quoteText = ({symbol, raw, to, path, expires}) => `token-quote/v1 ${symbol} ${raw} ${String(to).toLowerCase()} ${path} ${expires}`;
 export async function readQuote(header, {symbol, payTo, path, seal, now = Date.now()}) {
   const m = /^([A-Z]{2,10})\.(\d{1,40})\.(\d{9,11})\.([0-9a-f]{64})$/.exec(String(header || '').trim());
-  if (!m || !seal || m[1] !== symbol) return null;
-  const [, sym, raw, expires, mac] = m;
+  // an any-coin quote's header starts ANY; its MAC covers the full token id (chain:address), so it can't pay in another coin
+  if (!m || !seal || (m[1] !== symbol && !(m[1] === 'ANY' && symbol.startsWith('ANY:')))) return null;
+  const [, , raw, expires, mac] = m;
   if (Number(expires) * 1000 < now - QUOTE_SECONDS * 1000) return null; // a transfer may land up to one more window late
-  return mac === await seal(quoteText({symbol: sym, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires)} : null;
+  return mac === await seal(quoteText({symbol, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires)} : null;
+}
+
+// Any coin (KB 11-25: "cats should be able to take ANY coin"): an ERC-20 on Robinhood Chain or Base pays a read when
+// its own deepest DexScreener pair holds at least ANY_MIN_LIQ_USD and ten times the price of the read, so a thin or
+// fake pool can't buy a read for dust. Blocklisted tokens are refused. The buyer names it with X-PAY-TOKEN: <chain>:<address>.
+export const ANY_MIN_LIQ_USD = 1000, ANY_LIQ_MULTIPLE = 10;
+const DEX_CHAIN = {robinhood: 'robinhood', base: 'base'}, CHAIN_IDS = {robinhood: 4663, base: 8453};
+export const parsePayToken = header => {
+  const m = /^(robinhood|base):(0x[0-9a-fA-F]{40})$/.exec(String(header || '').trim());
+  return m ? {chain: m[1], address: m[2].toLowerCase()} : null;
+};
+export async function anyCoin({chain, address}, usd, {rpc, listed = () => null, fetcher = fetch} = {}) {
+  if (!DEX_CHAIN[chain] || !/^0x[0-9a-f]{40}$/.test(address)) throw Error('X-PAY-TOKEN must be robinhood:<token address> or base:<token address>.');
+  if (listed(address)) throw Error('That token is on New Jazz City\'s poisoner blocklist.');
+  const [dec, sym] = await Promise.all([rpc(chain, 'eth_call', [{to: address, data: '0x313ce567'}, 'latest']), rpc(chain, 'eth_call', [{to: address, data: '0x95d89b41'}, 'latest'])]);
+  const decimals = Number(BigInt(dec && dec !== '0x' ? dec : '0x0'));
+  if (!(decimals > 0 && decimals <= 36)) throw Error('Not an ERC-20 with decimals on ' + chain + '.');
+  const j = await fetcher('https://api.dexscreener.com/latest/dex/tokens/' + address).then(r => r.json()).catch(() => null);
+  const own = (j?.pairs || []).filter(x => x.chainId === DEX_CHAIN[chain] && (x.baseToken?.address || '').toLowerCase() === address)
+    .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0];
+  const priceUsd = Number(own?.priceUsd), liquidityUsd = Number(own?.liquidity?.usd || 0), need = Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd);
+  if (!(priceUsd > 0)) throw Error('No live price for this token on ' + chain + '.');
+  if (liquidityUsd < need) throw Error(`Its deepest pool holds $${Math.round(liquidityUsd)}; paying a read needs at least $${need}. Pay in USDG over x402.`);
+  let symbol = null; try { const b = sym.slice(2); symbol = new TextDecoder().decode(new Uint8Array(b.slice(128, 128 + parseInt(b.slice(64, 128), 16) * 2).match(/../g).map(x => parseInt(x, 16)))); } catch {}
+  return {id: `ANY:${chain}:${address}`, symbol, chain, chainId: CHAIN_IDS[chain], address, decimals, priceUsd, liquidityUsd, pair: own.pairAddress};
 }
 export async function tokenOffers({usd, payTo, basePayTo, path, seal}, fetcher = fetch) {
   const out = [];
@@ -73,8 +99,8 @@ export const parsePaymentTx = header => {
 };
 
 // Check a transfer receipt against a quote. rpc(chain, method, params) returns the JSON-RPC result.
-export async function verifyTokenPayment({chain, hash}, {symbol, payTo, minRaw, maxAgeSeconds = QUOTE_SECONDS * 2}, rpc, now = Date.now()) {
-  const t = PAY_TOKENS[symbol];
+export async function verifyTokenPayment({chain, hash}, {symbol, token = null, payTo, minRaw, maxAgeSeconds = QUOTE_SECONDS * 2}, rpc, now = Date.now()) {
+  const t = token || PAY_TOKENS[symbol];
   if (!t || t.chain !== chain) return {ok: false, reason: `${symbol} payments are on ${t?.chain}`};
   const rc = await rpc(chain, 'eth_getTransactionReceipt', [hash]);
   if (!rc) return {ok: false, reason: 'transaction not found yet; wait for it to land and retry'};
