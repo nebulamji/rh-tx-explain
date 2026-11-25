@@ -29,22 +29,12 @@ export function commitmentOf(code, up, size, salt) {
   return keccak(fromHex('0x' + asset32(code).slice(2) + word(up ? 1 : 0) + word(size) + salt.slice(2)));
 }
 
-// The house Cats' rules, from their traits (Cat Minds; jazzcats scripts/cat-calls-rule.mjs): loyalty >= 50 follows the
-// move over the lookback, under 50 fades it; craving sets the lookback; courage sets the size.
-function traits(id) {
-  const h = BigInt(keccak(new TextEncoder().encode('jazzcats-temperament-v1' + String(id))));
-  const [courage, greed, loyalty, craving, talent] = [0, 1, 2, 3, 4].map(k => Number((h >> BigInt(16 * k)) % 100n));
-  return {courage, greed, loyalty, craving, talent};
-}
-export function houseRule(cat) {
-  const t = traits(cat), lookback = [60, 30, 15, 5][Math.min(3, Math.floor(t.craving / 25))];
-  return {follow: t.loyalty >= 50, lookback, size: t.courage >= 50 ? 3 : 1, says: `${t.loyalty >= 50 ? 'follows' : 'fades'} the last ${lookback} minutes`};
-}
-export const HOUSE_CATS = {1: 'ETH', 2: 'SOL', 3: 'ETH'};
+// The house Cats, by personality only. Their strategies are for the Cats and their holders, never a public surface.
+export const HOUSE_CATS = {1: 'the contrarian', 2: 'the chaser', 3: 'the hothead'};
 
 export const CAT_CALLS_TOOLS = [
   {name: 'cat_calls', title: "A JazzCat's calls and Chops, or the board",
-    description: 'Free. Every JazzCat call is sealed on Robinhood Chain before the move and scored by an independent judge at its horizon. With cat: its Chops under its current owner and over its life (wins, losses, forfeits, edge in bps), its calls with direction, size, market, prices and the tx, and its rule if it is a house Cat. Without cat: the board (Cats and the agents calling for them) and recent calls. Calls are a public record, not advice; they have shown no edge.',
+    description: 'Free. Every JazzCat call is sealed on Robinhood Chain before the move and scored by an independent judge at its horizon. With cat: its Chops under its current owner and over its life (wins, losses, forfeits, edge in bps), its calls with direction, size, market, prices and the tx. Without cat: the board (Cats and the agents calling for them) and recent calls. Calls are a public record, not advice; they have shown no edge.',
     inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, call: {type: 'integer', minimum: 0}}, additionalProperties: false}},
   {name: 'cat_call_plan', title: "Make your Cat's call (unsigned)",
     description: "Free. For a Cat's current holder: prepares a call as unsigned transactions. Seal it now (commit: a hash, so nobody sees the call until you reveal it), then reveal it (any time before the judge settles at the horizon). Returns the salt: keep it, because a call that is never revealed settles as a full loss at its size. Markets: BTC, ETH, SOL, AVAX, HL:<coin> (Hyperliquid perps), PM:<id> (Polymarket), KS:<ticker> (Kalshi). Size 1 to 5, horizon 1 hour to 30 days. Checks on chain that the wallet controls the Cat and that its path is guarded.",
@@ -61,7 +51,7 @@ export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
   const out = {...d, callBook: CALL_BOOK, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
     note: 'A public sealed record, not advice. Chops count wins and losses by size; an unrevealed call is a full loss.',
     board: 'https://newjazzcity.pages.dev/api/public/chops?network=mainnet'};
-  if (cat != null && HOUSE_CATS[cat]) out.rule = {market: HOUSE_CATS[cat], ...houseRule(cat), every: 'hour', horizon: '1 hour'};
+  if (cat != null && HOUSE_CATS[cat]) out.houseCat = HOUSE_CATS[cat];
   return out;
 }
 
