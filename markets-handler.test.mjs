@@ -6,7 +6,7 @@ test('HTTP/MCP capabilities match and new tools retain old catalogue',async()=>{
  const h=await (await request('/markets/capabilities')).json();
  const m=await (await request('/mcp',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'market_capabilities',arguments:{}}})).json();
  assert.deepEqual(h,m.result.structuredContent);
- const list=await (await request('/mcp',{jsonrpc:'2.0',id:1,method:'tools/list'})).json();
+ const list=await (await request('/mcp?full=1',{jsonrpc:'2.0',id:1,method:'tools/list'})).json();
  const names=list.result.tools.map(t=>t.name);for(const name of ['market_read','market_capabilities','income_read','job_receipt','city_economics','qhooks_trade'])assert(names.includes(name));
 });
 test('HTTP refuses duplicate and unknown query arguments before fetching',async()=>{

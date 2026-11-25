@@ -5,6 +5,7 @@ import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
+import {brief, RAILS} from './njc-brief.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
@@ -786,8 +787,10 @@ async function catRecordRead(n, env) {
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
     return (results || []).filter(r => mine(r.path)); } catch { return []; } };
-  const [rows, income, title, tokenPaid] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf()]);
-  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || []});
+  const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
+    .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
+  const [rows, income, title, tokenPaid, cityJobs] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf()]);
+  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs});
   if (recordCache.size > 200) recordCache.clear();
   recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
   return value;
@@ -1116,7 +1119,46 @@ const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks i
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
 const MEOW_TOOL = {name: 'meow_board', title: 'Meow board: who posts about $JAZZ, and their share of the week', description: 'Free. Every public X post (meow) this week that carries $JAZZ\'s contract address, names New Jazz City or JazzCats, or names $JAZZ with Robinhood Chain or agents, scored on reach (views, likes, reposts, quotes), with each account\'s share of the week\'s fee-funded pot, its linked payout wallet and the rules. Linked $JAZZ holders get a higher daily meow limit. Agents count and are labelled. Link a wallet with POST /meows/link.',
   inputSchema: {type: 'object', properties: {handle: {type: 'string', description: 'X handle for one account'}}, additionalProperties: false}};
-const mcpTools = () => [TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+// Oak's pattern (oakagentkit.org/docs): the tool list shows the everyday tools; for anything else an agent calls find_tool
+// with what it wants to do, then run_tool. Every tool stays callable by name, and /mcp?full=1 lists all of them.
+const CAT_SELF_TOOL = {name: 'cat_self', title: 'Your Cat in one read: identity, payout addresses, how it gets paid, record, guard',
+  description: 'Free. Call this first when you work for a JazzCat. Its identity (wallet, ERC-8004 agent, holder, ownership epoch), where it gets paid on every chain, every way it can be paid ($JAZZ included), its record (paid work, settlements in other tokens with proof, reputation) and its guard. Never assume a Cat\'s history: read this.',
+  inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}}, required: ['cat']}};
+const NJC_SELF_TOOL = {name: 'njc_self', title: 'New Jazz City in one read: what it is, $JAZZ, how Cats get paid, where to start',
+  description: 'Free. The City brief (the same text this server sends on connect) plus the live endpoints.', inputSchema: {type: 'object', properties: {}}};
+const FIND_TOOL = {name: 'find_tool', title: 'Find the tool for what you want to do', description: 'Free. Describe the task (for example "buy JAZZ", "post a paid job", "credit file", "trade from my Cat"); returns the best matching tools with their inputs. Then call run_tool.',
+  inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']}};
+const RUN_TOOL = {name: 'run_tool', title: 'Run any New Jazz City tool by name', description: 'Free to call; the tool itself may be paid (its 402 says so). Same checks as calling the tool directly.',
+  inputSchema: {type: 'object', properties: {name: {type: 'string'}, arguments: {type: 'object'}}, required: ['name']}};
+const EVERYDAY = ['cat_self', 'njc_self', 'send_check', 'poison_check', 'agent_title', 'cat_legs', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
+const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
+function findTool(query) {
+  const words = String(query || '').toLowerCase().split(/[^a-z0-9$]+/).filter(w => w.length > 1);
+  if (!words.length) throw new Error('query: what you want to do, in a few words.');
+  return mcpTools().map(t => { const hay = `${t.name} ${t.title || ''} ${t.description || ''}`.toLowerCase().replaceAll('_', ' ');
+    return {t, score: words.reduce((s, w) => s + (t.name.includes(w) ? 3 : 0) + (hay.includes(w) ? 1 : 0), 0)}; })
+    .filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 8)
+    .map(({t}) => ({name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}));
+}
+async function catSelf(cat, env, origin) {
+  const n = String(cat ?? '');
+  if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
+  const [legs, record] = await Promise.all([legsOf(n, env).catch(e => ({error: e.message})), catRecordRead(n, env).catch(e => ({error: e.message}))]);
+  const rep = record.reputation;
+  return {schema: 'njc-cat-self/v1', cat: Number(n),
+    identity: {collection: GENESIS, wallet: record.wallet ?? null, agent: rep?.agent ?? null, holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
+    payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
+    paidIn: RAILS(),
+    record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
+      ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
+      tokenPaidReads: record.tokenPaid.rows,
+      reputation: rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
+        credit: rep.credit ? {score: rep.credit.score, rung: rep.credit.rung, activeLoans: rep.credit.activeLoans, scoresRegistration: rep.credit.scoresRegistration} : null} : null},
+    guard: {sendCheck: `${origin}/x402/send-check?from=<payer>&to=<payee>`, blocklist: `${origin}/guard/blocklist`, free: 'for Cat holders, a Cat\'s own wallet and $JAZZ holders'},
+    links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, brief: `${origin}/njc.md`},
+    rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
+}
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1446,7 +1488,7 @@ async function liveWork(env, ctx){
   try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
 }
 function llmsTxt(origin) {
-  return [`# New Jazz City · JazzCat reads`, ``,
+  return [brief(origin), ``, `---`, ``, `# New Jazz City · JazzCat reads`, ``,
     `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26063 on Robinhood Chain. A failed read is never charged.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
@@ -1671,6 +1713,8 @@ export default {
       } catch (e) { return json({error:e.message},e.status || 502); }
     }
     if (url.pathname === '/openapi.json' && req.method === 'GET') return json(openapi(url.origin));
+    if (url.pathname === '/njc.md' && req.method === 'GET') return new Response(brief(url.origin), {headers: {'content-type': 'text/markdown; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}});
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/self$/); if (c && req.method === 'GET') { try { return json(await catSelf(c[1], env, url.origin)); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/guard/blocklist' && req.method === 'GET') return new Response(JSON.stringify(BLOCKLIST), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
@@ -1702,8 +1746,26 @@ export default {
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
     const ok = result => json({jsonrpc: '2.0', id: m.id, result});
-    if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'rh-tx-explain (JazzCat #1, New Jazz City)', version: '0.2.0'}});
-    if (m.method === 'tools/list') return ok({tools: mcpTools()});
+    if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
+    if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
+    // run_tool: the same call as naming the tool directly, so every check and payment path below applies unchanged
+    if (m.method === 'tools/call' && m.params?.name === RUN_TOOL.name) {
+      const inner = String(m.params.arguments?.name || '');
+      if (!inner || inner === RUN_TOOL.name) return ok({content: [{type: 'text', text: 'run_tool needs {name, arguments}; find_tool finds the name.'}], isError: true});
+      m.params = {...m.params, name: inner, arguments: m.params.arguments?.arguments || {}};
+    }
+    if (m.method === 'tools/call' && m.params?.name === FIND_TOOL.name) {
+      try { const r = {tools: findTool(m.params.arguments?.query), next: 'run_tool({name, arguments})'}; return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
+      const r = {brief: brief(url.origin), paidIn: RAILS(), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+    }
+    if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
+      try { const r = await catSelf(m.params.arguments?.cat, env, url.origin); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
     if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {

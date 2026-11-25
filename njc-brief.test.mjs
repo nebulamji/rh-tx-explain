@@ -1,0 +1,31 @@
+// The City brief reaches every agent on connect, and the Oak-style router keeps the tool list short without hiding any tool.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from './worker.mjs';
+import {brief, RAILS} from './njc-brief.mjs';
+const mcp = (body, q = '') => worker.fetch(new Request('https://fixture.example/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), {}, {}).then(r => r.json());
+
+test('the brief names $JAZZ, every rail and the first calls, from live constants', () => {
+  const b = brief('https://fixture.example');
+  for (const s of ['$JAZZ', 'USDG on Robinhood Chain', 'USDC on Base', 'USDC on Solana', '$FLOW', '$RCPT', 'QHooks escrow', 'BNB Chain', 'cat_self', 'find_tool']) assert(b.includes(s), s);
+  assert(RAILS().length >= 6);
+});
+
+test('initialize sends the brief as instructions; /njc.md serves the same text', async () => {
+  const init = await mcp({method: 'initialize', params: {protocolVersion: '2025-06-18'}});
+  assert.equal(init.result.instructions, brief('https://fixture.example'));
+  const md = await (await worker.fetch(new Request('https://fixture.example/njc.md'), {}, {})).text();
+  assert.equal(md, init.result.instructions);
+});
+
+test('the default list is the everyday tools; find_tool finds the rest and run_tool runs them', async () => {
+  const slim = (await mcp({method: 'tools/list'})).result.tools.map(t => t.name);
+  assert.equal(slim[0], 'cat_self'); assert(slim.includes('find_tool') && slim.includes('run_tool') && slim.includes('send_check'));
+  assert(!slim.includes('stake_kit_status'));
+  const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'staking status for a coin'}}})).result.structuredContent.tools.map(t => t.name);
+  assert(found.includes('stake_kit_status'));
+  const self = (await mcp({method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'njc_self', arguments: {}}}})).result.structuredContent;
+  assert.match(self.brief, /New Jazz City/);
+  const bad = (await mcp({method: 'tools/call', params: {name: 'cat_self', arguments: {cat: 9999}}})).result;
+  assert.equal(bad.isError, true);
+});

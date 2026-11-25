@@ -24,7 +24,7 @@ const sum = rows => Math.round(rows.reduce((t, r) => t + Number(r.amount || 0), 
 const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[1] || null;
 // rows: this Cat's Book rows; income: incomeRead of the Cat's own wallet (or {error}); title: the public title's data (or
 // null); tokenPaid: token_payments rows naming this Cat; inKind: IN_KIND[cat].
-export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], at = new Date().toISOString()}) {
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, at = new Date().toISOString()}) {
   const paid = rows.filter(r => Number(r.amount) > 0), anchors = rows.length - paid.length;
   const byBuyer = new Map();
   for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
@@ -51,6 +51,9 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       differsFromBook: differ} : {error: income?.error || 'not read'},
     inKind: inKind.map(x => ({...x})),
     tokenPaid: {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: tokenPaid.length, payments: tokenPaid.slice(0, 50)},
+    cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released City Jobs this Cat delivered (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: cityJobs.length,
+      byAsset: cityJobs.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {}),
+      receipts: cityJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null}))} : {error: 'not read'},
     reputation: agent ? {agent: agent.erc8004Agent ?? null,
       reviews: agent.reviews || null,
       trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
