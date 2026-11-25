@@ -60,7 +60,8 @@ export async function readCityWork(db){
 }
 // First look (KB 11-24): $JAZZ holders see a job FIRST_LOOK_MS before the open board does. firstSeen maps workKey(row)
 // to when the board first saw it; without a verified holder, work first seen inside the window is counted, not listed.
-export const FIRST_LOOK_MS=15*60_000;
+// 6 hours since KB 11-24: 15 minutes was too short for holders to realistically see new work.
+export const FIRST_LOOK_MS=6*60*60_000;
 export const workKey=r=>JSON.stringify([r.board,r.url,r.title]);
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');

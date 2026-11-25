@@ -14,7 +14,8 @@ test('first look: a new job is counted, not listed, for the open board, and list
   assert.deepEqual(open.jobs.map(j => j.title), ['Old job']); assert.equal(open.firstLook.held, 1); assert.equal(open.firstLook.holder, false);
   const h = projectWorkBoard(cache, {now, firstSeen, holder: {tier: {name: 'Member'}}});
   assert.deepEqual(h.jobs.map(j => [j.title, !!j.firstLook]), [['Old job', false], ['New job', true]]); assert.equal(h.firstLook.early, 1);
-  const later = projectWorkBoard(cache, {now: now + FIRST_LOOK_MS, firstSeen});
+  // The window is 6 hours, longer than a stored board stays fresh: read it from a board gathered when the window ends.
+  const later = projectWorkBoard({...cache, at: new Date(now + FIRST_LOOK_MS).toISOString()}, {now: now + FIRST_LOOK_MS, firstSeen});
   assert.equal(later.jobs.length, 2);
 });
 
@@ -33,7 +34,7 @@ test('verifyHolder accepts today\'s signed proof and never touches the read quot
 test('holder pass: tier, seniority, unlocks, staking off until switched on, and prepared next steps', () => {
   const p = holderPass({address: '0x' + 'c'.repeat(40), balance: 1_200_000, staked: 0, daysAboveMinimum: 40}, {day: '2026-11-24'});
   assert.equal(p.tier.name, 'Player'); assert.equal(p.next.name, 'Bandleader'); assert.equal(p.seniority.step, 1);
-  assert.equal(p.unlocks.freePaidReadsPerDay, 100); assert.equal(p.unlocks.firstLookOnNewJobsMinutes, 15); assert.equal(p.unlocks.meowsPerDay, 5);
+  assert.equal(p.unlocks.freePaidReadsPerDay, 100); assert.equal(p.unlocks.firstLookOnNewJobsMinutes, 360); assert.equal(p.unlocks.meowsPerDay, 5);
   assert.equal(p.unlocks.cityJobsFirstCall, false); assert.equal(p.tiers.find(t => t.name === 'Bandleader').cityJobsFirstCall, true);
   assert.equal(p.staking.live, false); assert(p.next_steps.some(s => s.call?.tool === 'buy_jazz')); assert(!p.next_steps.some(s => s.call?.tool === 'stake_kit_tx'));
   const s = holderPass({address: '0x' + 'c'.repeat(40), balance: 50, daysAboveMinimum: null}, {staking: {splitter: '0x1', vault: '0x2'}});
