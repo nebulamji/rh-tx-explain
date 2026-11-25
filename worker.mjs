@@ -780,16 +780,16 @@ async function catPage(n, url) {
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
 async function catRecordRead(n, env) {
-  const hit = recordCache.get(n); if (hit && Date.now() - hit.at < 300000) return hit.value;
+  const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   const wallet = await catWallet(n);
-  const titleOf = () => fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null).then(j => j?.data || j || null).catch(() => null);
+  const titleOf = () => fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).then(j => j?.data || j || null).catch(() => null); // a cold title read takes ~7-10s (see catAgentOf)
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
     return (results || []).filter(r => mine(r.path)); } catch { return []; } };
   const [rows, income, title, tokenPaid] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf()]);
   const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || []});
   if (recordCache.size > 200) recordCache.clear();
-  recordCache.set(n, {at: Date.now(), value});
+  recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
   return value;
 }
 async function coinPage(url, env, ctx) {
