@@ -9,55 +9,143 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 const REAL = {'0x5fc5360d0400a0fd4f2af552add042d716f1d168': 'USDG'}; // canonical tokens on Robinhood Chain, by contract
 const LOOKS = ['USDG', 'USDC', 'USDT', 'WETH', 'ETH', 'PRIORS', 'CREDIT'];
 const WINDOW = 29000n, WINDOWS = 8; // the public RPC allows ~30k blocks per log query without an address filter
-const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase();
-async function rpc(calls) {
+// Payees: USDG and $JAZZ are real contracts, so a nonzero Transfer out of a wallet needs that wallet's own say (or an
+// allowance it gave). Dust sent *to* a wallet from a look-alike, and zero-value transferFrom rows, never make an address
+// "known" (11-24 review: the old set counted anyone who sent the wallet real USDG, which a poisoner can do for a cent).
+const PAYEE_TOKENS = ['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc'];
+const PAYEE_DAYS = 14, PAYEE_STEP = 100000n; // the read proxy allows 100k blocks per address-filtered log query
+const BATCH = 20; // and refuses a JSON-RPC batch much past 20 calls
+const PAYEE_MAX = 5000, PAYEE_BUDGET = 15000;
+const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
+const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
+const amount = d => BigInt(d && d !== '0x' ? d : '0x0');
+const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
+export async function readChain(calls) {
+  const out = [];
+  for (let i = 0; i < calls.length; i += BATCH) out.push(...await batch(calls.slice(i, i + BATCH)));
+  return out;
+}
+// A busy wallet's logs can outgrow the proxy's answer in one batch: after a few tries a batch splits in half, and only a
+// single call that keeps failing means the chain is unreachable.
+async function batch(calls) {
   if (!calls.length) return [];
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
       const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
     } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
+  if (calls.length > 1) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
 }
+const rpc = readChain;
 const str = h => { if (!h || h === '0x') return null; const b = h.slice(2); try { const n = parseInt(b.slice(64, 128), 16); return new TextDecoder().decode(new Uint8Array(b.slice(128, 128 + n * 2).match(/../g).map(x => parseInt(x, 16)))); } catch { return null; } };
 // what a symbol says once invisible and look-alike characters are dropped
 const plain = skeleton;
 const ends = a => a.slice(2, 6) + '…' + a.slice(-4);
-export async function poisonCheck(address) {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(address || '')) throw new Error('address (0x…) is required.');
+// Every address this wallet really paid in USDG or $JAZZ over the last `days`, with the latest payment to each. Kept 5
+// minutes per wallet: a holder checking several payees in a row costs one history read (~6 proxy batches), not six.
+const PAYEE_TTL = 300000, payeeCache = new Map();
+export async function knownPayees(address, days = PAYEE_DAYS) {
+  const me = address.toLowerCase(), key = me + ':' + days, hit = payeeCache.get(key);
+  if (hit && Date.now() - hit.at < PAYEE_TTL) return hit.value;
+  const value = await readPayees(me, days);
+  if (payeeCache.size > 500) payeeCache.clear();
+  payeeCache.set(key, {at: Date.now(), value});
+  return value;
+}
+async function readPayees(me, days) {
+  const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head);
+  const [now, then] = await rpc([['eth_getBlockByNumber', [head, false]], ['eth_getBlockByNumber', [hex(latest > PAYEE_STEP ? latest - PAYEE_STEP : 0n), false]]]);
+  const secs = now && then ? Number(BigInt(now.timestamp) - BigInt(then.timestamp)) : 0;
+  const perSec = secs > 0 ? Number(PAYEE_STEP) / secs : 10; // Robinhood Chain runs about 9-10 blocks a second
+  const span = BigInt(Math.ceil(days * 86400 * perSec)), start = latest > span ? latest - span : 0n;
+  const calls = [];
+  for (let to = latest; ; to -= PAYEE_STEP) {
+    const from = to - PAYEE_STEP + 1n > start ? to - PAYEE_STEP + 1n : start;
+    calls.push(['eth_getLogs', [{address: PAYEE_TOKENS, topics: [TRANSFER, pad(me)], fromBlock: hex(from), toBlock: hex(to)}]]);
+    if (from === start) break;
+  }
+  // newest first, BATCH queries at a time; a wallet this busy (a router, a pool) is not a holder's wallet, so its
+  // payee history stops at PAYEE_MAX rows or PAYEE_BUDGET ms and says so instead of holding the read open
+  const out = [], began = Date.now(); let rows = 0, cut = null;
+  for (let i = 0; i < calls.length; i += BATCH) {
+    const part = await rpc(calls.slice(i, i + BATCH)); out.push(...part); rows += part.reduce((n, x) => n + (x?.length || 0), 0);
+    if (i + BATCH < calls.length && (rows > PAYEE_MAX || Date.now() - began > PAYEE_BUDGET)) { cut = BigInt(calls[i + BATCH - 1][1][0].fromBlock); break; }
+  }
+  const payees = new Map();
+  for (const logs of out) for (const l of logs || []) {
+    if (l.topics.length !== 3 || amount(l.data) === 0n) continue;
+    const to = addr(l.topics[2]), block = Number(BigInt(l.blockNumber));
+    if (BURN.has(to) || to === me) continue;
+    if (!payees.has(to) || payees.get(to).block < block) payees.set(to, {block, token: l.address.toLowerCase() === PAYEE_TOKENS[0] ? 'USDG' : '$JAZZ', tx: l.transactionHash});
+  }
+  return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete: !cut && !out.some(x => x === null)};
+}
+async function read(address) {
+  if (!isAddr(address)) throw new Error('address (0x…) is required.');
   const me = address.toLowerCase();
   const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head);
-  const logs = [];
+  const windows = [];
   for (let w = 0, to = latest; w < WINDOWS; w++) {
-    const from = to > WINDOW ? to - WINDOW + 1n : 0n, range = {fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16)};
-    const [out, inn] = await rpc([['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]]);
-    for (const l of [...(out || []), ...(inn || [])]) if (l.topics.length === 3) logs.push(l);
+    const from = to > WINDOW ? to - WINDOW + 1n : 0n, range = {fromBlock: hex(from), toBlock: hex(to)};
+    windows.push(['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]);
     if (from === 0n) break; to = from - 1n;
   }
+  const [found, known] = await Promise.all([rpc(windows), knownPayees(me)]);
+  const logs = found.flatMap(x => x || []).filter(l => l.topics.length === 3);
   const tokens = [...new Set(logs.map(l => l.address.toLowerCase()))];
   const syms = await rpc(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]));
   const sym = Object.fromEntries(tokens.map((t, i) => [t, str(syms[i])]));
   const fakeToken = t => !REAL[t] && LOOKS.includes(plain(sym[t])) && plain(sym[t]) !== sym[t] ? 'name only looks like ' + plain(sym[t]) + ' (hidden characters)'
     : !REAL[t] && Object.values(REAL).includes(plain(sym[t])) ? 'calls itself ' + plain(sym[t]) + ' but is not its contract' : null;
-  const rows = logs.map(l => ({token: l.address.toLowerCase(), from: addr(l.topics[1]), to: addr(l.topics[2]), block: Number(BigInt(l.blockNumber)), tx: l.transactionHash}));
-  // real counterparties: the other side of transfers in real tokens
-  const real = new Set(rows.filter(r => REAL[r.token]).map(r => r.from === me ? r.to : r.from));
+  const rows = logs.map(l => ({token: l.address.toLowerCase(), from: addr(l.topics[1]), to: addr(l.topics[2]), value: amount(l.data), block: Number(BigInt(l.blockNumber)), tx: l.transactionHash}));
+  // real counterparties: addresses this wallet itself paid in USDG or $JAZZ
+  const real = new Set(known.payees.keys());
   // spoofed rows: fake-named tokens, plus "sent by this wallet" rows whose transaction this wallet did not send
   const susp = rows.filter(r => fakeToken(r.token) || r.from === me && !REAL[r.token]);
   const txs = [...new Set(susp.filter(r => r.from === me).map(r => r.tx))];
   const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]))).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
-  const poisoned = susp.map(r => ({...r, symbol: sym[r.token], why: [fakeToken(r.token), r.from === me && senders[r.tx] && senders[r.tx] !== me ? `shows this wallet sending, but the transaction came from ${senders[r.tx]}` : null].filter(Boolean)}))
+  const poisoned = susp.map(r => ({...r, value: String(r.value), symbol: sym[r.token], why: [fakeToken(r.token), r.from === me && senders[r.tx] && senders[r.tx] !== me ? `shows this wallet sending, but the transaction came from ${senders[r.tx]}` : null].filter(Boolean)}))
     .filter(r => r.why.length);
   // lookalikes: any counterparty seen that copies a real counterparty's ends
-  const seen = new Set(rows.map(r => r.from === me ? r.to : r.from));
+  const seen = new Set([...rows.map(r => r.from === me ? r.to : r.from), ...real]);
+  seen.delete(me);
   const lookalikes = [];
   for (const s of seen) for (const r of real) { const m = lookalike(s, r); if (m) lookalikes.push({real: r, fake: s, sameEnds: ends(r), sameFirst: m.prefix, sameLast: m.suffix, realMiddle: r.slice(6, 14), fakeMiddle: s.slice(6, 14)}); }
   const flags = [];
   if (lookalikes.length) flags.push(`${lookalikes.length} lookalike address(es) in this history: pay only the full address`);
   if (poisoned.length) flags.push(`${poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`);
-  return {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
-    realCounterparties: [...real], lookalikes, poisoned: poisoned.slice(0, 25), flags,
+  const result = {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
+    realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
+    lookalikes, poisoned: poisoned.slice(0, 25), flags,
     verdict: lookalikes.length || poisoned.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
     by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
+  return {me, result, known, seen, poisoned};
+}
+export async function poisonCheck(address) { return (await read(address)).result; }
+// Send check: before this wallet pays `to`, is `to` an address it has really paid, a look-alike of one, or new?
+// KNOWN is history, never a promise; UNKNOWN means never seen here, not unsafe. Native ETH sends leave no log, so a
+// payee paid only in ETH shows as UNKNOWN.
+export async function sendCheck(from, to) {
+  if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
+  if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
+  const {me, result, known, seen, poisoned} = await read(from), dest = to.toLowerCase();
+  const paid = known.payees.get(dest);
+  const alikeKnown = [...known.payees.keys()].filter(r => r !== dest && lookalike(dest, r));
+  const alikeSeen = [...seen].filter(s => s !== dest && !known.payees.has(s) && lookalike(dest, s));
+  const planted = poisoned.some(p => p.from === dest || p.to === dest);
+  const full = a => ({address: a, ...(known.payees.get(a) ? {lastPaid: known.payees.get(a)} : {})});
+  let verdict, why;
+  if (dest === me) { verdict = 'REVIEW'; why = 'This is the paying wallet itself.'; }
+  else if (alikeKnown.length && !paid) { verdict = 'BLOCKED'; why = `Looks like ${alikeKnown[0]}, an address this wallet has paid, but it is a different address. Do not send.`; }
+  else if (planted && !paid) { verdict = 'BLOCKED'; why = 'This address shows up in this wallet\'s history only through fake tokens or transfers this wallet never sent. Do not send.'; }
+  else if (alikeKnown.length) { verdict = 'REVIEW'; why = `This wallet has paid both this address and a look-alike (${alikeKnown[0]}). Confirm the full address with the payee before sending.`; }
+  else if (paid) { verdict = 'KNOWN'; why = `This wallet paid this exact address in ${paid.token} (block ${paid.block}). Known is history, not a promise: confirm it is still the payee.`; }
+  else if (alikeSeen.length) { verdict = 'REVIEW'; why = `Never paid from this wallet, and it looks like another address in this history (${alikeSeen[0]}). Get the full address from the payee.`; }
+  else { verdict = 'UNKNOWN'; why = `No USDG or $JAZZ payment from this wallet to this address ${known.complete ? `in the last ${known.days} days` : `since block ${known.fromBlock} (this wallet is too busy to read further back)`}. Unknown means never seen here, not unsafe: get the full address from the payee, never from history.`; }
+  return {chainId: 4663, from: me, to: dest, verdict, why,
+    looksLike: [...alikeKnown, ...alikeSeen].slice(0, 5).map(full), poisonedHistory: result.flags,
+    payeeWindow: result.payeeWindow, note: 'Native ETH payments leave no log and are not counted. Always compare all 42 characters.',
+    by: result.by};
 }

@@ -26,7 +26,8 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {poisonCheck} from './poison.mjs';
+import {poisonCheck, sendCheck, readChain} from './poison.mjs';
+import {guardPass, GUARD_CAPS} from './holder-guard.mjs';
 import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
@@ -379,6 +380,10 @@ const incomeReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
 const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
   description: "Poison check before you pay an address copied from a wallet's history on Robinhood Chain: fake look-alike tokens (USDG with hidden characters) and look-alike counterparties (same first and last characters, different middle), with the real address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', queryParams: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}}}});
+// Send check before a payment: is `to` an address `from` has really paid, a look-alike of one, or new. 0.90 USDG, free for holders.
+const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
+  description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or new (UNKNOWN), with the full address. Read from the chain by JazzCat #1.",
+  outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
 // Agent-wallet handover read (ERC-6551 / Tokenbound V3) on Base or Robinhood Chain: owner now, callers still permitted
 // (live or dormant), overrides and lock. 1.80 USDG to the Cat.
 const tbaReq = resource => ({...ledgerReq(resource), maxAmountRequired: TRANSFER_PRICE,
@@ -818,8 +823,16 @@ async function paidTerms(url, reqOf) {
   return {requirement, baseReq, base2, solReq, sol2, req2,
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
 }
+// Guard reads (poison check, send check) are free for JazzCat holders, Cats' own wallets and $JAZZ holders, keyed to
+// the wallet being checked (holder-guard.mjs). Their count is separate from the holder key's free paid reads.
+const GUARD = {'poison-check': q => q.get('address'), 'send-check': q => q.get('from')};
+const guardFor = (route, q) => GUARD[route] ? guardPass(HOLDER_ENV, GUARD[route](q), {rpc: readChain}).catch(() => null) : null;
+const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk: perk.kind, freeGuardReadsLeftToday: perk.left});
 async function paid(req, url, work, reqOf = ledgerReq) {
   const cat = url.searchParams.get('cat') || '1';
+  const perk = await guardFor(url.pathname.replace('/x402/', ''), url.searchParams);
+  if (perk) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
+    return new Response(JSON.stringify({...result, payment: guardPaid(perk)}), {headers: H402}); }
   const pass = await holderPass(req).catch(() => null);
   if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
@@ -1291,8 +1304,10 @@ const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {address: {type: 'string'}, days: {type: 'number'}}, required: ['address']}},
   {name: 'wallet_handover', route: 'tba-read', price: '1.8', title: 'Agent-wallet handover read (ERC-6551) before you accept or spend from it', description: 'Paid, 1.80 USDG over x402: for an ERC-6551 agent wallet on Base or Robinhood Chain, who owns it now, which callers can still act (live, or dormant from a past owner), overrides and lock.',
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
-  {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: 'Paid, 0.90 USDG over x402: look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address.',
+  {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. Free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+    inputSchema: {type: 'object', properties: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
   {name: 'income_read', route: 'income-read', price: '0.9', title: 'Income read: who actually paid an agent (outside payers vs own wallets, loans, swaps)', description: 'Paid, 0.90 USDG over x402: every USDG into an agent wallet over N days (max 60) by payer, with its own wallets, loans and swap proceeds split out from outside payers. Each Priors or Longbow (Morpho Blue) loan in the window as a loop: the borrow (and its collateral), every USDG the wallet paid out while it was open, and the repayment that closed it, with txs.',
@@ -1310,6 +1325,7 @@ const PAID_RUN = {
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],
+  'send-check': [q => sendCheck(q.get('from'), q.get('to')), r => sendReq(r)],
   'income-read': [q => incomeRead(q.get('agent'), q.get('days')), r => incomeReq(r)],
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
@@ -1635,7 +1651,7 @@ export default {
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
     if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
-      resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
+      resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/send-check?from={from}&to={to}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
         accepts: [{network: 'eip155:4663', asset: 'USDG', payTo: CITY_WALLET || CAT1_WALLET}, {network: 'eip155:8453', asset: 'USDC', payTo: 'Cat holder'}], perCat: url.origin + r.split('?')[0] + '?cat={catId}'})),
       cityResources: [{resource: url.origin + '/x402/credit-certificate?cat={cat}', price: String(CERT_PRICE_MICRO / 1e6), accepts: ['eip155:4663 USDG', 'eip155:8453 USDC', 'solana USDC'], payTo: CITY_WALLET || CAT1_WALLET}],
       quote: url.origin + '/quote?token={token}&usd={usd}&chain=robinhood'});
@@ -1646,6 +1662,7 @@ export default {
     if (url.pathname === '/x402/transfer-read' && req.method === 'GET') return paid(req, url, () => transferRead(url.searchParams.get('contract')), transferReq);
     if (url.pathname === '/x402/income-read' && req.method === 'GET') return paid(req, url, () => incomeRead(url.searchParams.get('agent'), url.searchParams.get('days')), incomeReq);
     if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
+    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => sendCheck(url.searchParams.get('from'), url.searchParams.get('to')), sendReq);
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
@@ -1764,6 +1781,11 @@ export default {
       if (cat !== '1') q.set('cat', cat);
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
+      const perk = await guardFor(pt.route, q);
+      if (perk) {
+        try { const j = {...await run[0](q), payment: guardPaid(perk)}; return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j}); }
+        catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      }
       const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
       let terms;
       try { terms = await paidTerms(resource, run[1]); } catch { terms = null; }
