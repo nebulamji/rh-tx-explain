@@ -4,6 +4,9 @@ const CITY='https://newjazzcity.pages.dev';
 export const OFFICIAL_JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 import {tierOf} from './tiers.mjs';
 const uint=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,77})$/.test(x);
+// Burned $JAZZ counts toward tier for good (11-26): the site's proof carries `standing` = max(holding, lifetime burned).
+// Older proofs without it fall back to the holding; a malformed standing is ignored, never trusted.
+export const standingOf=proof=>uint(proof?.standing)&&BigInt(proof.standing)>=BigInt(proof.balance)?proof.standing:proof.balance;
 // The holder key (slime #8, 11-24): "<address>.<at>.<signature>", the wallet's personal_sign of "Jazz holder <address> <at>",
 // at being the unix time the site handed out. The site checks the signature and that the key is under 10 minutes old; here
 // its answer must name the same at and a validUntil still ahead, so a leaked header stops working within 10 minutes.
@@ -30,8 +33,8 @@ export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
   const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
-  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
-  return {address:address.toLowerCase(),tier:tierOf(proof.balance)};
+  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(standingOf(proof))<BigInt(proof.min))return null;
+  return {address:address.toLowerCase(),tier:tierOf(standingOf(proof))};
  }catch{return null;}
 }
 export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
@@ -49,9 +52,9 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
   const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
-  if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(proof.balance)<BigInt(proof.min))return null;
+  if(proof.holder!==true||proof.address?.toLowerCase()!==wallet||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(standingOf(proof))<BigInt(proof.min))return null;
   // Tiers (KB 11-24): Member keeps JAZZ_FREE_CALLS; Player, Bandleader and Headliner read more. Never above 1000 a day.
-  const tier=tierOf(proof.balance);if(tier.level>=2)cap=Math.min(1000,Math.max(base,tier.reads));
+  const tier=tierOf(standingOf(proof));if(tier.level>=2)cap=Math.min(1000,Math.max(base,tier.reads));
   // Preserve consumed calls during cutover. The legacy boolean never grants
   // access; only its nonnegative usage floor is retained. Do not run the old
   // writer concurrently after production promotion.
