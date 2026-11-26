@@ -828,8 +828,14 @@ function coinHeadline(r) {
 const BOOK_V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', BOOK_V1_FROM = 116385133, BOOK_V1_LAST = 242;
 const BOOK = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa', BOOK_FROM = 122378399, RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf';
 async function bookRows() {
-  const q = (address, from) => ['eth_getLogs', [{address, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: [RECORDED]}]];
-  const [v1, v2] = await rpcBatch([q(BOOK_V1, BOOK_V1_FROM), q(BOOK, BOOK_FROM)], OFFICIAL);
+  // The node answers ≤10M blocks per log query: each book is read in 9M-block windows from its first block (BOOK_V1
+  // passed 7.4M blocks of span on 11-26; a single query would start failing about a week later and drop every row).
+  const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), top = Number(BigInt(head));
+  const wins = from => { const w = []; for (let b = from; b <= top; b += 9_000_000) w.push(['eth_getLogs', [{fromBlock: '0x' + b.toString(16), toBlock: b + 8_999_999 >= top ? 'latest' : '0x' + (b + 8_999_999).toString(16), topics: [RECORDED]}]]); return w; };
+  const w1 = wins(BOOK_V1_FROM).map(([m, [f]]) => [m, [{...f, address: BOOK_V1}]]), w2 = wins(BOOK_FROM).map(([m, [f]]) => [m, [{...f, address: BOOK}]]);
+  const got = await rpcBatch([...w1, ...w2], OFFICIAL);
+  const part = (a, b) => got.slice(a, b).some(x => x == null) ? null : got.slice(a, b).flat();
+  const v1 = part(0, w1.length), v2 = part(w1.length, got.length);
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
     return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
@@ -898,7 +904,8 @@ const recordCache = new Map();
 // cat_self must answer within ~10 s (laptop 21:55Z: 118 s cold). Each source gets a budget; a source still running is
 // named in record.pending (never guessed or shown as empty) and keeps running in the background (waitUntil), and a
 // complete record is kept in the edge cache for 10 minutes, so the next call is whole.
-const within = (p, ms, label, pending) => Promise.race([p, new Promise(r => setTimeout(() => { pending.push(label); r(PENDING); }, ms))]);
+// The timer is cleared when the read settles, so a finished read is never marked pending.
+const within = (p, ms, label, pending) => { let t; return Promise.race([Promise.resolve(p).finally(() => clearTimeout(t)), new Promise(r => { t = setTimeout(() => { pending.push(label); r(PENDING); }, ms); })]); };
 const PENDING = Symbol('pending');
 const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
