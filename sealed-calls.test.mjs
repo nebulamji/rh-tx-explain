@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCipheriv, randomBytes, generateKeyPairSync, diffieHellman, createPublicKey, hkdfSync} from 'node:crypto';
-import {keygen, openSealed, verifyCallData, wrapInfo, payloadInfo, BOOK} from './sealed-calls/decrypt.mjs';
+import {keygen, openSealed, verifyCallData, verifyOnChain, marketOf, wrapInfo, payloadInfo, BOOK} from './sealed-calls/decrypt.mjs';
 import {SEALED_TOOL, sealedTool, sealedRoute} from './sealed-calls-mcp.mjs';
 
 // The sealer side, written independently with Node built-ins (the runner's own encryptor lives in the jazzcats repo).
@@ -50,4 +50,20 @@ test('sealed_calls proxies to the site: read (latest / one round / one wallet), 
   assert.match(SEALED_TOOL.description, /cannot move funds/); assert.match(SEALED_TOOL.description, /PAPER calls only/); assert.match(SEALED_TOOL.description, /never a payout or return/);
   const r = await sealedRoute(new URL('https://w/calls/sealed?round=4&wallet=0xabc&evil=1'), fetcher);
   assert.equal(r.status, 200); assert.equal(seen.at(-1)[0], 'https://newjazzcity.pages.dev/calls/sealed?round=4&wallet=0xabc');
+});
+
+test('verification is pinned to Call Book v3 and reports the verified tuple, not the envelope\'s labels', async () => {
+  const me = keygen(), wallet = '0x' + 'ab'.repeat(20);
+  await assert.rejects(openSealed({...seal(7, [{wallet, pubkey: me.publicKey, seat: 'headliner'}], {}), book: '0x' + '99'.repeat(20)}, wallet, me.privateKey), /not Call Book v3/);
+  const call = {asset: '0x534f4c' + '0'.repeat(58), up: true, size: 2, salt: '0x' + '1'.repeat(64), inputs: '0x' + '2'.repeat(64)};
+  const seen = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { seen.push(JSON.parse(init.body).params[0].to); return new Response(JSON.stringify({result: '0x' + '1'.padStart(64, '0')})); };
+  try {
+    await assert.rejects(verifyOnChain({book: '0x' + '99'.repeat(20), round: 1, calls: []}), /not Call Book v3/);
+    const [ok] = await verifyOnChain({book: BOOK, round: 1, calls: [{index: 0, cat: 1, market: 'SOL', direction: 'up', call, proof: []}]});
+    assert.deepEqual([ok.market, ok.direction, ok.verified], ['SOL', 'up', true]); assert.equal(seen[0], BOOK);
+    const [bad] = await verifyOnChain({book: BOOK, round: 1, calls: [{index: 0, cat: 1, market: 'SOL', direction: 'down', call, proof: []}]});
+    assert.deepEqual([bad.direction, bad.verified], ['up', false], 'a lying label is reported from the tuple and marked unverified');
+  } finally { globalThis.fetch = real; }
+  assert.equal(marketOf('0x455448' + '0'.repeat(58)), 'ETH');
 });
