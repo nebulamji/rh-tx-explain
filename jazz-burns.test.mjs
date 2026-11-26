@@ -60,7 +60,7 @@ test('readBurns end to end on a stubbed chain', async () => {
     if (m === 'eth_blockNumber') return '0x' + head.toString(16);
     if (m === 'eth_getLogs') {
       const f = p[0];
-      if (f.address === JAZZ && f.topics[2] === pad(DEAD) && BigInt(f.fromBlock) <= 123_500_000n && BigInt(f.toBlock) >= 123_500_000n) return [log(A, DEAD, 200_000, 123_500_000, '0xd1')];
+      if (f.address === JAZZ && f.topics[2] === pad(DEAD) && BigInt(f.fromBlock) <= 123_500_000n && (f.toBlock === 'latest' || BigInt(f.toBlock) >= 123_500_000n)) return [log(A, DEAD, 200_000, 123_500_000, '0xd1')];
       return [];
     }
     if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (t0 + 3600).toString(16)};
