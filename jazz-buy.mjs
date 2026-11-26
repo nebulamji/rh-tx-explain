@@ -69,3 +69,44 @@ export async function jazzBuyPlan(args,{fetcher=hostFetch,clock=()=>Date.now(),r
  }catch(e){last=e;}}
  throw Object.assign(Error('Official JAZZ native plan unavailable: '+String(last?.message??'source unavailable')),{status:503});
 }
+
+// $JAZZ graduated off its Pons curve (11-26), so the curve plan above refuses. The graduated route: an unsigned QHooks
+// plan that buys official JAZZ on its live pool with native ETH, New Jazz City named as the referrer (the same plan
+// qhooks_trade returns). Spend is `eth` (decimal ETH), or `usdg` converted to ETH at the live Uniswap v3 WETH/USDG price.
+export const ETH_USDG_POOL = '0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca'; // token0 WETH, token1 USDG
+export function parseETH(v) {
+  if (typeof v !== 'string' || !/^(?:0|[1-9][0-9]?)(?:\.[0-9]{1,18})?$/.test(v)) throw Error('eth must be an exact decimal string, e.g. "0.01"');
+  const [a, b = ''] = v.split('.'); const n = BigInt(a) * 10n ** 18n + BigInt(b.padEnd(18, '0'));
+  if (n < 10n ** 12n || n > 10n ** 18n) throw Error('Unsigned plans support 0.000001 to 1 ETH');
+  return n;
+}
+/** USDG per ETH from the v3 pool's slot0 (sqrtPriceX96 of USDG-atoms per WETH-wei). */
+export async function ethUsdg({fetcher = hostFetch, rpcs = RPCS} = {}) {
+  let last;
+  for (const source of rpcs) { try {
+    const r = await bounded(await fetcher(source, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', accept: 'application/json'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{to: ETH_USDG_POOL, data: '0x3850c7bd'}, 'latest']})}));
+    const sp = BigInt('0x' + words(r.slice(0, 2 + 64 * 7), 7)[0]); if (!sp) throw Error('no price');
+    const usdgPerEth = Number(sp * sp * 10n ** 12n * 1000000n / (1n << 192n)) / 1e6; // atoms ratio × 1e12 = USDG per ETH
+    if (!(usdgPerEth > 100 && usdgPerEth < 100000)) throw Error('ETH price out of range');
+    return usdgPerEth;
+  } catch (e) { last = e; } }
+  throw Error('ETH price unavailable: ' + String(last?.message ?? ''));
+}
+export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs = RPCS, referrer}) {
+  if (!args || typeof args !== 'object' || Object.keys(args).some(k => !['usdg', 'eth', 'trader', 'slippageBps'].includes(k))) throw Error('Unknown buy argument');
+  const trader = typeof args.trader === 'string' ? args.trader.toLowerCase() : null; if (!address(trader)) throw Error('Exact nonzero trader address required');
+  const slip = args.slippageBps ?? 100; if (!Number.isSafeInteger(slip) || slip < 0 || slip > 500) throw Error('slippageBps must be an integer from 0 to 500');
+  let wei, fromUsdg = null;
+  if (args.eth != null) wei = parseETH(String(args.eth));
+  else { const usdg = parseUSDG(args.usdg); const px = await ethUsdg({fetcher, rpcs}); wei = usdg * 10n ** 12n * 1000000n / BigInt(Math.round(px * 1e6)); fromUsdg = {usdg: args.usdg, usdgPerEth: px}; if (wei < 10n ** 12n) throw Error('Amount too small'); }
+  const res = await qhooks('prepare_trade', {chain: '4663', token: JAZZ, side: 'buy', amountIn: wei.toString(), trader, slippageBps: slip, ...(referrer ? {referrer} : {})});
+  let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
+  if (res?.isError || !plan || !Array.isArray(plan.transactions) || !plan.transactions.length) throw Object.assign(Error('Graduated $JAZZ route unavailable: ' + String(res?.content?.[0]?.text || 'QHooks did not return a plan').slice(0, 200)), {status: 503});
+  if (String(plan.token || '').toLowerCase() !== JAZZ || String(plan.trader || '').toLowerCase() !== trader || plan.amountIn !== wei.toString() || String(plan.chain) !== '4663') throw Object.assign(Error('QHooks plan does not match the request'), {status: 502});
+  return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'qhooks', graduated: true, inputCurrency: 'ETH (native)', amountInWei: wei.toString(), ...(fromUsdg ? {fromUsdg} : {}),
+    slippageBps: slip, deadline: plan.deadline ?? null, transactions: plan.transactions.map(t => ({chainId: 4663, from: trader, ...t})), referrer: referrer || null,
+    note: '$JAZZ graduated off its Pons curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). The minimum output is enforced in the calldata.',
+    execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
+    warning: 'Unsigned preparation only. Check the value, the minimum output and chain 4663 in your signer, simulate, then sign. Prices move; re-request if the deadline passed.'};
+}
