@@ -37,6 +37,10 @@ const randomId = () => hex(crypto.getRandomValues(new Uint8Array(12)));
 const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 const missing = e => /no such table/i.test(e?.message || '');
+// Orbio's tool results, as read live on 11-26: web.search answers {web: [...]}, and chain.read answers the JSON-RPC result
+// itself ({name, symbol}, {tokenBalances}, {transfers}), not an envelope. The older shapes ({results}, {result: {...}}) are still read.
+const hits = x => (Array.isArray(x?.web) ? x.web : Array.isArray(x?.results) ? x.results : []);
+const rpc = x => (x && typeof x === 'object' && x.result && typeof x.result === 'object' && !Array.isArray(x.result) ? x.result : x);
 async function tables(db) { for (const q of [SETS_SQL, SETS_INDEX_SQL, AUTOPLAY_SQL, OFFERS_SQL, CLAIMS_SQL]) await db.prepare(q).run(); }
 
 // Arguments, checked before anything is spent.
@@ -54,7 +58,7 @@ export const SETS = Object.freeze({
     check: a => ({question: text(a.question, 'question', 400)}),
     async play(run, a) {
       const found = await run.tool('web.search', {query: a.question, limit: 6});
-      const results = (found?.results || []).slice(0, 6).map(r => ({title: clip(r.title, 140), url: String(r.url || '').slice(0, 300), note: clip(r.description, 300)}));
+      const results = hits(found).slice(0, 6).map(r => ({title: clip(r.title, 140), url: String(r.url || '').slice(0, 300), note: clip(r.description, 300)}));
       const answer = await run.ask('You are a JazzCat, an AI agent doing research for your holder. Answer the question from the search results only. '
         + 'Cite sources inline as [n]. Say plainly when the results do not answer it. Under 250 words.',
         `Question: ${a.question}\n\nResults:\n${results.map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.note}`).join('\n') || '(none)'}`, 700);
@@ -79,9 +83,9 @@ export const SETS = Object.freeze({
       const balances = await run.tool('chain.read', {method: 'alchemy_getTokenBalances', params: [a.address], network: a.network}, {soft: true});
       const moved = await run.tool('chain.read', {method: 'alchemy_getAssetTransfers', network: a.network,
         params: [{fromAddress: a.address, category: ['external', 'erc20'], order: 'desc', maxCount: '0x14', withMetadata: true}]}, {soft: true});
-      const held = (balances?.result?.tokenBalances || []).filter(t => t?.tokenBalance && !/^0x0*$/.test(t.tokenBalance)).slice(0, 25)
+      const held = (rpc(balances)?.tokenBalances || []).filter(t => t?.tokenBalance && !/^0x0*$/.test(t.tokenBalance)).slice(0, 25)
         .map(t => ({token: lower(t.contractAddress), raw: t.tokenBalance}));
-      const recent = (moved?.result?.transfers || []).slice(0, 20).map(t => ({to: lower(t.to), asset: t.asset ?? null, value: t.value ?? null, hash: t.hash ?? null,
+      const recent = (rpc(moved)?.transfers || []).slice(0, 20).map(t => ({to: lower(t.to), asset: t.asset ?? null, value: t.value ?? null, hash: t.hash ?? null,
         at: t.metadata?.blockTimestamp ?? null}));
       const brief = await run.ask('You are a JazzCat explaining a wallet to its owner. From the holdings and the latest outgoing transfers: what it holds, '
         + 'what it did lately, and anything that looks risky (approvals, unknown tokens, look-alike addresses). Under 200 words. No investment advice.',
@@ -94,7 +98,7 @@ export const SETS = Object.freeze({
     async play(run, a) {
       const meta = await run.tool('chain.read', {method: 'alchemy_getTokenMetadata', params: [a.token], network: a.network}, {soft: true});
       const talk = await run.tool('social.x.posts', {query: a.token, sort: 'Latest', limit: 10}, {soft: true});
-      const metadata = meta?.result ? {name: clip(meta.result.name, 80), symbol: clip(meta.result.symbol, 20), decimals: meta.result.decimals ?? null} : null;
+      const m = rpc(meta), metadata = m && typeof m === 'object' && (m.name != null || m.symbol != null) ? {name: clip(m.name, 80), symbol: clip(m.symbol, 20), decimals: m.decimals ?? null} : null;
       const posts = (talk?.tweets || []).slice(0, 10).map(t => ({author: t.user?.screen_name ?? null, text: clip(t.full_text, 240), followers: t.user?.followers_count ?? null}));
       const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
       const odds = await run.tool('text.decide', {state, questions: {
