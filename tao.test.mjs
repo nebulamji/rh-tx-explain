@@ -117,3 +117,25 @@ test('airport: outpost rows come from chain reads; nothing claims identity or Ca
   const c = await refreshAirportChecks({USAGE: kv()}, {fetcher: wrong, now: 1});
   assert.equal(c.outposts.bittensor.up, false);
 });
+
+test('airport: a dropped batch answer is retried alone, and a failed read is never shown as "not deployed"', async () => {
+  let singles = 0;
+  const flaky = async (url, init) => {
+    if (url.includes('metagraph')) return fetcher()(url, init);
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body)) return res(body.map(b => ({id: b.id, result: b.method === 'eth_chainId' ? (url.includes('opentensor') ? '0x3c4' : '0x1863d') : null})));
+    singles++;
+    if (body.method === 'eth_getCode' && body.params[0] === '0x000000006551c19487814612e58FE06813775758') return res({id: 0, result: '0x6080'});
+    if (body.method === 'eth_getCode' && body.params[0] === '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432') return res({id: 0, result: '0x'});
+    return res({id: 0, error: {code: -32005, message: 'rate limited'}});
+  };
+  const env = {USAGE: kv()}, deps = {env, fetcher: flaky, now: 1};
+  const c = await refreshAirportChecks(env, deps);
+  assert.ok(singles >= 8, 'each null answer was asked again on its own');
+  assert.equal(c.outposts.elysium.accountRegistry6551, true); assert.equal(c.outposts.elysium.identityRegistry8004, false);
+  assert.equal(c.outposts.elysium.catWalletImplementation, null); assert.equal(c.outposts.elysium.block, null);
+  const ely = (await airport('https://w.example', deps)).arrivals.find(x => x.id === 'elysium');
+  assert.ok(ely.notYet.includes('ERC-8004 identity: no registry deployed on this network yet'));
+  assert.ok(ely.notYet.some(s => /JazzCat wallets: not confirmed this hour/.test(s)), 'a failed read says so');
+  assert.equal(ely.live.catWalletImplementation, null);
+});
