@@ -823,13 +823,20 @@ async function chained(rows) {
 }
 // Cat ↔ City: every USDG transfer between New Jazz City (2906), the house wallet and the house Cat #1, read from the chain
 // and tagged related party. These never count as anyone's outside income (credit files, the City Score).
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const RELATED_WALLETS = ['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xb7e507034618e122aef4a032d1678453b3c9f60b', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb' /* house v2, 11-24 rotation */, '0x1479be07e26976fd712db34f7bc1b8ac523f806e'];
 async function cityLedger() {
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), latest = BigInt(head), from = latest > 9_000_000n ? latest - 9_000_000n : 0n;
-  const pads = RELATED_WALLETS.map(a => '0x' + a.slice(2).padStart(64, '0'));
-  const [logs] = await rpcBatch([['eth_getLogs', [{address: USDG, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pads, pads]}]]], OFFICIAL);
+  // One query per sending wallet, one value per topic position: the official RPC caps any query that ORs values in a topic
+  // position at 100,000 blocks, and the old single OR'd query over 9M blocks came back empty (the 18 USDG from 2906 to
+  // JazzCat #1 at block 121161789 never showed). Receivers are filtered here.
+  const pad = a => '0x' + a.slice(2).padStart(64, '0'), related = new Set(RELATED_WALLETS);
+  const results = await rpcBatch(RELATED_WALLETS.map(a => ['eth_getLogs', [{address: USDG, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: [TRANSFER_TOPIC, pad(a)]}]]), OFFICIAL);
+  if (results.some(r => !Array.isArray(r))) throw new Error('USDG log read failed for a related wallet');
   const name = {[RELATED_WALLETS[0]]: 'New Jazz City (2906)', [RELATED_WALLETS[1]]: 'house wallet (v1, retired 11-24)', [RELATED_WALLETS[2]]: 'house wallet', [RELATED_WALLETS[3]]: 'JazzCat #1'};
-  const rows = (logs || []).map(l => ({from: name['0x' + l.topics[1].slice(26)], to: name['0x' + l.topics[2].slice(26)], usdg: Number(BigInt(l.data)) / 1e6, tx: l.transactionHash, block: Number(BigInt(l.blockNumber))})).reverse();
+  const rows = results.flat().filter(l => related.has('0x' + l.topics[2].slice(26)))
+    .map(l => ({from: name['0x' + l.topics[1].slice(26)], to: name['0x' + l.topics[2].slice(26)], usdg: Number(BigInt(l.data)) / 1e6, tx: l.transactionHash, block: Number(BigInt(l.blockNumber)), logIndex: Number(BigInt(l.logIndex ?? '0x0'))}))
+    .sort((a, b) => b.block - a.block || b.logIndex - a.logIndex).map(({logIndex, ...r}) => r);
   return {kind: 'related-party', wallets: name, note: 'Payments between New Jazz City and its own wallets and house Cats. Disclosed; never counted as outside income.', rows};
 }
 async function bookPage(url) {
