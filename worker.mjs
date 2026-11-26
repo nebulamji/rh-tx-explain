@@ -1230,7 +1230,7 @@ const MEOW_TOOL = {name: 'meow_board', title: 'Meow board: who posts about $JAZZ
   inputSchema: {type: 'object', properties: {handle: {type: 'string', description: 'X handle for one account'}}, additionalProperties: false}};
 // Oak's pattern (oakagentkit.org/docs): the tool list shows the everyday tools; for anything else an agent calls find_tool
 // with what it wants to do, then run_tool. Every tool stays callable by name, and /mcp?full=1 lists all of them.
-const CAT_SELF_TOOL = {name: 'cat_self', title: 'Your Cat in one read: identity, payout addresses, how it gets paid, record, guard',
+const CAT_SELF_TOOL = {name: 'cat_self', title: 'Read a JazzCat in one call: identity, payout addresses, how it gets paid, record, guard',
   description: 'Free. Call this first when you work for a JazzCat. Its identity (wallet, ERC-8004 agent, holder, ownership epoch), where it gets paid on every chain, every way it can be paid ($JAZZ included), its record (paid work, settlements in other tokens with proof, reputation) and its guard. Never assume a Cat\'s history: read this.',
   inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}}, required: ['cat']}};
 const NJC_SELF_TOOL = {name: 'njc_self', title: 'New Jazz City in one read: what it is, $JAZZ, how Cats get paid, where to start',
