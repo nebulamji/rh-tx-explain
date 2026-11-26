@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {resolveTicker, TickerError} from './callouts.mjs';
 import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, blockAt, chunked, logsMany, CalloutBusy, RPC_MAX_BATCH, ethUsdAt, ETH_USD_POOL, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
 import worker from './worker.mjs';
 
@@ -180,4 +181,49 @@ test('ethUsdAt: the last swap at or before the block in the deepest WETH/USDG v3
   const p = await ethUsdAt(rpc, 1_000_000, {sleep: async () => {}});
   assert.ok(Math.abs(p - 1693.17) < 0.5, String(p)); assert.equal(seen.address, ETH_USD_POOL);
   assert.equal(await ethUsdAt(async calls => calls.map(() => []), 1_000_000, {sleep: async () => {}}), null);
+});
+
+// Tickers through HEY Research's list ($BULL 11-26: two BULL tokens on chain 4663, one verified).
+const BULL = '0x30768b5482e5dd8a2487ce0be61e01fa03af37ff', OTHER = '0x6a33a75195145d1dcf68bd6b50f3dd4b0b39e58c';
+const heyItem = (slug, symbol, contract, status, chainId = 4663) => ({slug, symbol, url: `https://heyresearch.xyz/projects/${slug}`, token: {chainId, contractAddress: contract}, tokenVerification: status ? {status, reason: 'site_names_contract'} : null});
+const heyFetch = pagesOf => { const calls = []; return {calls, fetcher: async url => { calls.push(url); const off = Number(new URL(url).searchParams.get('offset') || 0), page = pagesOf[off];
+  return new Response(JSON.stringify(page || {items: [], nextOffset: null}), {status: 200, headers: {'content-type': 'application/json'}}); }}; };
+
+test('resolveTicker: the one verified token wins; others come back marked unverified, never called anything else', async () => {
+  const {fetcher, calls} = heyFetch({0: {items: [heyItem('bull', 'BULL', BULL, 'VERIFIED'), heyItem('blue-bull-by-virtuals', 'BULL', OTHER, 'UNVERIFIED'), heyItem('lul-bull', 'LULB', '0xc715ff70bfc083b1ac0c73abc44b53cc8a8d5ee5', 'VERIFIED'), heyItem('base-bull', 'BULL', '0x' + '1'.repeat(40), 'VERIFIED', 8453)], nextOffset: null}});
+  const r = await resolveTicker('$bull', {fetcher});
+  assert.equal(r.ticker, 'BULL'); assert.equal(r.contract, BULL); assert.equal(r.project, 'bull');
+  assert.deepEqual(r.sameTickerOthers, [{contract: OTHER, project: 'blue-bull-by-virtuals', verified: false}], 'other chains and other tickers are not candidates');
+  assert.ok(!/copycat/i.test(JSON.stringify(r)));
+  assert.match(calls[0], /q=BULL&limit=48&offset=0/);
+});
+
+test('resolveTicker: none verified, several verified, a bad ticker or HEY down are all refused with a reason', async () => {
+  const none = heyFetch({0: {items: [heyItem('x', 'ZED', OTHER, 'UNVERIFIED')], nextOffset: null}});
+  await assert.rejects(resolveTicker('ZED', {fetcher: none.fetcher}), e => e instanceof TickerError && e.code === 'ticker-unresolved' && /pass the contract address/.test(e.message) && e.candidates.length === 1 && e.candidates[0].verified === false && !/copycat/i.test(e.message));
+  const two = heyFetch({0: {items: [heyItem('a', 'TWIN', BULL, 'VERIFIED'), heyItem('b', 'TWIN', OTHER, 'VERIFIED')], nextOffset: null}});
+  await assert.rejects(resolveTicker('TWIN', {fetcher: two.fetcher}), e => /2 verified projects/.test(e.message) && e.candidates.length === 2);
+  await assert.rejects(resolveTicker('not a ticker!', {fetcher: none.fetcher}), e => e.code === 'ticker-unresolved' && /0x address/.test(e.message));
+  await assert.rejects(resolveTicker('BULL', {fetcher: async () => new Response('busy', {status: 503})}), e => /HEY Research answered 503/.test(e.message));
+  await assert.rejects(resolveTicker('BULL', {fetcher: async () => { throw Error('down'); }}), e => /did not answer/.test(e.message));
+});
+
+test('resolveTicker: an exact match on a later page is found', async () => {
+  const {fetcher, calls} = heyFetch({0: {items: [heyItem('noise', 'BULLISH', OTHER, 'VERIFIED')], nextOffset: 48}, 48: {items: [heyItem('bull', 'BULL', BULL, 'VERIFIED')], nextOffset: null}});
+  assert.equal((await resolveTicker('BULL', {fetcher})).contract, BULL); assert.equal(calls.length, 2);
+});
+
+test('GET /callouts/score: an unknown ticker is a 400 with candidates; $JAZZ never asks HEY', async () => {
+  const real = globalThis.fetch, hey = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('https://heyresearch.xyz/')) { hey.push(String(url)); return new Response(JSON.stringify({items: [], nextOffset: null}), {status: 200}); }
+    return new Response('{"error":"upstream busy"}', {status: 429});
+  };
+  try {
+    const r = await worker.fetch(new Request('https://w.example/callouts/score?token=%24NOPE&at=2026-11-24T12:00:00Z'), {}, {waitUntil: () => {}});
+    assert.equal(r.status, 400); const j = await r.json(); assert.equal(j.code, 'ticker-unresolved'); assert.deepEqual(j.candidates, []);
+    hey.length = 0;
+    const z = await worker.fetch(new Request('https://w.example/callouts/score?token=%24JAZZ&at=2026-11-24T12:00:00Z'), {}, {waitUntil: () => {}});
+    assert.equal(hey.length, 0, '$JAZZ is never looked up'); assert.notEqual(z.status, 400);
+  } finally { globalThis.fetch = real; }
 });

@@ -249,6 +249,42 @@ export async function ethUsdAt(rpc, block, opts = {}) {
   }
   return null;
 }
+// Tickers. A ticker resolves only to the one project HEY Research lists with exactly that ticker on Robinhood Chain and a
+// VERIFIED token contract (its own site names the contract, or a deploy record in its own repo). None or several: refused,
+// with every same-ticker token listed as verified or not, so nobody scores the wrong coin. ($BULL, 11-26: HEY lists two
+// BULL tokens on chain 4663; one is verified.) $JAZZ never reaches this: the worker refuses it before any lookup.
+export const HEY = 'https://heyresearch.xyz', TICKER_UA = 'new-jazz-city-callouts/1 (+https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt)';
+export class TickerError extends Error {
+  constructor(message, candidates = []) { super(message); this.code = 'ticker-unresolved'; this.candidates = candidates; }
+}
+export async function resolveTicker(input, {fetcher = (...a) => globalThis.fetch(...a), pages = 4} = {}) {
+  const sym = String(input || '').trim().replace(/^\$/, '').toUpperCase();
+  if (!/^[A-Z0-9]{2,15}$/.test(sym)) throw new TickerError('token must be a 0x address on Robinhood Chain, or a ticker like $BULL');
+  const items = [];
+  for (let off = 0, i = 0; i < pages; i++) {
+    let r;
+    try { r = await fetcher(`${HEY}/api/projects?q=${encodeURIComponent(sym)}&limit=48&offset=${off}`, {headers: {accept: 'application/json', 'user-agent': TICKER_UA}, signal: AbortSignal.timeout(10_000)}); }
+    catch { throw new TickerError(`HEY Research did not answer, so $${sym} could not be checked; pass the contract address`); }
+    if (!r.ok) throw new TickerError(`HEY Research answered ${r.status}, so $${sym} could not be checked; pass the contract address`);
+    const j = await r.json(); items.push(...(Array.isArray(j.items) ? j.items : []));
+    if (j.nextOffset == null) break; off = j.nextOffset;
+  }
+  const seen = new Set(), same = [];
+  for (const x of items) {
+    const c = String(x?.token?.contractAddress || '').toLowerCase();
+    if (String(x?.symbol || '').toUpperCase() !== sym || x?.token?.chainId !== 4663 || !isAddr(c) || seen.has(c)) continue;
+    seen.add(c);
+    same.push({contract: c, project: String(x.slug || '').slice(0, 80), verified: x.tokenVerification?.status === 'VERIFIED',
+      url: /^https:\/\/heyresearch\.xyz\//.test(String(x.url || '')) ? x.url : `${HEY}/projects/${encodeURIComponent(x.slug || '')}`});
+  }
+  const verified = same.filter(x => x.verified);
+  if (verified.length === 1) return {ticker: sym, ...verified[0], sameTickerOthers: same.filter(x => x !== verified[0]).map(({contract, project, verified}) => ({contract, project, verified}))};
+  throw new TickerError(verified.length > 1
+    ? `$${sym} is used by ${verified.length} verified projects on Robinhood Chain; pass the contract address of the one you mean`
+    : same.length ? `No project with a verified token on Robinhood Chain uses $${sym}; pass the contract address`
+    : `No project on Robinhood Chain uses $${sym} in HEY Research's list; pass the contract address`, same);
+}
+
 // Any list of calls in chunks of at most RPC_MAX_BATCH, results back in order: no read path can exceed the proxy's limit.
 export const chunked = (rpc, max = RPC_MAX_BATCH) => async calls => {
   if (calls.length <= max) return rpc(calls);
