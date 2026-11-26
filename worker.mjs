@@ -687,7 +687,7 @@ function burnsPage(r, kind) {
 }
 // Relay Jobs (DoJ Standard No. 2) eligibility: the safety checks before any payout (relay-check.mjs).
 const relayDeps = () => ({title: x => agentTitle(typeof x === 'object' ? x : {id: x}), sendCheck, listed, firstFunding: w => firstFunding(w, calls => rpcBatch(calls, OFFICIAL)), hey: p => heyProject(p),
-  holder: w => fetch('https://newjazzcity.pages.dev/api/relay/holder?wallet=' + w, {signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : {allowed: false, why: `holder read ${r.status}`})});
+  holder: w => fetch('https://newjazzcity.pages.dev/api/relay/holder?wallet=' + w, {signal: AbortSignal.timeout(8500)}).then(r => r.ok ? r.json() : {allowed: null, retry: true, why: `holder read ${r.status}`})});
 const LEG_TOOLS = [
   {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana where to pay this Cat directly, read fresh from each chain (an x402 challenge always names its own receiver; check it before paying). Never assumes an address carries over between chains; a sale makes bound accounts stale.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID}, additionalProperties: false}},
@@ -2023,7 +2023,9 @@ export default {
         const r = await withTimeout(q.get('agentId') ? relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet') || q.get('address'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())
           : relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps()), 20000, 'relay_check');
         const res = new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
-        if (cache) ctx?.waitUntil?.(cache.put(key, res.clone()).catch(() => {}));
+        // Never cache an answer whose holder read failed (it would tell a real holder 'no' for 5 minutes).
+        const failed = r?.entry?.allowed == null && r?.entry?.retry;
+        if (cache && !failed) ctx?.waitUntil?.(cache.put(key, res.clone()).catch(() => {}));
         return res;
       } catch (e) { return new Response(JSON.stringify({error: e.timeout ? 'relay_check is busy; retry in 30 seconds' : e.message, retryAfter: 30, execution: false}), {status: e.status || 503, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'retry-after': '30'}}); }
     }

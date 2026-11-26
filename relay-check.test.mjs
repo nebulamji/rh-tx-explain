@@ -75,3 +75,8 @@ test('holder line: short wallets get the buy_jazz way in; relay tools only ever 
   let sent; await relayTool('relay_enter', {nonce: 'n', signature: '0x1', wallet: '0xevil', amount: 1}, async (u, i) => { sent = JSON.parse(i.body); return new Response('{}'); });
   assert.deepEqual(Object.keys(sent).sort(), ['nonce', 'signature']);
 });
+
+test('a slow holder read is unknown (null + retry), never a no', async () => {
+  const r = await relayCheckAddress({address: W}, deps({title: async () => ({agents: []}), holder: () => new Promise(() => {})}));
+  assert.equal(r.entry.allowed, null); assert.equal(r.entry.retry, true);
+});
