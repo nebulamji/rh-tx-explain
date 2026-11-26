@@ -2316,7 +2316,8 @@ export default {
         if(JAZZ_TOKEN.toLowerCase()!==OFFICIAL_JAZZ)throw Error('Official JAZZ configuration mismatch');
         // Since graduation the curve plan refuses; then (or when the caller asks for eth) the graduated QHooks route answers.
         let r;
-        if (a.eth == null) { try { r = await jazzBuyPlan(a); } catch (e) { if (!/phase|graduat|Curve identity|Curve unavailable|launch identity/i.test(e.message)) throw e; } }
+        // Any curve failure falls through: input errors are re-checked by the graduated route itself.
+        if (a.eth == null) { try { r = await jazzBuyPlan(a); } catch {} }
         if (!r) r = await jazzBuyGraduated(a, {qhooks: qhooksCall, referrer: CITY_WALLET || NJC_TREASURY});
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       }catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}
