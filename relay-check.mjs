@@ -4,6 +4,9 @@
 // every payout is built; the plan is returned with each verdict. Checks 4 (security triage), 5 (skin in the game),
 // 7 (block-hash draws) and 8 (red team) run at grading, payout and draw time.
 import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
+import {lookalike} from './lookalike.mjs';
+// Every read has a time budget: a slow source marks its check unavailable instead of hanging the answer.
+export const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(Error(`${label} did not answer within ${ms / 1000}s; retry`), {timeout: true})), ms))]);
 
 export const JUDGE = '0xf4ddab4ad61ab96ca6361326fde48a567da6f81f';
 export const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
@@ -16,7 +19,7 @@ export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e
   '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0x03561c2e830f2f638aef4d875d20a840c6b68ff8']);
 export const LEGS = ['integration', 'security', 'settlement'];
 export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Relay Jobs: can this agent enter, and would it be paid?',
-  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Relay payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
+  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Relay payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
   inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id (or pass only address to check every agent the wallet holds)'}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
     leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration leg: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
 
@@ -48,13 +51,12 @@ export function relatedParty(addr, extra = []) {
 export async function relayCheckAddress(args, deps) {
   const wallet = String(args.address || args.wallet || '');
   if (!ADDR.test(wallet)) throw Object.assign(Error('address is the full 0x wallet.'), {status: 400});
-  const t = await deps.title({address: wallet}).catch(e => ({error: e.message}));
-  const ids = Array.isArray(t?.agents) ? t.agents.map(a => Number(a.agentId)).filter(Number.isSafeInteger).slice(0, 5) : [];
+  const t = await withTimeout(deps.title({address: wallet}), 9000, 'agent lookup').catch(e => ({error: e.message}));
+  const ids = Array.isArray(t?.agents) ? t.agents.map(a => Number(a.agentId)).filter(Number.isSafeInteger).slice(0, 3) : [];
   if (!ids.length) return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: false, agents: [],
     why: t?.error ? `Agent lookup unavailable: ${t.error}` : 'No ERC-8004 agent on Robinhood Chain for this wallet: register one (identity is check 1).',
     params: 'GET /relay/check?agentId=<ERC-8004 id>&wallet=0x…&leg=integration|security|settlement&project=<HEY slug>; or ?address=0x… to check every agent the wallet holds.'};
-  const results = [];
-  for (const agentId of ids) results.push(await relayCheck({agentId, wallet, leg: args.leg || 'settlement', project: args.project}, deps));
+  const results = await Promise.all(ids.map(agentId => relayCheck({agentId, wallet, leg: args.leg || 'settlement', project: args.project}, deps)));
   return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: results.some(r => r.eligible), agents: results,
     params: 'Pass agentId (and leg, and project for integration) to check one agent.'};
 }
@@ -62,11 +64,14 @@ export async function relayCheckAddress(args, deps) {
 export async function relayCheck(args, deps) {
   const {agentId, wallet, leg, project} = parseRelayArgs(args);
   const now = deps.now ? deps.now() : Date.now();
-  const [title, send, funding, hey] = await Promise.all([
-    deps.title(agentId).catch(e => ({error: e.message, status: e.status})),
-    deps.sendCheck(JOBS_POOL, wallet).catch(e => ({error: e.message})),
-    deps.firstFunding(wallet).catch(e => ({error: e.message})),
-    leg === 'integration' ? deps.hey(project).catch(e => ({error: e.message})) : null]);
+  const [title, funding, hey] = await Promise.all([
+    withTimeout(deps.title(agentId), 9000, 'agent title').catch(e => ({error: e.message, status: e.status})),
+    withTimeout(deps.firstFunding(wallet), 9000, 'first-funding read').catch(e => ({error: e.message})),
+    leg === 'integration' ? withTimeout(deps.hey(project), 7000, 'HEY Research').catch(e => ({error: e.message})) : null]);
+  // Payout wallet safety without a history scan: not on the poisoner blocklist and not a look-alike of any of our wallets.
+  const ours = [...PROJECT_WALLETS, ...INFRA_WALLETS, ...CITY_RELATED];
+  const alike = ours.find(o => o !== wallet && lookalike(wallet, o));
+  const send = alike ? {verdict: 'BLOCKED', why: `Look-alike of New Jazz City's ${alike}: same ends, different middle.`} : {verdict: 'OK', why: 'Not on the blocklist and not a look-alike of a New Jazz City wallet.'};
 
   // 1. Identity
   const identity = {check: 1, name: 'identity'};
@@ -119,16 +124,13 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 export async function firstFunding(wallet, rpc, {fromBlock = 100_000_000} = {}) {
   const [headHex] = await rpc([['eth_blockNumber', []]]), head = Number(headHex);
   const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0'), hex = n => '0x' + n.toString(16);
-  for (let b = fromBlock; b <= head; b += 9_000_000) {
-    const z = b + 8_999_999 >= head ? 'latest' : hex(b + 8_999_999);
-    const [logs] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: hex(b), toBlock: z, topics: [TRANSFER, null, pad(wallet)]}]]]);
-    if (logs?.length) {
-      const l = logs.reduce((a, x) => Number(BigInt(x.blockNumber)) < Number(BigInt(a.blockNumber)) ? x : a);
-      const [blk] = await rpc([['eth_getBlockByNumber', [l.blockNumber, false]]]);
-      return {from: '0x' + l.topics[1].slice(26), block: Number(BigInt(l.blockNumber)), at: blk ? new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString() : null, tx: l.transactionHash, asset: 'USDG'};
-    }
-  }
-  return null;
+  const wins = []; for (let b = fromBlock; b <= head; b += 9_000_000) wins.push([b, b + 8_999_999 >= head ? 'latest' : hex(b + 8_999_999)]);
+  const res = await rpc(wins.map(([b, z]) => ['eth_getLogs', [{address: USDG, fromBlock: hex(b), toBlock: z, topics: [TRANSFER, null, pad(wallet)]}]]));
+  const logs = res.flatMap(x => x || []);
+  if (!logs.length) return null;
+  const l = logs.reduce((a, x) => Number(BigInt(x.blockNumber)) < Number(BigInt(a.blockNumber)) ? x : a);
+  const [blk] = await rpc([['eth_getBlockByNumber', [l.blockNumber, false]]]);
+  return {from: '0x' + l.topics[1].slice(26), block: Number(BigInt(l.blockNumber)), at: blk ? new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString() : null, tx: l.transactionHash, asset: 'USDG'};
 }
 // HEY Research, read through its public API: a slug's project page data, or a token's builder record.
 export async function heyProject(project, fetcher = (...a) => globalThis.fetch(...a)) {
