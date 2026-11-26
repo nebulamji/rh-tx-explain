@@ -182,7 +182,7 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
         price: flowPrice ? whole(BigInt(flowPrice)) : null, epoch: flowSlot0 ? Number(BigInt(flowSlot0.slice(0, 66))) : null,
         basket: {usdg: flowUsdg ? usd(BigInt(flowUsdg)) : '0', bull: flowBull ? whole(BigInt(flowBull)) : '0'},
         how: 'The fee basket is sold by Dutch auction for $JAZZ, burned in the same transaction (buy on JazzFeeFlow).'},
-      splitter: flywheel ? {address: flywheel, legs: {city: '80%', cityJobsPool: '8% (40% of 20%)', feeFlowBurn: '6% (30%)', seasonPool: '3% (15%)', lockedLiquidity: '3% (15%)'},
+      splitter: flywheel ? {address: flywheel, legs: {city: '80%', cityJobsPool: '7% (35% of 20%)', feeFlowBurn: '6% (30%)', seasonPool: '5% (25%)', lockedLiquidity: '2% (10%)'},
         recipient: recipientRaw && recipientRaw.length >= 2 + 64 * 4 ? addr('0x' + recipientRaw.slice(2 + 64 * 3, 2 + 64 * 4)) : null} : null,
       lock: lock ? {address: lock} : null,
       jobsPool: JOBS_POOL,
