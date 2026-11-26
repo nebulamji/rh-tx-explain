@@ -227,3 +227,10 @@ test('GET /callouts/score: an unknown ticker is a 400 with candidates; $JAZZ nev
     assert.equal(hey.length, 0, '$JAZZ is never looked up'); assert.notEqual(z.status, 400);
   } finally { globalThis.fetch = real; }
 });
+
+test('Cat Calls names: /calls/lookup is the route, /callouts/score still works', async () => {
+  for (const path of ['/calls/lookup', '/callouts/score']) {
+    const r = await worker.fetch(new Request('https://x' + path + '?token=nope&at=2026-11-26T00:00:00Z'), {}, {waitUntil() {}});
+    assert.equal(r.status, 400, path);
+  }
+});
