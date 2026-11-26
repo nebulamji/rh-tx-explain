@@ -653,10 +653,11 @@ const BURN_LEADERS_TOOL = {name: 'burn_leaders', title: '$JAZZ burns and the sea
   inputSchema: {type: 'object', properties: {address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 const JAZZ_FLYWHEEL_TOOL = {name: 'jazz_flywheel', title: 'The $JAZZ flywheel, every leg live', description: 'Free. One read of the $JAZZ flywheel from Robinhood Chain: $JAZZ burned (season and all time) and the 7-day burn rate; supply (total, burned, circulating); JazzFeeFlow, the Dutch auction that sells the City\'s fee basket for $JAZZ that is burned (price, epoch, basket, auctions); the season prize pool in dollars; the fee splitter\'s legs (80% New Jazz City; of the 20%: 40% City Jobs Pool, 30% burn auction, 15% season pool, 15% locked liquidity) once it is the creator-fee recipient; Bull partner stats; the top 10 burners. A mechanism, never a promise: no price or returns.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
+// Every read goes through the official RPC proxy: public nodes in RPCS can answer a batch with per-call errors (11-26: supply read null).
 async function jazzBurnsCached(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://jazz-burns.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
-  const r = await readBurns({rpc: calls => rpcBatch(calls), logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: (env.BULL_REF || CITY_WALLET).toLowerCase()});
+  const r = await readBurns({rpc: calls => rpcBatch(calls, OFFICIAL), logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: (env.BULL_REF || CITY_WALLET).toLowerCase()});
   if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=120'}})).catch(() => {}));
   return r;
 }
