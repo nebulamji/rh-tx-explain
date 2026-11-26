@@ -21,6 +21,9 @@ export const BULL = '0x30768b5482e5dd8a2487ce0be61e01fa03af37ff';
 export const DEAD = '0x000000000000000000000000000000000000dead';
 export const ZERO = '0x0000000000000000000000000000000000000000';
 export const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2'; // JazzCats
+export const PATRON_CARD = '0xcbf67a0d82397d89720f1389224b4c9e2a8be227'; // Jazz World Peace Radio Patron Card (11-26)
+// NFTs whose ERC-6551 wallets roll up to the NFT's holder: a burn from a Cat's or a Patron Card's own wallet counts for its holder.
+export const BOUND = {[GENESIS]: 'cat', [PATRON_CARD]: 'card'};
 export const FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e'; // JazzFeeFlow (stakekit PR #9)
 export const SEASON_POOL = '0x9b35a148b9441bd54c986c4b9e16dda1715c2933';
 export const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
@@ -83,16 +86,17 @@ export function leaderboard(rows, season, who, {limit = 100} = {}) {
     const w = who.get(r.from) || {owner: r.from};
     const owner = w.owner || r.from;
     if (EXCLUDED.has(owner) || EXCLUDED.has(r.from)) continue;
-    const e = by.get(owner) || {wallet: owner, burned: 0n, burns: 0, weighted: 0, cats: new Set()};
+    const e = by.get(owner) || {wallet: owner, burned: 0n, burns: 0, weighted: 0, cats: new Set(), cards: new Set()};
     e.burned += BigInt(r.amount); e.burns++;
     e.weighted += Number(BigInt(r.amount) / 10n ** 12n) / 1e6 * timeWeight(r.t * 1000, season);
     if (w.cat) e.cats.add(w.cat);
+    if (w.card) e.cards.add(w.card);
     by.set(owner, e);
   }
   const out = [...by.values()].map(e => {
     const w = who.get(e.wallet) || {}, mult = tierMultiplier(w.level || 0, w.holdsCat || e.cats.size > 0);
     return {wallet: e.wallet, burned: whole(e.burned), burnedRaw: e.burned.toString(), burns: e.burns, tier: TIERS.find(t => t.level === w.level)?.name || 'none',
-      tierBy: w.tierBy || null, holdsCat: !!(w.holdsCat || e.cats.size), viaCats: [...e.cats], multiplier: mult, score: Math.round(e.weighted * mult * 1e6) / 1e6};
+      tierBy: w.tierBy || null, holdsCat: !!(w.holdsCat || e.cats.size), viaCats: [...e.cats], viaCards: [...e.cards], multiplier: mult, score: Math.round(e.weighted * mult * 1e6) / 1e6};
   }).sort((a, b) => b.score - a.score || (BigInt(b.burnedRaw) > BigInt(a.burnedRaw) ? 1 : -1));
   return out.slice(0, limit).map((e, i) => ({rank: i + 1, ...e}));
 }
@@ -119,16 +123,21 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
   const rows = burnRows(transfers, buys, times);
   const season = seasonAt(now);
 
-  // Who each burner is: Cat roll-up (an ERC-6551 account of a JazzCat counts for the Cat's holder), tier, JazzCat held.
+  // Who each burner is: roll-up (an ERC-6551 account of a JazzCat or a Patron Card counts for its holder), tier, JazzCat held.
   const lifetime = new Map();
   for (const r of rows) lifetime.set(r.from, (lifetime.get(r.from) || 0n) + BigInt(r.amount));
   const wallets = [...lifetime.keys()].filter(w => !EXCLUDED.has(w)).slice(0, 500);
   const tokenOf = await rpc(wallets.map(w => ['eth_call', [{to: w, data: '0xfc0c546a'}, 'latest']])); // ERC-6551 token()
-  const catOf = new Map();
-  wallets.forEach((w, i) => { const h = tokenOf[i]; if (h && h.length === 2 + 64 * 3 && addr('0x' + h.slice(66, 130)) === GENESIS) catOf.set(w, Number(BigInt('0x' + h.slice(130, 194)))); });
-  const cats = [...catOf.entries()];
-  const owners = cats.length ? await rpc(cats.map(([, id]) => ['eth_call', [{to: GENESIS, data: '0x6352211e' + id.toString(16).padStart(64, '0')}, 'latest']])) : [];
-  const ownerOf = new Map(cats.map(([w], i) => [w, owners[i] ? addr(owners[i]) : w]));
+  const boundOf = new Map(); // wallet -> {kind: 'cat' | 'card', contract, id}
+  wallets.forEach((w, i) => {
+    const h = tokenOf[i];
+    if (!h || h.length !== 2 + 64 * 3) return;
+    const contract = addr('0x' + h.slice(66, 130));
+    if (BOUND[contract]) boundOf.set(w, {kind: BOUND[contract], contract, id: Number(BigInt('0x' + h.slice(130, 194)))});
+  });
+  const bound = [...boundOf.entries()];
+  const owners = bound.length ? await rpc(bound.map(([, b]) => ['eth_call', [{to: b.contract, data: '0x6352211e' + b.id.toString(16).padStart(64, '0')}, 'latest']])) : [];
+  const ownerOf = new Map(bound.map(([w], i) => [w, owners[i] ? addr(owners[i]) : w]));
   const people = [...new Set(wallets.map(w => ownerOf.get(w) || w))];
   const [bals, catBals] = await Promise.all([
     rpc(people.map(p => ['eth_call', [{to: JAZZ, data: '0x70a08231' + pad(p).slice(2)}, 'latest']])),
@@ -140,7 +149,7 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
     const t = effectiveTier(bals[i] ? BigInt(bals[i]) : 0n, burnedByPerson.get(p) || 0n);
     who.set(p, {owner: p, level: t.level, tierBy: t.level ? t.by : null, holdsCat: catBals[i] ? BigInt(catBals[i]) > 0n : false});
   });
-  for (const [w, id] of catOf) who.set(w, {...who.get(ownerOf.get(w)), owner: ownerOf.get(w), cat: id});
+  for (const [w, b] of boundOf) who.set(w, {...who.get(ownerOf.get(w)), owner: ownerOf.get(w), ...(b.kind === 'cat' ? {cat: b.id} : {card: b.id})});
   const leaders = leaderboard(rows, season, who);
 
   // Supply, the season pool (5% of creator fees credited since the season started), the flywheel legs.

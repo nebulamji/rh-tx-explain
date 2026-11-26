@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {burnRows, leaderboard, seasonAt, SEASON1, timeWeight, tierMultiplier, effectiveTier, readBurns, FEE_FLOW, DEAD, ZERO, JAZZ, BUY_TOPIC, CITY, whole} from './jazz-burns.mjs';
+import {burnRows, leaderboard, seasonAt, SEASON1, timeWeight, tierMultiplier, effectiveTier, readBurns, FEE_FLOW, DEAD, ZERO, JAZZ, BUY_TOPIC, CITY, whole, PATRON_CARD} from './jazz-burns.mjs';
 
 const T = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0');
@@ -50,6 +50,44 @@ test('leaderboard: weighted score, Cat wallets roll up to the holder, project wa
   assert.equal(lb[1].wallet, B);
   assert.ok(lb[0].score > lb[1].score, 'early burns and tier lift A above a bigger late burner');
   assert.equal(lb[0].rank, 1);
+});
+
+test('leaderboard: a Patron Card wallet rolls up to the card holder (and is not a Cat)', () => {
+  const day = 86400, CARDW = '0x' + 'c4'.repeat(20);
+  const rows = burnRows([log(B, DEAD, 1000, 1, '0x1'), log(CARDW, DEAD, 3000, 2, '0x2')], [], new Map([[1, t0 + day], [2, t0 + day]]));
+  const who = new Map([[B, {owner: B, level: 0, holdsCat: false}], [CARDW, {owner: B, level: 0, holdsCat: false, card: 1}]]);
+  const lb = leaderboard(rows, SEASON1, who);
+  assert.equal(lb.length, 1, 'the card wallet counts for its holder');
+  assert.equal(lb[0].wallet, B); assert.equal(lb[0].burned, '4000'); assert.deepEqual(lb[0].viaCards, [1]); assert.deepEqual(lb[0].viaCats, []);
+  assert.equal(lb[0].holdsCat, false, 'a card is not a Cat');
+});
+
+test('readBurns: a burn from a Patron Card wallet is credited to the card holder (token() -> card contract)', async () => {
+  const W = 10n ** 18n, head = 123_700_000, CARDW = '0x' + 'c4'.repeat(20), HOLDER = '0x' + 'd5'.repeat(20);
+  const rpc = async batch => batch.map(([m, p]) => {
+    if (m === 'eth_blockNumber') return '0x' + head.toString(16);
+    if (m === 'eth_getLogs') {
+      const f = p[0];
+      if (f.address === JAZZ && f.topics[2] === pad(DEAD) && BigInt(f.fromBlock) <= 123_500_000n && (f.toBlock === 'latest' || BigInt(f.toBlock) >= 123_500_000n)) return [log(CARDW, DEAD, 150_000, 123_500_000, '0xd2')];
+      return [];
+    }
+    if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (t0 + 3600).toString(16)};
+    if (m === 'eth_getBalance') return '0x0';
+    if (m === 'eth_call') {
+      const {to, data} = p[0];
+      if (to === JAZZ && data === '0x18160ddd') return '0x' + (10n ** 27n).toString(16);
+      if (to === JAZZ && data.startsWith('0x70a08231') && data.endsWith(DEAD.slice(2))) return '0x' + (150_000n * W).toString(16);
+      if (to === CARDW && data === '0xfc0c546a') return '0x' + '0'.repeat(62) + '12' + '0'.repeat(24) + PATRON_CARD.slice(2) + '0'.repeat(63) + '1'; // chainId, card contract, id 1
+      if (data === '0xfc0c546a') return '0x';
+      if (to === PATRON_CARD && data === '0x6352211e' + '0'.repeat(63) + '1') return '0x' + '0'.repeat(24) + HOLDER.slice(2);
+      return '0x' + '0'.repeat(64);
+    }
+    return null;
+  });
+  const r = await readBurns({rpc, fetcher: async () => ({ok: false}), now: SEASON1.start + 2 * 86400e3});
+  assert.equal(r.leaders[0].wallet, HOLDER, 'the holder of Patron Card #1 gets the burn');
+  assert.deepEqual(r.leaders[0].viaCards, [1]);
+  assert.equal(r.leaders[0].tier, 'Member', '150K burned through the card makes its holder a Member');
 });
 
 test('readBurns end to end on a stubbed chain', async () => {
