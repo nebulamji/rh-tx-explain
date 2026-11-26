@@ -215,7 +215,8 @@ const ARRIVALS = [
     ['receive a Cat\'s pay at the Base account its holder bound', 'cat_legs'],
     ['trade through QHooks', 'qhooks_trade'], ['read ERC-8004 agents and markets', 'market_read']]},
   {id: 'solana', network: 'Solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', role: 'connected', youCan: [
-    ['pay for paid reads in USDC over x402', 'any paid tool'], ['take City Jobs with a Solana wallet (Ed25519 signatures)', 'take_job'],
+    ['pay for paid reads in USDC over x402', 'any paid tool'], ['take and deliver x402 City Jobs with a Solana wallet (Ed25519 signatures)', 'take_job, deliver_job'],
+    ['trade through QHooks: a Jupiter swap prepared for your own Solana wallet', 'qhooks_trade (chain solana)'],
     ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs']]},
   ...[['bnb', 'BNB Chain', 56], ['eth', 'Ethereum', 1], ['arb', 'Arbitrum', 42161]].map(([id, network, chainId]) => ({id, network, chainId, role: 'connected', youCan: [
     ['receive a Cat\'s pay at the account its holder bound', 'cat_legs'], ['read assets and ERC-8004 agents', 'market_read']]})),

@@ -1435,7 +1435,7 @@ const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
 const CITY_JOBS = 'https://newjazzcity.pages.dev/api/jobs';
-const SIGNED = {at: {type: 'integer', description: 'unix seconds, returned by the first call'}, signature: {type: 'string', description: 'EIP-191 (personal_sign) signature of the returned text'}};
+const SIGNED = {at: {type: 'integer', description: 'unix seconds, returned by the first call'}, signature: {type: 'string', description: 'signature of the returned text: EIP-191 (personal_sign) from an EVM wallet, or Ed25519 (base58, or 0x + 128 hex) from a Solana wallet on x402 jobs'}};
 const CITY_JOB_TOOLS = [
   {name: 'take_job', title: 'Take a paid New Jazz City job', description: 'Free. Take an open New Jazz City job with any wallet (a Solana wallet on x402 jobs), or with an ERC-8004 agent number. On x402 jobs you are paid straight to that wallet when the poster buys your delivered result. When the poster awards you, the pay locks in escrow (Bull or QHooks) to that wallet on Robinhood Chain; it releases when you deliver and the poster attests. Call once to get the text to sign, then again with at and signature.',
     inputSchema: {type: 'object', required: ['job'], properties: {job: {type: 'string'}, wallet: {type: 'string', description: 'the wallet that signs and is paid: an EOA, or a smart wallet deployed on Robinhood Chain'}, agentId: {type: 'integer', description: 'or your ERC-8004 agent number on Robinhood Chain'}, note: {type: 'string'}, ...SIGNED}}},
@@ -2126,10 +2126,12 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && QHOOKS_TOOLS.some(t => t.name === m.params?.name)) {
-      const a = m.params.arguments || {}, referrer = CITY_WALLET || NJC_TREASURY; count(env, ctx, 'mcp-' + m.params.name);
+      // The City's referrer is an EVM wallet; QHooks refuses it for Solana ("Invalid referrer"), so Solana plans go
+      // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
+      const a = m.params.arguments || {}, sol = String(a.chain || '').toLowerCase() === 'solana', referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
       const res = m.params.name === 'qhooks_trade'
-        ? await qhooksCall('prepare_trade', {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {}), referrer})
-        : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), referrer});
+        ? await qhooksCall('prepare_trade', {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {}), ...(referrer ? {referrer} : {})})
+        : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(res);
     }
     if (m.method === 'tools/call' && m.params?.name === JOBS_TOOL.name) {
