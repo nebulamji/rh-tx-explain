@@ -10,7 +10,7 @@ export const CALLOUTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callouts(n INTEGER P
   hash TEXT NOT NULL, method TEXT, scored24 REAL, multiple24 REAL, peak24 REAL, rug24 INTEGER, flagged INTEGER, symbol TEXT, score_json TEXT, scored_at INTEGER)`;
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callout_grants(id INTEGER PRIMARY KEY, holder TEXT NOT NULL, agent TEXT NOT NULL, cats TEXT NOT NULL,
   expires INTEGER NOT NULL, nonce TEXT NOT NULL UNIQUE, issued TEXT NOT NULL, sig TEXT NOT NULL, created_at INTEGER NOT NULL)`;
-export const GRANT_MAX_MS = 90 * 24 * 3600_000;
+export const GRANT_MAX_MS = 90 * 24 * 3600_000, GRANT_ISSUE_WINDOW_MS = 24 * 3600_000; // a holder signs a grant by hand, so a day; the nonce stops replay
 export const ISSUE_WINDOW_MS = 5 * 60_000, PER_CAT_PER_DAY = 10, SAME_COIN_MS = 24 * 3600_000, FINAL_AFTER_MS = 24 * 3600_000 + 10 * 60_000;
 export const RANK_FLOOR = 50, Z = 1.96, Z_VERIFIED = 3.7;
 const ISSUER = '0x1f243c6638a6becd787f326b240227687a3835bc';
@@ -38,7 +38,7 @@ export async function grantCallouts(args, {db, now = Date.now(), holderOf, signe
   const expires = new Date(exp).toISOString(), issued = String(args.issued || new Date(now).toISOString()), message = grantMessage({cats, agent, expires, nonce, issued});
   if (!args.signature) return {schema: BOOK_SCHEMA + '#grant', signed: false, sign: {message, by: 'the current holder of every Cat listed (personal_sign)'}, then: 'Call again with the same fields, issued and the signature.'};
   const t = Date.parse(issued);
-  if (!Number.isFinite(t) || Math.abs(now - t) > ISSUE_WINDOW_MS) throw Error('issued must be within 5 minutes of now; prepare a fresh message');
+  if (!Number.isFinite(t) || now - t > GRANT_ISSUE_WINDOW_MS || t - now > ISSUE_WINDOW_MS) throw Error('issued must be within the last 24 hours; prepare a fresh message');
   const holders = [...new Set((await Promise.all(cats.map(c => holderOf(c)))).map(h => String(h).toLowerCase()))];
   if (holders.length !== 1 || !isAddr(holders[0])) throw Error('every Cat in one grant must have the same current holder');
   if (!(await signedBy(holders[0], message, String(args.signature)))) throw Error('the signature is not from the Cats\' current holder');
