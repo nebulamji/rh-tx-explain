@@ -8,7 +8,7 @@ const deps = (o = {}) => ({now: () => NOW, title: async id => ({agentId: id, own
   hey: async () => ({slug: 'acme', researchLevel: 'VERIFIED_BUILDER', ships: [{}], url: 'https://heyresearch.xyz/project/acme'}), ...o});
 
 test('args', () => {
-  assert.throws(() => parseRelayArgs({agentId: 1, wallet: W, leg: 'integration'}), /integration leg needs project/);
+  assert.throws(() => parseRelayArgs({agentId: 1, wallet: W, leg: 'integration'}), /integration bounty needs project/);
   assert.throws(() => parseRelayArgs({agentId: 0, wallet: W, leg: 'security'}));
   assert.equal(parseRelayArgs({agentId: 5, wallet: W.toUpperCase().replace('0X', '0x'), leg: 'settlement'}).wallet, W);
 });

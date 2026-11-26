@@ -87,7 +87,7 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
     guard: {blocklist: 'clear: no party is on New Jazz City\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
       note: 'send_check is free when the paying wallet holds a JazzCat or $JAZZ (or is a Cat\'s own wallet), otherwise 0.9 USDG. Always compare all 42 characters.'},
     cats: 'A JazzCat\'s own wallet (ERC-6551) can be payer, payee or arbiter. As payer or arbiter, its holder sends each transaction through the Cat\'s wallet: execute(to, value, data, 0), with the same value.',
-    record: 'A Cat\'s /cat/{N}/record shows Bull escrow from City Jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
-    burn: {line: BURN_LINE, how: `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to JazzFeeFlow ${JAZZ_FEE_FLOW}, an ownerless Dutch auction that sells the fee basket for $JAZZ and burns it.`},
+    record: 'A Cat\'s /cat/{N}/record shows Bull escrow from New Jazz City jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
+    burn: {line: BURN_LINE, how: `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to buyback & burn (the ownerless contract ${JAZZ_FEE_FLOW}), where fees buy back and burn $JAZZ.`},
     lane: BULL_LANE, custody: false, execution: false};
 }

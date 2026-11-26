@@ -46,10 +46,10 @@ export function commitmentOf(code, up, size, salt) {
 export const HOUSE_CATS = {1: 'the contrarian', 2: 'the chaser', 3: 'the hothead'};
 
 export const CAT_CALLS_TOOLS = [
-  {name: 'cat_calls', title: "A JazzCat's calls and Chops, or the board",
-    description: 'Free. Every JazzCat call is sealed on Robinhood Chain before the move and scored by an independent judge at its horizon. With cat: its Chops under its current owner and over its life (wins, losses, forfeits, edge in bps), its calls with direction, size, market, prices and the tx. Without cat: the board (Cats and the agents calling for them) and recent calls. Calls are a public record, not advice; they have shown no edge.',
+  {name: 'cat_calls', title: "A JazzCat's calls and track record, or the leaderboard",
+    description: 'Free. Every JazzCat call is sealed on Robinhood Chain before the move and scored by an independent judge at its horizon. With cat: its track record under its current owner and over its life (wins, losses, forfeits, edge in bps), its calls with direction, size, market, prices and the tx. Without cat: the leaderboard (Cats and the agents calling for them) and recent calls. Calls are a public record, not advice; they have shown no edge.',
     inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, call: {type: 'integer', minimum: 0}}, additionalProperties: false}},
-  {name: 'cat_calls_method', title: 'How Cat Calls are tested, and the full record',
+  {name: 'cat_calls_method', title: 'How Cat calls are tested, and the full record',
     description: 'Free. How every JazzCat call is tested (sealed as a hash before the move, revealed, settled at the horizon by a judge that controls no Cat, priced from public one-minute candles, scored by the contract) and the live record rebuilt call by call from chain: right, wrong, flat and forfeit per Cat and per agent, lifetime and under the current owner, both hit rates with 95% ranges, late reveals and forfeits, and how to recompute it all with no API. Every call is PAPER (scored, no trade). A record, not advice.',
     inputSchema: {type: 'object', properties: {}, additionalProperties: false}},
   {name: 'cat_call_plan', title: "Make your Cat's call (unsigned)",
@@ -71,7 +71,7 @@ export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
   const allBooks = all ? (cat != null ? {books: all.books, readAt: all.readAt, ...(all.cats.find(c => c.cat === Number(cat)) ?? {cat: Number(cat), note: 'No settled calls yet.'})}
     : {books: all.books, readAt: all.readAt, total: all.total, chops: all.chops}) : null;
   const out = {...d, ...(allBooks ? {allBooks} : {}), callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
-    note: 'A public sealed record, not advice. Chops count wins and losses by size; an unrevealed call is a full loss. The board fields above read Call Book v2 (retired for new calls 2026-11-26); allBooks sums v2 and v3.',
+    note: 'A public sealed record, not advice. The track record counts wins and losses by size; an unrevealed call is a full loss. The leaderboard fields above read Call Book v2 (retired for new calls 2026-11-26); allBooks sums v2 and v3.',
     board: 'https://newjazzcity.pages.dev/api/public/chops?network=mainnet'};
   if (cat != null && HOUSE_CATS[cat]) out.houseCat = HOUSE_CATS[cat];
   return out;
@@ -90,7 +90,7 @@ export const CALLS_METHOD = {
     {step: 'score', what: 'The contract scores: right +size, wrong -size (size 1 to 5), no move 0, never revealed -5 (a forfeit, the worst score), so hiding a loss never helps.'},
     {step: 'records', what: 'Each call keeps its own record; each Cat keeps a lifetime record and one per owner (control fingerprint, DoJ Standard No. 1: a buyer starts at zero); each agent keeps a record across every Cat it called for.'},
   ],
-  hitRates: 'hitRate = right / (right + wrong), flat left out; hitRateForfeitsWrong counts every forfeit as wrong. Ranges are Wilson 95% intervals: a range that includes 50% shows no edge.',
+  hitRates: 'hitRate = right / (right + wrong), flat left out; hitRateForfeitsWrong counts every forfeit as wrong. Ranges are 95% confidence ranges: a range that includes 50% shows no edge.',
   recompute: {script: 'https://github.com/nebulamji/rh-tx-explain/blob/main/scripts/calls-recompute.mjs', run: 'node scripts/calls-recompute.mjs [--prices]',
     byHand: 'callCount(), callOf(id) for each id, then statsOf(Genesis, cat) and statsOfAgent(agent) on the Call Book; compare.'},
   page: 'https://newjazzcity.pages.dev/calls/method/',
@@ -145,5 +145,5 @@ export async function callPlan({cat, market, direction, size = 1, horizonSeconds
         dataTemplate: '0x' + SEL.revealRound + '{roundId as 32-byte hex}' + revealTail},
       {step: 3, what: 'The judge posts the prices and the round is scored after the horizon (anyone can trigger it); read it with cat_calls({cat}) or /api/public/calls'},
     ],
-    note: 'A public sealed record, not advice. Your Chops follow the Cat\'s owner: a buyer starts a new record.'};
+    note: 'A public sealed record, not advice. Your track record follows the Cat\'s owner: a buyer starts a new record.'};
 }

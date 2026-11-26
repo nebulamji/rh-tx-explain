@@ -64,7 +64,7 @@ function check(args) {
   const cat = Number(args?.cat), token = String(args?.token || '').toLowerCase(), nonce = String(args?.nonce || ''), note = args?.note == null ? null : String(args.note);
   if (!Number.isInteger(cat) || cat < 1 || cat > 5678) throw Error('cat must be a JazzCat number (1–5678)');
   if (!isAddr(token)) throw Error('token must be a 0x coin address on Robinhood Chain');
-  if (token === ISSUER) throw Error('not accepted: $JAZZ is never called in the Cat Calls log');
+  if (token === ISSUER) throw Error('not accepted: $JAZZ is never called in the Cat calls log');
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw Error('nonce: 8–64 letters, digits, - or _');
   if (note != null && (note.length > 280 || /https?:|www\./i.test(note))) throw Error('note: up to 280 characters, no links');
   return {cat, token, nonce, note};
@@ -79,7 +79,7 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   const t = Date.parse(issued);
   if (!Number.isFinite(t) || Math.abs(now - t) > ISSUE_WINDOW_MS) throw Error('issued must be within 5 minutes of now; prepare a fresh message');
   const symbol = await symbolOf(token);
-  if (/^\$?jazz$/i.test(symbol || '')) throw Error('not accepted: $JAZZ is never called in the Cat Calls log');
+  if (/^\$?jazz$/i.test(symbol || '')) throw Error('not accepted: $JAZZ is never called in the Cat calls log');
   const holder = String(await holderOf(cat)).toLowerCase();
   if (!isAddr(holder)) throw Error('could not read the Cat\'s holder; try again');
   await ensureBook(db);
@@ -143,7 +143,7 @@ export function board(rows, {floor = RANK_FLOOR} = {}) {
     lowerBound: Math.round(wilsonLower(a.hits, a.n) * 1000) / 1000, verified: wilsonLower(a.hits, a.n, Z_VERIFIED) > 0.5, median24: median(a.scores), ranked: a.n >= floor}));
   cats.sort((x, y) => (y.ranked - x.ranked) || (y.lowerBound - x.lowerBound) || (y.final - x.final));
   return {schema: BOOK_SCHEMA + '#leaderboard', finishedCalls: fin.length, finalCallouts: fin.length, baselineMedian24: baseline, floor, z: Z, verifiedZ: Z_VERIFIED, cats,
-    how: `A win is a call that is up after 24 hours (score above 1) where the caller did not buy or sell the coin in that time; a call where they did counts as a loss. Ranked by a confidence-adjusted win rate (Wilson lower bound, z ${Z}) once a Cat has ${floor} finished calls; verified when the bound at z ${Z_VERIFIED} is above 50%. Next to every Cat: the median 24 hour result of all finished calls in the log. A public record, not advice.`};
+    how: `A win is a call that is up after 24 hours (score above 1) where the caller did not buy or sell the coin in that time; a call where they did counts as a loss. Ranked by win rate, adjusted for how many calls (the low end of its confidence range, z ${Z}), once a Cat has ${floor} finished calls; verified when that adjusted win rate at z ${Z_VERIFIED} is above 50%. Next to every Cat: the median 24 hour result of all finished calls in the log. A public record, not advice.`};
 }
 
 export async function feed(db, {cat, token, limit = 50} = {}) {

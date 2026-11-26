@@ -2,7 +2,7 @@
   "schema": "oak-recipe/v1",
   "project": "new-jazz-city",
   "name": "fee-flow-buy",
-  "description": "JazzFeeFlow: take the whole fee basket (the named tokens) for the current price in $JAZZ, which is burned from your wallet. Approves exactly maxPayment $JAZZ to JazzFeeFlow first. No owner, no withdraw path.",
+  "description": "Buyback & burn (JazzFeeFlow): take the whole fee basket (the named tokens) for the current price in $JAZZ, which is burned from your wallet. Approves exactly maxPayment $JAZZ to JazzFeeFlow first. No owner, no withdraw path.",
   "chainId": 4663,
   "contract": "0x338363c90595b8a35539c5F232108Cb4090f0d8e",
   "function": {
@@ -52,7 +52,7 @@
     {
       "name": "epochId",
       "type": "uint16",
-      "description": "The epoch you priced, from fee-flow-epoch: a bid never lands in a later auction."
+      "description": "The epoch you priced, from fee-flow-epoch: a bid never lands in a later epoch."
     },
     {
       "name": "deadline",
