@@ -58,3 +58,8 @@ test('a slow source marks its check unavailable instead of hanging', async () =>
   const r = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({firstFunding: () => new Promise(() => {})}));
   assert.ok(Date.now() - t0 < 12000); assert.match(JSON.stringify(r.checks[2].firstFunding), /did not answer/);
 });
+
+test('relay 2 legs (lookup, bug) are accepted without a project', () => {
+  for (const leg of ['lookup', 'bug']) assert.equal(parseRelayArgs({agentId: 5, wallet: W, leg}).leg, leg);
+  assert.throws(() => parseRelayArgs({agentId: 5, wallet: W, leg: 'pick'}), /leg is one of/);
+});
