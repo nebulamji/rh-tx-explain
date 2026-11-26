@@ -27,3 +27,20 @@ test('malformed inputs and unbounded slippage cause no IO',async()=>{for(const a
 for(const [name,selector,replacement] of [['wrong chain',null,'0x1'],['wrong quote','0x3de35b79','0x'+A(trader)],['graduated','0xe7c2b772','0x'+W(1)],['ready','0xc68360a5','0x'+W(1)],['native quote','0xdc08e094','0x'+W(1)],['wrong USDG decimals','0x313ce567','0x'+W(18)],['bad tax','0xc1bb8901','0x'+W(100)],['empty reserves','0x0902f1ac','0x']])test(name+' refuses preparation',async()=>{const f=fixture({change:(p,r)=>selector===null&&p.method==='eth_chainId'?replacement:p.method==='eth_call'&&p.params[0].data===selector?replacement:r});await assert.rejects(f.plan());});
 test('stale snapshot and reorg refuse preparation',async()=>{for(const mode of ['stale','reorg']){let count=0;const f=fixture({change:(p,r)=>{if(p.method==='eth_getBlockByNumber'){count++;return mode==='stale'?{...r,timestamp:'0x1'}:count>1?{...r,hash:'0x'+'b'.repeat(64)}:r;}return r;}});await assert.rejects(f.plan());}});
 test('redirected or broken RPC is not a fallback quote',async()=>{await assert.rejects(jazzBuyPlan({usdg:'1',trader},{fetcher:async()=>new Response('',{status:302}),rpcs:['https://fixture.invalid']}));});
+
+test('graduated route: QHooks ETH plan from eth or usdg, checked against the request', async () => {
+  const {jazzBuyGraduated, parseETH} = await import('./jazz-buy.mjs');
+  const T = '0x' + 'ab'.repeat(20);
+  // slot0 for 2000 USDG/ETH: sqrtPriceX96 = sqrt(2000e6/1e18) * 2^96
+  const sp = BigInt(Math.floor(Math.sqrt(2000e6 / 1e18) * 2 ** 96));
+  const fetcher = async () => new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: '0x' + sp.toString(16).padStart(64, '0') + '0'.repeat(64 * 6)}), {headers: {'content-type': 'application/json'}});
+  let asked;
+  const qhooks = async (name, a) => { asked = {name, ...a}; return {structuredContent: {chain: '4663', token: a.token, side: 'buy', trader: a.trader, amountIn: a.amountIn, deadline: 1, transactions: [{to: '0x' + '35'.repeat(20), data: '0xa1dfd5d8', value: '0x1'}]}}; };
+  const p = await jazzBuyGraduated({usdg: '20', trader: T}, {qhooks, fetcher, rpcs: ['x'], referrer: '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'});
+  assert.equal(asked.name, 'prepare_trade'); assert.equal(asked.side, 'buy'); assert.equal(asked.referrer, '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906');
+  assert.ok(Math.abs(Number(p.amountInWei) / 1e18 - 0.01) < 1e-6, p.amountInWei); assert.equal(p.route, 'qhooks'); assert.equal(p.signed, false);
+  const e = await jazzBuyGraduated({eth: '0.002', trader: T}, {qhooks, fetcher, rpcs: ['x']}); assert.equal(e.amountInWei, '2000000000000000');
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, {qhooks: async (n, a) => ({structuredContent: {chain: '4663', token: a.token, trader: '0x' + 'cd'.repeat(20), amountIn: a.amountIn, transactions: [{}]}}), fetcher, rpcs: ['x']}), /does not match/);
+  assert.throws(() => parseETH('2'), /0.000001 to 1 ETH/);
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T, to: 'x'}, {qhooks, fetcher, rpcs: ['x']}), /Unknown buy argument/);
+});
