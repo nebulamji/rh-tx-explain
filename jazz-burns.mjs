@@ -36,7 +36,7 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 export const BUY_TOPIC = '0x486ab12aaa7ee074c346593dced7c8c032f78675a63f58c8cdea4b8b6671d5d6'; // JazzFeeFlow Buy(address,address,uint256,uint16)
 const CREDIT = '0x5d104c62f50449fadfe6f4013c8f36588d32737f94b5ac9b83ddad33b3e1ffdf';
 const WEI = 10n ** 18n;
-export const PRIZES = 'Top burners this season win a 24K Gold Record from the Department of Jazz: limited, most of them 1 of 1s that will ever be made, with some of the 21st century\'s greatest jazz musicians. Plus show and festival tickets, JazzCats, and USDG and ETH prizes: 5% of this season\'s $JAZZ trading fees go to the top burners (#1 50%, #2 30%, #3 20%). Rewards for using the City, never a payout for holding.';
+export const PRIZES = 'Top burners this season win a 24K Gold Record from the Department of Jazz: limited, most of them 1 of 1s that will ever be made, with some of the 21st century\'s greatest jazz musicians. Plus show and festival tickets, JazzCats, and prizes from the season pool: 5% of this season\'s $JAZZ trading fees go to the top burners (#1 50%, #2 30%, #3 20%). Rewards for using the City, never a payout for holding.';
 export const FORMULA = 'score = Σ burned × (1 + 0.5 × (seasonEnd − t) / seasonLength) × tier multiplier (Member 1.1, Player 1.25, Bandleader 1.5, Headliner 2.0, else 1.0; +0.1 holding a JazzCat). Tier = the higher of holding and lifetime burned. A Cat\'s own wallet counts for its holder. Project and infrastructure wallets excluded.';
 
 /** Seasons are quarterly. Season 1 runs from launch (2026-11-26) to 2027-02-28 23:59:59 UTC; then Mar–May, Jun–Aug, … */
@@ -145,6 +145,13 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
 
   // Supply, the season pool (5% of creator fees credited since the season started), the flywheel legs.
   const read = (to, data) => ['eth_call', [{to, data}, 'latest']];
+  // Both pools' holdings (USDG and $JAZZ) and the $JAZZ/USDG pool's spot price, for the $JAZZ holdings' current value.
+  const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951', JAZZ_POOL_SLOT = '0xcb95408f0b445da4f8cb6c5660208d1f67763e4c49c9c0aa5985d51c1d032c07';
+  const [jobsUsdg, jobsJazz, seasonJazz, slot0] = await rpc([read(USDG, '0x70a08231' + pad(JOBS_POOL).slice(2)), read(JAZZ, '0x70a08231' + pad(JOBS_POOL).slice(2)),
+    read(JAZZ, '0x70a08231' + pad(SEASON_POOL).slice(2)), read(PM, '0x1e2eaeaf' + JAZZ_POOL_SLOT.slice(2))]);
+  const sp = slot0 && slot0 !== '0x' ? BigInt(slot0) & ((1n << 160n) - 1n) : 0n;
+  const jazzUsd = raw => sp ? usdOf(BigInt(raw || '0x0') * sp * sp / (2n ** 192n)) : null; // raw $JAZZ -> raw USDG at spot
+  const usdOf = n => whole(n, 6);
   const [supplyHex, deadHex, poolUsdg, poolEth, flowUsdg, flowBull, flowBurned, flowAuctions, flowPrice, flowSlot0, recipientRaw] = await rpc([
     read(JAZZ, '0x18160ddd'), read(JAZZ, '0x70a08231' + pad(DEAD).slice(2)), read(USDG, '0x70a08231' + pad(SEASON_POOL).slice(2)), ['eth_getBalance', [SEASON_POOL, 'latest']],
     read(USDG, '0x70a08231' + pad(FEE_FLOW).slice(2)), read(BULL, '0x70a08231' + pad(FEE_FLOW).slice(2)), read(FEE_FLOW, '0xd89135cd'), read(FEE_FLOW, '0x85aa6103'),
@@ -182,10 +189,14 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
         price: flowPrice ? whole(BigInt(flowPrice)) : null, epoch: flowSlot0 ? Number(BigInt(flowSlot0.slice(0, 66))) : null,
         basket: {usdg: flowUsdg ? usd(BigInt(flowUsdg)) : '0', bull: flowBull ? whole(BigInt(flowBull)) : '0'},
         how: 'The fee basket is sold by Dutch auction for $JAZZ, burned in the same transaction (buy on JazzFeeFlow).'},
-      splitter: flywheel ? {address: flywheel, legs: {city: '80%', cityJobsPool: '7% (35% of 20%)', feeFlowBurn: '6% (30%)', seasonPool: '5% (25%)', lockedLiquidity: '2% (10%)'},
+      splitter: flywheel ? {address: flywheel, legs: {city: '80%', cityJobsPool: '6%', feeFlowBurn: '5%', seasonPool: '5%', lockedLiquidity: '2%', gas: '2% (JazzGasForwarder 0xf1c125d79CC03140659AB1b91cF40738C8ba8158 to the gas station; $JAZZ\'s gas share goes to the burn auction)'},
         recipient: recipientRaw && recipientRaw.length >= 2 + 64 * 4 ? addr('0x' + recipientRaw.slice(2 + 64 * 3, 2 + 64 * 4)) : null} : null,
       lock: lock ? {address: lock} : null,
       jobsPool: JOBS_POOL,
+      pools: {
+        jobs: {wallet: JOBS_POOL, usdg: whole(BigInt(jobsUsdg || '0x0'), 6), jazz: whole(BigInt(jobsJazz || '0x0')), jazzValueUsd: jazzUsd(jobsJazz)},
+        season: {wallet: SEASON_POOL, usdg: whole(BigInt(poolUsdg || '0x0'), 6), jazz: whole(BigInt(seasonJazz || '0x0')), jazzValueUsd: jazzUsd(seasonJazz)},
+        how: 'What each pool wallet holds now, read from chain; a $JAZZ holding\'s value is at the $JAZZ/USDG pool\'s price this block, never a projection.'},
       bull: bull ? {ref: bullRef, deals: bull.deals ?? null, volumeUsd: bull.volumeUsd ?? null, feesUsd: bull.feesUsd ?? null, owedUsd: bull.owedUsd ?? null,
         how: 'Bull pays partners half of its fee on deals built with our ref, in BULL; New Jazz City forwards it to JazzFeeFlow.'} : null},
     note: 'Burns, supply and fees read from Robinhood Chain at this block; Bull partner stats from bull.family. Copy is a mechanism, never a promise: no price, no returns.'};
