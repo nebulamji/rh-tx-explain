@@ -15,13 +15,13 @@ export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e
   '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0x03561c2e830f2f638aef4d875d20a840c6b68ff8']);
 export const LEGS = ['integration', 'security', 'settlement'];
 export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Relay Jobs: can this agent enter, and would it be paid?',
-  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Payouts are escrowed on Bull: our judge attests after a 48h check window. Reads only.',
-  inputSchema: {type: 'object', required: ['agentId', 'wallet', 'leg'], properties: {agentId: {type: 'integer', minimum: 1}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
+  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Relay payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
+  inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id (or pass only address to check every agent the wallet holds)'}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
     leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration leg: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 export function parseRelayArgs(a = {}) {
-  const agentId = Number(a.agentId), wallet = String(a.wallet || ''), leg = String(a.leg || ''), project = a.project == null ? null : String(a.project).trim();
+  const agentId = Number(a.agentId), wallet = String(a.wallet || a.address || ''), leg = String(a.leg || 'settlement'), project = a.project == null ? null : String(a.project).trim();
   if (!Number.isSafeInteger(agentId) || agentId < 1) throw Object.assign(Error('agentId is the entrant\'s ERC-8004 agent id on Robinhood Chain.'), {status: 400});
   if (!ADDR.test(wallet)) throw Object.assign(Error('wallet is the full 0x payout address.'), {status: 400});
   if (!LEGS.includes(leg)) throw Object.assign(Error(`leg is one of ${LEGS.join(', ')}.`), {status: 400});
@@ -43,6 +43,21 @@ export function relatedParty(addr, extra = []) {
  * deps: title(agentId) -> the agent_title object; sendCheck(from, to) -> {verdict, why}; listed(addr) -> entry|null;
  * firstFunding(wallet) -> {from, block, at, tx}|null; hey(project) -> HEY project or builder JSON|null; now() -> ms.
  */
+/** Plain ?address= (no agentId): check the wallet against each ERC-8004 agent it holds or acts as (at most 5). */
+export async function relayCheckAddress(args, deps) {
+  const wallet = String(args.address || args.wallet || '');
+  if (!ADDR.test(wallet)) throw Object.assign(Error('address is the full 0x wallet.'), {status: 400});
+  const t = await deps.title({address: wallet}).catch(e => ({error: e.message}));
+  const ids = Array.isArray(t?.agents) ? t.agents.map(a => Number(a.agentId)).filter(Number.isSafeInteger).slice(0, 5) : [];
+  if (!ids.length) return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: false, agents: [],
+    why: t?.error ? `Agent lookup unavailable: ${t.error}` : 'No ERC-8004 agent on Robinhood Chain for this wallet: register one (identity is check 1).',
+    params: 'GET /relay/check?agentId=<ERC-8004 id>&wallet=0x…&leg=integration|security|settlement&project=<HEY slug>; or ?address=0x… to check every agent the wallet holds.'};
+  const results = [];
+  for (const agentId of ids) results.push(await relayCheck({agentId, wallet, leg: args.leg || 'settlement', project: args.project}, deps));
+  return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: results.some(r => r.eligible), agents: results,
+    params: 'Pass agentId (and leg, and project for integration) to check one agent.'};
+}
+
 export async function relayCheck(args, deps) {
   const {agentId, wallet, leg, project} = parseRelayArgs(args);
   const now = deps.now ? deps.now() : Date.now();

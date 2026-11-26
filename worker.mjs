@@ -17,7 +17,7 @@ import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioToo
 import {spendLedger} from './orbio-budget.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
-import {relayCheck, firstFunding, heyProject, RELAY_CHECK_TOOL} from './relay-check.mjs';
+import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL} from './relay-check.mjs';
 import {readBurns, PRIZES as BURN_PRIZES, FORMULA as BURN_FORMULA} from './jazz-burns.mjs';
 import {partnerDoors} from './partner-doors.mjs';
 import {BULL_DEAL_TOOL, bullDealPlan, bullLaneLine, bullRef} from './bull-deal.mjs';
@@ -683,7 +683,7 @@ function burnsPage(r, kind) {
     kind === 'flywheel' ? fly + pool + board : kind === 'leaders' ? pool + board : fly + pool + board + list, 'jazz burns');
 }
 // Relay Jobs (DoJ Standard No. 2) eligibility: the safety checks before any payout (relay-check.mjs).
-const relayDeps = () => ({title: id => agentTitle({id}), sendCheck, listed, firstFunding: w => firstFunding(w, calls => rpcBatch(calls, OFFICIAL)), hey: p => heyProject(p)});
+const relayDeps = () => ({title: x => agentTitle(typeof x === 'object' ? x : {id: x}), sendCheck, listed, firstFunding: w => firstFunding(w, calls => rpcBatch(calls, OFFICIAL)), hey: p => heyProject(p)});
 const LEG_TOOLS = [
   {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana where to pay this Cat directly, read fresh from each chain (an x402 challenge always names its own receiver; check it before paying). Never assumes an address carries over between chains; a sale makes bound accounts stale.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID}, additionalProperties: false}},
@@ -1957,7 +1957,8 @@ export default {
     }
     if (url.pathname === '/relay/check' && req.method === 'GET') {
       count(env, ctx, 'relay-check'); const q = url.searchParams;
-      try { return json(await relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet'), leg: q.get('leg'), project: q.get('project') || undefined}, relayDeps())); }
+      try { return json(q.get('agentId') ? await relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet') || q.get('address'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())
+        : await relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())); }
       catch (e) { return json({error: e.message, execution: false}, e.status || 503); }
     }
     if ((url.pathname === '/jazz/burns' || url.pathname === '/jazz/burns/leaders' || url.pathname === '/jazz/flywheel') && req.method === 'GET') {
@@ -2171,7 +2172,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === RELAY_CHECK_TOOL.name) {
-      try { const r = await relayCheck(m.params.arguments || {}, relayDeps()); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const a = m.params.arguments || {}; const r = a.agentId ? await relayCheck(a, relayDeps()) : await relayCheckAddress(a, relayDeps()); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && (m.params?.name === BURN_LEADERS_TOOL.name || m.params?.name === JAZZ_FLYWHEEL_TOOL.name)) {
