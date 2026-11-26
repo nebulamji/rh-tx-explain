@@ -44,7 +44,7 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {poisonCheck, sendCheck, readChain} from './poison.mjs';
+import {poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
 import {guardPass, GUARD_CAPS} from './holder-guard.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
 import {incomeRead} from './income.mjs';
@@ -893,8 +893,18 @@ async function catPage(n, url) {
 // A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
-async function catRecordRead(n, env) {
+// cat_self must answer within ~10 s (laptop 21:55Z: 118 s cold). Each source gets a budget; a source still running is
+// named in record.pending (never guessed or shown as empty) and keeps running in the background (waitUntil), and a
+// complete record is kept in the edge cache for 10 minutes, so the next call is whole.
+const within = (p, ms, label, pending) => Promise.race([p, new Promise(r => setTimeout(() => { pending.push(label); r(PENDING); }, ms))]);
+const PENDING = Symbol('pending');
+const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
+async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
+  if (budgetMs) { const full = catRecordRead(n, env, ctx, 0); ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
+    const pending = []; const v = await within(full, budgetMs, 'record', pending); if (v !== PENDING) return v;
+    return {pending: ['record'], partial: true}; }
   const wallet = await catWallet(n);
   const titleOf = () => fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).then(j => j?.data || j || null).catch(() => null); // a cold title read takes ~7-10s (see catAgentOf)
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
@@ -1341,10 +1351,16 @@ function findTool(query) {
   return rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: t.description || ''}))).slice(0, 8)
     .map(({id}) => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; });
 }
-async function catSelf(cat, env, origin) {
+async function catSelf(cat, env, origin, ctx = null) {
   const n = String(cat ?? '');
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
-  const [legs, record] = await Promise.all([legsOf(n, env).catch(e => ({error: e.message})), catRecordRead(n, env).catch(e => ({error: e.message}))]);
+  const pend = [];
+  const legsP = legsOf(n, env).catch(e => ({error: e.message})); ctx?.waitUntil?.(legsP);
+  const [legs0, record0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message}))]);
+  const legs = legs0 === PENDING ? {error: 'pending: still reading the payout addresses; ask again in about 30 seconds'} : legs0;
+  const recordPending = !!record0?.partial;
+  const record = recordPending ? {error: 'pending: still reading the record (a first read of a Cat takes longer); ask again in about 30 seconds'} : record0;
+  if (recordPending) pend.push('record');
   const rep = record.reputation;
   return {schema: 'njc-cat-self/v1', cat: Number(n),
     identity: {collection: GENESIS, wallet: record.wallet ?? null, agent: rep?.agent ?? null, holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
@@ -1359,7 +1375,8 @@ async function catSelf(cat, env, origin) {
     guard: {sendCheck: `${origin}/x402/send-check?from=<payer>&to=<payee>`, blocklist: `${origin}/guard/blocklist`, free: 'for Cat holders, a Cat\'s own wallet and $JAZZ holders'},
     links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, orbio: `${origin}/cat/${n}/orbio`, brief: `${origin}/njc.md`},
     compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
-    rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
+    rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.'],
+    ...(pend.length ? {pending: pend, retryAfter: 30, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in about 30 seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
@@ -1651,7 +1668,7 @@ const PAID_RUN = {
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],
-  'send-check': [q => sendCheck(q.get('from'), q.get('to')), r => sendReq(r)],
+  'send-check': [(q, ctx) => sendCheckFast(q.get('from'), q.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), r => sendReq(r)],
   'income-read': [q => incomeRead(q.get('agent'), q.get('days')), r => incomeReq(r)],
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
@@ -2161,7 +2178,7 @@ export default {
     }
     if (url.pathname === '/openapi.json' && req.method === 'GET') return json(openapi(url.origin));
     if (url.pathname === '/njc.md' && req.method === 'GET') return new Response(brief(url.origin), {headers: {'content-type': 'text/markdown; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}});
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/self$/); if (c && req.method === 'GET') { try { return json(await catSelf(c[1], env, url.origin)); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/self$/); if (c && req.method === 'GET') { try { return json(await catSelf(c[1], env, url.origin, ctx)); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/guard/blocklist' && req.method === 'GET') return new Response(JSON.stringify(BLOCKLIST), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if (url.pathname === '/.well-known/agent-registration.json' && req.method === 'GET') return json(agentRegistration());
@@ -2178,7 +2195,7 @@ export default {
     if (url.pathname === '/x402/transfer-read' && req.method === 'GET') return paid(req, url, () => transferRead(url.searchParams.get('contract')), transferReq);
     if (url.pathname === '/x402/income-read' && req.method === 'GET') return paid(req, url, () => incomeRead(url.searchParams.get('agent'), url.searchParams.get('days')), incomeReq);
     if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
-    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => sendCheck(url.searchParams.get('from'), url.searchParams.get('to')), sendReq);
+    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => sendCheckFast(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), sendReq);
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
@@ -2213,7 +2230,7 @@ export default {
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
-      try { const r = await catSelf(m.params.arguments?.cat, env, url.origin); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await catSelf(m.params.arguments?.cat, env, url.origin, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
@@ -2397,7 +2414,7 @@ export default {
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       const perk = await guardFor(pt.route, q);
       if (perk) {
-        try { const j = {...await run[0](q), payment: guardPaid(perk)}; return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j}); }
+        try { const j = {...await run[0](q, ctx), payment: guardPaid(perk)}; return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j}); }
         catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
       }
       const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
@@ -2409,7 +2426,7 @@ export default {
       // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
       if (payment) {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
-        const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams), run[1]);
+        const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams, ctx), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
         return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: r.status !== 200, _meta: r.status === 200 ? {'x402/payment-response': j.payment || null} : {'x402/payment-required': {x402Version: 1, error: j.error, accepts: j.accepts, extensions: bazaarMcp(pt)}}});
       }
