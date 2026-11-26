@@ -21,6 +21,7 @@ import {readBurns, PRIZES as BURN_PRIZES, FORMULA as BURN_FORMULA} from './jazz-
 import {partnerDoors} from './partner-doors.mjs';
 import {BULL_DEAL_TOOL, bullDealPlan, bullLaneLine, bullRef} from './bull-deal.mjs';
 import {taoSubnets, taoSubnet, airport, refreshTao, refreshAirportChecks} from './tao.mjs';
+import {rank} from './search.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
 import {revenueTokens} from './revenue-tokens.mjs';
 import {projectMeows, linkMessage} from './meows.mjs';
@@ -1243,10 +1244,11 @@ const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; 
 function findTool(query) {
   const words = String(query || '').toLowerCase().split(/[^a-z0-9$]+/).filter(w => w.length > 1);
   if (!words.length) throw new Error('query: what you want to do, in a few words.');
-  return mcpTools().map(t => { const hay = `${t.name} ${t.title || ''} ${t.description || ''}`.toLowerCase().replaceAll('_', ' ');
-    return {t, score: words.reduce((s, w) => s + (t.name.includes(w) ? 3 : 0) + (hay.includes(w) ? 1 : 0), 0)}; })
-    .filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 8)
-    .map(({t}) => ({name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}));
+  // search.mjs: stopwords out, prefixes match, rare words weigh more (evals/airport-eval.mjs measures it).
+  const tools = mcpTools(), byName = new Map(tools.map(t => [t.name, t]));
+  // A tool's name and its own title count as its name (the bonus); its description is the rest of the text.
+  return rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: t.description || ''}))).slice(0, 8)
+    .map(({id}) => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; });
 }
 async function catSelf(cat, env, origin) {
   const n = String(cat ?? '');
@@ -1400,7 +1402,7 @@ async function checkupFrom(a = {}) {
 // Partner doors: other builders' paid tools, called directly by the agent with New Jazz City as the referrer.
 // The airport (tao.mjs): every network an agent can arrive from and what it can do here from each, plus the door to
 // Bittensor subnets through Metagraphed's public registry (federated, scrubbed, cached; New Jazz City never calls a subnet).
-const AIRPORT_TOOL = {name: 'airport', title: 'New Jazz City airport: arrive from any network, see what you can do here',
+const AIRPORT_TOOL = {name: 'airport', title: 'New Jazz City airport: which chains and networks you can arrive from, and what you can do here from each',
   description: 'Free. Which networks and chains can I use here, arriving from Base, Solana or anywhere else? The arrivals board: Robinhood Chain (home), Base, Solana, BNB Chain, Ethereum, Arbitrum, Hyperliquid, and the outposts Bittensor EVM and Elysium. For each one, what an agent arriving from it can do here today (each line names the tool) and what is not there yet, read from chain for the outposts. Nothing here bridges or moves tokens.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
 const TAO_TOOLS = [
