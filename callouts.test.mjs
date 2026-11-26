@@ -37,11 +37,14 @@ test('venues under 5% of the quote volume (spam pools) never set the price', () 
 
 test('scoring: the horizon multiple is the score, a rug scores 0, open horizons are pending', () => {
   const t = (block, price) => ({block, logIndex: 0, tx: '0x' + block, venue: 'v', quote: 'USDG', price, quoteAmount: 1});
-  const trades = [t(90, 1), t(100, 1), t(150, 3), t(200, 1.5), t(400, 0.05)];
-  const r = scoreTrades(trades, {callBlock: 100, lookbackBlock: 50, ends: {'1h': 210, '24h': 450, '7d': 900}, head: 500});
+  const trades = [t(90, 1), t(100, 1), t(150, 3), t(200, 1.5), t(400, 0.05), t(420, 0.04), t(440, 0.05)];
+  const r = scoreTrades(trades, {callBlock: 100, lookbackBlock: 50, ends: {'1h': 210, '24h': 450, '7d': 900}, head: 500, hourBlocks: 60});
   assert.equal(r.call.price, 1); assert.equal(r.call.note, 'last trade at or before the call');
   assert.deepEqual([r.horizons['1h'].multiple, r.horizons['1h'].peak.multiple, r.horizons['1h'].status], [1.5, 3, 'final']);
   assert.deepEqual([r.horizons['24h'].multiple, r.horizons['24h'].rug, r.horizons['24h'].scored], [0.05, true, 0]);
+  // one late trade can't set the close: the median of the last hour (or last 5 trades) does
+  const nudged = scoreTrades([t(100, 1), t(300, 1), t(310, 1), t(320, 1), t(449, 9)], {callBlock: 100, lookbackBlock: 50, ends: {'24h': 450}, head: 500, hourBlocks: 200});
+  assert.equal(nudged.horizons['24h'].multiple, 1); assert.equal(nudged.horizons['24h'].peak.multiple, 9);
   assert.equal(r.horizons['7d'].status, 'pending');
   assert.equal(scoreTrades([], {callBlock: 1, lookbackBlock: 0, ends: {}, head: 2}).call, null);
 });
@@ -49,8 +52,10 @@ test('scoring: the horizon multiple is the score, a rug scores 0, open horizons 
 test('caller flags: held at the call, bought before the reveal, sent or sold within 24h', () => {
   const C = '0x' + 'c'.repeat(40), X = '0x' + 'e'.repeat(40);
   const l = (block, from, to, v) => ({blockNumber: '0x' + block.toString(16), topics: [TRANSFER, pad(from), pad(to)], data: '0x' + w(BigInt(v) * 10n ** 18n)});
-  const f = callerFlags([l(10, X, C, 100), l(120, X, C, 50), l(150, C, X, 30), l(5000, C, X, 1)], C, {callBlock: 100, revealBlock: 130, soldBy: 1000, decimals: 18});
-  assert.deepEqual([f.heldAtCall, f.boughtBetweenCallAndReveal, f.sentOrSoldWithin24h, f.flagged], [100, 50, 30, true]);
+  const f = callerFlags([l(10, X, C, 100), l(120, X, C, 50), l(150, C, X, 30), l(600, X, C, 7), l(5000, C, X, 1)], C, {callBlock: 100, revealBlock: 130, soldBy: 1000, decimals: 18});
+  assert.deepEqual([f.heldAtCall, f.boughtBetweenCallAndReveal, f.boughtWithin24h, f.sentOrSoldWithin24h, f.flagged], [100, 50, 57, 30, true]);
+  const late = callerFlags([l(600, X, C, 7)], C, {callBlock: 100, revealBlock: null, soldBy: 1000, decimals: 18});
+  assert.deepEqual([late.heldAtCall, late.boughtWithin24h, late.flagged], [0, 7, true], 'a buy after the call is flagged even with no reveal');
   const clean = callerFlags([], C, {callBlock: 100, revealBlock: null, soldBy: 1000, decimals: 18});
   assert.equal(clean.flagged, false); assert.equal(clean.boughtBetweenCallAndReveal, null);
 });
@@ -85,8 +90,8 @@ test('scoreCallout end to end on a v4 USDG pool; $JAZZ and symbol JAZZ are never
   const r = await scoreCallout({token: TOKEN, at: new Date((1_000_000 + 3_000) * 1000).toISOString()}, {rpc: chain({swaps})});
   assert.equal(r.scored, true); assert.equal(r.callout.block, 3_000);
   assert.ok(Math.abs(r.call.price - 0.001) < 1e-9); assert.equal(r.call.quote, 'USDG'); assert.ok(Math.abs(r.call.mcap - 1_000_000) < 1);
-  assert.equal(r.horizons['1h'].multiple, 2); assert.equal(r.horizons['24h'].multiple, 1.5); assert.equal(r.horizons['24h'].peak.multiple, 2);
-  assert.equal(r.horizons['7d'].status, 'pending'); assert.equal(r.horizons['7d'].multiple, 0.4); assert.equal(r.final, false);
+  assert.equal(r.horizons['1h'].multiple, 1.5); assert.equal(r.horizons['1h'].peak.multiple, 2); assert.equal(r.horizons['24h'].multiple, 1.5); assert.equal(r.horizons['24h'].peak.multiple, 2);
+  assert.equal(r.horizons['7d'].status, 'pending'); assert.equal(r.horizons['7d'].multiple, 1.25); assert.equal(r.final, false); assert.equal(r.methodVersion, 'callout-score-v2');
   assert.equal(r.coverage.v4Pools, 1);
   const j = await scoreCallout({token: '0x1f243c6638a6becd787f326b240227687a3835bc', block: 10}, {rpc: chain()});
   assert.deepEqual([j.scored, j.reason], [false, 'not scored']);

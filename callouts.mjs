@@ -11,7 +11,7 @@
 // score; ≤ 0.1× is a rug and scores 0) and the peak and low inside it. Peaks on micro-caps are big even for a coin flip,
 // so the horizon multiple, not the peak, is the score. Caller flags: held the coin at the call, bought between the call
 // and its reveal, sent or sold within 24 h. Anyone can recompute it from the method in the answer.
-export const CALLOUT_SCHEMA = 'njc-callout-score/v1';
+export const CALLOUT_SCHEMA = 'njc-callout-score/v1', METHOD_VERSION = 'callout-score-v2';
 export const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 export const V4_INITIALIZE = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438';
 export const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
@@ -38,6 +38,7 @@ const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
 const word = (d, i) => BigInt('0x' + (d.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
 const int = w => (w >= 1n << 255n ? w - (1n << 256n) : w);
 const round = x => (Number.isFinite(x) ? Math.round(x * 10_000) / 10_000 : null);
+const median = xs => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 function str(d) { // ABI string return, or bytes32 for old tokens
   if (!d || d === '0x') return null;
   try {
@@ -172,7 +173,7 @@ export function primarySeries(all) {
 }
 
 // Scoring over one series. ends are horizon end blocks (pending while past the head).
-export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head}) {
+export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head, hourBlocks = 28_800}) {
   const before = trades.filter(t => t.block <= callBlock && t.block >= lookbackBlock);
   const call = before.at(-1) || trades.find(t => t.block > callBlock) || null;
   if (!call) return {call: null};
@@ -180,10 +181,15 @@ export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head}) {
   const horizons = {};
   for (const [h, end] of Object.entries(ends)) {
     const stop = Math.min(end, head), inside = trades.filter(t => t.block > callBlock && t.block <= stop);
-    const last = inside.at(-1) || call;
+    // The horizon price is the median of the trades in its last hour (at least the last 5 trades up to it), so one
+    // trade at the end of a thin pool can't set the score.
+    const upTo = trades.filter(t => t.block <= stop && t.block >= call.block), lastHour = upTo.filter(t => t.block > stop - hourBlocks);
+    const tail = lastHour.length >= 3 ? lastHour : upTo.slice(-5);
+    const close = median(tail.map(t => t.price)) ?? call.price;
     const peak = inside.reduce((p, t) => (t.price > p.price ? t : p), call), low = inside.reduce((p, t) => (t.price < p.price ? t : p), call);
-    const multiple = last.price / call.price, rug = multiple <= RUG_MULTIPLE;
-    horizons[h] = {status: end <= head ? 'final' : 'pending', endBlock: end, multiple: round(multiple), scored: rug ? 0 : round(multiple), rug,
+    // A rug is judged on the last trade (a pulled pool's last trades crash, and the median would lag them).
+    const multiple = close / call.price, lastPrice = (upTo.at(-1) || call).price, rug = multiple <= RUG_MULTIPLE || lastPrice / call.price <= RUG_MULTIPLE;
+    horizons[h] = {status: end <= head ? 'final' : 'pending', endBlock: end, multiple: round(multiple), closeFrom: tail.length, scored: rug ? 0 : round(multiple), rug,
       peak: {multiple: round(peak.price / call.price), block: peak.block, tx: peak === call ? null : peak.tx}, low: {multiple: round(low.price / call.price)}, trades: inside.length};
   }
   return {call: {price: call.price, block: call.block, tx: call.tx, quote: call.quote, venue: call.venue, note: callNote}, horizons};
@@ -192,16 +198,17 @@ export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head}) {
 // Caller flags from the caller's own token Transfer logs (public RPCs keep no old state, so balances are rebuilt from logs).
 export function callerFlags(callerLogs, caller, {callBlock, revealBlock, soldBy, decimals}) {
   const c = caller.toLowerCase();
-  let held = 0n, boughtBetween = 0n, sold = 0n;
+  let held = 0n, boughtBetween = 0n, boughtAfter = 0n, sold = 0n;
   for (const l of callerLogs) {
     const b = Number(BigInt(l.blockNumber)), from = addr(l.topics[1]), to = addr(l.topics[2]), v = BigInt(l.data);
     const d = to === c && from !== c ? v : from === c && to !== c ? -v : 0n;
     if (b <= callBlock) held += d;
     else if (revealBlock && b <= revealBlock && d > 0n) boughtBetween += d;
+    if (b > callBlock && b <= soldBy && d > 0n) boughtAfter += d;
     if (b > (revealBlock || callBlock) && b <= soldBy && d < 0n) sold -= d;
   }
   const n = x => Number(x) / 10 ** decimals;
-  return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, sentOrSoldWithin24h: n(sold), flagged: held > 0n || boughtBetween > 0n || sold > 0n};
+  return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, sentOrSoldWithin24h: n(sold), boughtWithin24h: n(boughtAfter), flagged: held > 0n || boughtBetween > 0n || boughtAfter > 0n || sold > 0n};
 }
 
 export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
@@ -255,7 +262,7 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   const legs = curve ? curveTrades(curveGot.flat(), curve, curveQuote, decimals) : [];
 
   const series = primarySeries([...v4, ...legs]);
-  const s = scoreTrades(series.trades, {callBlock, lookbackBlock, ends, head: headNum});
+  const s = scoreTrades(series.trades, {callBlock, lookbackBlock, ends, head: headNum, hourBlocks: blocksFor(3600)});
 
   const flags = [];
   if (callers.length) {
@@ -266,7 +273,7 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   const cityHolds = bals.some(b => b && b !== '0x' && BigInt(b) > 0n);
 
   return {
-    schema: CALLOUT_SCHEMA, observedAt: new Date(clock()).toISOString(), head: headNum, token: tokenOut,
+    schema: CALLOUT_SCHEMA, methodVersion: METHOD_VERSION, observedAt: new Date(clock()).toISOString(), head: headNum, token: tokenOut,
     callout: {block: callBlock, at: new Date(callTs * 1000).toISOString(), revealBlock, callers},
     scored: !!s.call, reason: s.call ? null : 'venue not covered: no USDG or ETH trade found in a v4 pool or Pons curve around the call',
     call: s.call ? {...s.call, mcap: supply != null ? round(s.call.price * supply) : null, mcapUnit: s.call.quote} : null,
@@ -274,6 +281,6 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
     coverage: {quote: series.quote, venues: series.venues, trades: series.trades.length, v4Pools: pools.length, ponsCurve: curve, ponsCurveQuote: curveQuote},
     callerFlags: flags, flagged: flags.some(f => f.flagged),
     disclosure: cityHolds ? "New Jazz City's own wallets hold this coin." : null,
-    method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event); a Pons curve before graduation: the curve\'s own Buy and Sell events (quote paid or received per token). The quote with the most volume is used (USDG, or ETH counting WETH and native ETH), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s multiple at its end is the score (≤ 0.1× is a rug and scores 0); the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal, sent or sold within 24 h. A public record, not advice.',
+    method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event); a Pons curve before graduation: the curve\'s own Buy and Sell events (quote paid or received per token). The quote with the most volume is used (USDG, or ETH counting WETH and native ETH), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s score is its close (the median of the trades in its last hour, at least the last 5 trades) over the call price; a close or last trade at ≤ 0.1× is a rug and scores 0; the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal or within 24 h, sent or sold within 24 h. A public record, not advice.',
   };
 }
