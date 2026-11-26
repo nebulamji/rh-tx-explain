@@ -25,6 +25,7 @@
     "@solana/addresses": "^5.5.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.56.1"
+    "@playwright/test": "1.56.1",
+    "ajv": "8.17.1"
   }
 }
