@@ -29,7 +29,13 @@ export const ISSUER_TOKENS = new Set(['0x1f243c6638a6becd787f326b240227687a3835b
 export const HORIZONS = {'1h': 3600, '24h': 86400, '7d': 7 * 86400};
 export const RUG_MULTIPLE = 0.1, LOOKBACK_SECONDS = 6 * 3600, SOLD_WITHIN_SECONDS = 86400, MIN_VENUE_SHARE = 0.05;
 // The official RPC allows 10M-block windows for single-value topic filters (100K when a position ORs values).
-export const LOG_WINDOW = 9_000_000, POOL_SEARCH_BLOCKS = 45_000_000, BATCH = 6, RPC_MAX_BATCH = 40; // the read proxy refuses batches over 40 calls
+export const LOG_WINDOW = 9_000_000, POOL_SEARCH_BLOCKS = 45_000_000, RPC_MAX_BATCH = 40; // the read proxy refuses batches over 40 calls
+// Heavy log reads go two at a time with a short pause: bursts of six made the proxy's upstream answer 429 for whole
+// scorings; two-and-pause scored a 7-day $BULL call in 24 s with no 429 (11-26).
+export const BATCH = 2, PACE_MS = 250;
+// ETH volume is turned into dollars before quotes are compared, at the price of Robinhood Chain's deepest WETH/USDG pool
+// (Uniswap v3, token0 WETH, token1 USDG; about 9.8M USD deep on 11-26) read from its own Swap logs at the call.
+export const ETH_USD_POOL = '0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca', V3_SWAP = '0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67';
 // One scoring may spend this long on chain reads; past it the answer is a clear 'busy, try again' rather than no answer.
 export const READ_BUDGET_MS = 40_000, BUSY_RETRY_SECONDS = 60;
 // The error every failed chain read becomes: says what happened, that nothing was scored, and when to retry.
@@ -73,6 +79,7 @@ export async function logsMany(rpc, jobs, {sleep = ms => new Promise(r => setTim
         catch (e) { last = String(e?.message || e).slice(0, 80); await sleep(1500 * 2 ** attempt); }
       }
       if (!res) throw new CalloutBusy(last || 'log read refused');
+      if (i + BATCH < queue.length) await sleep(PACE_MS);
       part.forEach((j, n) => {
         if (Array.isArray(res[n])) out[j.k].push(...res[n]);
         else if (j.to - j.from < 20_000) throw new CalloutBusy('a log read failed even at 20,000 blocks');
@@ -178,14 +185,19 @@ export function tradesFrom(tokenLogs, quoteLogs, venues, decimals) {
 }
 
 // Keep the quote with the most volume and the venues that carry ≥ 5% of it (drops empty and spam pools).
-export function primarySeries(all) {
+// Volumes are compared in dollars: USDG at 1, ETH at ethUsd. Without that, 300 USDG of dust pools outvoted 50 ETH
+// ($85K) of a coin's real pool ($BULL, 11-26), and the score came from pools holding $10.
+export function primarySeries(all, {ethUsd = null} = {}) {
+  const usd = t => t.quote === 'USDG' ? t.quoteAmount : t.quote === 'ETH' && ethUsd ? t.quoteAmount * ethUsd : null;
+  const quotes = new Set(all.map(t => t.quote)), unit = quotes.size > 1 && !ethUsd ? 'native' : 'usd';
+  const amt = t => unit === 'usd' ? (usd(t) ?? 0) : t.quoteAmount;
   const vol = {}, venueVol = {};
-  for (const t of all) { vol[t.quote] = (vol[t.quote] || 0) + t.quoteAmount; const k = t.quote + '|' + t.venue; venueVol[k] = (venueVol[k] || 0) + t.quoteAmount; }
+  for (const t of all) { vol[t.quote] = (vol[t.quote] || 0) + amt(t); const k = t.quote + '|' + t.venue; venueVol[k] = (venueVol[k] || 0) + amt(t); }
   const quote = Object.keys(vol).sort((a, b) => vol[b] - vol[a])[0] || null;
   if (!quote) return {quote: null, venues: [], trades: []};
   const venues = Object.entries(venueVol).filter(([k, v]) => k.startsWith(quote + '|') && v >= MIN_VENUE_SHARE * vol[quote]).map(([k]) => k.slice(quote.length + 1));
   const V = new Set(venues);
-  return {quote, venues, volume: vol[quote], trades: all.filter(t => t.quote === quote && V.has(t.venue)).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)};
+  return {quote, venues, volume: vol[quote], volumeUnit: unit, volumes: vol, trades: all.filter(t => t.quote === quote && V.has(t.venue)).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)};
 }
 
 // Scoring over one series. ends are horizon end blocks (pending while past the head).
@@ -227,6 +239,16 @@ export function callerFlags(callerLogs, caller, {callBlock, revealBlock, soldBy,
   return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, sentOrSoldWithin24h: n(sold), boughtWithin24h: n(boughtAfter), flagged: held > 0n || boughtBetween > 0n || boughtAfter > 0n || sold > 0n};
 }
 
+// ETH/USD at a block: the last swap at or before it in the deepest WETH/USDG pool (looks back ~40 min, then ~14 h).
+export async function ethUsdAt(rpc, block, opts = {}) {
+  for (const back of [20_000, 400_000]) {
+    const [logs] = await logsMany(rpc, [{filter: {address: ETH_USD_POOL, topics: [V3_SWAP]}, from: Math.max(0, block - back), to: block}], opts);
+    const l = logs.at(-1); if (!l) continue;
+    const sp = Number(word(l.data, 2)) / 2 ** 96, p = sp * sp * 10 ** (18 - 6);
+    if (p > 0 && Number.isFinite(p)) return p;
+  }
+  return null;
+}
 // Any list of calls in chunks of at most RPC_MAX_BATCH, results back in order: no read path can exceed the proxy's limit.
 export const chunked = (rpc, max = RPC_MAX_BATCH) => async calls => {
   if (calls.length <= max) return rpc(calls);
@@ -288,7 +310,12 @@ export async function scoreCallout(args, {rpc: rawRpc, clock = () => Date.now()}
   const curveGot = curve && QUOTES[curveQuote] ? await logsMany(rpc, [PONS_BUY, PONS_SELL].map(t => ({filter: {address: curve, topics: [t]}, from: lookbackBlock, to})), logOpts) : [];
   const legs = curve ? curveTrades(curveGot.flat(), curve, curveQuote, decimals) : [];
 
-  const series = primarySeries([...v4, ...legs]);
+  // Both quotes traded: read ETH/USD at the call from the deepest WETH/USDG pool's own swaps, so volumes compare in dollars.
+  const quotesSeen = new Set([...v4, ...legs].map(t => t.quote));
+  const ethUsd = quotesSeen.has('ETH') && quotesSeen.has('USDG') ? await ethUsdAt(rpc, callBlock, logOpts) : null;
+  // Comparing ETH and USDG in raw units is the bug this rate exists to prevent: no rate, no score.
+  if (quotesSeen.has('ETH') && quotesSeen.has('USDG') && !ethUsd) throw new CalloutBusy('the ETH/USD price at the call could not be read, so ETH and USDG markets could not be compared');
+  const series = primarySeries([...v4, ...legs], {ethUsd});
   const s = scoreTrades(series.trades, {callBlock, lookbackBlock, ends, head: headNum, hourBlocks: blocksFor(3600)});
 
   const flags = [];
@@ -305,9 +332,11 @@ export async function scoreCallout(args, {rpc: rawRpc, clock = () => Date.now()}
     scored: !!s.call, reason: s.call ? null : 'venue not covered: no USDG or ETH trade found in a v4 pool or Pons curve around the call',
     call: s.call ? {...s.call, mcap: supply != null ? round(s.call.price * supply) : null, mcapUnit: s.call.quote} : null,
     horizons: s.horizons || null, final: s.call ? Object.values(s.horizons).every(h => h.status === 'final') : true,
-    coverage: {quote: series.quote, venues: series.venues, trades: series.trades.length, v4Pools: pools.length, ponsCurve: curve, ponsCurveQuote: curveQuote},
+    coverage: {quote: series.quote, venues: series.venues, trades: series.trades.length, v4Pools: pools.length, ponsCurve: curve, ponsCurveQuote: curveQuote,
+      ...(ethUsd ? {ethUsd: Math.round(ethUsd * 100) / 100, ethUsdSource: 'Uniswap v3 WETH/USDG ' + ETH_USD_POOL} : {}),
+      volumeByQuote: Object.fromEntries(Object.entries(series.volumes || {}).map(([q, v]) => [q, Math.round(v * 100) / 100])), volumeUnit: series.volumeUnit},
     callerFlags: flags, flagged: flags.some(f => f.flagged),
     disclosure: cityHolds ? "New Jazz City's own wallets hold this coin." : null,
-    method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event); a Pons curve before graduation: the curve\'s own Buy and Sell events (quote paid or received per token). The quote with the most volume is used (USDG, or ETH counting WETH and native ETH), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s score is its close (the median of the trades in its last hour, at least the last 5 trades) over the call price; a close or last trade at ≤ 0.1× is a rug and scores 0; the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal or within 24 h, sent or sold within 24 h. A public record, not advice.',
+    method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event); a Pons curve before graduation: the curve\'s own Buy and Sell events (quote paid or received per token). The quote with the most volume in dollars is used (USDG, or ETH counting WETH and native ETH, converted at the deepest WETH/USDG pool\'s price at the call), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s score is its close (the median of the trades in its last hour, at least the last 5 trades) over the call price; a close or last trade at ≤ 0.1× is a rug and scores 0; the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal or within 24 h, sent or sold within 24 h. A public record, not advice.',
   };
 }
