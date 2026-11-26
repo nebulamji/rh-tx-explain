@@ -13,7 +13,7 @@ export const AGE_MINIMUM = 1_000_000, AGE_CAP_DAYS = 30;
 // What a seat unlocks first: its mint limit on the JazzCats allowlist uploaded after the 12-02 snapshot.
 export const MINT_LIMITS = {headliner: 10, bandleader: 7, presale: 5};
 export const RULE = `score = $JAZZ held (wallet + staked + lifetime burned) x (1 + min(days at or above ${AGE_MINIMUM.toLocaleString('en-US')}, ${AGE_CAP_DAYS}) / ${AGE_CAP_DAYS}). Top ${SEATS.headliner} wallets: Headliner seats. Next ${SEATS.bandleader}: Bandleader seats. Project, infrastructure and pool wallets never take a seat.`;
-export const SNAPSHOT_RULE = `The seats held at ${PRESALE_SNAPSHOT} (the JazzCats presale snapshot) set the mint limits on the allowlist uploaded to OpenSea: Headliner ${MINT_LIMITS.headliner} per wallet, Bandleader ${MINT_LIMITS.bandleader}, presale-qualified ${MINT_LIMITS.presale}.`;
+export const SNAPSHOT_RULE = `The seats held at ${PRESALE_SNAPSHOT} (the JazzCats presale snapshot) set the mint limits on the allowlist uploaded to OpenSea: Headliner ${MINT_LIMITS.headliner} per wallet, Bandleader ${MINT_LIMITS.bandleader}, presale-qualified ${MINT_LIMITS.presale}. As on the presale list, a wallet that is a contract on Robinhood Chain (other than an EIP-7702 account) is left off the allowlist; its seat still stands.`;
 
 const seatOf = rank => (rank <= SEATS.headliner ? 'headliner' : rank <= SEATS.headliner + SEATS.bandleader ? 'bandleader' : null);
 const r2 = x => Math.round(x * 100) / 100;
