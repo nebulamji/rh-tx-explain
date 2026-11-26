@@ -64,6 +64,7 @@ import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} fr
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
+import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -664,11 +665,22 @@ const BURN_LEADERS_TOOL = {name: 'burn_leaders', title: '$JAZZ burns and the sea
 const JAZZ_FLYWHEEL_TOOL = {name: 'jazz_flywheel', title: 'The $JAZZ flywheel, every leg live', description: 'Free. One read of the $JAZZ flywheel from Robinhood Chain: $JAZZ burned (season and all time) and the 7-day burn rate; supply (total, burned, circulating); buyback & burn, where fees buy back and burn $JAZZ (price, epoch, fee basket, buys so far); the rewards pool in dollars; the fee splitter\'s legs (80% New Jazz City, 6% jobs pool, 5% buyback & burn, 5% rewards pool, 2% locked liquidity, 2% gas) once it is the creator-fee recipient; Bull partner stats; the top 10 burners. A mechanism, never a promise: no price or returns.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
 // Every read goes through the official RPC proxy: public nodes in RPCS can answer a batch with per-call errors (11-26: supply read null).
-async function jazzBurnsCached(env, ctx) {
-  const cache = globalThis.caches?.default, key = new Request('https://jazz-burns.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
-  if (hit) return hit.json();
-  const r = await readBurns({rpc: calls => rpcBatch(calls, OFFICIAL), logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: (env.BULL_REF || CITY_WALLET).toLowerCase()});
-  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=120'}})).catch(() => {}));
+// $JAZZ burns, top holders and holders are slow replays through the read proxy: readers get the last good copy at once
+// (observedAt, block, ageSeconds, stale), a copy older than FRESH_S refreshes in the background, and the cron refreshes
+// all three in the :50 slot before the hourly Cat Calls seal (last-good.mjs). Block times skip the proxy (replayed()).
+async function jazzBurnsCached(env, ctx, {maxAgeS} = {}) {
+  return lastGood({kv: env?.USAGE, name: 'burns', compute: () => readBurnsLive(env), waitUntil: p => ctx?.waitUntil?.(p), maxAgeS});
+}
+function readBurnsLive(env) {
+  return replayed(env, 'burns', rpc => readBurns({rpc, logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: (env.BULL_REF || CITY_WALLET).toLowerCase()}));
+}
+// A replay's rpc: block times from the replay's memo, then the public nodes, then the official node; everything else
+// (head, log windows, reads at the head) through the official node as before. Saves the block times it used.
+async function replayed(env, name, run) {
+  const key = LAST_GOOD_PREFIX + 'blocktimes:' + name;
+  const memo = new Map(Object.entries((env?.USAGE ? await env.USAGE.get(key, {type: 'json'}).catch(() => null) : null) || {})), used = new Map();
+  const r = await run(blockTimesRpc({memo, used, publicBatch: calls => rpcBatch(calls, RPCS), officialBatch: calls => rpcBatch(calls, OFFICIAL)}));
+  if (env?.USAGE && [...used.keys()].some(b => !memo.has(b))) await env.USAGE.put(key, JSON.stringify(Object.fromEntries(used))).catch(() => {});
   return r;
 }
 function burnsForWallet(r, address) {
@@ -1167,22 +1179,22 @@ async function paidCertificate(req, url, env, fac = {}) {
 }
 export {paidCertificate};
 
-// $JAZZ holders and holding age, replayed from the Transfer logs; cached 300s like jazz_fees.
-// The Bandstand: holders replayed at the 1,000,000 minimum (holding age for the seat score) plus lifetime burns.
-async function bandstandCached(env, ctx) {
-  const cache = globalThis.caches?.default, key = new Request('https://bandstand.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
-  if (hit) return hit.json();
-  const [holders, burns] = await Promise.all([jazzHolders({rpc: calls => rpcBatch(calls, OFFICIAL), minimum: AGE_MINIMUM}), jazzBurnsCached(env, ctx)]);
-  const r = bandstand(holders, burns);
-  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
-  return r;
+// $JAZZ holders and holding age, replayed from the Transfer logs. The top holders: holders replayed at the 1,000,000
+// minimum (holding age for the score) plus lifetime burns, read no older than FRESH_S. Both are last-good copies (above).
+function bandstandCached(env, ctx) {
+  return lastGood({kv: env?.USAGE, name: 'bandstand', compute: () => bandstandLive(env, ctx), waitUntil: p => ctx?.waitUntil?.(p)});
 }
-async function jazzHoldersCached(env, ctx) {
-  const cache = globalThis.caches?.default, key = new Request('https://jazz-holders.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
-  if (hit) return hit.json();
-  const r = await jazzHolders({rpc: calls => rpcBatch(calls, OFFICIAL)});
-  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
-  return r;
+async function bandstandLive(env, ctx) {
+  const [holders, burns] = await Promise.all([replayed(env, 'bandstand', rpc => jazzHolders({rpc, minimum: AGE_MINIMUM})), jazzBurnsCached(env, ctx, {maxAgeS: FRESH_S})]);
+  return bandstand(holders, burns);
+}
+function jazzHoldersCached(env, ctx) {
+  return lastGood({kv: env?.USAGE, name: 'holders', compute: () => replayed(env, 'holders', rpc => jazzHolders({rpc})), waitUntil: p => ctx?.waitUntil?.(p)});
+}
+// The cron's :50 slot: refresh all three in order, so the :00 seal reads a top-holders copy about ten minutes old.
+async function warmHolderReads(env, ctx) {
+  for (const [name, compute] of [['burns', () => readBurnsLive(env)], ['holders', () => replayed(env, 'holders', rpc => jazzHolders({rpc}))], ['bandstand', () => bandstandLive(env, ctx)]])
+    await refreshLastGood({kv: env?.USAGE, name, compute}).catch(() => {});
 }
 const CALLOUT_TOOL = {name: 'call_lookup', title: 'Call lookup: how any coin call on Robinhood Chain did', description: 'Free. Someone called a coin: pass the token (its 0x address, or its ticker like $BULL when HEY Research lists it), when (at, an ISO time, or block) and optionally the caller wallets (and revealAt if the call was sealed first). Read from Robinhood Chain logs only (Uniswap v4 pool swaps, Pons curve trades): the price at the call and the market cap, the result 1 hour, 24 hours and 7 days later (a rug counts as 0), the high and low in between, and whether a caller wallet held the coin at the call, bought after it or sold within 24 hours. Says when New Jazz City\'s own wallets hold the coin. Was callout_score (still works). A public record, not advice.',
   inputSchema: {type: 'object', properties: {token: {type: 'string', pattern: '^(0x[0-9a-fA-F]{40}|\\$?[A-Za-z0-9]{2,15})$', description: '0x address, or a verified ticker like $BULL'}, at: {type: 'string', description: 'ISO time of the call'}, block: {type: 'integer', minimum: 1}, callers: {type: 'array', items: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, maxItems: 5}, revealAt: {type: 'string', description: 'ISO time the call was revealed, if it was sealed first'}}, required: ['token'], additionalProperties: false}};
@@ -1987,9 +1999,9 @@ export default {
       try { return await sealedRoute(url); } catch (e) { return json({error: e.message}, 502); }
     }
     if (url.pathname === '/jazz/bandstand' && req.method === 'GET') { count(env, ctx, 'bandstand');
-      try { const r = await bandstandCached(env, ctx), a = url.searchParams.get('address'); return json(a ? bandstandRow(r, a) : publicView(r)); }
+      try { const r = await bandstandCached(env, ctx), a = url.searchParams.get('address'); return json(a ? {...bandstandRow(r, a), ageSeconds: r.ageSeconds, stale: r.stale} : publicView(r)); }
       catch (e) { return json({error: /address/.test(e.message) ? e.message : 'The top holders list could not be read from chain right now. Try again in a minute.'}, /address/.test(e.message) ? 400 : 503); } }
-    if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? holderRow(r, a) : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
+    if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? {...holderRow(r, a), ageSeconds: r.ageSeconds, stale: r.stale} : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/callouts/grant' && req.method === 'POST') {
       count(env, ctx, 'callouts');
       try { if (!env.QDB) return json({error: 'the Cat calls log is not available here'}, 503); const body = await req.json().catch(() => null); if (!body) return json({error: 'send a JSON body'}, 400); return json(await grantCallouts(body, callBook(env))); }
@@ -2110,7 +2122,7 @@ export default {
     }
     if (['/book', '/book.json', '/chain', '/chain.json'].includes(url.pathname) && req.method === 'GET') { count(env, ctx, 'book'); try { return await bookPage(url); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/coin' && req.method === 'GET') { count(env, ctx, 'coin'); try { return await coinPage(url, env, ctx); } catch (e) { return json({error: e.message}, 400); } }
-    if (url.pathname === '/stats' && env?.USAGE) { const out = {}; let cursor; do { const l = await env.USAGE.list({cursor}); for (const k of l.keys) if (!k.name.startsWith('desk:') && !k.name.startsWith('receipt:') && !k.name.startsWith('launches:')) out[k.name] = Number(await env.USAGE.get(k.name)); cursor = l.list_complete ? null : l.cursor; } while (cursor); return json(out); }
+    if (url.pathname === '/stats' && env?.USAGE) { const out = {}; let cursor; do { const l = await env.USAGE.list({cursor}); for (const k of l.keys) if (!k.name.startsWith('desk:') && !k.name.startsWith('receipt:') && !k.name.startsWith('launches:') && !k.name.startsWith(LAST_GOOD_PREFIX)) out[k.name] = Number(await env.USAGE.get(k.name)); cursor = l.list_complete ? null : l.cursor; } while (cursor); return json(out); }
     { const r = url.pathname.match(/^\/receipt\/(0x[0-9a-fA-F]{64})$/); if (r && req.method === 'GET' && env?.USAGE) { const v = await env.USAGE.get('receipt:' + r[1].toLowerCase());
       return v ? new Response(v, {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*'}}) : json({error: 'no receipt with that hash'}, 404); } }
     // BatchDesk delivery road: each delivered item's work lands here as JSON the minute it prints; deliver() commits keccak256 of
@@ -2222,7 +2234,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === BANDSTAND_TOOL.name) {
-      try { const r = await bandstandCached(env, ctx), a = m.params.arguments?.address; const out = a ? bandstandRow(r, a) : publicView(r);
+      try { const r = await bandstandCached(env, ctx), a = m.params.arguments?.address; const out = a ? {...bandstandRow(r, a), ageSeconds: r.ageSeconds, stale: r.stale} : publicView(r);
         return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: /address/.test(e.message) ? e.message : 'The top holders list could not be read from chain right now.'}], isError: true}); }
     }
@@ -2251,7 +2263,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === JAZZ_HOLDERS_TOOL.name) {
-      try { const r = await jazzHoldersCached(env, ctx), a = m.params.arguments?.address, out = a ? holderRow(r, a) : r; return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      try { const r = await jazzHoldersCached(env, ctx), a = m.params.arguments?.address, out = a ? {...holderRow(r, a), ageSeconds: r.ageSeconds, stale: r.stale} : r; return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === SEALED_TOOL.name) {
@@ -2419,6 +2431,7 @@ export default {
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
+    if (new Date(event.scheduledTime).getUTCMinutes() >= 50) ctx.waitUntil(warmHolderReads(env, ctx)); // holders, burns, top holders before the :00 seal
   },
 };
 export {PAID_RUN, catWallet};
