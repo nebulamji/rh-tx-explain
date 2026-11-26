@@ -27,6 +27,7 @@ async function aesOpen(keyBytes, nonce, ct, aad) {
 }
 /** The served round (from /calls/sealed?round=N) + your wallet and X25519 private key -> the sealed envelope. */
 export async function openSealed(view, wallet, privateKeyHex) {
+  if (lower(view?.book) !== BOOK) throw Error(`not Call Book v3 (${BOOK}): refusing a round from another contract`);
   const me = view.recipients?.find(r => lower(r.wallet) === lower(wallet));
   if (!me) throw Error(view.you?.status === 'held' ? `your wrap opens at ${view.you.opensAt}` : 'no wrap for this wallet in this round');
   const priv = hex(privateKeyHex), pub = x25519.getPublicKey(priv), epk = hex(me.epk);
@@ -44,16 +45,23 @@ export function verifyCallData(round, c) {
   const head = [w(round), w(c.index), w(c.cat), c.call.asset.slice(2), w(c.call.up ? 1 : 0), w(c.call.size), c.call.salt.slice(2), c.call.inputs.slice(2), w(32 * 9)];
   return '0x' + 'f2898b56' + head.join('') + w(c.proof.length) + c.proof.map(p => p.slice(2)).join('');
 }
+// The market a call's bytes32 asset names ("ETH", "SOL"): the verified field, not the envelope's label.
+export const marketOf = asset => { const b = hex(asset); let s = ''; for (const x of b) { if (!x) break; s += String.fromCharCode(x); } return s; };
+/** Every call checked on Call Book v3 itself (never the envelope's book). What it prints comes from the verified tuple:
+ *  direction from call.up, market from call.asset, size from call.size; a label that disagrees marks the call unverified. */
 export async function verifyOnChain(env, rpc = 'https://rpc.mainnet.chain.robinhood.com') {
+  if (lower(env?.book) !== BOOK) throw Error(`not Call Book v3 (${BOOK})`);
   const out = [];
   for (const c of env.calls) {
-    const r = await fetch(rpc, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{to: env.book, data: verifyCallData(env.round, c)}, 'latest']})}).then(x => x.json());
-    out.push({index: c.index, cat: c.cat, market: c.market, direction: c.direction, size: c.call.size, verified: BigInt(r.result || '0x0') === 1n});
+    const r = await fetch(rpc, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{to: BOOK, data: verifyCallData(env.round, c)}, 'latest']})}).then(x => x.json());
+    const market = marketOf(c.call.asset), direction = c.call.up ? 'up' : 'down';
+    const consistent = (c.market == null || c.market === market) && (c.direction == null || c.direction === direction);
+    out.push({index: c.index, cat: c.cat, market, direction, size: c.call.size, call: c.call, verified: consistent && BigInt(r.result || '0x0') === 1n, ...(consistent ? {} : {mismatch: 'the envelope\'s label disagrees with the sealed call'})});
   }
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (typeof process !== 'undefined' && process.argv?.[1] && import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2), opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
   if (args[0] === 'keygen') console.log(JSON.stringify(keygen(), null, 1));
   else if (args[0] === 'open') {
