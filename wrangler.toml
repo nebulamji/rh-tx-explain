@@ -25,3 +25,6 @@ NJC_AGENT_ID = "26221"
 CITY_WALLET = "0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906"
 # Official $JAZZ on Robinhood Chain (public CA). Kept here so a deploy from main never drops buy_jazz or the holder perk.
 JAZZ_TOKEN = "0x1f243c6638a6becd787f326b240227687a3835bc"
+# The $JAZZ flywheel (stakekit PR #9/#10, deployed 2026-11-26): the fee splitter and the liquidity lock, read by /jazz/flywheel.
+FLYWHEEL_SPLITTER = "0x541bC918FdbCe456e7bD78b253649F6FA438Bf22"
+LIQUIDITY_LOCK = "0x63F78d8609baB6B1D1584407684dD7Ac8554DDBB"
