@@ -1355,7 +1355,9 @@ async function catSelf(cat, env, origin, ctx = null) {
   const n = String(cat ?? '');
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
   const pend = [];
-  const legsP = legsOf(n, env).catch(e => ({error: e.message})); ctx?.waitUntil?.(legsP);
+  const legsKey = new Request('https://cat-legs.cache/v1/' + n), legsHit = await caches?.default?.match(legsKey).catch(() => null);
+  const legsP = legsHit ? legsHit.json() : legsOf(n, env).then(v => { if (!v?.error) ctx?.waitUntil?.(caches?.default?.put(legsKey, new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {})); return v; }).catch(e => ({error: e.message}));
+  ctx?.waitUntil?.(legsP.catch(() => {}));
   const [legs0, record0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message}))]);
   const legs = legs0 === PENDING ? {error: 'pending: still reading the payout addresses; ask again in about 30 seconds'} : legs0;
   const recordPending = !!record0?.partial;
@@ -2412,7 +2414,12 @@ export default {
       if (cat !== '1') q.set('cat', cat);
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
-      const perk = await guardFor(pt.route, q);
+      // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
+      // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
+      if (pt.route === 'send-check' && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
+        ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
+      const perk = await Promise.race([guardFor(pt.route, q), new Promise(r => setTimeout(() => r('slow'), 8000))]);
+      if (perk === 'slow') return ok({content: [{type: 'text', text: 'PENDING: still checking whether this wallet reads free (JazzCat or $JAZZ holder) and reading its history. Ask again in about 30 seconds. Nothing was charged.'}], isError: true, structuredContent: {pending: true, retryAfter: 30}});
       if (perk) {
         try { const j = {...await run[0](q, ctx), payment: guardPaid(perk)}; return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j}); }
         catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
