@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
+import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, blockAt, chunked, logsMany, CalloutBusy, RPC_MAX_BATCH, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
 import worker from './worker.mjs';
 
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
@@ -106,4 +106,54 @@ test('scoreCallout end to end on a v4 USDG pool; $JAZZ and symbol JAZZ are never
 test('GET /callouts/score refuses a bad token with 400', async () => {
   const r = await worker.fetch(new Request('https://x/callouts/score?token=nope&at=2026-11-26T00:00:00Z'), {}, {waitUntil() {}});
   assert.equal(r.status, 400);
+});
+
+// $BULL 11-26: the read proxy refuses batches over 40 calls; blockAt sent up to 63 single-block probes when its bracket
+// was 33-63 blocks wide, so whether a call scored depended on its timestamp (503 at some times, nothing at others).
+test('blockAt: every round stays within the read proxy batch limit, at any time', async () => {
+  const head = 123_000_000, headTs = 1_795_000_000, tsOf = n => headTs - Math.floor((head - n) / 8);
+  let maxBatch = 0;
+  const rpc = async calls => { maxBatch = Math.max(maxBatch, calls.length);
+    if (calls.length > RPC_MAX_BATCH) throw Error('read methods only, at most 40 per batch');
+    return calls.map(([, [h]]) => ({timestamp: '0x' + tsOf(Number(BigInt(h))).toString(16)})); };
+  for (const back of [7, 3600, 86_400 + 37, 5 * 86_400 + 1234, 6 * 86_400 + 59]) {
+    const b = await blockAt(headTs - back, {rpc, head, headTs});
+    assert.ok(tsOf(b.n) <= headTs - back && tsOf(b.n + 1) > headTs - back - 0, `block at ${back}s back`);
+  }
+  assert.ok(maxBatch <= 33, `largest batch ${maxBatch}`);
+});
+
+test('chunked: any list of calls goes out in pieces of at most 40, answers back in order', async () => {
+  const sizes = [], rpc = async calls => { sizes.push(calls.length); return calls.map(([, [i]]) => i); };
+  const out = await chunked(rpc)(Array.from({length: 95}, (_, i) => ['m', [i]]));
+  assert.deepEqual(sizes, [40, 40, 15]); assert.deepEqual(out, Array.from({length: 95}, (_, i) => i));
+});
+
+test('logsMany: a batch refused whole is retried after a pause, never split; still refused → a clear busy error', async () => {
+  let calls = 0, slept = [];
+  const flaky = async parts => { calls++; if (calls < 3) throw Error('RPC unavailable (HTTP 429)'); return parts.map(() => [{blockNumber: '0x1'}]); };
+  const got = await logsMany(flaky, [{filter: {}, from: 0, to: 5_000_000}], {sleep: async ms => { slept.push(ms); }});
+  assert.equal(got[0].length, 1); assert.equal(calls, 3, 'retried, not split into more reads'); assert.deepEqual(slept, [1500, 3000]);
+  const down = async () => { throw Error('RPC unavailable (HTTP 429)'); };
+  await assert.rejects(logsMany(down, [{filter: {}, from: 0, to: 5_000_000}], {sleep: async () => {}}), e => e instanceof CalloutBusy && e.code === 'rpc-busy' && /Nothing was scored/.test(e.message));
+  // a single window that errors (too many results) is still split, as before
+  let reads = 0; const big = async parts => { reads += parts.length; return parts.map(p => { const [{fromBlock, toBlock}] = p[1]; return Number(BigInt(toBlock)) - Number(BigInt(fromBlock)) > 1_000_000 ? null : []; }); };
+  await logsMany(big, [{filter: {}, from: 0, to: 3_999_999}], {sleep: async () => {}}); assert.ok(reads > 1);
+});
+
+test('scoreCallout: a chain that will not answer gives a clear busy error with a retry time, never nothing', async () => {
+  await assert.rejects(scoreCallout({token: TOKEN, at: '2026-11-20T12:00:00Z'}, {rpc: async () => { throw Error('RPC unavailable (HTTP 400)'); }}),
+    e => e.code === 'rpc-busy' && e.retryAfterSeconds === 60 && /try again/.test(e.message));
+  let t = 0; const slow = async calls => { t += 50_000; return calls.map(() => null); };
+  await assert.rejects(scoreCallout({token: TOKEN, at: '2026-11-20T12:00:00Z'}, {rpc: slow, clock: () => t}), e => e.code === 'rpc-busy');
+});
+
+test('GET /callouts/score: a busy chain answers 503 with Retry-After and a JSON reason', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{"error":"upstream busy"}', {status: 429});
+  try {
+    const r = await worker.fetch(new Request('https://w.example/callouts/score?token=0x30768b5482e5dd8a2487ce0be61e01fa03af37ff&at=2026-11-20T12:00:00Z'), {}, {waitUntil: () => {}});
+    assert.equal(r.status, 503); assert.equal(r.headers.get('retry-after'), '60');
+    const j = await r.json(); assert.equal(j.code, 'rpc-busy'); assert.equal(j.scored, false); assert.match(j.error, /try again/);
+  } finally { globalThis.fetch = real; }
 });

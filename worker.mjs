@@ -1948,7 +1948,12 @@ export default {
     if (url.pathname === '/callouts/score' && req.method === 'GET') {
       count(env, ctx, 'callout-score');
       try { const q = url.searchParams; return json(await calloutCached({token: q.get('token'), at: q.get('at'), block: q.get('block'), callers: q.get('callers') || '', revealAt: q.get('revealAt')}, ctx)); }
-      catch (e) { return json({error: e.message, execution: false}, /token|block|at \(|callers|future/.test(e.message) ? 400 : 503); }
+      catch (e) {
+        // A busy chain answers 503 with Retry-After and says nothing was scored; a bad ask answers 400. Never an empty body.
+        if (e?.code === 'rpc-busy') return new Response(JSON.stringify({error: e.message, code: e.code, retryAfterSeconds: e.retryAfterSeconds, scored: false, execution: false}),
+          {status: 503, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'retry-after': String(e.retryAfterSeconds)}});
+        return json({error: e.message, code: 'bad-request', scored: false, execution: false}, /token|block|at \(|callers|future/.test(e.message) ? 400 : 500);
+      }
     }
     if (url.pathname === '/relay/check' && req.method === 'GET') {
       count(env, ctx, 'relay-check'); const q = url.searchParams;
@@ -2184,7 +2189,8 @@ export default {
     }
     if (m.method === 'tools/call' && m.params?.name === CALLOUT_TOOL.name) {
       try { const out = await calloutCached(m.params.arguments || {}, ctx); count(env, ctx, 'mcp-callout_score'); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      catch (e) { const r = {error: e.message, code: e?.code || 'bad-request', ...(e?.retryAfterSeconds ? {retryAfterSeconds: e.retryAfterSeconds} : {}), scored: false};
+        return ok({content: [{type: 'text', text: e.message}], structuredContent: r, isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === JAZZ_FEES_TOOL.name) {
       try { const r = await jazzFeesCached(env, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
