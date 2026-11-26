@@ -17,7 +17,9 @@ export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e
   '0x7c2c81d6f5892e746676c5a4bbe22b93d1e591b4', '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb', JUDGE, '0x429a965fc8b7fc214a33e1ea0de6ece6df59a174',
   '0x87ce8653bc2a3fbae5e3be89b18ac9e493e07bc6', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906',
   '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0x03561c2e830f2f638aef4d875d20a840c6b68ff8']);
-export const LEGS = ['integration', 'security', 'settlement'];
+// Relay 1: integration, security, settlement. Relay 2 (Testing: Cat Callouts, KB GO 11-26): lookup (look up a real call
+// and post it), bug (bug bounty). Neither Relay 2 leg needs the HEY builder gate.
+export const LEGS = ['integration', 'security', 'settlement', 'lookup', 'bug'];
 export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Relay Jobs: can this agent enter, and would it be paid?',
   description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Relay payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
   inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id (or pass only address to check every agent the wallet holds)'}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
