@@ -28,7 +28,9 @@ test('payout wallet must be the agent\'s', async () => {
 });
 test('blocklisted or look-alike payee fails', async () => {
   assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({listed: () => ({kind: 'poisoner'})}))).eligible, false);
-  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({sendCheck: async () => ({verdict: 'BLOCKED', why: 'look-alike'})}))).eligible, false);
+  // a look-alike of a New Jazz City wallet (same first 4 and last 4 hex as 2906, different middle)
+  const fake = '0x0c0b' + '1'.repeat(32) + '2906';
+  assert.equal((await relayCheck({agentId: 9, wallet: fake, leg: 'security'}, deps({title: async () => ({owner: fake, wallet: fake, control: {root: fake}, chainOfTitle: {transfers: []}})}))).checks[1].pass, false);
 });
 test('New Jazz City, BrainChain house, and wallets funded by us are out', async () => {
   const city = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
@@ -49,4 +51,10 @@ test('plain ?address= checks every agent the wallet holds', async () => {
   assert.equal(r.agents.length, 2); assert.equal(r.eligible, true);
   const none = await relayCheckAddress({address: W}, deps({title: async () => ({agents: []})}));
   assert.equal(none.eligible, false); assert.match(none.why, /No ERC-8004 agent/);
+});
+
+test('a slow source marks its check unavailable instead of hanging', async () => {
+  const t0 = Date.now();
+  const r = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({firstFunding: () => new Promise(() => {})}));
+  assert.ok(Date.now() - t0 < 12000); assert.match(JSON.stringify(r.checks[2].firstFunding), /did not answer/);
 });

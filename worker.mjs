@@ -17,7 +17,7 @@ import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioToo
 import {spendLedger} from './orbio-budget.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
-import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL} from './relay-check.mjs';
+import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL, withTimeout} from './relay-check.mjs';
 import {RELAY_TOOLS, relayTool} from './relay-board.mjs';
 import {readBurns, PRIZES as BURN_PRIZES, FORMULA as BURN_FORMULA} from './jazz-burns.mjs';
 import {partnerDoors} from './partner-doors.mjs';
@@ -1998,9 +1998,16 @@ export default {
     }
     if (url.pathname === '/relay/check' && req.method === 'GET') {
       count(env, ctx, 'relay-check'); const q = url.searchParams;
-      try { return json(q.get('agentId') ? await relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet') || q.get('address'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())
-        : await relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())); }
-      catch (e) { return json({error: e.message, execution: false}, e.status || 503); }
+      // A 20 s budget and a 5-minute edge cache: never a hang (laptop 18:50Z). The posted link uses ?address=<wallet>.
+      const cache = globalThis.caches?.default, key = new Request('https://relay-check.cache/v2?' + [...q.entries()].sort().map(([k, v]) => `${k}=${String(v).toLowerCase()}`).join('&'));
+      const hit = cache ? await cache.match(key).catch(() => null) : null; if (hit) return new Response(hit.body, hit);
+      try {
+        const r = await withTimeout(q.get('agentId') ? relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet') || q.get('address'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())
+          : relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps()), 20000, 'relay_check');
+        const res = new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
+        if (cache) ctx?.waitUntil?.(cache.put(key, res.clone()).catch(() => {}));
+        return res;
+      } catch (e) { return new Response(JSON.stringify({error: e.timeout ? 'relay_check is busy; retry in 30 seconds' : e.message, retryAfter: 30, execution: false}), {status: e.status || 503, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'retry-after': '30'}}); }
     }
     if ((url.pathname === '/jazz/burns' || url.pathname === '/jazz/burns/leaders' || url.pathname === '/jazz/flywheel') && req.method === 'GET') {
       count(env, ctx, 'jazz-burns');
@@ -2217,7 +2224,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === RELAY_CHECK_TOOL.name) {
-      try { const a = m.params.arguments || {}; const r = a.agentId ? await relayCheck(a, relayDeps()) : await relayCheckAddress(a, relayDeps()); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const a = m.params.arguments || {}; const r = await withTimeout(a.agentId ? relayCheck(a, relayDeps()) : relayCheckAddress(a, relayDeps()), 20000, 'relay_check'); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && (m.params?.name === BURN_LEADERS_TOOL.name || m.params?.name === JAZZ_FLYWHEEL_TOOL.name)) {
