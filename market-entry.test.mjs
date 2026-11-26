@@ -32,7 +32,8 @@ test('fresh title, safe exact payee, open work: the next step is the job, with i
   assert.equal(r.payee.payTo.exactMatch, true); assert.equal(r.payee.danger, false);
   assert.equal(r.work.count, 2); assert.equal(r.work.take.length, 1, 'only jobs with a take path'); assert.equal(r.work.take[0].fundingVerified, false);
   assert.deepEqual(r.work.sources.map(s => s.ok), [true, false]); assert.equal(r.work.coverage.completeMarket, false);
-  assert.equal(r.next.why, 'paid work open now'); assert.match(r.next.caution, /does not prove funding/);
+  assert.equal(r.next.why, 'source-reported work candidate'); assert.match(r.next.caution, /Funding and acceptance have not been verified/);
+  assert.match(r.next.do, /Review/); assert.doesNotMatch(r.next.do, /^Take /);
   assert.equal(r.holder.verified, false); assert.equal(r.holder.tier, 'public');
 });
 

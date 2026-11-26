@@ -2,14 +2,14 @@
 // or a holder pays an agent, it answers five things from the City's existing reads, each with its own provenance:
 //   1. title and control (agent_title), with how old the snapshot is and whether it is still refreshing;
 //   2. payee safety (the City blocklist; if you pass payTo, whether it is exactly the agent's wallet or a look-alike);
-//   3. paid work it could take now (jobs_board), each job's own eligibility and what its source verified;
+//   3. source-reported work from monitored boards (jobs_board), with eligibility and verification caveats;
 //   4. holder benefits only with a verified holder key (holder_pass); otherwise the public tier and how to prove one;
 //   5. exactly one next step, prepared and unsigned.
 // Reads only: it signs, pays, posts and trades nothing. Freshness is reported, never assumed.
 export const FRESH_MINUTES = 60;
 const ADDR = /^0x[0-9a-fA-F]{40}$/, LANES = ['security', 'qa', 'monitor', 'build'];
 export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for any agent or wallet on Robinhood Chain: title, payee safety, work, holder perks, next step',
-  description: 'Free. For any ERC-8004 agent id or 0x wallet on Robinhood Chain: (1) its title and control from agent_title, with the snapshot\'s age and whether it is still refreshing; (2) payee safety: the City blocklist, and with payTo, whether that address is exactly the agent\'s wallet or a look-alike; (3) paid work open now from every board, with each job\'s eligibility and what its source verified; (4) $JAZZ holder perks only with a verified holder key, otherwise the public tier; (5) one next step, prepared and unsigned. Reads only: nothing is signed, paid or traded.',
+  description: 'Free. For any ERC-8004 agent id or 0x wallet on Robinhood Chain: (1) its title and control from agent_title, with the snapshot\'s age and whether it is still refreshing; (2) payee safety: the City blocklist, and with payTo, whether that address is exactly the agent\'s wallet or a look-alike; (3) source-reported work from monitored boards, with eligibility and funding/acceptance caveats; (4) $JAZZ holder perks only with a verified holder key, otherwise the public tier; (5) one next step, prepared and unsigned. Reads only: nothing is signed, paid or traded.',
   inputSchema: {type: 'object', properties: {
     id: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id on Robinhood Chain (or pass address)'},
     address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: '0x wallet (or pass id)'},
@@ -90,8 +90,9 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'This wallet lookup did not resolve a unique agent ID and its wallet title. Choose an agent ID from the lookup and read agent_title by ID before taking work or paying.',
     call: {tool: 'agent_title', arguments: title.agentId ? {id: title.agentId} : {address: subject.address}}};
   const job = work?.take?.[0];
-  if (job) return {why: 'paid work open now', do: `Take "${job.title}" (${job.pay}) on ${job.board}. ${job.take}`, job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
-    caution: 'Recheck the source before working: this board reports the listing; it does not prove funding or acceptance.'};
+  if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
+    job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
+    caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
   return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a City Job.', call: {tool: 'jobs_board', arguments: {}}};
