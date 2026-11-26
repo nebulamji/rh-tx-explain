@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commitmentOf, HOUSE_CATS, marketCode, callPlan, catCalls, callsMethod, CALLS_METHOD, CAT_CALLS_TOOLS, CALL_BOOK} from './cat-calls.mjs';
+import {commitmentOf, HOUSE_CATS, marketCode, callPlan, catCalls, callsMethod, CALLS_METHOD, CAT_CALLS_TOOLS, CALL_BOOK, CALL_ROUNDS, leafOf, inputsManifest} from './cat-calls.mjs';
 
 // The same commitment the Call Book computes (checked against commitmentOf on mainnet by jazzcats scripts/cat-calls-rule.mjs).
 test('commitment matches the Call Book', () => {
@@ -25,15 +25,19 @@ const ROOT = '0xff122dfec6029510aa36996ec6f5a67c84d75bdb';
 const answer = guarded => '0x' + ROOT.slice(2).padStart(64, '0') + 'cd'.repeat(32) + '0'.repeat(64) + (guarded ? 1 : 0).toString(16).padStart(64, '0');
 const rpcWith = guarded => async calls => calls.map(() => answer(guarded));
 
-test('plan: seal and reveal calldata, salt returned, ready when the holder controls a guarded Cat', async () => {
+test('plan: a one-call round on Call Book v3, seal and reveal calldata, salt and inputs returned', async () => {
   const salt = '0x' + 'ab'.repeat(32);
-  const p = await callPlan({cat: 1, market: 'eth', direction: 'up', size: 3, holder: ROOT}, {rpc: rpcWith(true), salt});
-  assert.equal(p.ready, true);assert.equal(p.salt, salt);assert.equal(p.market, 'ETH');
-  assert.equal(p.commitment, commitmentOf('ETH', true, 3, salt));
-  const seal = p.steps[0];assert.equal(seal.to, CALL_BOOK);
-  assert.equal(seal.data.length, 2 + 8 + 64 * 4, 'commit(address,uint256,bytes32,uint64)');
-  assert.ok(seal.data.includes(p.commitment.slice(2)));
-  assert.ok(p.steps[1].dataTemplate.endsWith(salt.slice(2)), 'reveal carries the salt');
+  const p = await callPlan({cat: 1, market: 'eth', direction: 'up', size: 3, holder: ROOT, inputs: {feeds: ['coinbase:ETH-USD:1m']}}, {rpc: rpcWith(true), salt});
+  assert.equal(p.ready, true);assert.equal(p.salt, salt);assert.equal(p.market, 'ETH');assert.equal(p.book, CALL_ROUNDS);
+  assert.equal(p.inputs, '{"feeds":["coinbase:ETH-USD:1m"],"tools":[],"v":1}');
+  assert.equal(p.leaf, leafOf(0, 1, 'ETH', true, 3, salt, p.inputsHash));
+  const seal = p.steps[0];assert.equal(seal.to, CALL_ROUNDS);
+  assert.equal(seal.data.length, 2 + 8 + 64 * 6, 'commitRound(bytes32,uint256[],uint64,uint8) with one Cat');
+  assert.ok(seal.data.includes(p.leaf.slice(2)), 'a one-call round: the root is the leaf');
+  assert.ok(p.steps[1].dataTemplate.includes(salt.slice(2)) && p.steps[1].dataTemplate.endsWith(p.inputsHash.slice(2)), 'reveal carries the salt and inputs');
+  assert.ok(p.steps[1].dataTemplate.includes('cd'.repeat(32)), 'reveal carries the control fingerprint the round was sealed under');
+  // Checked byte for byte against viem's encoder and the runner's rounds-lib on 11-26 (scratchpad plan-check).
+  assert.equal(inputsManifest({feeds: ['b:x:1m', 'a:y:1m', 'a:y:1m'], tools: ['bad tool']}), '{"feeds":["a:y:1m","b:x:1m"],"tools":[],"v":1}');
 });
 
 test('plan: blockers for an unguarded Cat or a wallet that does not control it', async () => {
@@ -43,12 +47,15 @@ test('plan: blockers for an unguarded Cat or a wallet that does not control it',
   assert.equal(b.ready, false);assert.match(b.blockers[0], /does not control/);
   await assert.rejects(callPlan({cat: 7, market: 'DOGE', direction: 'up'}, {rpc: rpcWith(true)}), /market is/);
   await assert.rejects(callPlan({cat: 7, market: 'ETH', direction: 'up', horizonSeconds: 60}, {rpc: rpcWith(true)}), /horizonSeconds/);
+  const c = await callPlan({cat: 7, market: 'HL:SOL', direction: 'up', holder: ROOT}, {rpc: rpcWith(true)});
+  assert.equal(c.ready, false);assert.match(c.blockers[0], /judge prices BTC, ETH, SOL and AVAX/);
 });
 
 test('cat_calls reads the public board and adds a house Cat\'s rule', async () => {
   let asked;
-  const out = await catCalls({cat: 2}, {fetchImpl: async u => { asked = u; return new Response(JSON.stringify({cat: 2, lifetime: {settled: 6}})); }});
-  assert.match(asked, /cat=2$/);assert.equal(out.lifetime.settled, 6);assert.equal(out.houseCat, 'the chaser');assert.equal(out.rule, undefined, 'no strategy on a public read');assert.match(out.note, /not advice/);
+  const out = await catCalls({cat: 2}, {fetchImpl: async u => { if (/\/api\/public\/calls/.test(u)) return new Response(JSON.stringify({books: {v2: {}, v3: {}}, readAt: 'x', cats: [{cat: 2, lifetime: {settled: 9}}]}));
+    asked = u; return new Response(JSON.stringify({cat: 2, lifetime: {settled: 6}})); }});
+  assert.match(asked, /cat=2$/);assert.equal(out.allBooks.lifetime.settled, 9);assert.ok(out.allBooks.books.v3);assert.equal(out.callRounds, CALL_ROUNDS);assert.equal(out.lifetime.settled, 6);assert.equal(out.houseCat, 'the chaser');assert.equal(out.rule, undefined, 'no strategy on a public read');assert.match(out.note, /not advice/);
   assert.deepEqual(CAT_CALLS_TOOLS.map(t => t.name), ['cat_calls', 'cat_calls_method', 'cat_call_plan']);
 });
 
