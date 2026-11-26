@@ -12,11 +12,14 @@ const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.
 // row: holderRow(...) from jazz-holders.mjs; staking: {splitter, vault, position} or null when $JAZZ staking is not switched on.
 // sign/at: the site's exact holder-key text and its time (/api/city/holder?address=…, checksummed address); a key works for
 // 10 minutes after at.
-export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null, at = null} = {}) {
-  const tier = tierOf(BigInt(Math.floor(row.balance || 0)) * 10n ** 18n), next = TIERS.find(t => t.level === tier.level + 1);
+export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null, at = null, burned = 0} = {}) {
+  // Burned $JAZZ counts toward tier for good (11-26): the tier is the higher of the holding and the lifetime burn.
+  const standing = Math.max(row.balance || 0, burned || 0);
+  const tier = tierOf(BigInt(Math.floor(standing)) * 10n ** 18n), next = TIERS.find(t => t.level === tier.level + 1);
   const steps = SENIORITY.filter(d => (row.daysAboveMinimum ?? -1) >= d).length;
-  return {schema: 'njc-holder-pass/v1', address: row.address, token: JAZZ, balance: row.balance, staked: row.staked,
-    tier: {level: tier.level, name: tier.name}, next: next ? {name: next.name, hold: next.min, toNext: Math.max(0, next.min - (row.balance || 0))} : null,
+  return {schema: 'njc-holder-pass/v1', address: row.address, token: JAZZ, balance: row.balance, staked: row.staked, burned: burned || 0, standing,
+    tier: {level: tier.level, name: tier.name, by: (burned || 0) > (row.balance || 0) ? 'burned' : 'holding'}, next: next ? {name: next.name, hold: next.min, toNext: Math.max(0, next.min - standing)} : null,
+    burnRule: 'Your tier is the higher of what you hold and the $JAZZ you have burned, for good. Burn 100K once and you are a Member for good.',
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
     unlocks: perks(tier), tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
     staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], what: 'staked $JAZZ is a utility position: it counts toward your tier and staker standing, and stakers receive a share of real $JAZZ trading fees in USDG as they arrive. Not an investment, and never a promised amount.',

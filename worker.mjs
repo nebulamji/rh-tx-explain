@@ -1211,7 +1211,8 @@ async function holderPassFor(env, ctx, address) {
   let staking = null;
   // These tools prepare no new $JAZZ stake (the vault itself is permissionless and cannot be paused), so the pass offers no stake step.
   const key = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null);
-  return holderPassCard(row, {staking, sign: key?.sign || null, at: key?.at ?? null});
+  const burned = await jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0);
+  return holderPassCard(row, {staking, sign: key?.sign || null, at: key?.at ?? null, burned});
 }
 const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its $JAZZ tier (Member 100K, Player 1M, Bandleader 10M, Headliner 30M) and seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, City Jobs first call and fee-free posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
