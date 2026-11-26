@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bandstand, bandstandRow, publicView, SEATS, MINT_LIMITS, BANDSTAND_TOOL} from './bandstand.mjs';
+import {bandstand, bandstandRow, publicView, SEATS, SEAT_NAMES, MINT_LIMITS, BANDSTAND_TOOL, RULE, SNAPSHOT_RULE} from './bandstand.mjs';
 
 const NOW = Date.parse('2026-11-26T19:00:00Z'), day = 86400e3;
 const A = i => '0x' + i.toString(16).padStart(40, '0');
@@ -37,4 +37,15 @@ test('score = (held + staked + burned) x (1 + min(days at 1M, 30)/30); seats by 
   assert.equal(bandstandRow(b, A(9999)).status, 'unranked');
   assert.equal(bandstandRow(b, '0x8366a39cc670b4001a1121b8f6a443a643e40951').status, 'excluded');
   assert.throws(() => bandstandRow(b, 'nope'), /address/);
+
+  // naming (laptop Claude 19:56Z): public names First Chair / Front Line; internal ids and arrays stay; aliases are the same rows
+  assert.deepEqual(SEAT_NAMES, {headliner: 'First Chair', bandleader: 'Front Line'});
+  assert.equal(b.firstChair, b.headliners); assert.equal(b.frontLine, b.bandleaders);
+  assert.equal(b.headliners[0].seat, 'headliner'); assert.equal(b.headliners[0].seatName, 'First Chair'); assert.equal(b.bandleaders[0].seatName, 'Front Line');
+  assert.equal(b.cutoff.firstChair, b.cutoff.headliner); assert.equal(b.mintLimits.firstChair, 10); assert.equal(b.mintLimits.frontLine, 7);
+  assert.equal(o.gapTo.firstChair, o.gapTo.headliner); assert.equal(o.gapTo.frontLine.seatName, 'Front Line');
+  assert.equal(top.seatName, 'First Chair');
+  const copy = [RULE, SNAPSHOT_RULE, BANDSTAND_TOOL.title, BANDSTAND_TOOL.description, b.unlocks.now, b.note, top.note, blr.note].join(' ');
+  assert.doesNotMatch(copy, /Headliner seat|Bandleader seat|Headliner \d|Bandleader \d/, 'no seat goes by a holder-tier name in public copy');
+  assert.match(copy, /First Chair/); assert.match(copy, /Front Line/);
 });
