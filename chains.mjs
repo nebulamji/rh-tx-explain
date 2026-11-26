@@ -13,7 +13,7 @@ export const EVM = Object.freeze({
 // so no Cat leg, payment or binding can point at them by accident.
 export const OUTPOSTS = Object.freeze({
   bittensor: {chainId: 964, name: 'Bittensor EVM', token: 'TAO', rpcs: ['https://lite.chain.opentensor.ai'], explorer: 'https://evm.taostats.io'},
-  elysium: {chainId: 99901, name: 'Elysium', token: 'HYPE', rpcs: ['https://rpc.elysium.kinetiq.xyz'], explorer: null},
+  elysium: {chainId: 99901, name: 'Elysium', token: 'HYPE', rpcs: ['https://rpc.montramarkets.xyz', 'https://rpc.elysium.kinetiq.xyz'], explorer: null},
 });
 export const SOLANA = Object.freeze({network: 'solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', name: 'Solana', rpcs: ['https://solana-rpc.publicnode.com'],
   usd: {symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6}});

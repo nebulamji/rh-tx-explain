@@ -188,8 +188,15 @@ export async function refreshAirportChecks(env, {fetcher = hostFetch, now = Date
   const outposts = {};
   for (const [id, o] of Object.entries(OUTPOSTS)) {
     try {
-      const [chainId, block, reg8004, reg6551, impl] = await rpc(o.rpcs[0], [['eth_chainId', []], ['eth_blockNumber', []],
-        ['eth_getCode', [REGISTRY_8004, 'latest']], ['eth_getCode', [REGISTRY_6551, 'latest']], ['eth_getCode', [CAT_WALLET_IMPL, 'latest']]], fetcher);
+      // Each RPC in turn: an answer one RPC failed to give is asked of the next (11-26: Kinetiq's RPC dropped Worker reads).
+      const calls = [['eth_chainId', []], ['eth_blockNumber', []], ['eth_getCode', [REGISTRY_8004, 'latest']], ['eth_getCode', [REGISTRY_6551, 'latest']], ['eth_getCode', [CAT_WALLET_IMPL, 'latest']]];
+      let got = calls.map(() => null), lastErr = null;
+      for (const u of o.rpcs) {
+        if (got.every(x => x != null)) break;
+        try { const r = await rpc(u, calls, fetcher); got = got.map((x, i) => x ?? r[i]); } catch (e) { lastErr = e; }
+      }
+      if (got.every(x => x == null) && lastErr) throw lastErr;
+      const [chainId, block, reg8004, reg6551, impl] = got;
       const ok = chainId != null && Number(BigInt(chainId)) === o.chainId;
       outposts[id] = {up: ok, chainId: chainId != null ? Number(BigInt(chainId)) : null, block: block != null ? Number(BigInt(block)) : null,
         identityRegistry8004: codeAt(reg8004), accountRegistry6551: codeAt(reg6551), catWalletImplementation: codeAt(impl)};
@@ -224,7 +231,8 @@ const ARRIVALS = [
 ];
 const OUTPOST_ROWS = {
   bittensor: {youCan: [['find Bittensor subnets by what they do, and read each one\'s callable services: URL, method, whether it needs a key, live status', 'tao_subnets, tao_subnet']]},
-  elysium: {youCan: [['trade through QHooks', 'qhooks_trade (chain 99901)']]},
+  elysium: {youCan: [['trade through QHooks', 'qhooks_trade (chain 99901)'],
+    ['launch a coin on Montra, paired with HYPE: an unsigned plan for your own wallet, sent through Montra\'s RPC', 'montra_launch']]},
 };
 export async function airport(origin, deps = {}) {
   const checks = await kvGet(deps.env?.USAGE, CHECKS_KEY) || await refreshAirportChecks(deps.env, deps).catch(() => ({checkedAt: null, outposts: {}}));
