@@ -60,6 +60,7 @@ test('readBurns end to end on a stubbed chain', async () => {
     if (m === 'eth_blockNumber') return '0x' + head.toString(16);
     if (m === 'eth_getLogs') {
       const f = p[0];
+      assert.ok((f.toBlock === 'latest' ? head : Number(BigInt(f.toBlock))) - Number(BigInt(f.fromBlock)) < 10_000_000, 'log windows under 10M blocks');
       if (f.address === JAZZ && f.topics[2] === pad(DEAD) && BigInt(f.fromBlock) <= 123_500_000n && (f.toBlock === 'latest' || BigInt(f.toBlock) >= 123_500_000n)) return [log(A, DEAD, 200_000, 123_500_000, '0xd1')];
       return [];
     }
@@ -80,6 +81,21 @@ test('readBurns end to end on a stubbed chain', async () => {
   assert.equal(r.leaders[0].wallet, A);
   assert.equal(r.leaders[0].tier, 'Member', 'a 200K burn makes A a Member for good');
   assert.equal(r.season.n, 1);
+  assert.equal(r.season.pool.usd, r.season.pool.inWalletUsdg, 'the headline is what the wallet holds');
   assert.equal(whole(10n ** 18n), '1');
   assert.ok(!calls.includes(undefined));
+});
+
+test('every log read stays under 10M blocks far into the future (season ~20M blocks, mint +40M)', async () => {
+  const head = 119_655_290 + 40_000_000, spans = [];
+  const rpc = async batch => batch.map(([m, p]) => {
+    if (m === 'eth_blockNumber') return '0x' + head.toString(16);
+    if (m === 'eth_getLogs') { const f = p[0]; spans.push((f.toBlock === 'latest' ? head : Number(BigInt(f.toBlock))) - Number(BigInt(f.fromBlock))); return []; }
+    if (m === 'eth_getBalance') return '0x0';
+    if (m === 'eth_call') return '0x' + '0'.repeat(64);
+    return null;
+  });
+  const r = await readBurns({rpc, fetcher: async () => ({ok: false}), now: SEASON1.end - 1000});
+  assert.ok(spans.length > 4 && spans.every(x => x < 10_000_000), JSON.stringify(spans));
+  assert.equal(r.season.pool.usd, '0');
 });

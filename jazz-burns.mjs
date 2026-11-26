@@ -152,7 +152,9 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
   const supply = supplyHex ? BigInt(supplyHex) : null, deadBal = deadHex ? BigInt(deadHex) : 0n;
   const burnedTotal = supply != null ? INITIAL_SUPPLY - supply + deadBal : null;
   const seasonStartBlock = season.startBlock ?? SEASON1.startBlock;
-  const creditFrom = async r => (await logRpc([['eth_getLogs', [{address: ESCROW, fromBlock: hex(seasonStartBlock), toBlock: 'latest', topics: [CREDIT, pad(r), pad(USDG)]}]]]))[0] || [];
+  // Windows under the official RPC's 10M-block limit, the last ending at 'latest' (a season spans ~20M blocks).
+  const seasonWins = []; for (let b = seasonStartBlock; b <= head; b += 9_000_000) seasonWins.push([b, b + 8_999_999 >= head ? 'latest' : hex(b + 8_999_999)]);
+  const creditFrom = async r => (await logRpc(seasonWins.map(([a, z]) => ['eth_getLogs', [{address: ESCROW, fromBlock: hex(a), toBlock: z, topics: [CREDIT, pad(r), pad(USDG)]}]]))).flatMap(x => x || []);
   const recipients = [OLD_SPLITTER, ...(flywheel ? [flywheel.toLowerCase()] : [])];
   const credits = (await Promise.all(recipients.map(creditFrom))).flat();
   const credited = credits.reduce((s, l) => s + BigInt('0x' + l.data.slice(2, 66)), 0n);
@@ -169,9 +171,9 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
     supply: supply != null ? {total: whole(supply), burnedToDead: whole(deadBal), burnedFromSupply: whole(INITIAL_SUPPLY - supply), circulating: whole(supply - deadBal)} : null,
     burnRate7d: whole(week), burns: rows.length,
     season: {n: season.n, start: new Date(season.start).toISOString(), end: new Date(season.end).toISOString(), burned: whole(seasonBurned),
-      pool: {usd: usd(accrued > inWallet ? accrued : inWallet), accruedUsdg: usd(accrued), creditedUsdg: usd(credited), credits: credits.length, inWalletUsdg: usd(inWallet),
+      pool: {usd: usd(inWallet), inWalletUsdg: usd(inWallet), accruedUsdg: usd(accrued), awaitingTransferUsdg: usd(accrued > inWallet ? accrued - inWallet : 0n), creditedUsdg: usd(credited), credits: credits.length,
         inWalletEth: poolEth ? whole(BigInt(poolEth)) : '0', wallet: SEASON_POOL, split: PRIZE_SPLIT,
-        how: '5% of the $JAZZ creator fees credited to New Jazz City since the season started (Pons fee escrow credits). The pool wallet is funded weekly and, once the flywheel is the fee recipient, on every harvest. Nothing moves until season end.',
+        how: 'usd is what the Season Pool wallet holds now, read from chain. accruedUsdg is 5% of the $JAZZ creator fees credited to New Jazz City since the season started (Pons fee escrow credits); awaitingTransferUsdg is the part not yet sent to the wallet (weekly). Nothing leaves the pool until season end.',
         txs: [...new Set(credits.map(l => l.transactionHash))].slice(-50)},
       prizes: PRIZES, formula: FORMULA},
     leaders: leaders.slice(0, 100),
