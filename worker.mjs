@@ -1972,7 +1972,7 @@ export default {
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
       try { const r = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
-        return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.danger ? 'DANGER' : 'no flags'}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
+        return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}

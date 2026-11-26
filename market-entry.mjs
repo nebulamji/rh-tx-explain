@@ -35,7 +35,8 @@ export function parseEntryArgs(a = {}) {
 export function titleView(t, now) {
   if (!t) return null;
   const observedAt = t.stored?.observedAt || t.observedAt || null, at = Date.parse(observedAt);
-  const ageMinutes = Number.isFinite(t.stored?.ageMinutes) ? t.stored.ageMinutes : Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 60000)) : null;
+  // Never trust a cached age: a previously fresh record can be replayed days later.
+  const ageMinutes = Number.isFinite(at) && at <= now ? Math.max(0, Math.round((now - at) / 60000)) : null;
   const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing;
   const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
   return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh,
@@ -44,16 +45,18 @@ export function titleView(t, now) {
     agents: Array.isArray(t.agents) ? t.agents.map(x => ({agentId: x.agentId, name: x.name ?? null})).slice(0, 20) : undefined, page: t.page ?? null};
 }
 
-export function payeeView({wallet, payTo, listed, lookalike}) {
+export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true}) {
   const hit = a => { const h = a ? listed(a) : null; return h ? {listed: true, why: h.why || h.label || 'on the City blocklist'} : {listed: false}; };
   const out = {wallet: wallet || null, walletBlocklist: wallet ? hit(wallet) : null, payTo: null,
     fullCheck: 'send_check({from: <your wallet>, to: <payee>}): this payer\'s history with the payee. Free for $JAZZ holders and Cat holders; otherwise a paid read.'};
   if (payTo) {
     const exact = !!wallet && lc(payTo) === lc(wallet), m = wallet && !exact ? lookalike(payTo, wallet) : null, alike = !!m;
     out.payTo = {address: payTo, exactMatch: exact, lookalike: alike, ...(m ? {sameStart: m.prefix, sameEnd: m.suffix} : {}), blocklist: hit(payTo),
-      verdict: !wallet ? 'no wallet on this agent\'s title to compare against' : exact ? 'exact match to the agent\'s wallet' : alike ? 'LOOK-ALIKE of the agent\'s wallet: do not pay it' : 'a different address than the agent\'s wallet'};
+      verdict: !wallet ? 'no wallet on this agent\'s title to compare against' : exact && !titleFresh ? 'matches only a stale title snapshot; current payee unverified' : exact ? 'exact match to the agent\'s wallet' : alike ? 'LOOK-ALIKE of the agent\'s wallet: do not pay it' : 'a different address than the agent\'s wallet'};
   }
-  out.danger = !!(out.walletBlocklist?.listed || out.payTo?.blocklist?.listed || out.payTo?.lookalike);
+  out.status = out.walletBlocklist?.listed ? 'blocked-agent-wallet' : out.payTo?.blocklist?.listed ? 'blocked-payee' : out.payTo?.lookalike ? 'lookalike-payee' : payTo && !wallet ? 'unverified-payee' : payTo && !out.payTo?.exactMatch ? 'mismatched-payee' : payTo && !titleFresh ? 'stale-title-match' : payTo ? 'matched-payee' : 'not-requested';
+  // A different address is not a safe result just because it is not a look-alike.
+  out.danger = !['not-requested', 'matched-payee'].includes(out.status);
   return out;
 }
 
@@ -70,10 +73,22 @@ export function workView(b, {limit = 5} = {}) {
 
 // Exactly one next step, prepared and unsigned. Danger beats everything; then no identity; then work; then the holder key.
 export function nextStep({subject, title, titleError, payee, work, holder}) {
-  if (payee?.danger) return {why: 'payee safety', do: `Do not pay ${payee.payTo?.address || payee.wallet}. Pay only an address that exactly matches the agent's wallet${payee.wallet ? ` (${payee.wallet})` : ''}, after send_check.`,
-    call: {tool: 'send_check', arguments: {from: '<your wallet>', to: payee.wallet || payee.payTo?.address}}};
+  if (payee?.danger) {
+    const reason = payee.status === 'blocked-agent-wallet' ? 'The agent wallet itself is on the City blocklist.'
+      : payee.status === 'blocked-payee' ? 'The proposed payee is on the City blocklist.'
+      : payee.status === 'lookalike-payee' ? 'The proposed payee is a look-alike of the agent wallet.'
+      : payee.status === 'mismatched-payee' ? 'The proposed payee differs from the agent wallet.'
+      : payee.status === 'stale-title-match' ? 'The proposed payee matches only an old title snapshot; current control is unverified.'
+      : 'No agent wallet was resolved from the title, so the proposed payee cannot be checked.';
+    return {why: 'payee safety', do: `Do not pay the proposed payee or use any blocklisted wallet. ${reason} Re-read the agent title and independently verify a safe full address before any send_check or payment.`,
+      call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
+  }
   if (titleError?.status === 404) return {why: 'no ERC-8004 agent found', do: 'Register an ERC-8004 identity on Robinhood Chain (registry eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432) so buyers and boards can read its title, then read this again.',
     call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
+  if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Refresh and re-read agent_title before relying on control, matching a payee, or taking work.',
+    call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
+  if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'This wallet lookup did not resolve a unique agent ID and its wallet title. Choose an agent ID from the lookup and read agent_title by ID before taking work or paying.',
+    call: {tool: 'agent_title', arguments: title.agentId ? {id: title.agentId} : {address: subject.address}}};
   const job = work?.take?.[0];
   if (job) return {why: 'paid work open now', do: `Take "${job.title}" (${job.pay}) on ${job.board}. ${job.take}`, job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
     caution: 'Recheck the source before working: this board reports the listing; it does not prove funding or acceptance.'};
@@ -87,8 +102,10 @@ export async function marketEntry(args, deps, {now = Date.now()} = {}) {
   const h = a.holder ? await deps.verifyHolder(a.holder).catch(() => null) : null; // proof first: perks and first look only for a verified key
   const [t, b] = await Promise.all([deps.title(subject).then(x => ({x}), e => ({e})), deps.board({lane: a.lane, holder: h}).catch(() => null)]);
   const title = t.x ? titleView(t.x, now) : null, titleError = t.e ? {status: t.e.status || 502, message: String(t.e.message || t.e)} : null;
-  const wallet = title?.wallet || a.address || null;
-  const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike});
+  // A caller-supplied address is not proof that agent_title resolved a wallet.
+  // Never make payTo look safe merely because it matches the user's own input.
+  const wallet = title?.wallet || null;
+  const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike, titleFresh: !!title?.fresh});
   const work = workView(b);
   let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free City Job posting) need a verified holder key.'};
   if (h) { const pass = await deps.holderPass(h.address).catch(() => null); holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass}; }

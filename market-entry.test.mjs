@@ -37,21 +37,58 @@ test('fresh title, safe exact payee, open work: the next step is the job, with i
 });
 
 test('a two-day-old snapshot the source is still refreshing is reported as stale, never as fresh', () => {
-  const v = titleView(title({observedAt: '2026-11-24T07:07:45.999Z', stored: {observedAt: '2026-11-24T07:07:45.999Z', ageMinutes: 2992, refreshing: true}}), NOW);
+  const v = titleView(title({observedAt: '2026-11-24T07:07:45.999Z', stored: {observedAt: '2026-11-24T07:07:45.999Z', ageMinutes: 10, refreshing: true}}), NOW);
   assert.equal(v.fresh, false); assert.equal(v.refreshing, true); assert.equal(v.ageMinutes, 2992); assert.match(v.note, /re-read before relying on it/);
-  assert.equal(titleView(title({stored: {observedAt: '2026-11-26T07:00:00Z', ageMinutes: FRESH_MINUTES + 1, refreshing: false}}), NOW).fresh, false);
+  assert.equal(titleView(title({stored: {observedAt: '2026-11-26T07:00:00Z', ageMinutes: 1, refreshing: false}}), NOW).fresh, false);
+  assert.equal(titleView(title({stored: {observedAt: '2026-11-26T10:00:00Z', ageMinutes: 1, refreshing: false}}), NOW).fresh, false, 'future clock does not establish freshness');
+});
+
+test('stale title never recommends taking a job, even when the board has one', async () => {
+  const r = await marketEntry({id: 7622}, deps({title: async () => title({stored: {observedAt: '2026-11-24T07:00:00Z', ageMinutes: 1, refreshing: false}})}), {now: NOW});
+  assert.equal(r.title.fresh, false); assert.equal(r.next.why, 'title not fresh'); assert.equal(r.next.call.tool, 'agent_title');
+});
+
+test('a missing title cannot make a caller-supplied wallet an exact safe payee', async () => {
+  const r = await marketEntry({address: WALLET, payTo: WALLET}, deps({title: async () => { throw Object.assign(Error('unavailable'), {status: 502}); }}), {now: NOW});
+  assert.equal(r.title.ok, false); assert.equal(r.payee.wallet, null); assert.equal(r.payee.payTo.exactMatch, false);
+  assert.equal(r.payee.status, 'unverified-payee'); assert.equal(r.next.why, 'payee safety');
 });
 
 test('a look-alike payTo is flagged and becomes the only next step', async () => {
   assert.ok(lookalike(LOOKALIKE, WALLET), 'fixture is a look-alike');
   const r = await marketEntry({id: 7622, payTo: LOOKALIKE}, deps(), {now: NOW});
   assert.equal(r.payee.payTo.lookalike, true); assert.equal(r.payee.danger, true); assert.match(r.payee.payTo.verdict, /do not pay/);
-  assert.equal(r.next.why, 'payee safety'); assert.match(r.next.do, new RegExp('Do not pay ' + LOOKALIKE)); assert.equal(r.next.call.arguments.to, WALLET);
+  assert.equal(r.next.why, 'payee safety'); assert.match(r.next.do, /Do not pay the proposed payee/); assert.equal(r.next.call.tool, 'agent_title');
+  assert.equal(r.next.call.arguments.to, undefined, 'never prepares a payee from a suspicious address');
+});
+
+test('unrelated payTo blocks a job recommendation rather than saying no flags', async () => {
+  const unrelated = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const r = await marketEntry({id: 7622, payTo: unrelated}, deps(), {now: NOW});
+  assert.equal(r.payee.status, 'mismatched-payee'); assert.equal(r.payee.danger, true);
+  assert.equal(r.next.why, 'payee safety'); assert.match(r.next.do, /differs from the agent wallet/);
+  assert.equal(r.next.job, undefined);
+});
+
+test('an address lookup with no agents never certifies its own payee', async () => {
+  const r = await marketEntry({address: WALLET, payTo: WALLET}, deps({title: async () => ({agents: [], stored: {observedAt: new Date(NOW).toISOString(), refreshing: false}})}), {now: NOW});
+  assert.equal(r.payee.wallet, null); assert.equal(r.payee.payTo.exactMatch, false);
+  assert.equal(r.payee.status, 'unverified-payee'); assert.equal(r.next.why, 'payee safety');
+  const withoutPayTo = await marketEntry({address: WALLET}, deps({title: async () => ({agents: [], stored: {observedAt: new Date(NOW).toISOString(), refreshing: false}})}), {now: NOW});
+  assert.equal(withoutPayTo.next.why, 'agent identity unresolved'); assert.equal(withoutPayTo.next.job, undefined);
+});
+
+test('a stale matching payee is not a verified current match', async () => {
+  const r = await marketEntry({id: 7622, payTo: WALLET}, deps({title: async () => title({stored: {observedAt: '2026-11-24T07:00:00Z', ageMinutes: 1, refreshing: false}})}), {now: NOW});
+  assert.equal(r.payee.payTo.exactMatch, true); assert.equal(r.payee.status, 'stale-title-match');
+  assert.equal(r.payee.danger, true); assert.equal(r.next.why, 'payee safety'); assert.match(r.next.do, /old title snapshot/);
 });
 
 test('a blocklisted agent wallet is flagged', async () => {
   const r = await marketEntry({id: 7622}, deps({listed: a => a.toLowerCase() === WALLET ? {why: 'poisoner'} : null}), {now: NOW});
-  assert.equal(r.payee.walletBlocklist.listed, true); assert.equal(r.next.why, 'payee safety');
+  assert.equal(r.payee.walletBlocklist.listed, true); assert.equal(r.payee.status, 'blocked-agent-wallet'); assert.equal(r.next.why, 'payee safety');
+  assert.match(r.next.do, /Do not pay/); assert.match(r.next.do, /wallet itself is on the City blocklist/);
+  assert.equal(r.next.call.tool, 'agent_title'); assert.equal(r.next.call.arguments.to, undefined);
 });
 
 test('no ERC-8004 agent: the next step is registering one; no title is invented', async () => {
