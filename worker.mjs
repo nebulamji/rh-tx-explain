@@ -72,7 +72,8 @@ const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // 
 // MCP (streamable HTTP, JSON-RPC) at POST /mcp: explain_transaction and who_controls_agent (free), money_trail, line_read, usdg_ledger (x402 links). /mcp?cat=N sells as JazzCat #N. Humans: GET /?tx=0x...
 const LOG_RPCS = ['https://4663.rpc.thirdweb.com', 'https://njc-read-proxy.vercel.app/api/rpc']; // the two that serve wide filtered log ranges
 // 22:00Z+: the proxy answers 429 'upstream busy' under load, so the official node (with a user agent) is the failover.
-const OFFICIAL = globalThis.NJC_LOCAL ? ['https://rpc.mainnet.chain.robinhood.com'] : ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com']; // the official RPC (10M-block log windows) through a read-only proxy: it rate-limits Cloudflare's egress
+// Official node first: it answers quickly or refuses quickly (429 → next), while a busy proxy call hangs ~10 s.
+const OFFICIAL = globalThis.NJC_LOCAL ? ['https://rpc.mainnet.chain.robinhood.com'] : ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc']; // the official RPC (10M-block log windows) through a read-only proxy: it rate-limits Cloudflare's egress
 const RPCS = ['https://robinhood-rpc.publicnode.com', 'https://robinhood.drpc.org', 'https://4663.rpc.thirdweb.com', 'https://rpc.mainnet.chain.robinhood.com'], EXPLORER = 'https://robinhoodchain.blockscout.com', CHAIN_ID = 4663;
 const T = {
   transfer: '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',

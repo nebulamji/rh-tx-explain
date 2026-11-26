@@ -8,7 +8,10 @@ const addr=x=>x?.toLowerCase();
 const derive=m=>new Map(m.map(x=>[x.network,[addr(x.payTo),x.asset,x.amount??x.maxAmountRequired]]));
 const baseline=process.env.NJC_FIX_EXPECT==='baseline';
 const attemptedRemote=[];
-const onlyProxy=()=>assert(attemptedRemote.every(u=>u==='https://njc-read-proxy.vercel.app/api/rpc'),'chain reads left the proxy: '+[...new Set(attemptedRemote)].join(' '));
+// Chain reads stay on the official node or the City's read proxy (official first since 11-26 22:00Z, when the proxy began
+// answering 429 'upstream busy'); never a third-party node.
+const READ_NODES=new Set(['https://rpc.mainnet.chain.robinhood.com','https://njc-read-proxy.vercel.app/api/rpc']);
+const onlyProxy=()=>assert(attemptedRemote.every(u=>READ_NODES.has(u)),'chain reads left the official node and the proxy: '+[...new Set(attemptedRemote)].join(' '));
 // Chain reads must all go to the read proxy. Anything else (price lookups for accepted coins) is offline here.
 globalThis.fetch=async(input,init)=>{
  if(!String(init?.body||'').includes('jsonrpc'))throw new TypeError('offline: '+String(input));
