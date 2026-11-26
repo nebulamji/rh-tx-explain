@@ -1,77 +1,137 @@
-// Callout scores: what happened after someone called a coin on Robinhood Chain, rebuilt from the chain's Transfer logs alone.
-// Read-only. No signer, no trade, no price API: every trade is a token leg and a quote leg (USDG or WETH) moving in
-// opposite directions through the same venue (a Pons curve, the Uniswap v4 PoolManager, any pool) in the same tx.
+// Callout scores: what happened after someone called a coin on Robinhood Chain, rebuilt from the chain's logs alone.
+// Read-only. No signer, no trade, no price API.
+//   - Uniswap v4 pools (where Pons coins trade after graduation, and most other pools): the pool's own Swap events carry
+//     sqrtPriceX96 after every swap, so the price path is exact. Pools come from the PoolManager's Initialize events.
+//   - Anything else (a Pons curve before graduation, other pools): a trade is a token leg and a quote leg (USDG or WETH)
+//     moving in opposite directions through the same contract in one tx, read from Transfer logs.
+// A coin has many pools, most of them empty or spam, so only venues that carry at least 5% of the window's quote volume
+// count, and the series uses the quote with the most volume (USDG, or ETH counting WETH and native ETH alike).
 //
-// A callout is (token, a moment, optional caller wallets). The score reports, per horizon:
-//   - the multiple at the horizon (last trade at or before it / the call price); a rug (≤ 0.1×) scores 0;
-//   - the peak multiple inside the horizon and when it came (peaks on micro-caps are big even for a coin flip, so the
-//     horizon multiple, not the peak, is the score);
-// and integrity flags for the caller wallets: held the coin at the call, bought between the call and its reveal, sold
-// within 24 h of the call (or the reveal). Anyone can recompute it: the method is in the answer.
+// A callout is (token, a moment, optional caller wallets). Per horizon the score reports the multiple at its end (the
+// score; ≤ 0.1× is a rug and scores 0) and the peak and low inside it. Peaks on micro-caps are big even for a coin flip,
+// so the horizon multiple, not the peak, is the score. Caller flags: held the coin at the call, bought between the call
+// and its reveal, sent or sold within 24 h. Anyone can recompute it from the method in the answer.
 export const CALLOUT_SCHEMA = 'njc-callout-score/v1';
 export const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+export const V4_INITIALIZE = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438';
+export const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
-export const POOL_MANAGER = '0x8366a39cc670b4001a1121b8f6a443a643e40951'; // Uniswap v4 on Robinhood Chain (Swap 0x40e9cecb…)
-export const QUOTES = {[USDG]: {symbol: 'USDG', decimals: 6}, [WETH]: {symbol: 'WETH', decimals: 18}};
+export const NATIVE = '0x0000000000000000000000000000000000000000';
+export const POOL_MANAGER = '0x8366a39cc670b4001a1121b8f6a443a643e40951'; // Uniswap v4 on Robinhood Chain
+export const PONS_FACTORY = '0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e', PONS_LAUNCH = '0x8d4aad4953d0ca700d468f3753aa14432d1b35b43ec6409f051fb6aa43a89607'; // Launch(token, curve, creator; quote, …)
+// A Pons curve's own trade events: Buy data [quoteIn, tokensOut, fee, …], Sell data [tokensIn, quoteOut, fee, …].
+export const PONS_BUY = '0xec36bf571f136799e8dc0b0b8bea4b04d8bd3d43de838aab0d5fc21d4cbfc455', PONS_SELL = '0x8113d738abdcb6b38357e9d53a54a7157861a09031b453651f0fe7fe151f59df';
+export const QUOTES = {[USDG]: {symbol: 'USDG', decimals: 6}, [WETH]: {symbol: 'ETH', decimals: 18}, [NATIVE]: {symbol: 'ETH', decimals: 18}};
 // New Jazz City's own wallets: if they hold a called coin, the score says so.
 export const CITY_WALLETS = ['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb'];
 export const ISSUER_TOKENS = new Set(['0x1f243c6638a6becd787f326b240227687a3835bc']);
 export const HORIZONS = {'1h': 3600, '24h': 86400, '7d': 7 * 86400};
-export const RUG_MULTIPLE = 0.1, LOOKBACK_SECONDS = 6 * 3600, SOLD_WITHIN_SECONDS = 86400, LOG_CHUNK = 2_000_000;
-const ZERO = '0x0000000000000000000000000000000000000000', DEAD = '0x000000000000000000000000000000000000dead';
+export const RUG_MULTIPLE = 0.1, LOOKBACK_SECONDS = 6 * 3600, SOLD_WITHIN_SECONDS = 86400, MIN_VENUE_SHARE = 0.05;
+// The official RPC allows 10M-block windows for single-value topic filters (100K when a position ORs values).
+export const LOG_WINDOW = 9_000_000, POOL_SEARCH_BLOCKS = 45_000_000, BATCH = 12;
 
 const hex = n => '0x' + BigInt(n).toString(16);
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
 const addr = t => '0x' + t.slice(26).toLowerCase();
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
 const word = (d, i) => BigInt('0x' + (d.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
+const int = w => (w >= 1n << 255n ? w - (1n << 256n) : w);
+const round = x => (Number.isFinite(x) ? Math.round(x * 10_000) / 10_000 : null);
 function str(d) { // ABI string return, or bytes32 for old tokens
   if (!d || d === '0x') return null;
   try {
     const off = Number(word(d, 0)) * 2, len = Number(BigInt('0x' + d.slice(2 + off, 2 + off + 64))) * 2;
-    if (len > 0 && len < 200) return Buffer.from(d.slice(2 + off + 64, 2 + off + 64 + len), 'hex').toString('utf8');
+    if (len > 0 && len < 200) return new TextDecoder().decode(Uint8Array.from(d.slice(2 + off + 64, 2 + off + 64 + len).match(/../g).map(h => parseInt(h, 16))));
   } catch {}
-  return Buffer.from(d.slice(2, 66), 'hex').toString('utf8').replace(/\0+$/, '') || null;
+  const h = d.slice(2, 66).match(/../g) || [];
+  return new TextDecoder().decode(Uint8Array.from(h.map(x => parseInt(x, 16)))).replace(/\0+$/, '') || null;
 }
 
-// One batch at a time through the caller's rpc(calls) → results[] (null for an errored call).
 async function one(rpc, method, params) { const [r] = await rpc([[method, params]]); return r; }
 
-// Block at a unix time: secant steps from the head, then a short walk; the chain makes ~8 blocks a second.
-export async function blockAt(ts, {rpc, head}) {
-  const blk = async n => { const b = await one(rpc, 'eth_getBlockByNumber', [hex(n), false]); if (!b) throw Error('block read failed'); return {n: Number(BigInt(b.number)), t: Number(BigInt(b.timestamp))}; };
-  let hi = await blk(head);
-  if (ts >= hi.t) return hi;
-  let lo = await blk(Math.max(1, Math.floor(hi.n - (hi.t - ts) * 8)));
-  for (let i = 0; i < 8; i++) {
-    if (lo.t > ts) { hi = lo; lo = await blk(Math.max(1, Math.floor(lo.n - (lo.t - ts) * 8 * 1.2) - 50)); continue; }
-    const rate = (hi.n - lo.n) / Math.max(1, hi.t - lo.t), guess = Math.floor(lo.n + (ts - lo.t) * rate);
-    if (guess <= lo.n || guess >= hi.n) break;
-    const g = await blk(guess);
-    if (g.t <= ts) lo = g; else hi = g;
-    if (hi.n - lo.n <= 1) break;
+// Many filters over many windows, in batches; a window that errors (too many results) is split and re-read.
+export async function logsMany(rpc, jobs) {
+  let queue = jobs.map((j, k) => ({...j, k})), out = jobs.map(() => []);
+  while (queue.length) {
+    const next = [];
+    for (let i = 0; i < queue.length; i += BATCH) {
+      const part = queue.slice(i, i + BATCH);
+      const res = await rpc(part.map(j => ['eth_getLogs', [{...j.filter, fromBlock: hex(j.from), toBlock: hex(j.to)}]]));
+      part.forEach((j, n) => {
+        if (Array.isArray(res[n])) out[j.k].push(...res[n]);
+        else if (j.to - j.from < 20_000) throw Error('log read failed');
+        else { const mid = Math.floor((j.from + j.to) / 2); next.push({...j, to: mid}, {...j, from: mid + 1}); }
+      });
+    }
+    queue = next;
   }
+  return out;
+}
+const windows = (filter, from, to, size = LOG_WINDOW) => {
+  const w = []; for (let a = Math.max(0, from); a <= to; a += size) w.push({filter, from: a, to: Math.min(to, a + size - 1)}); return w;
+};
+
+// Block at a unix time: rounds of 32 probes in one batched read, each round narrowing the bracket 32×.
+// The chain makes ~8 blocks a second; the first bracket is the estimate ± 2% of the distance, widened if it misses.
+export async function blockAt(ts, {rpc, head, headTs}) {
+  if (ts >= headTs) return {n: head, t: headTs};
+  const est = head - (headTs - ts) * 8, spread = Math.max(2_000, (headTs - ts) * 8 * 0.02);
+  const loN = Math.min(head - 1, Math.max(1, Math.floor(est - spread)));
+  let lo = {n: loN, t: null}, hi = {n: Math.min(head, Math.max(loN + 1, Math.ceil(est + spread))), t: null};
+  for (let round = 0; round < 12; round++) {
+    const step = Math.max(1, Math.floor((hi.n - lo.n) / 32)), ns = [];
+    for (let n = lo.n; n <= hi.n; n += step) ns.push(n);
+    if (ns.at(-1) !== hi.n) ns.push(hi.n);
+    const res = await rpc(ns.map(n => ['eth_getBlockByNumber', [hex(n), false]]));
+    const bs = ns.map((n, i) => ({n, t: res[i] ? Number(BigInt(res[i].timestamp)) : null}));
+    if (bs.some(b => b.t == null)) throw Error('block read failed');
+    if (bs[0].t > ts) { const d = (bs[0].t - ts) * 10 + 1_000; hi = bs[0]; lo = {n: Math.max(1, bs[0].n - d)}; continue; }
+    if (bs.at(-1).t <= ts) { if (bs.at(-1).n >= head) return bs.at(-1); const d = (ts - bs.at(-1).t) * 10 + 1_000; lo = bs.at(-1); hi = {n: Math.min(head, lo.n + d)}; continue; }
+    const k = bs.findIndex(b => b.t > ts);
+    lo = bs[k - 1]; hi = bs[k];
+    if (step === 1) break;
+  }
+  if (lo.t == null) throw Error('block search did not converge');
   return lo; // the last block at or before ts
 }
 
-async function logs(rpc, filter, from, to) {
-  const out = [];
-  for (let a = from; a <= to; a += LOG_CHUNK) {
-    const z = Math.min(to, a + LOG_CHUNK - 1);
-    const r = await one(rpc, 'eth_getLogs', [{...filter, fromBlock: hex(a), toBlock: hex(z)}]);
-    if (!Array.isArray(r)) {
-      if (z - a < 20_000) throw Error('log read failed');
-      const mid = Math.floor((a + z) / 2);
-      out.push(...await logs(rpc, filter, a, mid), ...await logs(rpc, filter, mid + 1, z));
-      continue;
-    }
-    out.push(...r);
+// v4: Initialize(id, currency0, currency1, fee, tickSpacing, hooks, sqrtPriceX96, tick) → the coin's pools with a quote we price.
+export function poolsFrom(initLogs, token) {
+  const t = token.toLowerCase(), pools = [];
+  for (const l of initLogs) {
+    const c0 = addr(l.topics[2]), c1 = addr(l.topics[3]), other = c0 === t ? c1 : c1 === t ? c0 : null;
+    if (!other || !QUOTES[other]) continue;
+    pools.push({id: l.topics[1], tokenIs0: c0 === t, quote: other, hooks: '0x' + l.data.slice(2 + 64 * 2 + 24, 2 + 64 * 3), block: Number(BigInt(l.blockNumber))});
+  }
+  return pools;
+}
+// Swap(id, sender, amount0, amount1, sqrtPriceX96, liquidity, tick, fee): the price after the swap, in quote per token.
+export function swapTrades(swapLogs, pool, decimals) {
+  const q = QUOTES[pool.quote], scale = 10 ** (decimals - q.decimals), out = [];
+  for (const l of swapLogs) {
+    const a0 = int(word(l.data, 0)), a1 = int(word(l.data, 1)), sp = Number(word(l.data, 2)) / 2 ** 96, raw = sp * sp;
+    if (!(raw > 0)) continue;
+    const price = (pool.tokenIs0 ? raw : 1 / raw) * scale, qa = pool.tokenIs0 ? a1 : a0, ta = pool.tokenIs0 ? a0 : a1;
+    // amounts are the pool's deltas from the swapper's side: the token amount is negative when the swapper takes the token (a buy)
+    out.push({block: Number(BigInt(l.blockNumber)), logIndex: Number(BigInt(l.logIndex ?? '0x0')), tx: l.transactionHash, venue: 'v4:' + pool.id, quote: q.symbol,
+      side: ta < 0n ? 'buy' : 'sell', price, quoteAmount: Number(qa < 0n ? -qa : qa) / 10 ** q.decimals});
   }
   return out;
 }
 
-// Trades: for every tx where the token and a quote move in opposite directions at the same venue.
+// A Pons curve before graduation: its Buy and Sell events, in the launch's quote (native ETH, USDG, …).
+export function curveTrades(curveLogs, curve, quote, decimals) {
+  const q = QUOTES[quote]; if (!q) return [];
+  return curveLogs.map(l => {
+    const buy = l.topics[0] === PONS_BUY, a = Number(word(l.data, 0)), b = Number(word(l.data, 1));
+    const quo = (buy ? a : b) / 10 ** q.decimals, tok = (buy ? b : a) / 10 ** decimals;
+    return tok > 0 && quo > 0 ? {block: Number(BigInt(l.blockNumber)), logIndex: Number(BigInt(l.logIndex ?? '0x0')), tx: l.transactionHash, venue: 'pons:' + curve, quote: q.symbol, side: buy ? 'buy' : 'sell', price: quo / tok, quoteAmount: quo} : null;
+  }).filter(Boolean);
+}
+
+// Other venues: token and quote legs in opposite directions through the same contract in one tx (kept for pools that
+// are neither v4 nor a Pons curve; not used by scoreCallout today).
 export function tradesFrom(tokenLogs, quoteLogs, venues, decimals) {
   const V = new Set(venues), byTx = new Map();
   const touch = tx => byTx.get(tx) || byTx.set(tx, {dT: new Map(), dQ: new Map(), block: 0, li: Infinity}).get(tx);
@@ -100,7 +160,18 @@ export function tradesFrom(tokenLogs, quoteLogs, venues, decimals) {
   return trades.sort((a, b) => a.block - b.block || a.logIndex - b.logIndex);
 }
 
-// Scoring over one quote's trades. callBlock is the call; ends are horizon end blocks (≤ head, or pending).
+// Keep the quote with the most volume and the venues that carry ≥ 5% of it (drops empty and spam pools).
+export function primarySeries(all) {
+  const vol = {}, venueVol = {};
+  for (const t of all) { vol[t.quote] = (vol[t.quote] || 0) + t.quoteAmount; const k = t.quote + '|' + t.venue; venueVol[k] = (venueVol[k] || 0) + t.quoteAmount; }
+  const quote = Object.keys(vol).sort((a, b) => vol[b] - vol[a])[0] || null;
+  if (!quote) return {quote: null, venues: [], trades: []};
+  const venues = Object.entries(venueVol).filter(([k, v]) => k.startsWith(quote + '|') && v >= MIN_VENUE_SHARE * vol[quote]).map(([k]) => k.slice(quote.length + 1));
+  const V = new Set(venues);
+  return {quote, venues, volume: vol[quote], trades: all.filter(t => t.quote === quote && V.has(t.venue)).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)};
+}
+
+// Scoring over one series. ends are horizon end blocks (pending while past the head).
 export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head}) {
   const before = trades.filter(t => t.block <= callBlock && t.block >= lookbackBlock);
   const call = before.at(-1) || trades.find(t => t.block > callBlock) || null;
@@ -108,32 +179,29 @@ export function scoreTrades(trades, {callBlock, lookbackBlock, ends, head}) {
   const callNote = before.length ? 'last trade at or before the call' : 'no trade in the 6 h before the call; first trade after it';
   const horizons = {};
   for (const [h, end] of Object.entries(ends)) {
-    const inside = trades.filter(t => t.block > callBlock && t.block <= Math.min(end, head));
-    const last = [...trades].reverse().find(t => t.block <= Math.min(end, head) && t.block >= call.block) || call;
-    const peak = inside.reduce((p, t) => (t.price > p.price ? t : p), call);
-    const low = inside.reduce((p, t) => (t.price < p.price ? t : p), call);
+    const stop = Math.min(end, head), inside = trades.filter(t => t.block > callBlock && t.block <= stop);
+    const last = inside.at(-1) || call;
+    const peak = inside.reduce((p, t) => (t.price > p.price ? t : p), call), low = inside.reduce((p, t) => (t.price < p.price ? t : p), call);
     const multiple = last.price / call.price, rug = multiple <= RUG_MULTIPLE;
     horizons[h] = {status: end <= head ? 'final' : 'pending', endBlock: end, multiple: round(multiple), scored: rug ? 0 : round(multiple), rug,
       peak: {multiple: round(peak.price / call.price), block: peak.block, tx: peak === call ? null : peak.tx}, low: {multiple: round(low.price / call.price)}, trades: inside.length};
   }
   return {call: {price: call.price, block: call.block, tx: call.tx, quote: call.quote, venue: call.venue, note: callNote}, horizons};
 }
-const round = x => Math.round(x * 10_000) / 10_000;
 
 // Caller flags from the caller's own token Transfer logs (public RPCs keep no old state, so balances are rebuilt from logs).
-export function callerFlags(callerLogs, caller, {callBlock, revealBlock, soldBy, decimals, venues}) {
-  const c = caller.toLowerCase(), V = new Set(venues);
-  let held = 0n, boughtBetween = 0n, sold = 0n, soldToVenue = false;
+export function callerFlags(callerLogs, caller, {callBlock, revealBlock, soldBy, decimals}) {
+  const c = caller.toLowerCase();
+  let held = 0n, boughtBetween = 0n, sold = 0n;
   for (const l of callerLogs) {
     const b = Number(BigInt(l.blockNumber)), from = addr(l.topics[1]), to = addr(l.topics[2]), v = BigInt(l.data);
-    const d = to === c ? v : from === c ? -v : 0n;
+    const d = to === c && from !== c ? v : from === c && to !== c ? -v : 0n;
     if (b <= callBlock) held += d;
     else if (revealBlock && b <= revealBlock && d > 0n) boughtBetween += d;
-    if (b > (revealBlock || callBlock) && b <= soldBy && d < 0n) { sold -= d; if (V.has(to)) soldToVenue = true; }
+    if (b > (revealBlock || callBlock) && b <= soldBy && d < 0n) sold -= d;
   }
   const n = x => Number(x) / 10 ** decimals;
-  return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, soldWithin24h: n(sold), soldIntoPool: soldToVenue,
-    flagged: held > 0n || boughtBetween > 0n || sold > 0n};
+  return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, sentOrSoldWithin24h: n(sold), flagged: held > 0n || boughtBetween > 0n || sold > 0n};
 }
 
 export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
@@ -141,65 +209,71 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   if (!isAddr(token)) throw Error('token must be a 0x address on Robinhood Chain');
   const callers = [...new Set((args.callers || []).map(a => String(a).toLowerCase()))];
   if (callers.length > 5 || callers.some(a => !isAddr(a))) throw Error('callers: up to 5 0x addresses');
-  const headNum = Number(BigInt(await one(rpc, 'eth_blockNumber', []) || '0x0'));
-  if (!headNum) throw Error('RPC unavailable');
-  const headBlk = await one(rpc, 'eth_getBlockByNumber', [hex(headNum), false]), headTs = Number(BigInt(headBlk.timestamp));
+  // One batched read: the head block, the coin's symbol/decimals/supply, and the City wallets' balances of it.
+  const first = await rpc([['eth_getBlockByNumber', ['latest', false]], ['eth_call', [{to: token, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: token, data: '0x313ce567'}, 'latest']], ['eth_call', [{to: token, data: '0x18160ddd'}, 'latest']],
+    ...CITY_WALLETS.map(w => ['eth_call', [{to: token, data: '0x70a08231' + w.slice(2).padStart(64, '0')}, 'latest']])]);
+  if (!first[0]) throw Error('RPC unavailable');
+  const headNum = Number(BigInt(first[0].number)), headTs = Number(BigInt(first[0].timestamp));
+  const [, sym, dec, sup, ...bals] = first;
   let callBlock, callTs;
-  if (args.block != null) { callBlock = Number(args.block); const b = await one(rpc, 'eth_getBlockByNumber', [hex(callBlock), false]); callTs = Number(BigInt(b.timestamp)); }
-  else { const ts = args.at ? Math.floor(Date.parse(args.at) / 1000) : NaN; if (!Number.isFinite(ts)) throw Error('at (ISO time) or block is required'); const b = await blockAt(ts, {rpc, head: headNum}); callBlock = b.n; callTs = b.t; }
-  if (callBlock > headNum) throw Error('the call is in the future');
-  let revealBlock = null;
-  if (args.revealAt) revealBlock = (await blockAt(Math.floor(Date.parse(args.revealAt) / 1000), {rpc, head: headNum})).n;
+  if (args.block != null) {
+    callBlock = Number(args.block);
+    if (!Number.isInteger(callBlock) || callBlock < 1 || callBlock > headNum) throw Error('block must be a past Robinhood Chain block');
+    callTs = Number(BigInt((await one(rpc, 'eth_getBlockByNumber', [hex(callBlock), false])).timestamp));
+  } else {
+    const ts = args.at ? Math.floor(Date.parse(args.at) / 1000) : NaN;
+    if (!Number.isFinite(ts)) throw Error('at (ISO time) or block is required');
+    if (ts > headTs) throw Error('the call is in the future');
+    const b = await blockAt(ts, {rpc, head: headNum, headTs}); callBlock = b.n; callTs = b.t;
+  }
+  const revealBlock = args.revealAt ? (await blockAt(Math.floor(Date.parse(args.revealAt) / 1000), {rpc, head: headNum, headTs})).n : null;
 
-  const [sym, dec, sup] = await rpc([['eth_call', [{to: token, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: token, data: '0x313ce567'}, 'latest']], ['eth_call', [{to: token, data: '0x18160ddd'}, 'latest']]]);
-  if (!dec || dec === '0x') return {schema: CALLOUT_SCHEMA, token: {address: token}, scored: false, reason: 'not an ERC-20 on Robinhood Chain'};
+  if (!dec || dec === '0x') return {schema: CALLOUT_SCHEMA, token: {chain: 'robinhood', chainId: 4663, address: token}, scored: false, reason: 'not an ERC-20 on Robinhood Chain'};
   const symbol = str(sym), decimals = Number(BigInt(dec)), supply = sup && sup !== '0x' ? Number(BigInt(sup)) / 10 ** decimals : null;
   const tokenOut = {chain: 'robinhood', chainId: 4663, address: token, symbol, decimals, totalSupply: supply};
   if (ISSUER_TOKENS.has(token) || /^\$?jazz$/i.test(symbol || '')) return {schema: CALLOUT_SCHEMA, token: tokenOut, scored: false, reason: 'not scored'};
 
-  const rate = (headNum - callBlock) / Math.max(1, headTs - callTs) || 8;
+  const rate = (headNum - callBlock) / Math.max(1, headTs - callTs);
   const blocksFor = s => Math.ceil(s * (Number.isFinite(rate) && rate > 0 ? rate : 8));
   const ends = Object.fromEntries(Object.entries(HORIZONS).map(([h, s]) => [h, callBlock + blocksFor(s)]));
-  const lookbackBlock = Math.max(0, callBlock - blocksFor(LOOKBACK_SECONDS));
-  const to = Math.min(headNum, Math.max(...Object.values(ends)));
-  const tokenLogs = await logs(rpc, {address: token, topics: [TRANSFER]}, lookbackBlock, to);
+  const lookbackBlock = Math.max(0, callBlock - blocksFor(LOOKBACK_SECONDS)), to = Math.min(headNum, Math.max(...Object.values(ends)));
 
-  // Venues: contracts that both send and receive the coin, the v4 PoolManager first.
-  const sends = new Map(), gets = new Map();
-  for (const l of tokenLogs) { const f = addr(l.topics[1]), t = addr(l.topics[2]); sends.set(f, (sends.get(f) || 0) + 1); gets.set(t, (gets.get(t) || 0) + 1); }
-  const cand = [...sends.keys()].filter(a => gets.get(a) && a !== ZERO && a !== DEAD).sort((a, b) => (sends.get(b) + gets.get(b)) - (sends.get(a) + gets.get(a)));
-  const ordered = [...new Set([...(cand.includes(POOL_MANAGER) ? [POOL_MANAGER] : []), ...cand])].slice(0, 6);
-  const codes = ordered.length ? await rpc(ordered.map(a => ['eth_getCode', [a, 'latest']])) : [];
-  const venues = ordered.filter((a, i) => codes[i] && codes[i] !== '0x').slice(0, 3);
+  // The coin's v4 pools and its Pons curve (if it launched on Pons): one batched read.
+  const search = Math.max(0, headNum - POOL_SEARCH_BLOCKS);
+  const initJobs = [2, 3].flatMap(pos => windows({address: POOL_MANAGER, topics: pos === 2 ? [V4_INITIALIZE, null, pad(token)] : [V4_INITIALIZE, null, null, pad(token)]}, search, headNum));
+  const launchJobs = windows({address: PONS_FACTORY, topics: [PONS_LAUNCH, pad(token)]}, search, headNum);
+  const got = await logsMany(rpc, [...initJobs, ...launchJobs]);
+  const pools = poolsFrom(got.slice(0, initJobs.length).flat(), token).filter(p => p.block <= to);
+  const launch = got.slice(initJobs.length, initJobs.length + launchJobs.length).flat()[0] || null;
+  const curve = launch ? addr(launch.topics[2]) : null, curveQuote = launch ? '0x' + launch.data.slice(26, 66) : null;
 
-  const quoteLogs = [];
-  for (const v of venues) for (const q of [USDG, WETH]) {
-    quoteLogs.push(...await logs(rpc, {address: q, topics: [TRANSFER, pad(v)]}, lookbackBlock, to), ...await logs(rpc, {address: q, topics: [TRANSFER, null, pad(v)]}, lookbackBlock, to));
-  }
-  const all = tradesFrom(tokenLogs, quoteLogs, venues, decimals);
-  const byQuote = all.reduce((m, t) => (m[t.quote] = (m[t.quote] || 0) + 1, m), {});
-  const quote = Object.keys(byQuote).sort((a, b) => byQuote[b] - byQuote[a])[0] || null;
-  const trades = all.filter(t => t.quote === quote);
-  const s = scoreTrades(trades, {callBlock, lookbackBlock, ends, head: headNum});
+  const swapGot = pools.length ? await logsMany(rpc, pools.map(p => ({filter: {address: POOL_MANAGER, topics: [V4_SWAP, p.id]}, from: lookbackBlock, to}))) : [];
+  const v4 = pools.flatMap((p, i) => swapTrades(swapGot[i], p, decimals));
+
+  // The Pons curve's own Buy/Sell events (two single-topic reads: an OR'd topic would cap the window at 100K blocks).
+  const curveGot = curve && QUOTES[curveQuote] ? await logsMany(rpc, [PONS_BUY, PONS_SELL].map(t => ({filter: {address: curve, topics: [t]}, from: lookbackBlock, to}))) : [];
+  const legs = curve ? curveTrades(curveGot.flat(), curve, curveQuote, decimals) : [];
+
+  const series = primarySeries([...v4, ...legs]);
+  const s = scoreTrades(series.trades, {callBlock, lookbackBlock, ends, head: headNum});
 
   const flags = [];
-  for (const c of callers) {
-    const cl = [...await logs(rpc, {address: token, topics: [TRANSFER, pad(c)]}, 0, headNum), ...await logs(rpc, {address: token, topics: [TRANSFER, null, pad(c)]}, 0, headNum)];
-    flags.push(callerFlags(cl, c, {callBlock, revealBlock, soldBy: (revealBlock || callBlock) + blocksFor(SOLD_WITHIN_SECONDS), decimals, venues}));
+  if (callers.length) {
+    const jobs = callers.flatMap(c => [...windows({address: token, topics: [TRANSFER, pad(c)]}, Math.max(0, headNum - POOL_SEARCH_BLOCKS), headNum), ...windows({address: token, topics: [TRANSFER, null, pad(c)]}, Math.max(0, headNum - POOL_SEARCH_BLOCKS), headNum)]);
+    const res = await logsMany(rpc, jobs), per = jobs.length / callers.length;
+    callers.forEach((c, i) => flags.push(callerFlags(res.slice(i * per, (i + 1) * per).flat(), c, {callBlock, revealBlock, soldBy: (revealBlock || callBlock) + blocksFor(SOLD_WITHIN_SECONDS), decimals})));
   }
-  const bals = await rpc(CITY_WALLETS.map(w => ['eth_call', [{to: token, data: '0x70a08231' + w.slice(2).padStart(64, '0')}, 'latest']]));
   const cityHolds = bals.some(b => b && b !== '0x' && BigInt(b) > 0n);
 
-  const final = s.call ? Object.values(s.horizons).every(h => h.status === 'final') : true;
   return {
     schema: CALLOUT_SCHEMA, observedAt: new Date(clock()).toISOString(), head: headNum, token: tokenOut,
     callout: {block: callBlock, at: new Date(callTs * 1000).toISOString(), revealBlock, callers},
-    scored: !!s.call, reason: s.call ? null : 'venue not covered: no USDG or WETH trade found through a pool or curve around the call',
+    scored: !!s.call, reason: s.call ? null : 'venue not covered: no USDG or ETH trade found in a v4 pool or Pons curve around the call',
     call: s.call ? {...s.call, mcap: supply != null ? round(s.call.price * supply) : null, mcapUnit: s.call.quote} : null,
-    horizons: s.horizons || null, final,
-    coverage: {venues, quote, tradesInQuote: trades.length, tradesOtherQuote: all.length - trades.length, tokenTransfers: tokenLogs.length, chunk: LOG_CHUNK},
+    horizons: s.horizons || null, final: s.call ? Object.values(s.horizons).every(h => h.status === 'final') : true,
+    coverage: {quote: series.quote, venues: series.venues, trades: series.trades.length, v4Pools: pools.length, ponsCurve: curve, ponsCurveQuote: curveQuote},
     callerFlags: flags, flagged: flags.some(f => f.flagged),
     disclosure: cityHolds ? "New Jazz City's own wallets hold this coin." : null,
-    method: 'Trades are token and quote (USDG or WETH) legs moving in opposite directions through the same contract in one transaction (a Pons curve, the Uniswap v4 PoolManager, any pool), read from Transfer logs. The call price is the last trade at or before the call (else the first after). Each horizon reports the multiple at its end, which is the score (≤ 0.1× is a rug and scores 0), plus the peak and low inside it. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal, sold within 24 h. Multiples are in the quote token. A public record, not advice.',
+    method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event); a Pons curve before graduation: the curve\'s own Buy and Sell events (quote paid or received per token). The quote with the most volume is used (USDG, or ETH counting WETH and native ETH), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s multiple at its end is the score (≤ 0.1× is a rug and scores 0); the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal, sent or sold within 24 h. A public record, not advice.',
   };
 }

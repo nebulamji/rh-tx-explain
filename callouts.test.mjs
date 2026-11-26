@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
+import worker from './worker.mjs';
+
+const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
+const w = n => (BigInt.asUintN(256, BigInt(n))).toString(16).padStart(64, '0');
+const TOKEN = '0x00000000000000000000000000000000000c0115';
+const sqrtFor = price => BigInt(Math.round(Math.sqrt(price) * 2 ** 96)); // raw price token1 per token0
+const swapLog = (block, a0, a1, rawPrice, i = 0) => ({blockNumber: '0x' + block.toString(16), logIndex: '0x' + i.toString(16), transactionHash: '0x' + block.toString(16).padStart(64, '0'),
+  topics: [V4_SWAP, '0x' + 'ab'.repeat(32), pad('0x' + '1'.repeat(40))], data: '0x' + w(a0) + w(a1) + w(sqrtFor(rawPrice)) + w(1n) + w(0) + w(3000)});
+
+test('v4 swaps: price after the swap in quote per token, whichever side the token is on', () => {
+  // token currency0 (18 dec), USDG currency1 (6 dec): 1 token = 0.002 USDG → raw = 0.002e6 / 1e18
+  const p0 = {id: '0xab', tokenIs0: true, quote: USDG};
+  const [t0] = swapTrades([swapLog(10, -1_000_000n * 10n ** 18n, 2_000n * 10n ** 6n, 0.002e6 / 1e18)], p0, 18);
+  assert.ok(Math.abs(t0.price - 0.002) / 0.002 < 1e-6); assert.equal(t0.quote, 'USDG'); assert.equal(t0.side, 'buy'); assert.equal(t0.quoteAmount, 2000);
+  // native ETH currency0, token currency1: 1 token = 1e-6 ETH → raw (token per ETH) = 1e6
+  const p1 = {id: '0xab', tokenIs0: false, quote: NATIVE};
+  const [t1] = swapTrades([swapLog(11, 5n * 10n ** 17n, -500_000n * 10n ** 18n, 1e6)], p1, 18);
+  assert.ok(Math.abs(t1.price - 1e-6) / 1e-6 < 1e-6); assert.equal(t1.quote, 'ETH'); assert.equal(t1.side, 'buy');
+});
+
+test('Pons curve: Buy is [quoteIn, tokensOut], Sell is [tokensIn, quoteOut]', () => {
+  const buy = {topics: [PONS_BUY], data: '0x' + w(98n * 10n ** 15n) + w(54_597_021n * 10n ** 18n) + w(0) + w(0), blockNumber: '0x5', logIndex: '0x0', transactionHash: '0x1'};
+  const sell = {topics: [PONS_SELL], data: '0x' + w(131_466n * 10n ** 18n) + w(301_931_690_017_088n) + w(0) + w(0), blockNumber: '0x6', logIndex: '0x0', transactionHash: '0x2'};
+  const [b, s] = curveTrades([buy, sell], '0xc', NATIVE, 18);
+  assert.equal(b.side, 'buy'); assert.ok(Math.abs(b.price - 0.098 / 54_597_021) < 1e-15);
+  assert.equal(s.side, 'sell'); assert.ok(Math.abs(s.price - 0.000301931690017088 / 131_466) < 1e-15);
+});
+
+test('venues under 5% of the quote volume (spam pools) never set the price', () => {
+  const t = (block, venue, price, quoteAmount, quote = 'USDG') => ({block, logIndex: 0, tx: '0x' + block, venue, quote, price, quoteAmount});
+  const s = primarySeries([t(1, 'v4:real', 1, 1000), t(2, 'v4:real', 1.1, 1000), t(3, 'v4:spam', 500, 10), t(4, 'pons:c', 0.9, 30, 'ETH')]);
+  assert.equal(s.quote, 'USDG'); assert.deepEqual(s.venues, ['v4:real']); assert.ok(s.trades.every(x => x.venue === 'v4:real'));
+});
+
+test('scoring: the horizon multiple is the score, a rug scores 0, open horizons are pending', () => {
+  const t = (block, price) => ({block, logIndex: 0, tx: '0x' + block, venue: 'v', quote: 'USDG', price, quoteAmount: 1});
+  const trades = [t(90, 1), t(100, 1), t(150, 3), t(200, 1.5), t(400, 0.05)];
+  const r = scoreTrades(trades, {callBlock: 100, lookbackBlock: 50, ends: {'1h': 210, '24h': 450, '7d': 900}, head: 500});
+  assert.equal(r.call.price, 1); assert.equal(r.call.note, 'last trade at or before the call');
+  assert.deepEqual([r.horizons['1h'].multiple, r.horizons['1h'].peak.multiple, r.horizons['1h'].status], [1.5, 3, 'final']);
+  assert.deepEqual([r.horizons['24h'].multiple, r.horizons['24h'].rug, r.horizons['24h'].scored], [0.05, true, 0]);
+  assert.equal(r.horizons['7d'].status, 'pending');
+  assert.equal(scoreTrades([], {callBlock: 1, lookbackBlock: 0, ends: {}, head: 2}).call, null);
+});
+
+test('caller flags: held at the call, bought before the reveal, sent or sold within 24h', () => {
+  const C = '0x' + 'c'.repeat(40), X = '0x' + 'e'.repeat(40);
+  const l = (block, from, to, v) => ({blockNumber: '0x' + block.toString(16), topics: [TRANSFER, pad(from), pad(to)], data: '0x' + w(BigInt(v) * 10n ** 18n)});
+  const f = callerFlags([l(10, X, C, 100), l(120, X, C, 50), l(150, C, X, 30), l(5000, C, X, 1)], C, {callBlock: 100, revealBlock: 130, soldBy: 1000, decimals: 18});
+  assert.deepEqual([f.heldAtCall, f.boughtBetweenCallAndReveal, f.sentOrSoldWithin24h, f.flagged], [100, 50, 30, true]);
+  const clean = callerFlags([], C, {callBlock: 100, revealBlock: null, soldBy: 1000, decimals: 18});
+  assert.equal(clean.flagged, false); assert.equal(clean.boughtBetweenCallAndReveal, null);
+});
+
+test('v4 Initialize: only pools against USDG or ETH are priced', () => {
+  const init = (c0, c1) => ({topics: [V4_INITIALIZE, '0x' + 'ab'.repeat(32), pad(c0), pad(c1)], data: '0x' + w(3000) + w(60) + w(0) + w(1n) + w(0), blockNumber: '0x9'});
+  const ps = poolsFrom([init(USDG, TOKEN), init(TOKEN, '0x' + '7'.repeat(40)), init(NATIVE, TOKEN)], TOKEN);
+  assert.deepEqual(ps.map(p => [p.quote, p.tokenIs0]), [[USDG, false], [NATIVE, false]]);
+});
+
+// An rpc over a tiny fake chain: 1 block per second from t=1,000,000; the coin trades in one v4 pool against USDG.
+function chain({symbol = 'CALL', swaps = [], head = 200_000} = {}) {
+  const T0 = 1_000_000, ts = n => T0 + n, sym = '0x' + w(32) + w(symbol.length) + Buffer.from(symbol).toString('hex').padEnd(64, '0');
+  const pool = '0x' + 'ab'.repeat(32);
+  return async calls => calls.map(([method, params]) => {
+    if (method === 'eth_getBlockByNumber') { const n = params[0] === 'latest' ? head : Number(BigInt(params[0])); return {number: '0x' + n.toString(16), timestamp: '0x' + ts(n).toString(16)}; }
+    if (method === 'eth_call') { const d = params[0].data; return d === '0x95d89b41' ? sym : d === '0x313ce567' ? '0x' + w(18) : d === '0x18160ddd' ? '0x' + w(10n ** 27n) : '0x' + w(0); }
+    if (method === 'eth_getLogs') {
+      const f = params[0], from = Number(BigInt(f.fromBlock)), to = Number(BigInt(f.toBlock));
+      if (f.topics.some(t => Array.isArray(t))) return null;
+      if (f.address === POOL_MANAGER && f.topics[0] === V4_INITIALIZE && f.topics[3] === pad(TOKEN) && from <= 5 && to >= 5)
+        return [{topics: [V4_INITIALIZE, pool, pad(USDG), pad(TOKEN)], data: '0x' + w(3000) + w(60) + w(0) + w(1n) + w(0), blockNumber: '0x5'}];
+      if (f.address === POOL_MANAGER && f.topics[0] === V4_SWAP && f.topics[1] === pool) return swaps.filter(s => s.block >= from && s.block <= to).map(s => ({...swapLog(s.block, 10n ** 6n, -(10n ** 18n), 1 / (s.price / 1e12)), topics: [V4_SWAP, pool, pad('0x' + '1'.repeat(40))]}));
+      return [];
+    }
+    return null;
+  });
+}
+
+test('scoreCallout end to end on a v4 USDG pool; $JAZZ and symbol JAZZ are never scored', async () => {
+  const swaps = [{block: 1_000, price: 0.001}, {block: 4_000, price: 0.002}, {block: 50_000, price: 0.0015}, {block: 150_000, price: 0.0004}];
+  const r = await scoreCallout({token: TOKEN, at: new Date((1_000_000 + 3_000) * 1000).toISOString()}, {rpc: chain({swaps})});
+  assert.equal(r.scored, true); assert.equal(r.callout.block, 3_000);
+  assert.ok(Math.abs(r.call.price - 0.001) < 1e-9); assert.equal(r.call.quote, 'USDG'); assert.ok(Math.abs(r.call.mcap - 1_000_000) < 1);
+  assert.equal(r.horizons['1h'].multiple, 2); assert.equal(r.horizons['24h'].multiple, 1.5); assert.equal(r.horizons['24h'].peak.multiple, 2);
+  assert.equal(r.horizons['7d'].status, 'pending'); assert.equal(r.horizons['7d'].multiple, 0.4); assert.equal(r.final, false);
+  assert.equal(r.coverage.v4Pools, 1);
+  const j = await scoreCallout({token: '0x1f243c6638a6becd787f326b240227687a3835bc', block: 10}, {rpc: chain()});
+  assert.deepEqual([j.scored, j.reason], [false, 'not scored']);
+  const c = await scoreCallout({token: TOKEN, block: 10}, {rpc: chain({symbol: 'jazz'})});
+  assert.deepEqual([c.scored, c.reason], [false, 'not scored']);
+  const none = await scoreCallout({token: TOKEN, block: 10}, {rpc: chain()});
+  assert.equal(none.scored, false); assert.match(none.reason, /venue not covered/);
+  await assert.rejects(scoreCallout({token: 'nope'}, {rpc: chain()}), /token must be/);
+  await assert.rejects(scoreCallout({token: TOKEN, at: new Date((1_000_000 + 900_000) * 1000).toISOString()}, {rpc: chain()}), /future/);
+});
+
+test('GET /callouts/score refuses a bad token with 400', async () => {
+  const r = await worker.fetch(new Request('https://x/callouts/score?token=nope&at=2026-11-26T00:00:00Z'), {}, {waitUntil() {}});
+  assert.equal(r.status, 400);
+});
