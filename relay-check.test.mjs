@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {relayCheck, parseRelayArgs, relatedParty, JOBS_POOL, JUDGE} from './relay-check.mjs';
+
+const W = '0x00000000000000000000000000000000000000a1', NOW = Date.parse('2026-11-26T18:00:00Z');
+const deps = (o = {}) => ({now: () => NOW, title: async id => ({agentId: id, owner: W, wallet: W, control: {root: W, fingerprint: '0xf1'}, chainOfTitle: {transfers: []}}),
+  sendCheck: async () => ({verdict: 'UNKNOWN', why: 'never seen'}), listed: () => null, firstFunding: async () => ({from: '0x00000000000000000000000000000000000000f9', block: 1, at: '2026-11-01T00:00:00Z'}),
+  hey: async () => ({slug: 'acme', researchLevel: 'VERIFIED_BUILDER', ships: [{}], url: 'https://heyresearch.xyz/project/acme'}), ...o});
+
+test('args', () => {
+  assert.throws(() => parseRelayArgs({agentId: 1, wallet: W, leg: 'integration'}), /integration leg needs project/);
+  assert.throws(() => parseRelayArgs({agentId: 0, wallet: W, leg: 'security'}));
+  assert.equal(parseRelayArgs({agentId: 5, wallet: W.toUpperCase().replace('0X', '0x'), leg: 'settlement'}).wallet, W);
+});
+test('a clean outside agent on a HEY builder passes; the payout is escrowed with the judge + 48h', async () => {
+  const r = await relayCheck({agentId: 9, wallet: W, leg: 'integration', project: 'acme'}, deps());
+  assert.equal(r.eligible, true, JSON.stringify(r.checks));
+  assert.deepEqual(r.payout.conditions, [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}]);
+  assert.equal(r.payout.payer, JOBS_POOL);
+});
+test('control moved in the last 24h fails identity', async () => {
+  const r = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({title: async () => ({owner: W, wallet: W, control: {root: W}, chainOfTitle: {transfers: [{at: '2026-11-26T10:00:00Z'}]}})}));
+  assert.equal(r.eligible, false); assert.match(r.checks[0].why, /24 hours/);
+});
+test('payout wallet must be the agent\'s', async () => {
+  const r = await relayCheck({agentId: 9, wallet: '0x00000000000000000000000000000000000000b2', leg: 'security'}, deps());
+  assert.equal(r.checks[0].pass, false);
+});
+test('blocklisted or look-alike payee fails', async () => {
+  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({listed: () => ({kind: 'poisoner'})}))).eligible, false);
+  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({sendCheck: async () => ({verdict: 'BLOCKED', why: 'look-alike'})}))).eligible, false);
+});
+test('New Jazz City, BrainChain house, and wallets funded by us are out', async () => {
+  const city = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
+  assert.ok(relatedParty(city)); assert.ok(relatedParty('0x70C665780E43BA1496a4E691e408F24844dB58eC'));
+  assert.equal((await relayCheck({agentId: 20424, wallet: W, leg: 'security'}, deps())).eligible, false);
+  const r = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({firstFunding: async () => ({from: city})}));
+  assert.equal(r.eligible, false); assert.match(r.checks[2].why, /Funded by/);
+});
+test('builder gate: not on HEY, or no ships, fails the integration leg only', async () => {
+  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'integration', project: 'nope'}, deps({hey: async () => null}))).eligible, false);
+  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'integration', project: 'thin'}, deps({hey: async () => ({researchLevel: 'LISTED', ships: []})}))).eligible, false);
+  assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'settlement'}, deps({hey: async () => null}))).eligible, true);
+});

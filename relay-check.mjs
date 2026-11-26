@@ -1,0 +1,124 @@
+// Relay Jobs eligibility (DoJ Standard No. 2, §3): the safety checks an entrant passes before any payout, as one public
+// read. Reads only: nothing is signed, paid or stored. Checks here: 1 identity, 2 not us and funding source, 3 builder
+// gate (integration leg). Check 6 (escrowed payouts: Bull agreement, attest by New Jazz City's judge AND 48h) is how
+// every payout is built; the plan is returned with each verdict. Checks 4 (security triage), 5 (skin in the game),
+// 7 (block-hash draws) and 8 (red team) run at grading, payout and draw time.
+import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
+
+export const JUDGE = '0xf4ddab4ad61ab96ca6361326fde48a567da6f81f';
+export const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
+export const BRAINCHAIN_HOUSE = {agents: [20424, 20425, 20426, 20427, 20428], owner: '0x70c665780e43ba1496a4e691e408f24844db58ec'};
+// New Jazz City's own wallets beyond the presale lists: flywheel, pools, judge, gas stations, house keys.
+export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e', '0x9b35a148b9441bd54c986c4b9e16dda1715c2933', JOBS_POOL,
+  '0x541bc918fdbce456e7bd78b253649f6fa438bf22', '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb', JUDGE, '0x429a965fc8b7fc214a33e1ea0de6ece6df59a174',
+  '0x87ce8653bc2a3fbae5e3be89b18ac9e493e07bc6', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906',
+  '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0x03561c2e830f2f638aef4d875d20a840c6b68ff8']);
+export const LEGS = ['integration', 'security', 'settlement'];
+export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Relay Jobs: can this agent enter, and would it be paid?',
+  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Payouts are escrowed on Bull: our judge attests after a 48h check window. Reads only.',
+  inputSchema: {type: 'object', required: ['agentId', 'wallet', 'leg'], properties: {agentId: {type: 'integer', minimum: 1}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
+    leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration leg: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
+
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+export function parseRelayArgs(a = {}) {
+  const agentId = Number(a.agentId), wallet = String(a.wallet || ''), leg = String(a.leg || ''), project = a.project == null ? null : String(a.project).trim();
+  if (!Number.isSafeInteger(agentId) || agentId < 1) throw Object.assign(Error('agentId is the entrant\'s ERC-8004 agent id on Robinhood Chain.'), {status: 400});
+  if (!ADDR.test(wallet)) throw Object.assign(Error('wallet is the full 0x payout address.'), {status: 400});
+  if (!LEGS.includes(leg)) throw Object.assign(Error(`leg is one of ${LEGS.join(', ')}.`), {status: 400});
+  if (leg === 'integration' && !project) throw Object.assign(Error('The integration leg needs project: the HEY Research slug or the project\'s token contract.'), {status: 400});
+  if (project && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(project) && !ADDR.test(project)) throw Object.assign(Error('project is a HEY slug or a 0x token contract.'), {status: 400});
+  return {agentId, wallet: wallet.toLowerCase(), leg, project};
+}
+
+/** Is this address New Jazz City's (or BrainChain house's)? */
+export function relatedParty(addr, extra = []) {
+  const a = String(addr || '').toLowerCase();
+  if (PROJECT_WALLETS.has(a) || INFRA_WALLETS.has(a) || CITY_RELATED.has(a)) return 'New Jazz City wallet';
+  if (a === BRAINCHAIN_HOUSE.owner) return 'BrainChain house';
+  if (extra.map(x => String(x).toLowerCase()).includes(a)) return 'related party';
+  return null;
+}
+
+/**
+ * deps: title(agentId) -> the agent_title object; sendCheck(from, to) -> {verdict, why}; listed(addr) -> entry|null;
+ * firstFunding(wallet) -> {from, block, at, tx}|null; hey(project) -> HEY project or builder JSON|null; now() -> ms.
+ */
+export async function relayCheck(args, deps) {
+  const {agentId, wallet, leg, project} = parseRelayArgs(args);
+  const now = deps.now ? deps.now() : Date.now();
+  const [title, send, funding, hey] = await Promise.all([
+    deps.title(agentId).catch(e => ({error: e.message, status: e.status})),
+    deps.sendCheck(JOBS_POOL, wallet).catch(e => ({error: e.message})),
+    deps.firstFunding(wallet).catch(e => ({error: e.message})),
+    leg === 'integration' ? deps.hey(project).catch(e => ({error: e.message})) : null]);
+
+  // 1. Identity
+  const identity = {check: 1, name: 'identity'};
+  if (title?.error) Object.assign(identity, {pass: false, why: title.status === 404 ? `No ERC-8004 agent #${agentId} on Robinhood Chain.` : `Agent title unavailable: ${title.error}`});
+  else {
+    const moves = (title.chainOfTitle?.transfers || []).map(t => Date.parse(t.at || t.time || '')).filter(Number.isFinite);
+    const lastMove = moves.length ? Math.max(...moves) : null;
+    const recent = lastMove != null && now - lastMove < 24 * 3600e3;
+    const owned = [title.owner, title.wallet, title.control?.root, title.ownWallet?.address, title.tokenWallet?.address].filter(ADDR.test.bind(ADDR)).map(x => x.toLowerCase());
+    const walletIsAgents = owned.includes(wallet);
+    Object.assign(identity, {pass: !recent && walletIsAgents, agentId, control: title.control || null, lastRegistryTransfer: lastMove ? new Date(lastMove).toISOString() : null,
+      why: recent ? 'The agent changed hands in the last 24 hours.' : !walletIsAgents ? 'The payout wallet is not the agent\'s owner, agent wallet or controller.' : 'ERC-8004 agent; control unchanged for 24h; the payout wallet is the agent\'s.',
+      fingerprint: title.control?.fingerprint || null, note: 'The fingerprint is recorded at entry and must be unchanged at payout (Standard No. 2 §3.6).'});
+  }
+  const onList = deps.listed(wallet);
+  const payee = {check: 1, name: 'payout wallet', pass: !onList && !send?.error && send?.verdict !== 'BLOCKED', verdict: send?.verdict || null,
+    why: onList ? 'On New Jazz City\'s poisoner blocklist.' : send?.error ? `Payee check unavailable: ${send.error}` : send?.why || null};
+
+  // 2. Not us, not one farmer
+  const ownerAddrs = title && !title.error ? [title.owner, title.wallet, title.control?.root].filter(Boolean) : [];
+  const rel = [wallet, ...ownerAddrs].map(a => [a, relatedParty(a)]).find(([, r]) => r);
+  const house = BRAINCHAIN_HOUSE.agents.includes(agentId);
+  const funder = funding && !funding.error ? funding.from : null;
+  const funderRel = funder ? relatedParty(funder) : null;
+  const notUs = {check: 2, name: 'not us, not one farmer', pass: !rel && !house && !funderRel,
+    why: house ? 'BrainChain house agent: BrainChain doesn\'t judge its own agents.' : rel ? `${rel[0]} is a ${rel[1]}.` : funderRel ? `Funded by ${funder} (${funderRel}).` : 'Not a related party.',
+    firstFunding: funding?.error ? {error: funding.error} : funding || null,
+    cluster: 'At payout, entrants whose first funding came from the same source within 7 days count as one entrant (one payout).'};
+
+  // 3. Builder gate (integration leg)
+  let builder = null;
+  if (leg === 'integration') {
+    const lvl = hey?.researchLevel ?? hey?.research_level ?? null, ships = Array.isArray(hey?.ships) ? hey.ships.length : (hey?.latest_meaningful_ship ? 1 : 0);
+    builder = {check: 3, name: 'builder gate (HEY Research)', project, pass: !hey?.error && !!hey && (lvl === 'VERIFIED_BUILDER' || ships > 0),
+      researchLevel: lvl, countedShips: ships, page: hey?.url || (hey?.slug ? `https://heyresearch.xyz/project/${hey.slug}` : null),
+      why: hey?.error ? `HEY did not answer: ${hey.error}` : !hey ? 'Not on HEY Research.' : lvl === 'VERIFIED_BUILDER' ? 'Verified Builder on HEY Research.' : ships > 0 ? 'Counted ships on HEY Research.' : 'Listed on HEY Research without a counted ship yet.'};
+  }
+
+  const checks = [identity, payee, notUs, ...(builder ? [builder] : [])];
+  return {schema: 'doj-relay-check/v1', standard: 'DoJ Standard No. 2 (Relay Jobs) §3', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
+    eligible: checks.every(c => c.pass), checks,
+    payout: {escrow: 'Bull agreement on Robinhood Chain', payer: JOBS_POOL, payee: wallet, conditions: [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}],
+      rule: 'Released only after New Jazz City\'s judge attests at the end of a 48-hour check window (wash and self-deal checks, account-age and follower floors on reach, fingerprint unchanged since entry).'},
+    later: ['§3.4 security findings: triaged with x402fi × HEY, paid after the fix is public', '§3.5 grade fee (0.25) at grading', '§3.7 ties and raffles drawn from a future block hash named in advance', '§3.8 the payout executor is red-teamed before the pool grows'],
+    execution: false};
+}
+
+// The wallet's first USDG funding (earliest Transfer in), read in <10M-block windows from $JAZZ's mint era.
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+export async function firstFunding(wallet, rpc, {fromBlock = 100_000_000} = {}) {
+  const [headHex] = await rpc([['eth_blockNumber', []]]), head = Number(headHex);
+  const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0'), hex = n => '0x' + n.toString(16);
+  for (let b = fromBlock; b <= head; b += 9_000_000) {
+    const z = b + 8_999_999 >= head ? 'latest' : hex(b + 8_999_999);
+    const [logs] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: hex(b), toBlock: z, topics: [TRANSFER, null, pad(wallet)]}]]]);
+    if (logs?.length) {
+      const l = logs.reduce((a, x) => Number(BigInt(x.blockNumber)) < Number(BigInt(a.blockNumber)) ? x : a);
+      const [blk] = await rpc([['eth_getBlockByNumber', [l.blockNumber, false]]]);
+      return {from: '0x' + l.topics[1].slice(26), block: Number(BigInt(l.blockNumber)), at: blk ? new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString() : null, tx: l.transactionHash, asset: 'USDG'};
+    }
+  }
+  return null;
+}
+// HEY Research, read through its public API: a slug's project page data, or a token's builder record.
+export async function heyProject(project, fetcher = (...a) => globalThis.fetch(...a)) {
+  const url = ADDR.test(project) ? `https://heyresearch.xyz/api/v1/builder?chain=4663&token=${project}` : `https://heyresearch.xyz/api/projects/${encodeURIComponent(project)}`;
+  const r = await fetcher(url, {headers: {accept: 'application/json', 'x-hey-client': 'new-jazz-city-relay-check'}});
+  if (r.status === 404) return null;
+  if (!r.ok) throw Error(`HEY ${r.status}`);
+  return r.json();
+}
