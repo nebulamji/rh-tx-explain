@@ -32,7 +32,7 @@ import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile,
 import {EVM,solRpc} from './chains.mjs';
 import {LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
-import {scoreCallout} from './callouts.mjs';
+import {scoreCallout, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {gatherWork} from './work-sources.mjs';
 import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
@@ -1167,7 +1167,7 @@ const CALLOUT_TOOL = {name: 'callout_score', title: 'Score a callout: any coin c
 async function calloutCached(a, ctx) {
   const callers = [...new Set((Array.isArray(a.callers) ? a.callers : String(a.callers || '').split(',')).map(x => String(x).trim().toLowerCase()).filter(Boolean))].sort();
   const args = {token: String(a.token || '').toLowerCase(), ...(a.block != null && a.block !== '' ? {block: Number(a.block)} : {at: a.at}), callers, ...(a.revealAt ? {revealAt: a.revealAt} : {})};
-  const cache = globalThis.caches?.default, key = new Request('https://callouts.cache/v1?' + new URLSearchParams({q: JSON.stringify(args)}));
+  const cache = globalThis.caches?.default, key = new Request('https://callouts.cache/' + CALLOUT_METHOD + '?' + new URLSearchParams({q: JSON.stringify(args)}));
   const hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
   const r = await scoreCallout(args, {rpc: calls => rpcBatch(calls, OFFICIAL)});
