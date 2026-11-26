@@ -63,10 +63,28 @@ test('montra_launch: refuses bad input and asks for metadata first; never upload
   assert.equal(m.status, 'needs-metadata'); assert.equal(m.steps.length, 2); assert.match(m.steps[0].request, /^POST https:\/\/api\.montramarkets\.xyz/);
 });
 
+test('montra menu: a row a busy node failed is retried alone; a partial menu is never cached and says busy, not no-row', async () => {
+  let failed = 0; const base = fakeRpc();
+  const flaky = async (u, init) => {
+    const calls = JSON.parse(init.body);
+    if (calls.length > 1 && calls.some(c => c.params[0]?.data?.startsWith('0x' + sel('getConfig(uint256)') + '0'.repeat(63) + '2'))) {
+      const r = await (await base(u, init)).json(); failed++;
+      return new Response(JSON.stringify(r.map(x => x.result && x.result.length > 1000 && x.id === calls.findIndex(c => c.params[0].data.endsWith('2')) ? {jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'busy'}} : x)), {status: 200});
+    }
+    return base(u, init);
+  };
+  const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: flaky});
+  assert.ok(failed >= 1); assert.equal(r.status, 'ready'); assert.equal(r.config.configId, 2); // recovered by the single retry
+  const dead = async (u, init) => { const calls = JSON.parse(init.body); if (calls.some(c => c.params[0]?.data?.startsWith('0x' + sel('getConfig(uint256)')))) return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'busy'}}))), {status: 200}); return base(u, init); };
+  const store = new Map(), kv = {get: async k => store.has(k) ? JSON.parse(store.get(k)) : null, put: async (k, v) => store.set(k, v)};
+  const b = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: dead, kv});
+  assert.equal(b.status, 'refused'); assert.equal(b.code, 'busy'); assert.equal(store.size, 0);
+});
+
 test('montra menu: one batch of at most 50 rows (Montra\'s cap), cached', async () => {
   const log = [], kvStore = new Map(), kv = {get: async k => kvStore.has(k) ? JSON.parse(kvStore.get(k)) : null, put: async (k, v) => kvStore.set(k, v)};
   const m = await montraMenu({fetcher: fakeRpc(log), kv});
-  assert.ok(log.every(b => b.length <= 50)); assert.equal(m.menu.length, 3); assert.equal(m.factory, FACTORY);
+  assert.ok(log.every(b => b.length <= 16)); assert.equal(m.menu.length, 3); assert.equal(m.factory, FACTORY);
   const n = log.length; await montraMenu({fetcher: fakeRpc(log), kv}); assert.equal(log.length, n);
 });
 
