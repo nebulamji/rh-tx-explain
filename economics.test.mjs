@@ -44,7 +44,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await worker.fetch(new Request('https://fixture.example/mcp?full=1',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),{JAZZ_TOKEN:w},{})).json()).result.tools;
- assert.equal(listing.length,79); // +market_entry, +cat_calls_method (11-26), +airport, +tao_subnets, +tao_subnet, +burn_leaders, +jazz_flywheel, +bull_deal, +callout_score, +relay_check, +cat_intel (11-26), +callout_post, +callouts, +band_action, +bands, +paper_portfolio, +callout_grant (11-26)
+ assert.equal(listing.length,80); // +market_entry, +cat_calls_method (11-26), +airport, +tao_subnets, +tao_subnet, +burn_leaders, +jazz_flywheel, +bull_deal, +callout_score, +relay_check, +cat_intel (11-26), +callout_post, +callouts, +band_action, +bands, +paper_portfolio, +callout_grant (11-26)
  assert(listing.some(t=>t.name==='callout_score'));
  assert(listing.some(t=>t.name==='bull_deal'));
  assert(['airport','tao_subnets','tao_subnet'].every(n=>listing.some(t=>t.name===n)));

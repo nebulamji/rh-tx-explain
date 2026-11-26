@@ -63,3 +63,15 @@ test('relay 2 legs (lookup, bug) are accepted without a project', () => {
   for (const leg of ['lookup', 'bug']) assert.equal(parseRelayArgs({agentId: 5, wallet: W, leg}).leg, leg);
   assert.throws(() => parseRelayArgs({agentId: 5, wallet: W, leg: 'pick'}), /leg is one of/);
 });
+
+test('holder line: short wallets get the buy_jazz way in; relay tools only ever ask for the SIWE message', async () => {
+  const {RELAY_TOOLS, relayTool, SIGN_RULE} = await import('./relay-board.mjs');
+  const short = await relayCheckAddress({address: W}, deps({title: async () => ({agents: []}), holder: async () => ({allowed: false, why: 'Relay entry is for holders.', getThere: {tool: 'buy_jazz'}})}));
+  assert.equal(short.entry.allowed, false); assert.equal(short.entry.getThere.tool, 'buy_jazz');
+  const ok = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({holder: async () => ({allowed: true, kind: 'jazzcat', label: 'JazzCat holder'})}));
+  assert.equal(ok.entry.allowed, true); assert.match(ok.entry.how, /cannot move funds/);
+  for (const t of RELAY_TOOLS.filter(t => t.name !== 'relay_cancel')) assert.ok(t.description.includes(SIGN_RULE), t.name);
+  assert.match(SIGN_RULE, /Never sign a transaction, an approval, a permit or Permit2/);
+  let sent; await relayTool('relay_enter', {nonce: 'n', signature: '0x1', wallet: '0xevil', amount: 1}, async (u, i) => { sent = JSON.parse(i.body); return new Response('{}'); });
+  assert.deepEqual(Object.keys(sent).sort(), ['nonce', 'signature']);
+});
