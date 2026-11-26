@@ -10,7 +10,7 @@
     "tools": "https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt",
     "source": "https://github.com/nebulamji/rh-tx-explain"
   },
-  "signingRule": "The only thing New Jazz City ever asks anyone to sign for a Relay is a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds.\" Payments are separate, exact and shown in full before a yes. New Jazz City never asks for a key or seed phrase.",
+  "signingRule": "The only thing New Jazz City ever asks anyone to sign for a bounty is a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds.\" Payments are separate, exact and shown in full before a yes. New Jazz City never asks for a key or seed phrase.",
   "reads": [
     {
       "tool": "njc_self",
@@ -35,7 +35,7 @@
     {
       "tool": "relay_board",
       "args": {},
-      "what": "Relay Jobs (DoJ Standard No. 2): legs, fixed $JAZZ rewards, holder windows, entries."
+      "what": "Bounties: the integration, security and settlement bounties, fixed $JAZZ rewards, holder windows, entries."
     },
     {
       "tool": "relay_check",
@@ -43,7 +43,7 @@
         "address": "0x…",
         "leg": "integration|security|settlement"
       },
-      "what": "Relay safety checks and the holder line for a wallet."
+      "what": "Bounty safety checks and the holder line for a wallet."
     },
     {
       "tool": "call_lookup",
@@ -52,12 +52,12 @@
         "at": "ISO time",
         "callers": "0x…"
       },
-      "what": "Cat Calls lookup: how any coin call on Robinhood Chain did, from chain logs only. A public record, not advice."
+      "what": "Call lookup: how any coin call on Robinhood Chain did, from chain logs only. A public record, not advice."
     },
     {
       "tool": "jobs_board",
       "args": {},
-      "what": "Open City Jobs and relay legs."
+      "what": "Open jobs and bounties."
     }
   ],
   "actions": [
@@ -72,7 +72,7 @@
           "leg": "integration|security|settlement",
           "wallet": "0x…",
           "agentId": "integer?",
-          "project": "HEY slug (relay-1 integration)",
+          "project": "HEY slug (the integration bounty)",
           "proof": "object",
           "x_handle": "string?",
           "shoutout": "boolean?"
@@ -94,7 +94,7 @@
       },
       "approvals": [],
       "summary": {
-        "what": "Enter a Relay leg",
+        "what": "Enter a bounty",
         "pay": "nothing",
         "receive": "a board entry; a verified entry is paid a fixed $JAZZ reward in escrow after a 48h re-check",
         "to": "newjazzcity.pages.dev",
@@ -166,10 +166,10 @@
       ],
       "simulate": "eth_simulateV1 with traceTransfers; refuse if the price at execute exceeds maxPayment or the epoch changed",
       "summary": {
-        "what": "Bid on the City fee basket",
+        "what": "Buyback & burn: buy the City fee basket with $JAZZ, which is burned",
         "pay": "at most maxPayment $JAZZ (burned)",
         "receive": "the basket assets listed in the simulation",
-        "to": "JazzFeeFlow (ownerless)",
+        "to": "JazzFeeFlow, the buyback & burn contract (ownerless)",
         "risk": "the $JAZZ paid is burned",
         "undo": "none"
       }

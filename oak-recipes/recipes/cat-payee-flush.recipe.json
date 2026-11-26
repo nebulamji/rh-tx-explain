@@ -2,7 +2,7 @@
   "schema": "oak-recipe/v1",
   "project": "new-jazz-city",
   "name": "cat-payee-flush",
-  "description": "CatPayees: split a JazzCat payee's whole balance of one token: 90% to the Cat's own wallet, 10% to JazzFeeFlow. Anyone can call it; funds only ever go to those two addresses. Moves none of your funds.",
+  "description": "CatPayees: split a JazzCat payee's whole balance of one token: 90% to the Cat's own wallet, 10% to buyback & burn (JazzFeeFlow). Anyone can call it; funds only ever go to those two addresses. Moves none of your funds.",
   "chainId": 4663,
   "contract": "0x5a493B2555fCeEa537d4674b27C050bBcFbD172F",
   "function": {

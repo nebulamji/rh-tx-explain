@@ -1,7 +1,7 @@
 {
   "name": "@newjazzcity/oak-recipes",
   "version": "1.0.0",
-  "description": "Oak Agent Kit recipes for New Jazz City on Robinhood Chain: JazzFeeFlow (bid for the fee basket in $JAZZ, burned; burnHeld), CatPayees (split a JazzCat's sales 90/10) and Call Book v3 (seal, reveal and score JazzCat calls). Data only (oak-recipe/v1).",
+  "description": "Oak Agent Kit recipes for New Jazz City on Robinhood Chain: buyback & burn (JazzFeeFlow: buy the fee basket with $JAZZ, which is burned; burnHeld), CatPayees (split a JazzCat's sales 90/10) and Call Book v3 (seal, reveal and score JazzCat calls). Data only (oak-recipe/v1).",
   "oakProject": "new-jazz-city",
   "license": "MIT",
   "homepage": "https://newjazzcity.pages.dev",

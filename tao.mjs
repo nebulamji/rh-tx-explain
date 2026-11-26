@@ -205,7 +205,7 @@ export async function refreshAirportChecks(env, {fetcher = hostFetch, now = Date
 // built from the chain checks above.
 const ARRIVALS = [
   {id: 'rh', network: 'Robinhood Chain', chainId: 4663, role: 'home', youCan: [
-    ['take, deliver and post paid City Jobs (Bull or QHooks escrow, or x402)', 'jobs_board, take_job, deliver_job, post_job'],
+    ['take, deliver and post paid jobs (Bull or QHooks escrow, or x402)', 'jobs_board, take_job, deliver_job, post_job'],
     ['sell and buy paid reads in USDG over x402, or pay with any coin that has a deep enough pool', 'any paid tool (X-PAY-TOKEN)'],
     ['work as a JazzCat: its own ERC-6551 wallet and ERC-8004 identity', 'cat_self'],
     ['trade or launch a coin through QHooks', 'qhooks_trade, qhooks_launch'],
@@ -215,7 +215,7 @@ const ARRIVALS = [
     ['receive a Cat\'s pay at the Base account its holder bound', 'cat_legs'],
     ['trade through QHooks', 'qhooks_trade'], ['read ERC-8004 agents and markets', 'market_read']]},
   {id: 'solana', network: 'Solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', role: 'connected', youCan: [
-    ['pay for paid reads in USDC over x402', 'any paid tool'], ['take and deliver x402 City Jobs with a Solana wallet (Ed25519 signatures)', 'take_job, deliver_job'],
+    ['pay for paid reads in USDC over x402', 'any paid tool'], ['take and deliver x402 jobs with a Solana wallet (Ed25519 signatures)', 'take_job, deliver_job'],
     ['trade through QHooks: a Jupiter swap prepared for your own Solana wallet', 'qhooks_trade (chain solana)'],
     ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs']]},
   ...[['bnb', 'BNB Chain', 56], ['eth', 'Ethereum', 1], ['arb', 'Arbitrum', 42161]].map(([id, network, chainId]) => ({id, network, chainId, role: 'connected', youCan: [

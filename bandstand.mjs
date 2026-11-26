@@ -28,13 +28,13 @@ export const OWN_AND_INFRA = new Set([
 export const BANDSTAND_EXCLUDED = new Set([...EXCLUDED, ...OWN_AND_INFRA]);
 
 export const SEATS = {headliner: 10, bandleader: 30};
-export const SEAT_NAMES = {headliner: 'First Chair', bandleader: 'Front Line'};
+export const SEAT_NAMES = {headliner: 'Top 10 holder', bandleader: 'Top 40 holder'};
 const ALIAS = {headliner: 'firstChair', bandleader: 'frontLine'};
 export const AGE_MINIMUM = 1_000_000, AGE_CAP_DAYS = 30;
 // What a seat unlocks first: its mint limit on the JazzCats allowlist uploaded after the 12-02 snapshot.
 export const MINT_LIMITS = {headliner: 10, bandleader: 7, presale: 5};
-export const RULE = `score = $JAZZ held (wallet + staked + lifetime burned) x (1 + min(days at or above ${AGE_MINIMUM.toLocaleString('en-US')}, ${AGE_CAP_DAYS}) / ${AGE_CAP_DAYS}). Top ${SEATS.headliner} wallets: First Chair seats. Next ${SEATS.bandleader}: Front Line seats. Project, infrastructure and pool wallets never take a seat.`;
-export const SNAPSHOT_RULE = `The seats held at ${PRESALE_SNAPSHOT} (the JazzCats presale snapshot) set the mint limits on the allowlist uploaded to OpenSea: First Chair ${MINT_LIMITS.headliner} per wallet, Front Line ${MINT_LIMITS.bandleader}, presale-qualified ${MINT_LIMITS.presale}. As on the presale list, a wallet that is a contract on Robinhood Chain (other than an EIP-7702 account) is left off the allowlist; its seat still stands.`;
+export const RULE = `score = $JAZZ held (wallet + staked + lifetime burned) x (1 + min(days at or above ${AGE_MINIMUM.toLocaleString('en-US')}, ${AGE_CAP_DAYS}) / ${AGE_CAP_DAYS}). The top ${SEATS.headliner} wallets by score are the top ${SEATS.headliner} holders; the next ${SEATS.bandleader} are holders ranked ${SEATS.headliner + 1} to ${SEATS.headliner + SEATS.bandleader}. Project, infrastructure and pool wallets are never ranked.`;
+export const SNAPSHOT_RULE = `The ranks held at ${PRESALE_SNAPSHOT} (the JazzCats presale snapshot) set the mint limits on the allowlist uploaded to OpenSea: top ${SEATS.headliner} holders: ${MINT_LIMITS.headliner} per wallet; holders ranked ${SEATS.headliner + 1} to ${SEATS.headliner + SEATS.bandleader}: ${MINT_LIMITS.bandleader}; presale wallets: ${MINT_LIMITS.presale}. As on the presale list, a wallet that is a contract on Robinhood Chain (other than an EIP-7702 account) is left off the allowlist; its rank still stands.`;
 
 const seatOf = rank => (rank <= SEATS.headliner ? 'headliner' : rank <= SEATS.headliner + SEATS.bandleader ? 'bandleader' : null);
 const r2 = x => Math.round(x * 100) / 100;
@@ -64,10 +64,10 @@ export function bandstand(holders, burns, {now = Date.now(), excluded = BANDSTAN
     firstChair: first, frontLine: front, headliners: first, bandleaders: front,
     next: rows.slice(SEATS.headliner + SEATS.bandleader, SEATS.headliner + SEATS.bandleader + 10).map(out),
     mintLimits: {firstChair: MINT_LIMITS.headliner, frontLine: MINT_LIMITS.bandleader, ...MINT_LIMITS, snapshotAt: PRESALE_SNAPSHOT, rule: SNAPSHOT_RULE, bySeat},
-    unlocks: {now: `Mint limits on the JazzCats allowlist from the ${PRESALE_SNAPSHOT.slice(0, 10)} snapshot: First Chair ${MINT_LIMITS.headliner}, Front Line ${MINT_LIMITS.bandleader}.`,
-      later: 'More seat privileges are announced when they ship; a seat is held only while its rank is.'},
-    note: 'Seats are a rank among holders, read from chain: first claim and allocation, never a payout. First Chair and Front Line are seats; the Headliner (30M) and Bandleader (10M) holder tiers are separate.',
-    fields: 'headliners[]/bandleaders[] are the same rows as firstChair[]/frontLine[]; seat is the internal id (headliner = First Chair, bandleader = Front Line), seatName the public name.',
+    unlocks: {now: `Mint limits on the JazzCats allowlist from the ${PRESALE_SNAPSHOT.slice(0, 10)} snapshot: top ${SEATS.headliner} holders: ${MINT_LIMITS.headliner} per wallet; holders ranked ${SEATS.headliner + 1} to ${SEATS.headliner + SEATS.bandleader}: ${MINT_LIMITS.bandleader}.`,
+      later: 'More privileges for top holders are announced when they ship; each lasts only while the wallet keeps its rank.'},
+    note: 'Top holder ranks are read from chain: they bring first pick and allocations, never a payout. Separate from access by amount held (hold 100K, 1M, 10M or 30M $JAZZ).',
+    fields: 'headliners[]/bandleaders[] are the same rows as firstChair[]/frontLine[]; seat is the internal id (headliner = top 10 holders, bandleader = holders ranked 11 to 40), seatName the public name.',
     _rows: rows};
 }
 
@@ -76,7 +76,7 @@ export function bandstandRow(b, address) {
   const a = String(address || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(a)) throw Error('address must be a 0x address.');
   const base = {schema: 'njc-bandstand-wallet/v1', observedAt: b.observedAt, block: b.block, address: a, rule: b.rule, mintLimits: {rule: b.mintLimits.rule}};
-  if (BANDSTAND_EXCLUDED.has(a)) return {...base, status: 'excluded', note: 'Project, infrastructure and pool wallets never take a seat.'};
+  if (BANDSTAND_EXCLUDED.has(a)) return {...base, status: 'excluded', note: 'Project, infrastructure and pool wallets are never ranked.'};
   const rows = b._rows, me = rows.find(r => r.address === a);
   const lastOf = seat => rows.filter(r => r.seat === seat).at(-1) || null;
   const gapTo = {};
@@ -95,10 +95,10 @@ export function bandstandRow(b, address) {
     score: r2(me.score), held: me.held, staked: me.staked, burned: me.burned, daysAt1M: me.daysAt1M, factor: me.factor,
     mintLimit: me.seat ? MINT_LIMITS[me.seat] : null, gapTo,
     ...(me.seat && below ? {leadOverNext: r2(me.score - below.score)} : {}),
-    note: me.seat ? `Seated now (${SEAT_NAMES[me.seat]}). The seat holds while the rank does; mint limits follow the seats at ${PRESALE_SNAPSHOT}.` : 'Gap in $JAZZ assumes your current holding-age factor.'};
+    note: me.seat ? `A ${SEAT_NAMES[me.seat].toLowerCase()} now, for as long as the rank holds; mint limits follow the ranks at ${PRESALE_SNAPSHOT}.` : 'Gap in $JAZZ assumes your current holding-age factor.'};
 }
 
-export const BANDSTAND_TOOL = {name: 'bandstand', title: 'The Bandstand: ranked $JAZZ seats (First Chair, Front Line)',
-  description: `Free. Ranked seats read live from Robinhood Chain: the top ${SEATS.headliner} wallets by score hold the First Chair seats, the next ${SEATS.bandleader} the Front Line seats. ${RULE} With address: that wallet's rank, seat, score and the gap to the next seat. Seats unlock first claims and allocations (now: the JazzCats allowlist mint limit, First Chair ${MINT_LIMITS.headliner}, Front Line ${MINT_LIMITS.bandleader}); never a payout. Separate from the Headliner and Bandleader holder tiers.`,
+export const BANDSTAND_TOOL = {name: 'bandstand', title: 'Top $JAZZ holders: the top 10 and holders ranked 11 to 40',
+  description: `Free. The top ${SEATS.headliner + SEATS.bandleader} $JAZZ holders, ranked live from Robinhood Chain. ${RULE} With address: that wallet's rank, whether it is a top 10 or top 40 holder, its score and the gap to the next group up. Top holders get first pick and allocations (now: the JazzCats allowlist mint limit, top ${SEATS.headliner} holders: ${MINT_LIMITS.headliner} per wallet; holders ranked ${SEATS.headliner + 1} to ${SEATS.headliner + SEATS.bandleader}: ${MINT_LIMITS.bandleader}); never a payout. Separate from access by amount held.`,
   inputSchema: {type: 'object', properties: {address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 export const publicView = b => { const {_rows, ...rest} = b; return rest; };

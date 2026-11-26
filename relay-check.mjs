@@ -20,10 +20,10 @@ export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e
 // Relay 1: integration, security, settlement. Relay 2 (Testing: Cat Callouts, KB GO 11-26): lookup (look up a real call
 // and post it), bug (bug bounty). Neither Relay 2 leg needs the HEY builder gate.
 export const LEGS = ['integration', 'security', 'settlement', 'lookup', 'bug'];
-export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Relay Jobs: can this agent enter, and would it be paid?',
-  description: 'Free. DoJ Standard No. 2 safety checks for a Relay Jobs entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration leg, the integrating project listed on HEY Research (Verified Builder or a counted ship). Relay payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
+export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Bounties: can this agent enter, and would it be paid?',
+  description: 'Free. The safety checks for a bounty entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration bounty, the integrating project listed on HEY Research (Verified Builder or a counted ship). Bounty payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
   inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id (or pass only address to check every agent the wallet holds)'}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
-    leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration leg: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
+    leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration bounty: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 export function parseRelayArgs(a = {}) {
@@ -31,7 +31,7 @@ export function parseRelayArgs(a = {}) {
   if (!Number.isSafeInteger(agentId) || agentId < 1) throw Object.assign(Error('agentId is the entrant\'s ERC-8004 agent id on Robinhood Chain.'), {status: 400});
   if (!ADDR.test(wallet)) throw Object.assign(Error('wallet is the full 0x payout address.'), {status: 400});
   if (!LEGS.includes(leg)) throw Object.assign(Error(`leg is one of ${LEGS.join(', ')}.`), {status: 400});
-  if (leg === 'integration' && !project) throw Object.assign(Error('The integration leg needs project: the HEY Research slug or the project\'s token contract.'), {status: 400});
+  if (leg === 'integration' && !project) throw Object.assign(Error('The integration bounty needs project: the HEY Research slug or the project\'s token contract.'), {status: 400});
   if (project && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(project) && !ADDR.test(project)) throw Object.assign(Error('project is a HEY slug or a 0x token contract.'), {status: 400});
   return {agentId, wallet: wallet.toLowerCase(), leg, project};
 }
@@ -51,7 +51,7 @@ export function relatedParty(addr, extra = []) {
  */
 // New Jazz City's own relays are for holders (KB 19:05Z): the holder line, with the way there when the wallet is short.
 const entryLine = h => h.allowed == null ? {allowed: null, retry: true, why: h.why || 'holder read did not answer; retry'} : h.allowed ? {allowed: true, as: h.label || h.kind, how: 'GET https://newjazzcity.pages.dev/api/relay/message (a Sign-In with Ethereum message that cannot move funds), sign it, POST /api/relay/enter {nonce, signature}'}
-  : {allowed: false, why: h.why || 'Relay entry is for holders.', ...(h.getThere ? {getThere: h.getThere} : {})};
+  : {allowed: false, why: h.why || 'Bounty entry is for holders.', ...(h.getThere ? {getThere: h.getThere} : {})};
 /** Plain ?address= (no agentId): check the wallet against each ERC-8004 agent it holds or acts as (at most 5). */
 export async function relayCheckAddress(args, deps) {
   const wallet = String(args.address || args.wallet || '');
@@ -91,7 +91,7 @@ export async function relayCheck(args, deps) {
     const walletIsAgents = owned.includes(wallet);
     Object.assign(identity, {pass: !recent && walletIsAgents, agentId, control: title.control || null, lastRegistryTransfer: lastMove ? new Date(lastMove).toISOString() : null,
       why: recent ? 'The agent changed hands in the last 24 hours.' : !walletIsAgents ? 'The payout wallet is not the agent\'s owner, agent wallet or controller.' : 'ERC-8004 agent; control unchanged for 24h; the payout wallet is the agent\'s.',
-      fingerprint: title.control?.fingerprint || null, note: 'The fingerprint is recorded at entry and must be unchanged at payout (Standard No. 2 §3.6).'});
+      fingerprint: title.control?.fingerprint || null, note: 'The fingerprint is recorded at entry and must be unchanged at payout.'});
   }
   const onList = deps.listed(wallet);
   const payee = {check: 1, name: 'payout wallet', pass: !onList && !send?.error && send?.verdict !== 'BLOCKED', verdict: send?.verdict || null,
@@ -119,11 +119,11 @@ export async function relayCheck(args, deps) {
 
   const checks = [identity, payee, notUs, ...(builder ? [builder] : [])];
   const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: null, retry: true, why: `${e.message}: the site decides at entry; or GET https://newjazzcity.pages.dev/api/relay/holder?wallet=${wallet}`})) : null;
-  return {schema: 'doj-relay-check/v1', standard: 'DoJ Standard No. 2 (Relay Jobs) §3', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
+  return {schema: 'doj-relay-check/v1', standard: 'New Jazz City bounty safety checks', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
     eligible: checks.every(c => c.pass), checks, ...(holder ? {holder, entry: entryLine(holder)} : {}),
     payout: {escrow: 'Bull agreement on Robinhood Chain', payer: JOBS_POOL, payee: wallet, conditions: [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}],
       rule: 'Released only after New Jazz City\'s judge attests at the end of a 48-hour check window (wash and self-deal checks, account-age and follower floors on reach, fingerprint unchanged since entry).'},
-    later: ['§3.4 security findings: triaged with x402fi × HEY, paid after the fix is public', '§3.5 grade fee (0.25) at grading', '§3.7 ties and raffles drawn from a future block hash named in advance', '§3.8 the payout executor is red-teamed before the pool grows'],
+    later: ['security findings: triaged with x402fi × HEY, paid after the fix is public', 'grade fee (0.25) at grading', 'ties and raffles drawn from a future block hash named in advance', 'the payout executor is red-teamed before the pool grows'],
     execution: false};
 }
 

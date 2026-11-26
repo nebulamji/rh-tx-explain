@@ -38,14 +38,15 @@ test('score = (held + staked + burned) x (1 + min(days at 1M, 30)/30); seats by 
   assert.equal(bandstandRow(b, '0x8366a39cc670b4001a1121b8f6a443a643e40951').status, 'excluded');
   assert.throws(() => bandstandRow(b, 'nope'), /address/);
 
-  // naming (laptop Claude 19:56Z): public names First Chair / Front Line; internal ids and arrays stay; aliases are the same rows
-  assert.deepEqual(SEAT_NAMES, {headliner: 'First Chair', bandleader: 'Front Line'});
+  // naming (KB 20:15Z, plain copy): public names Top 10 holder / Top 40 holder; internal ids and arrays stay; aliases are the same rows
+  assert.deepEqual(SEAT_NAMES, {headliner: 'Top 10 holder', bandleader: 'Top 40 holder'});
   assert.equal(b.firstChair, b.headliners); assert.equal(b.frontLine, b.bandleaders);
-  assert.equal(b.headliners[0].seat, 'headliner'); assert.equal(b.headliners[0].seatName, 'First Chair'); assert.equal(b.bandleaders[0].seatName, 'Front Line');
+  assert.equal(b.headliners[0].seat, 'headliner'); assert.equal(b.headliners[0].seatName, 'Top 10 holder'); assert.equal(b.bandleaders[0].seatName, 'Top 40 holder');
   assert.equal(b.cutoff.firstChair, b.cutoff.headliner); assert.equal(b.mintLimits.firstChair, 10); assert.equal(b.mintLimits.frontLine, 7);
-  assert.equal(o.gapTo.firstChair, o.gapTo.headliner); assert.equal(o.gapTo.frontLine.seatName, 'Front Line');
-  assert.equal(top.seatName, 'First Chair');
+  assert.equal(o.gapTo.firstChair, o.gapTo.headliner); assert.equal(o.gapTo.frontLine.seatName, 'Top 40 holder');
+  assert.equal(top.seatName, 'Top 10 holder');
   const copy = [RULE, SNAPSHOT_RULE, BANDSTAND_TOOL.title, BANDSTAND_TOOL.description, b.unlocks.now, b.note, top.note, blr.note].join(' ');
   assert.doesNotMatch(copy, /Headliner seat|Bandleader seat|Headliner \d|Bandleader \d/, 'no seat goes by a holder-tier name in public copy');
-  assert.match(copy, /First Chair/); assert.match(copy, /Front Line/);
+  assert.match(copy, /top 10 holders/); assert.match(copy, /holders ranked 11 to 40/);
+  assert.doesNotMatch(copy, /First Chair|Front Line|Bandstand|\bseats?\b/, 'plain words in public copy (KB 20:15Z)');
 });

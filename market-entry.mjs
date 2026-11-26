@@ -95,7 +95,7 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
-  return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a City Job.', call: {tool: 'jobs_board', arguments: {}}};
+  return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: {}}};
 }
 
 export async function marketEntry(args, deps, {now = Date.now()} = {}) {
@@ -108,7 +108,7 @@ export async function marketEntry(args, deps, {now = Date.now()} = {}) {
   const wallet = title?.wallet || null;
   const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike, titleFresh: !!title?.fresh});
   const work = workView(b);
-  let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free City Job posting) need a verified holder key.'};
+  let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free job posting) need a verified holder key.'};
   if (h) { const pass = await deps.holderPass(h.address).catch(() => null); holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass}; }
   return {schema: 'njc-market-entry/v1', observedAt: new Date(now).toISOString(), subject,
     title: title ? {ok: true, ...title} : {ok: false, error: titleError?.message, status: titleError?.status},

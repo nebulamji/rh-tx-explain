@@ -15,20 +15,20 @@ const CALL = '(bytes32 asset, bool up, uint8 size, bytes32 salt, bytes32 inputs)
 const fn = sig => parseAbi([sig])[0];
 const R = [
   {name: 'fee-flow-price', contract: A.feeFlow, kind: 'read', function: fn('function getPrice() view returns (uint256)'),
-    description: 'JazzFeeFlow: the $JAZZ price of the whole fee basket right now (18 decimals). The price falls through each epoch to a floor.', inputs: []},
+    description: 'Buyback & burn (JazzFeeFlow): the $JAZZ price of the whole fee basket right now (18 decimals). The price falls through each epoch to a floor.', inputs: []},
   {name: 'fee-flow-epoch', contract: A.feeFlow, kind: 'read', function: fn('function getSlot0() view returns (uint16 epochId, uint256 initPrice, uint256 startTime)'),
-    description: 'JazzFeeFlow: the current auction epoch (pass epochId to fee-flow-buy), its start price and start time.', inputs: []},
+    description: 'Buyback & burn (JazzFeeFlow): the current epoch (pass epochId to fee-flow-buy), its start price and start time.', inputs: []},
   {name: 'fee-flow-buy', contract: A.feeFlow, kind: 'tx', approve: {token: A.jazz, amountFromInput: 'maxPayment'},
     function: fn('function buy(address[] assets, address assetsReceiver, uint16 epochId, uint256 deadline, uint256 maxPayment) returns (uint256 paid)'),
-    description: 'JazzFeeFlow: take the whole fee basket (the named tokens) for the current price in $JAZZ, which is burned from your wallet. Approves exactly maxPayment $JAZZ to JazzFeeFlow first. No owner, no withdraw path.',
+    description: 'Buyback & burn (JazzFeeFlow): take the whole fee basket (the named tokens) for the current price in $JAZZ, which is burned from your wallet. Approves exactly maxPayment $JAZZ to JazzFeeFlow first. No owner, no withdraw path.',
     inputs: [
       {name: 'assets', type: 'address[]', description: 'Tokens to take, their whole balances in JazzFeeFlow (0x0000000000000000000000000000000000000000 = ETH). $JAZZ is never for sale.'},
       {name: 'assetsReceiver', type: 'address', description: 'Where the basket goes (usually your own wallet).'},
-      {name: 'epochId', type: 'uint16', description: 'The epoch you priced, from fee-flow-epoch: a bid never lands in a later auction.'},
+      {name: 'epochId', type: 'uint16', description: 'The epoch you priced, from fee-flow-epoch: a bid never lands in a later epoch.'},
       {name: 'deadline', type: 'uint256', description: 'Last unix second the bid is valid.'},
       {name: 'maxPayment', type: 'uint256', description: 'The most $JAZZ you will burn, in base units (18 decimals). Exactly this much is approved.'}]},
   {name: 'fee-flow-burn-held', contract: A.feeFlow, kind: 'tx', function: fn('function burnHeld() returns (uint256 burned)'),
-    description: 'JazzFeeFlow: burn every $JAZZ the contract holds (fees paid in $JAZZ, such as Cat Calls fees). Anyone can call it; it reverts when there is nothing to burn. Moves none of your funds.', inputs: []},
+    description: 'Buyback & burn (JazzFeeFlow): burn every $JAZZ the contract holds (fees paid in $JAZZ, such as Cat call fees). Anyone can call it; it reverts when there is nothing to burn. Moves none of your funds.', inputs: []},
   {name: 'cat-payee-of', contract: A.payees, kind: 'read', function: fn('function payeeOf(uint256 cat) view returns (address)'),
     description: "CatPayees: a JazzCat's payee address, where its sales are paid (known before it is deployed).",
     inputs: [{name: 'cat', type: 'uint256', description: 'JazzCat number, 1 to 5678.'}]},
@@ -36,7 +36,7 @@ const R = [
     description: "CatPayees: a JazzCat's own ERC-6551 wallet on Robinhood Chain (it goes with the Cat when it sells).",
     inputs: [{name: 'cat', type: 'uint256', description: 'JazzCat number, 1 to 5678.'}]},
   {name: 'cat-payee-flush', contract: A.payees, kind: 'tx', function: fn('function flush(uint256 cat, address token) returns (uint256 toCat, uint256 toCity)'),
-    description: "CatPayees: split a JazzCat payee's whole balance of one token: 90% to the Cat's own wallet, 10% to JazzFeeFlow. Anyone can call it; funds only ever go to those two addresses. Moves none of your funds.",
+    description: "CatPayees: split a JazzCat payee's whole balance of one token: 90% to the Cat's own wallet, 10% to buyback & burn (JazzFeeFlow). Anyone can call it; funds only ever go to those two addresses. Moves none of your funds.",
     inputs: [{name: 'cat', type: 'uint256', description: 'JazzCat number, 1 to 5678.'},
       {name: 'token', type: 'address', description: 'Token to split (0x0000000000000000000000000000000000000000 = ETH).'}]},
   {name: 'call-rounds-commit', contract: A.rounds, kind: 'tx', function: fn('function commitRound(bytes32 root, uint256[] tokenIds, uint64 horizon, uint8 mode) returns (uint256 roundId)'),
@@ -64,7 +64,7 @@ const R = [
     description: 'Call Book v3: one round: who sealed it, when, how many calls, PAPER or LIVE, its state (1 sealed, 2 revealed, 3 scored) and its horizon.',
     inputs: [{name: 'roundId', type: 'uint256', description: 'Round number.'}]},
   {name: 'call-rounds-stats-of', contract: A.rounds, kind: 'read', function: fn('function statsOf(uint256 tokenId, uint8 mode) view returns ((int32 chops, uint32 settled, uint32 wins, uint32 losses, uint32 flat, uint32 forfeits, int64 edgeBps) current, (int32 chops, uint32 settled, uint32 wins, uint32 losses, uint32 flat, uint32 forfeits, int64 edgeBps) lifetime, bytes32 control)'),
-    description: "Call Book v3: a JazzCat's record under its current owner and over its life (right, wrong, flat, forfeit, Chops). A record, not advice.",
+    description: "Call Book v3: a JazzCat's record under its current owner and over its life (right, wrong, flat, forfeit, and its track record score in the chops field). A record, not advice.",
     inputs: [{name: 'tokenId', type: 'uint256', description: 'JazzCat number.'}, {name: 'mode', type: 'uint8', description: '0 = PAPER, 1 = LIVE.'}]},
 ];
 mkdirSync(OUT, {recursive: true});

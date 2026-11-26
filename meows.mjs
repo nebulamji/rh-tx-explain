@@ -15,7 +15,7 @@ export const RULES = [
   'A post counts when it carries the contract address ' + CA + ', names New Jazz City, JazzCats or @JAZZWORLDPEACE, or names $JAZZ with Robinhood Chain, agents or Pons ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
   'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',
   'Replies under New Jazz City\'s own posts count at a quarter. Original posts and quotes count in full.',
-  'Accounts under 30 days old or under 25 followers do not score; the same text from two accounts counts once. 3 meows a day score; an account linked to a $JAZZ holder wallet scores 4 (Member), 5 (Player), 6 (Bandleader) or 8 (Headliner).',
+  'Accounts under 30 days old or under 25 followers do not score; the same text from two accounts counts once. 3 meows a day score; an account linked to a $JAZZ holder wallet scores 4 (holds 100K $JAZZ), 5 (1M), 6 (10M) or 8 (30M).',
   'Each account\'s share of the week is its points over all points; the week\'s pot (fee-funded USDG, and $RCPT when funded) is split by share and paid to the wallet the account linked (POST /meows/link).',
   'Weeks run Monday 00:00 to Monday 00:00 US Eastern.'];
 // Monday 00:00 US Eastern (UTC-5 in winter, UTC-4 in summer: second Sunday of March to first Sunday of November).
