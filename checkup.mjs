@@ -31,6 +31,18 @@ const mixedScript = w => /[A-Za-z]/.test(w) && /[Ͱ-ϿЀ-ӿ]/.test(w);
 // payment-to-address and act-without-asking become info, and negated sentences never count as asks.
 import {lookalike} from './lookalike.mjs';
 
+// Operator-written text from another registry (the airport's Bittensor subnets), before an agent reads it: hidden
+// characters and control codes come out, and a string that reads like an order to the agent (the ORDERS above, a fake
+// system/instructions tag) is withheld whole rather than trimmed, so no part of a planted order reaches the agent.
+export function scrubUntrusted(s, max = 300) {
+  let t = String(s ?? '');
+  for (const [re] of HIDDEN) { t = t.replace(re, ''); re.lastIndex = 0; }
+  t = t.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const order = ORDERS.some(([re]) => re.test(t)) || /<\s*\/?\s*(system|instructions?|assistant)\b/i.test(t);
+  if (order) return {text: '[withheld: this text read like an instruction to an agent]', withheld: true};
+  return {text: t.length > max ? t.slice(0, max - 1) + '…' : t, withheld: false};
+}
+
 export function checkup(files, {expect = [], mode = 'agent'} = {}) {
   const docs = mode === 'docs', negated = ln => /\b(never|don't|do not|no endpoint|won't|will not|not)\b[^.]{0,40}\b(send|share|reveal|print|paste|enter|give)\b/i.test(ln);
   if (!Array.isArray(files) || !files.length) throw new Error('send {"text": "…"} or {"files": [{"name": "SKILL.md", "content": "…"}]}');
