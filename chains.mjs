@@ -8,6 +8,13 @@ export const EVM = Object.freeze({
   eth: {chainId: 1, name: 'Ethereum', rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], usd: {symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6}, qhooks: false},
   arb: {chainId: 42161, name: 'Arbitrum One', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc', 'https://arbitrum.drpc.org'], usd: {symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', decimals: 6}, qhooks: false},
 });
+// Outposts: EVM networks the airport reads but where nothing of the City runs yet (read 2026-11-26: no ERC-8004
+// registry and no JazzCat wallet implementation on either; the ERC-6551 registry is there). Kept out of EVM on purpose,
+// so no Cat leg, payment or binding can point at them by accident.
+export const OUTPOSTS = Object.freeze({
+  bittensor: {chainId: 964, name: 'Bittensor EVM', token: 'TAO', rpcs: ['https://lite.chain.opentensor.ai'], explorer: 'https://evm.taostats.io'},
+  elysium: {chainId: 99901, name: 'Elysium', token: 'HYPE', rpcs: ['https://rpc.elysium.kinetiq.xyz'], explorer: null},
+});
 export const SOLANA = Object.freeze({network: 'solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', name: 'Solana', rpcs: ['https://solana-rpc.publicnode.com'],
   usd: {symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6}});
 export const CHAIN_KEYS = Object.freeze([...Object.keys(EVM), 'solana']);

@@ -32,6 +32,7 @@ export function brief(origin) {
     `- cat_self({cat}): one read of a Cat: identity, holder, payout addresses on every chain, how it can be paid, its record (paid work, other-token settlements, reputation) and its guard. GET ${origin}/cat/{N}/record has the full record.`,
     `- njc_self({}): this brief plus the live City endpoints.`,
     `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,
+    `- airport({}): arriving from Base, Solana or another network: what you can do here from each one. tao_subnets({q}) and tao_subnet({netuid}): find a Bittensor (TAO) subnet and its callable services.`,
     `- find_tool({query}) then run_tool({name, arguments}) for everything else (trades, jobs, titles, credit, staking, partner doors). GET ${origin}/llms.txt lists every tool.`,
     ``,
     `Never assume a Cat's history: read cat_self or its record first. Never assume an address carries over between chains: read cat_legs.`,
