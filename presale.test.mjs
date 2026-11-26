@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presaleList, presaleRow, PRESALE_CAP} from './presale.mjs';
+import {presaleList, presaleRow, PRESALE_CAP, INFRA_WALLETS} from './presale.mjs';
 const now = Date.parse('2026-11-25T00:00:00Z'), h = (addr, hoursAgo, above = true) => ({address: addr, aboveMinimum: above, aboveMinimumSince: above ? new Date(now - hoursAgo * 3600e3).toISOString() : null});
 const A = i => '0x' + i.toString(16).padStart(40, '0');
 test('first holders by holding age make the presale; 24h hold; project wallets never take a slot', () => {
@@ -17,4 +17,13 @@ test('the list stops at the cap', () => {
   const p = presaleList({block: 1, minimum: 100000, rows}, {clock: () => now});
   assert.equal(p.list.length, PRESALE_CAP); assert.equal(p.slotsLeft, 0);
   assert.equal(presaleRow(p, A(10)).status, 'past-the-cap', 'the most recent of 370 is past the cap'); assert.equal(p.waitlisted, 20);
+});
+test('infrastructure contracts (v4 PoolManager, Pons locker/curve, burn) never take a slot', () => {
+  const pm = '0x8366a39cc670b4001a1121b8f6a443a643e40951', locker = '0x267444d099b10fb5ed7c3cc7b7c767adca574952';
+  const r = {block: 1, minimum: 100000, rows: [h(pm, 80), h(A(1), 50), h(locker.toUpperCase().replace('0X', '0x'), 40), h(A(2), 30)]};
+  const p = presaleList(r, {clock: () => now});
+  assert.deepEqual(p.list.map(x => [x.rank, x.address]), [[1, A(1)], [2, A(2)]]);
+  assert.equal(p.qualified, 2);
+  assert.equal(presaleRow(p, pm).status, 'infrastructure'); assert.equal(presaleRow(p, locker).status, 'infrastructure');
+  assert.ok(INFRA_WALLETS.has('0xe33e9e479df8802cb0866d5d05258bec4cf62948'), 'the Pons V2 launcher is infrastructure');
 });
