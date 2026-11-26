@@ -10,7 +10,7 @@ export const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
 export const BRAINCHAIN_HOUSE = {agents: [20424, 20425, 20426, 20427, 20428], owner: '0x70c665780e43ba1496a4e691e408f24844db58ec'};
 // New Jazz City's own wallets beyond the presale lists: flywheel, pools, judge, gas stations, house keys.
 export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e', '0x9b35a148b9441bd54c986c4b9e16dda1715c2933', JOBS_POOL,
-  '0x541bc918fdbce456e7bd78b253649f6fa438bf22', '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb', JUDGE, '0x429a965fc8b7fc214a33e1ea0de6ece6df59a174',
+  '0x541bc918fdbce456e7bd78b253649f6fa438bf22', '0xac9e6025b92dbb02ec0251dd8c72587de7ea35be', '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb', JUDGE, '0x429a965fc8b7fc214a33e1ea0de6ece6df59a174',
   '0x87ce8653bc2a3fbae5e3be89b18ac9e493e07bc6', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906',
   '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0x03561c2e830f2f638aef4d875d20a840c6b68ff8']);
 export const LEGS = ['integration', 'security', 'settlement'];
