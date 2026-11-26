@@ -18,9 +18,10 @@ function fixture(t, {now = 1795600000} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', clock: now * 1000, calls: [], issued: 0, available: '5000000',
     chat: {cost: 0.0004, answer: 'The answer [1].'},
-    tools: {'web.search': {cost: '0.006600', result: {results: [{url: 'https://a.example/x', title: 'A', description: 'about A'}, {url: 'https://b.example', title: 'B', description: 'about B'}]}},
+    tools: {'web.search': {cost: '0.006600', result: {web: [{url: 'https://a.example/x', title: 'A', description: 'about A'}, {url: 'https://b.example', title: 'B', description: 'about B'}]}},
       'social.x.posts': {cost: '0.055000', result: {query: 'q', tweets: [{id_str: '1', full_text: 'jazz is live', favorite_count: 3, user: {screen_name: 'cat', followers_count: 10}}]}},
-      'chain.read': {cost: '0.000013', result: {result: {tokenBalances: [{contractAddress: TOKEN.toUpperCase(), tokenBalance: '0x01'}], transfers: [{to: TOKEN, asset: 'USDG', value: 1, hash: '0xh'}], name: 'Jazz', symbol: 'JAZZ', decimals: 18}}},
+      // Tool answers in the shapes Orbio returned live on 11-26 (web.search {web}, chain.read the bare JSON-RPC result).
+      'chain.read': {cost: '0.000013', result: {tokenBalances: [{contractAddress: TOKEN.toUpperCase(), tokenBalance: '0x01'}], transfers: [{to: TOKEN, asset: 'USDG', value: 1, hash: '0xh'}], name: 'Jazz', symbol: 'JAZZ', decimals: 18}},
       'text.decide': {cost: '0.000018', result: {model: 'sage', answers: {coordinated: {noul: 0.7}, building: {noul: 0.6}}}},
       'media.image': {cost: '0.088000', result: {status: 'completed', images: [{url: 'https://img.example/1.png'}]}}},
     toolStatus: {}};
@@ -237,4 +238,20 @@ test('sales: one claim per payer per Cat at a time, named by the authorization\'
   await saleRelease(f.deps.db, 7, payer);
   assert.equal(await saleClaim(f.deps.db, 7, payer, now), true);
   assert.equal(await saleClaim(f.deps.db, 7, payer, now + 601), true, 'a claim left by a crashed request expires');
+});
+
+test('live Orbio shapes and the older ones both fill the deliverable: sources, holdings, transfers and token metadata', async t => {
+  const f = fixture(t); await connected(f);
+  const tok = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
+  assert.deepEqual(tok.deliverable.metadata, {name: 'Jazz', symbol: 'JAZZ', decimals: 18});
+  const w = await playSet('7', 'wallet', asHolder(f, {args: {}}), f.deps);
+  assert.equal(w.deliverable.recent[0].hash, '0xh');
+  f.state.tools['web.search'].result = {results: [{url: 'https://old.example', title: 'Old', description: 'older shape'}]};
+  f.state.tools['chain.read'].result = {result: {name: 'Wrapped', symbol: 'WRP', decimals: 6, tokenBalances: [{contractAddress: TOKEN, tokenBalance: '0x02'}], transfers: []}};
+  const r = await playSet('7', 'research', asHolder(f, {args: {question: 'q'}}), f.deps);
+  assert.deepEqual(r.deliverable.sources.map(s => s.url), ['https://old.example']);
+  const old = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
+  assert.equal(old.deliverable.metadata.symbol, 'WRP');
+  const ow = await playSet('7', 'wallet', asHolder(f, {args: {}}), f.deps);
+  assert.equal(ow.deliverable.holdings[0].raw, '0x02');
 });
