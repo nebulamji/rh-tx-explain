@@ -8,6 +8,9 @@ export const BOOK_SCHEMA = 'njc-callout-book/v1';
 export const CALLOUTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callouts(n INTEGER PRIMARY KEY, cat INTEGER NOT NULL, token TEXT NOT NULL, holder TEXT NOT NULL,
   nonce TEXT NOT NULL UNIQUE, note TEXT, issued TEXT NOT NULL, received_at INTEGER NOT NULL, block INTEGER NOT NULL, sig TEXT NOT NULL, prev TEXT NOT NULL,
   hash TEXT NOT NULL, method TEXT, scored24 REAL, multiple24 REAL, peak24 REAL, rug24 INTEGER, flagged INTEGER, symbol TEXT, score_json TEXT, scored_at INTEGER)`;
+export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callout_grants(id INTEGER PRIMARY KEY, holder TEXT NOT NULL, agent TEXT NOT NULL, cats TEXT NOT NULL,
+  expires INTEGER NOT NULL, nonce TEXT NOT NULL UNIQUE, issued TEXT NOT NULL, sig TEXT NOT NULL, created_at INTEGER NOT NULL)`;
+export const GRANT_MAX_MS = 90 * 24 * 3600_000, GRANT_ISSUE_WINDOW_MS = 24 * 3600_000; // a holder signs a grant by hand, so a day; the nonce stops replay
 export const ISSUE_WINDOW_MS = 5 * 60_000, PER_CAT_PER_DAY = 10, SAME_COIN_MS = 24 * 3600_000, FINAL_AFTER_MS = 24 * 3600_000 + 10 * 60_000;
 export const RANK_FLOOR = 50, Z = 1.96, Z_VERIFIED = 3.7;
 const ISSUER = '0x1f243c6638a6becd787f326b240227687a3835bc';
@@ -15,6 +18,40 @@ const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
 
 export function calloutMessage({cat, token, nonce, issued}) {
   return `New Jazz City callout v1\ncat: ${cat}\ncoin: ${String(token).toLowerCase()} (Robinhood Chain)\nnonce: ${nonce}\nissued: ${issued}\nPublic the moment it is received. Timed by New Jazz City, scored by the chain.`;
+}
+
+async function ensureBook(db) {
+  await db.prepare(CALLOUTS_SQL).run(); await db.prepare(GRANTS_SQL).run();
+  try { await db.prepare('ALTER TABLE njc_callouts ADD COLUMN agent TEXT').run(); } catch {} // books created before grants
+}
+export function grantMessage({cats, agent, expires, nonce, issued}) {
+  return `New Jazz City callout grant v1\ncats: ${cats.join(',')}\nagent: ${String(agent).toLowerCase()}\nexpires: ${expires}\nnonce: ${nonce}\nissued: ${issued}\nThe agent may post callouts for these Cats until the expiry, or until a Cat changes hands. Revoke by granting the same Cats to another agent.`;
+}
+// The holder lets one agent wallet post callouts for their Cats (at most 90 days; void for any Cat that changes hands).
+export async function grantCallouts(args, {db, now = Date.now(), holderOf, signedBy}) {
+  const cats = [...new Set((args?.cats || []).map(Number))].sort((a, b) => a - b), agent = String(args?.agent || '').toLowerCase(), nonce = String(args?.nonce || '');
+  if (!cats.length || cats.length > 20 || cats.some(c => !Number.isInteger(c) || c < 1 || c > 5678)) throw Error('cats: 1–20 JazzCat numbers');
+  if (!isAddr(agent)) throw Error('agent must be a 0x wallet');
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw Error('nonce: 8–64 letters, digits, - or _');
+  const exp = Date.parse(String(args?.expires || ''));
+  if (!Number.isFinite(exp) || exp <= now || exp - now > GRANT_MAX_MS) throw Error('expires: an ISO time within 90 days');
+  const expires = new Date(exp).toISOString(), issued = String(args.issued || new Date(now).toISOString()), message = grantMessage({cats, agent, expires, nonce, issued});
+  if (!args.signature) return {schema: BOOK_SCHEMA + '#grant', signed: false, sign: {message, by: 'the current holder of every Cat listed (personal_sign)'}, then: 'Call again with the same fields, issued and the signature.'};
+  const t = Date.parse(issued);
+  if (!Number.isFinite(t) || now - t > GRANT_ISSUE_WINDOW_MS || t - now > ISSUE_WINDOW_MS) throw Error('issued must be within the last 24 hours; prepare a fresh message');
+  const holders = [...new Set((await Promise.all(cats.map(c => holderOf(c)))).map(h => String(h).toLowerCase()))];
+  if (holders.length !== 1 || !isAddr(holders[0])) throw Error('every Cat in one grant must have the same current holder');
+  if (!(await signedBy(holders[0], message, String(args.signature)))) throw Error('the signature is not from the Cats\' current holder');
+  await ensureBook(db);
+  const ins = await db.prepare('INSERT OR IGNORE INTO njc_callout_grants (holder, agent, cats, expires, nonce, issued, sig, created_at) VALUES (?,?,?,?,?,?,?,?)').bind(holders[0], agent, JSON.stringify(cats), exp, nonce, issued, String(args.signature), now).run();
+  if (!ins?.meta?.changes) throw Error('that nonce was already used');
+  return {schema: BOOK_SCHEMA + '#grant', signed: true, grant: {cats, agent, expires, holder: holders[0]}, note: 'The newest grant for a Cat wins; it ends at the expiry or when the Cat changes hands.'};
+}
+// The agent a holder's newest unexpired grant names for this Cat, if any.
+async function grantedAgent(db, cat, holder, now) {
+  const {results = []} = await db.prepare('SELECT agent, cats FROM njc_callout_grants WHERE holder=? AND expires>? ORDER BY id DESC').bind(holder, now).all();
+  const g = results.find(r => JSON.parse(r.cats).includes(cat));
+  return g ? g.agent : null;
 }
 
 async function sha256hex(s) {
@@ -45,8 +82,12 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   if (/^\$?jazz$/i.test(symbol || '')) throw Error('not accepted: $JAZZ is never called in the book');
   const holder = String(await holderOf(cat)).toLowerCase();
   if (!isAddr(holder)) throw Error('could not read the Cat\'s holder; try again');
-  if (!(await signedBy(holder, message, String(args.signature)))) throw Error('the signature is not from the Cat\'s current holder');
-  await db.prepare(CALLOUTS_SQL).run();
+  await ensureBook(db);
+  let agent = null;
+  if (!(await signedBy(holder, message, String(args.signature)))) {
+    agent = await grantedAgent(db, cat, holder, now);
+    if (!agent || !(await signedBy(agent, message, String(args.signature)))) throw Error('the signature is not from the Cat\'s current holder or an agent it granted');
+  }
   const same = await db.prepare('SELECT n FROM njc_callouts WHERE cat=? AND token=? AND received_at>?').bind(cat, token, now - SAME_COIN_MS).first();
   if (same) throw Error('this Cat already called this coin in the last 24 hours');
   const today = await db.prepare('SELECT COUNT(*) AS c FROM njc_callouts WHERE cat=? AND received_at>?').bind(cat, now - 24 * 3600_000).first();
@@ -54,26 +95,26 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   const last = await db.prepare('SELECT n, hash FROM njc_callouts ORDER BY n DESC LIMIT 1').first();
   const row = {n: (last?.n || 0) + 1, cat, token, holder, nonce, note, issued, received_at: now, block: await head(), sig: String(args.signature), prev: last?.hash || '0x' + '0'.repeat(64)};
   row.hash = await rowHash(row);
-  const ins = await db.prepare('INSERT OR IGNORE INTO njc_callouts (n, cat, token, holder, nonce, note, issued, received_at, block, sig, prev, hash, symbol) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(row.n, cat, token, holder, nonce, note, issued, now, row.block, row.sig, row.prev, row.hash, symbol).run();
+  const ins = await db.prepare('INSERT OR IGNORE INTO njc_callouts (n, cat, token, holder, nonce, note, issued, received_at, block, sig, prev, hash, symbol, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(row.n, cat, token, holder, nonce, note, issued, now, row.block, row.sig, row.prev, row.hash, symbol, agent).run();
   if (!ins?.meta?.changes) throw Error('that nonce was already used, or another callout landed at the same moment; prepare a fresh message');
-  return {schema: BOOK_SCHEMA, signed: true, callout: publicRow({...row, symbol}), note: 'Scored by the chain once its 24 h horizon is final.'};
+  return {schema: BOOK_SCHEMA, signed: true, callout: publicRow({...row, symbol, agent}), note: 'Scored by the chain once its 24 h horizon is final.'};
 }
 
 export function publicRow(r) {
-  return {n: r.n, cat: r.cat, coin: r.token, symbol: r.symbol || null, at: new Date(r.received_at).toISOString(), block: r.block, note: r.note || null, hash: r.hash, prev: r.prev,
+  return {n: r.n, cat: r.cat, coin: r.token, symbol: r.symbol || null, by: r.agent ? 'agent' : 'holder', at: new Date(r.received_at).toISOString(), block: r.block, note: r.note || null, hash: r.hash, prev: r.prev,
     score24: r.scored_at ? {scored: r.scored24, multiple: r.multiple24, peak: r.peak24, rug: !!r.rug24, flagged: !!r.flagged, method: r.method} : null};
 }
 
 // Cron: score callouts whose 24 h horizon is final, a few per round. The caller wallets are the holder at the call and the Cat's own wallet.
 export async function scorePending({db, now = Date.now(), score, walletOf, limit = 3}) {
-  await db.prepare(CALLOUTS_SQL).run();
+  await ensureBook(db);
   const {results = []} = await db.prepare('SELECT * FROM njc_callouts WHERE scored_at IS NULL AND received_at<? ORDER BY n LIMIT ?').bind(now - FINAL_AFTER_MS, limit).all();
   const done = [];
   for (const r of results) {
     try {
       const wallet = await walletOf(r.cat).catch(() => null);
-      const s = await score({token: r.token, block: r.block, callers: [r.holder, ...(wallet ? [String(wallet).toLowerCase()] : [])]});
+      const s = await score({token: r.token, block: r.block, callers: [...new Set([r.holder, ...(wallet ? [String(wallet).toLowerCase()] : []), ...(r.agent ? [r.agent] : [])])]});
       const h = s.horizons?.['24h'];
       if (s.scored && h?.status !== 'final') continue;
       await db.prepare('UPDATE njc_callouts SET method=?, scored24=?, multiple24=?, peak24=?, rug24=?, flagged=?, score_json=?, scored_at=? WHERE n=? AND scored_at IS NULL')
@@ -106,7 +147,7 @@ export function board(rows, {floor = RANK_FLOOR} = {}) {
 }
 
 export async function feed(db, {cat, token, limit = 50} = {}) {
-  await db.prepare(CALLOUTS_SQL).run();
+  await ensureBook(db);
   const where = [], bind = [];
   if (cat != null) { where.push('cat=?'); bind.push(Number(cat)); }
   if (token) { where.push('token=?'); bind.push(String(token).toLowerCase()); }

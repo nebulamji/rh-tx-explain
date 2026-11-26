@@ -82,3 +82,29 @@ test('wilson lower bound matches the closed form', () => {
   assert.ok(Math.abs(wilsonLower(60, 100) - 0.502) < 0.001);
   assert.ok(wilsonLower(60, 100, 3.7) < 0.5);
 });
+
+import {grantCallouts, grantMessage} from './callout-book.mjs';
+test('grants: a holder lets one agent post for their Cats; void on sale, on expiry, and for Cats not named', async () => {
+  const holder = key(), agent = key(), other = key(), db = d1(), holders = new Map([[5, holder.address], [6, holder.address], [7, holder.address], [8, other.address]]);
+  let now = Date.parse('2026-11-26T20:00:00Z');
+  const deps = () => ({db, now, holderOf: async c => holders.get(c), signedBy: (h, m, s) => signedBy('rh', h, m, s, async () => { throw Error('no rpc'); }), head: async () => 5, symbolOf: async () => 'CALL', walletOf: async () => null});
+  const grant = async (o, signer = holder) => { const issued = new Date(now).toISOString(), m = grantMessage({cats: [...o.cats].sort((a, b) => a - b), agent: o.agent, expires: new Date(Date.parse(o.expires)).toISOString(), nonce: o.nonce, issued}); return grantCallouts({...o, issued, signature: sign(signer.priv, m)}, deps()); };
+  const exp = d => new Date(now + d * 86400_000).toISOString();
+  await assert.rejects(grant({cats: [5, 6], agent: agent.address, expires: exp(91), nonce: 'grant001'}), /within 90 days/);
+  await assert.rejects(grant({cats: [5, 8], agent: agent.address, expires: exp(30), nonce: 'grant002'}), /same current holder/);
+  await assert.rejects(grant({cats: [5, 6], agent: agent.address, expires: exp(30), nonce: 'grant003'}, other), /current holder/);
+  const g = await grant({cats: [6, 5], agent: agent.address, expires: exp(30), nonce: 'grant004'});
+  assert.deepEqual(g.grant.cats, [5, 6]);
+  const callAs = async (signer, cat, token, nonce) => { const issued = new Date(now).toISOString(), m = calloutMessage({cat, token, nonce, issued}); return postCallout({cat, token, nonce, issued, signature: sign(signer.priv, m)}, deps()); };
+  const ok1 = await callAs(agent, 5, '0x' + 'e'.repeat(40), 'agentc01');
+  assert.equal(ok1.callout.by, 'agent');
+  await assert.rejects(callAs(agent, 7, '0x' + 'e'.repeat(40), 'agentc02'), /or an agent it granted/);
+  holders.set(6, other.address); // Cat 6 changes hands
+  await assert.rejects(callAs(agent, 6, '0x' + 'e'.repeat(40), 'agentc03'), /or an agent it granted/);
+  now += 31 * 86400_000; // the grant expires
+  await assert.rejects(callAs(agent, 5, '0x' + 'f'.repeat(40), 'agentc04'), /or an agent it granted/);
+  // the agent's own wallet is a caller when the callout is scored
+  const seen = [];
+  await scorePending({db, now, limit: 5, walletOf: async () => null, score: async a => { seen.push(a); return {scored: true, methodVersion: 'v', flagged: false, horizons: {'24h': {status: 'final', scored: 1, multiple: 1, rug: false, peak: {multiple: 1}}}}; }});
+  assert.ok(seen[0].callers.includes(agent.address) && seen[0].callers.includes(holder.address));
+});
