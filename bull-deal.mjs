@@ -1,0 +1,93 @@
+// The Bull lane (KB 11-26): one door for anyone to settle a deal on Bull (bull.family) through New Jazz City.
+// bull_deal plans only: it asks Bull's API for the unsigned approve + createAgreement steps, built with New Jazz City's
+// Bull partner ref, checks them, and hands them back for the payer to sign in its own wallet. No account, no custody,
+// nothing sent. Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to the ref wallet; the
+// City forwards it to JazzFeeFlow, an ownerless Dutch auction that sells the fee basket for $JAZZ and burns it. So:
+// fees on deals through New Jazz City burn $JAZZ. The web door is https://newjazzcity.pages.dev/bull/.
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
+import {listed} from './blocklist.mjs';
+
+export const BULL_API = 'https://www.bull.family/api/v1';
+// The City wallet, the same default ref as City Jobs (newjazzcity-site functions/api/jobs/[[path]].js); env BULL_REF overrides.
+export const BULL_REF_DEFAULT = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
+export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
+export const BULL_LANE = 'https://newjazzcity.pages.dev/bull/';
+export const BURN_LINE = 'Fees on deals through New Jazz City burn $JAZZ.';
+export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, maxHours: 720, defaultHours: 72};
+export const bullRef = env => /^0x[0-9a-fA-F]{40}$/.test(env?.BULL_REF || '') ? env.BULL_REF.toLowerCase() : BULL_REF_DEFAULT;
+
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+const termsHash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
+const low = a => String(a || '').toLowerCase();
+
+export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bull through New Jazz City (unsigned steps)',
+  description: 'Free, plans only. For any two wallets on Robinhood Chain (a JazzCat\'s own wallet can be payer, payee or arbiter): Bull\'s unsigned approve + createAgreement steps for a USDG deal, built with New Jazz City\'s Bull partner ref, for the payer to sign in its own wallet. With arbiter: Bull\'s arbiter_escrow (the arbiter attests delivery, then anyone releases). Without: the payer attests delivery to release. After expiry anyone can refund the payer. A blocklisted address is refused; run send_check({from, to}) for the full payee check. Fees on deals through New Jazz City burn $JAZZ. New Jazz City never holds the funds and sends nothing. Web door: ' + BULL_LANE,
+  inputSchema: {type: 'object', required: ['payer', 'payee', 'amountUsdg', 'terms'], additionalProperties: false, properties: {
+    payer: {type: 'string', description: 'full 0x address of the wallet that pays and signs the steps'},
+    payee: {type: 'string', description: 'full 0x address of the wallet that gets paid'},
+    amountUsdg: {type: ['string', 'number'], description: `USDG, ${LIMITS.minUsdg} to ${LIMITS.maxUsdg}`},
+    terms: {type: 'string', description: `what is delivered, up to ${LIMITS.terms} characters; Bull locks its hash in the agreement`},
+    arbiter: {type: 'string', description: 'optional full 0x address of a third wallet that confirms delivery'},
+    expiryHours: {type: 'integer', minimum: LIMITS.minHours, maximum: LIMITS.maxHours, description: `default ${LIMITS.defaultHours}`}}}};
+
+// One line for llms.txt and the City brief, next to the other tools.
+export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
+
+export function checkDealArgs(a = {}) {
+  const payer = String(a.payer || '').trim(), payee = String(a.payee || '').trim(), arbiter = a.arbiter == null || a.arbiter === '' ? null : String(a.arbiter).trim();
+  if (!ADDR.test(payer)) throw new Error('payer is the full 0x address (42 characters) of the wallet that pays.');
+  if (!ADDR.test(payee)) throw new Error('payee is the full 0x address (42 characters) of the wallet that gets paid.');
+  if (arbiter !== null && !ADDR.test(arbiter)) throw new Error('arbiter, when given, is a full 0x address (42 characters).');
+  if (low(payer) === low(payee)) throw new Error('payer and payee are the same wallet.');
+  if (arbiter && (low(arbiter) === low(payer) || low(arbiter) === low(payee))) throw new Error('the arbiter is a third wallet, not the payer or the payee.');
+  const n = Number(a.amountUsdg);
+  if (!Number.isFinite(n) || n < LIMITS.minUsdg || n > LIMITS.maxUsdg) throw new Error(`amountUsdg is ${LIMITS.minUsdg} to ${LIMITS.maxUsdg} USDG (below 1, plain x402 is cheaper than Bull's 0.05 minimum fee).`);
+  if (!/^\d+(\.\d{1,6})?$/.test(String(a.amountUsdg).trim())) throw new Error('amountUsdg has at most 6 decimals (USDG units).');
+  const terms = typeof a.terms === 'string' ? a.terms.trim() : '';
+  if (!terms || terms.length > LIMITS.terms) throw new Error(`terms say what is delivered, 1 to ${LIMITS.terms} characters.`);
+  const hours = a.expiryHours == null ? LIMITS.defaultHours : Number(a.expiryHours);
+  if (!Number.isInteger(hours) || hours < LIMITS.minHours || hours > LIMITS.maxHours) throw new Error(`expiryHours is a whole number from ${LIMITS.minHours} to ${LIMITS.maxHours}.`);
+  for (const [role, w] of [['payer', payer], ['payee', payee], ['arbiter', arbiter]]) {
+    const hit = w && listed(w);
+    if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
+  }
+  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours};
+}
+
+// Bull's answer is relayed only if it is the deal that was asked for: the same terms hash, every step from the payer, and
+// the last step creating the agreement on Bull's agreements contract.
+export function checkBullSteps(deal, {payer, terms}) {
+  if (!deal || !Array.isArray(deal.steps) || !deal.steps.length) throw new Error('Bull did not build the agreement' + (deal?.error ? `: ${deal.error}` : '.'));
+  if (low(deal.termsHash) !== termsHash(terms)) throw new Error('Bull returned different terms; nothing to sign.');
+  if (!ADDR.test(deal.agreement || '') || low(deal.steps.at(-1)?.transaction?.to) !== low(deal.agreement)) throw new Error('Bull\'s last step does not create the agreement on its agreements contract.');
+  if (deal.steps.some(s => s?.transaction?.from && low(s.transaction.from) !== low(payer))) throw new Error('Bull\'s steps are not all from the payer.');
+  if (deal.chainId != null && Number(deal.chainId) !== 4663) throw new Error('Bull built the deal on another chain.');
+  return deal;
+}
+
+// args: {payer, payee, amountUsdg, terms, arbiter?, expiryHours?}. deps: {fetch, ref, origin}.
+export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BULL_REF_DEFAULT, origin = 'https://njc-tx-explain.departmentofjazz.workers.dev'} = {}) {
+  const d = checkDealArgs(args);
+  const body = d.arbiter
+    ? {template: 'arbiter_escrow', payer: d.payer, payee: d.payee, arbiter: d.arbiter, asset: 'usdg', amount: d.amount, expiryHours: d.hours, terms: d.terms, ref}
+    : {payer: d.payer, payee: d.payee, asset: 'usdg', amount: d.amount, expiryHours: d.hours, terms: d.terms, conditions: [{type: 'attest', by: d.payer}], ref};
+  const path = (d.arbiter ? '/templates' : '/agreements') + '?ref=' + ref;
+  const deal = await f(BULL_API + path, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-bull-lane/1'}, body: JSON.stringify(body), signal: AbortSignal.timeout(15000)})
+    .then(r => r.json()).catch(() => null);
+  checkBullSteps(deal, d);
+  return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.arbiter ? 'arbiter_escrow' : 'payer_release',
+    payer: low(d.payer), payee: low(d.payee), arbiter: d.arbiter ? low(d.arbiter) : null, asset: 'USDG', amount: d.amount, expiryHours: d.hours,
+    terms: d.terms, termsHash: low(deal.termsHash), agreementContract: low(deal.agreement), feeUsd: deal.feeUsd ?? null, feePaidIn: 'ETH, by the payer, on top of the amount (createAgreement value)',
+    expiresAt: deal.expiresAt ?? null, quoteExpiresAt: deal.quoteExpiresAt ?? null, ref, steps: deal.steps,
+    next: deal.next || 'Send the steps from the payer wallet, in order.',
+    release: d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
+      : `The payer attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`,
+    refund: 'After expiresAt, anyone can send refund and the payer gets the money back.',
+    guard: {blocklist: 'clear: no party is on New Jazz City\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
+      note: 'send_check is free when the paying wallet holds a JazzCat or $JAZZ (or is a Cat\'s own wallet), otherwise 0.9 USDG. Always compare all 42 characters.'},
+    cats: 'A JazzCat\'s own wallet (ERC-6551) can be payer, payee or arbiter. As payer or arbiter, its holder sends each transaction through the Cat\'s wallet: execute(to, value, data, 0), with the same value.',
+    record: 'A Cat\'s /cat/{N}/record shows Bull escrow from City Jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
+    burn: {line: BURN_LINE, how: `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to JazzFeeFlow ${JAZZ_FEE_FLOW}, an ownerless Dutch auction that sells the fee basket for $JAZZ and burns it.`},
+    lane: BULL_LANE, custody: false, execution: false};
+}
