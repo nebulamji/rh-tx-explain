@@ -8,8 +8,24 @@
 // Naming (laptop Claude 19:56Z, binding): in public the seats are First Chair (top 10) and Front Line (next 30); the
 // 30M Headliner and 10M Bandleader holder tiers keep their names. Internal ids stay headliner/bandleader (seat values,
 // headliners[]/bandleaders[]) because readers depend on them; firstChair[]/frontLine[] are aliases of the same rows.
-import {EXCLUDED} from './jazz-burns.mjs';
+import {EXCLUDED, PONS_FACTORY} from './jazz-burns.mjs';
 import {PRESALE_SNAPSHOT} from './presale.mjs';
+import {JAZZ_STAKE_VAULT} from './jazz-holders.mjs';
+
+// Our own wallets and contracts and the Pons trading infra that the burn board's list doesn't carry (KB spec: "and our own
+// wallets"). Kept here, not in EXCLUDED, so the burn board's prizes don't move. None held a rank on 11-26 20:20Z.
+export const OWN_AND_INFRA = new Set([
+  '0x176eca89413a239a85cc02cb97cb8df9965037dd', // agent executor
+  '0xf4ddab4ad61ab96ca6361326fde48a567da6f81f', // Cat Calls judge (Call Book v2 + v3)
+  '0xca249d64bc49fb33182c46939816dc4bae0f8189', // Call Book v2
+  '0x11a2e26a2233dbddeb73854ac15c827c14aba3ca', // Call Book v3
+  '0x5a493b2555fceea537d4674b27c050bbcfbd172f', // CatPayees
+  '0x738032c133063da98b27982f601625712b2b7b2a', // CatPayees payee implementation
+  '0xcbf67a0d82397d89720f1389224b4c9e2a8be227', // Patron Card
+  '0x92475293e578c7d88651d160d2b0e45e04e4528b', // Pons trading router
+  String(PONS_FACTORY).toLowerCase(), String(JAZZ_STAKE_VAULT).toLowerCase(),
+]);
+export const BANDSTAND_EXCLUDED = new Set([...EXCLUDED, ...OWN_AND_INFRA]);
 
 export const SEATS = {headliner: 10, bandleader: 30};
 export const SEAT_NAMES = {headliner: 'First Chair', bandleader: 'Front Line'};
@@ -25,7 +41,7 @@ const r2 = x => Math.round(x * 100) / 100;
 const jazzOf = wei => Number(BigInt(wei) / 10n ** 14n) / 1e4;
 
 /** holders: jazzHolders({minimum: 1_000_000}) (balance includes the StakeKit stake); burns: readBurns() rows. */
-export function bandstand(holders, burns, {now = Date.now(), excluded = EXCLUDED} = {}) {
+export function bandstand(holders, burns, {now = Date.now(), excluded = BANDSTAND_EXCLUDED} = {}) {
   const burned = new Map();
   for (const b of burns?.rows || []) burned.set(b.from, (burned.get(b.from) || 0n) + BigInt(b.amount));
   const byAddr = new Map((holders?.rows || []).map(h => [h.address, h]));
@@ -60,7 +76,7 @@ export function bandstandRow(b, address) {
   const a = String(address || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(a)) throw Error('address must be a 0x address.');
   const base = {schema: 'njc-bandstand-wallet/v1', observedAt: b.observedAt, block: b.block, address: a, rule: b.rule, mintLimits: {rule: b.mintLimits.rule}};
-  if (EXCLUDED.has(a)) return {...base, status: 'excluded', note: 'Project, infrastructure and pool wallets never take a seat.'};
+  if (BANDSTAND_EXCLUDED.has(a)) return {...base, status: 'excluded', note: 'Project, infrastructure and pool wallets never take a seat.'};
   const rows = b._rows, me = rows.find(r => r.address === a);
   const lastOf = seat => rows.filter(r => r.seat === seat).at(-1) || null;
   const gapTo = {};
