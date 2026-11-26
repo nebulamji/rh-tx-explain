@@ -113,6 +113,8 @@ test('airport: outpost rows come from chain reads; nothing claims identity or Ca
   assert.equal(tao.chainId, 964); assert.equal(tao.live.up, true); assert.equal(tao.live.identityRegistry8004, false); assert.equal(tao.live.accountRegistry6551, true);
   assert.ok(tao.notYet.some(s => /ERC-8004/.test(s))); assert.ok(tao.notYet.some(s => /JazzCat wallets/.test(s)));
   assert.equal(ely.chainId, 99901); assert.ok(ely.notYet.some(s => /HYPE/.test(s)));
+  assert.equal(ely.cityCoins[0].symbol, 'JAZZCAT'); assert.equal(ely.cityCoins[0].chainId, 99901); assert.match(ely.cityCoins[0].note, /Separate from \$JAZZ/);
+  assert.equal(tao.cityCoins, undefined);
   assert.equal(a.tao.subnets, 4);
   for (const row of a.arrivals) for (const y of row.youCan) assert.ok(y.tool, `${row.id}: every capability names its tool`);
   assert.ok(a.rules.some(r => /bridges or moves tokens/.test(r)));

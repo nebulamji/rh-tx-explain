@@ -232,7 +232,13 @@ const ARRIVALS = [
 const OUTPOST_ROWS = {
   bittensor: {youCan: [['find Bittensor subnets by what they do, and read each one\'s callable services: URL, method, whether it needs a key, live status', 'tao_subnets, tao_subnet']]},
   elysium: {youCan: [['trade through QHooks', 'qhooks_trade (chain 99901)'],
-    ['launch a coin on Montra, paired with HYPE: an unsigned plan for your own wallet, sent through Montra\'s RPC', 'montra_launch']]},
+    ['launch a coin on Montra, paired with HYPE: an unsigned plan for your own wallet, sent through Montra\'s RPC', 'montra_launch']],
+    // The City's coins on this network: facts read from chain at launch (11-26), never a price. Trade them on the venue's page.
+    coins: [{name: 'Jazz Cat', symbol: 'JAZZCAT', token: '0x371b8876350de1b3b2a8592c7eaa859efad63346', chainId: 99901, venue: 'Montra',
+      page: 'https://montramarkets.xyz/token/0x371b8876350de1b3b2a8592c7eaa859efad63346', pair: 'HYPE',
+      pool: '0xad31a85812d1da708b22f935e364b64f37c2dd64027bc6a578374b75a02e62ec', feeOnEveryTradePct: 2,
+      launchTx: '0x6092983f621c032cf34ad8f1467c218acbc132f76ba0ae964e1f80a793d5382a',
+      note: 'New Jazz City\'s cat coin on Elysium. Separate from $JAZZ: holding it gives no $JAZZ access tier and pays nothing out. Not advice.'}]},
 };
 export async function airport(origin, deps = {}) {
   const checks = await kvGet(deps.env?.USAGE, CHECKS_KEY) || await refreshAirportChecks(deps.env, deps).catch(() => ({checkedAt: null, outposts: {}}));
@@ -245,7 +251,7 @@ export async function airport(origin, deps = {}) {
     if (c.identityRegistry8004 !== true) notYet.push(c.identityRegistry8004 === false ? 'ERC-8004 identity: no registry deployed on this network yet' : `ERC-8004 identity: ${unread}`);
     if (c.catWalletImplementation !== true) notYet.push(c.catWalletImplementation === false ? 'JazzCat wallets: the Cat wallet implementation is not deployed here yet' : `JazzCat wallets: ${unread}`);
     notYet.push(`payments: New Jazz City takes no ${o.token} and pays nothing out here`);
-    return {id, network: o.name, chainId: o.chainId, role: 'outpost', youCan: OUTPOST_ROWS[id].youCan.map(line), notYet,
+    return {id, network: o.name, chainId: o.chainId, role: 'outpost', youCan: OUTPOST_ROWS[id].youCan.map(line), ...(OUTPOST_ROWS[id].coins ? {cityCoins: OUTPOST_ROWS[id].coins} : {}), notYet,
       live: c.up === undefined ? {checked: false} : {checked: true, up: !!c.up, block: c.block ?? null, identityRegistry8004: c.identityRegistry8004 ?? null,
         accountRegistry6551: c.accountRegistry6551 ?? null, catWalletImplementation: c.catWalletImplementation ?? null, ...(c.error ? {error: c.error} : {}),
         note: 'true/false are chain answers; null means the read failed this hour'}};

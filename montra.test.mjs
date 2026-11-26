@@ -19,7 +19,8 @@ test('montra: ERC-8021 suffix matches Montra\'s documented example, and bad code
 const FACTORY = '0x38d3ef3a06d18fa3286fb5deafe611be725fcd15', TOKEN = '0x' + 'cc'.repeat(20);
 const w = n => BigInt(n).toString(16).padStart(64, '0');
 const row = ({quote = 0, fee, early = 0, window = 0, enabled = 1}) => '0x' + [0, quote, 10n ** 27n, 200, 0, 0, 0, fee, 0, 4000, 0, early, window, 0, 0, 3600, 25, 0, enabled, 1].map(w).join('');
-const ROWS = [row({fee: 10000}), row({fee: 20000}), row({fee: 20000, early: 990000, window: 30}), row({fee: 20000, early: 990000, window: 60, enabled: 0})];
+const ROWS = [row({fee: 10000}), row({fee: 20000}), row({fee: 20000, early: 990000, window: 30}), row({fee: 20000, early: 990000, window: 60, enabled: 0}),
+  row({fee: 30000, early: 990000, window: 30}), row({fee: 30000, early: 990000, window: 60, enabled: 0})];
 function fakeRpc(log = []) {
   return async (u, init) => {
     if (u !== MONTRA_RPC) return new Response('[]', {status: 200});
@@ -43,7 +44,9 @@ function fakeRpc(log = []) {
 
 test('montra_launch: picks the enabled HYPE row for the tier and window, simulates, and adds no builder code unless one is set', async () => {
   const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: '$meow', noImage: true}, {fetcher: fakeRpc()});
-  assert.equal(r.status, 'ready'); assert.equal(r.config.configId, 2); assert.equal(r.config.antiSnipeSeconds, 30); assert.equal(r.config.feeTierPct, 2);
+  assert.equal(r.status, 'ready'); assert.equal(r.config.configId, 4); assert.equal(r.config.antiSnipeSeconds, 30); assert.equal(r.config.feeTierPct, 3); // default tier 3%
+  const two = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeTierPct: 2}, {fetcher: fakeRpc()});
+  assert.equal(two.config.configId, 2); assert.equal(two.config.feeTierPct, 2);
   assert.equal(r.transaction.to, FACTORY); assert.equal(r.transaction.chainId, 99901); assert.equal(r.transaction.value, '0x0');
   assert.ok(r.transaction.data.startsWith('0x579ba2d5')); assert.ok(!r.transaction.data.endsWith('80218021802180218021802180218021'));
   assert.equal(r.attribution, 'none'); assert.equal(r.simulation.ok, true); assert.equal(r.predictedToken, TOKEN); assert.equal(r.sendVia, MONTRA_RPC);
@@ -73,7 +76,7 @@ test('montra menu: a row a busy node failed is retried alone; a partial menu is 
     }
     return base(u, init);
   };
-  const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: flaky});
+  const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeTierPct: 2}, {fetcher: flaky});
   assert.ok(failed >= 1); assert.equal(r.status, 'ready'); assert.equal(r.config.configId, 2); // recovered by the single retry
   const dead = async (u, init) => { const calls = JSON.parse(init.body); if (calls.some(c => c.params[0]?.data?.startsWith('0x' + sel('getConfig(uint256)')))) return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'busy'}}))), {status: 200}); return base(u, init); };
   const store = new Map(), kv = {get: async k => store.has(k) ? JSON.parse(store.get(k)) : null, put: async (k, v) => store.set(k, v)};
@@ -84,7 +87,7 @@ test('montra menu: a row a busy node failed is retried alone; a partial menu is 
 test('montra menu: one batch of at most 50 rows (Montra\'s cap), cached', async () => {
   const log = [], kvStore = new Map(), kv = {get: async k => kvStore.has(k) ? JSON.parse(kvStore.get(k)) : null, put: async (k, v) => kvStore.set(k, v)};
   const m = await montraMenu({fetcher: fakeRpc(log), kv});
-  assert.ok(log.every(b => b.length <= 16)); assert.equal(m.menu.length, 3); assert.equal(m.factory, FACTORY);
+  assert.ok(log.every(b => b.length <= 16)); assert.equal(m.menu.length, 4); // the enabled rows assert.equal(m.factory, FACTORY);
   const n = log.length; await montraMenu({fetcher: fakeRpc(log), kv}); assert.equal(log.length, n);
 });
 
