@@ -128,7 +128,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   const name = clean(args.name, 40), symbol = clean(args.symbol, 12).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-40 characters).');
   if (!/^[A-Z0-9]{1,12}$/.test(symbol)) return refuse('symbol is 1-12 letters or digits.');
-  const tier = Number(args.feeTierPct ?? 2);
+  const tier = Number(args.feeTierPct ?? 3); // 3%: the highest tier Montra's top fee pools trade at (11-26 measure)
   if (!TIERS.includes(tier)) return refuse(`feeTierPct is one of ${TIERS.join(', ')} (percent of every trade).`);
   const window = Number(args.antiSnipeSeconds ?? 30);
   if (!WINDOWS.includes(window)) return refuse(`antiSnipeSeconds is one of ${WINDOWS.join(', ')}.`);
@@ -184,6 +184,6 @@ export const MONTRA_TOOL = {name: 'montra_launch', title: 'Launch a coin on Mont
     creator: {type: 'string', description: 'the 0x wallet that will sign and send'}, name: {type: 'string'}, symbol: {type: 'string'},
     description: {type: 'string'}, metadataURI: {type: 'string', description: 'from POST /api/metadata on api.montramarkets.xyz'}, logo: {type: 'string', description: 'from POST /api/metadata/image'},
     website: {type: 'string'}, twitter: {type: 'string'}, telegram: {type: 'string'}, discord: {type: 'string'},
-    feeTierPct: {type: 'integer', enum: TIERS, description: 'fee on every trade, percent; default 2'},
+    feeTierPct: {type: 'integer', enum: TIERS, description: 'fee on every trade, percent; default 3. Permanent ceiling: it can be lowered later, never raised'},
     antiSnipeSeconds: {type: 'integer', enum: WINDOWS, description: 'buys pay a falling 99% fee for this long; default 30'},
     noImage: {type: 'boolean'}, salt: {type: 'string'}}, required: ['creator', 'name', 'symbol']}};
