@@ -63,14 +63,27 @@ export function attributionSuffix(code) {
   return ascii + (ascii.length / 2).toString(16).padStart(2, '0') + '00' + ERC8021_MARKER;
 }
 
-async function rpc(fetcher, calls) {
-  const r = await fetcher(MONTRA_RPC, {method: 'POST', signal: AbortSignal.timeout(12000), headers: {'content-type': 'application/json'},
+// Reads: Montra's RPC first, then Kinetiq's; an answer one RPC failed to give is asked of the next. Only sends need
+// Montra's RPC (it forwards Montra transactions into Elysium's inbox); any Elysium node answers a read. 11-26: Montra's
+// RPC answered the Worker "busy" (a shared egress address), so a read never depends on it alone.
+export const READ_RPCS = [MONTRA_RPC, 'https://rpc.elysium.kinetiq.xyz'];
+async function rpcOnce(fetcher, u, calls) {
+  const r = await fetcher(u, {method: 'POST', signal: AbortSignal.timeout(12000), headers: {'content-type': 'application/json'},
     body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
-  if (r.status === 429) throw Object.assign(Error('Montra\'s RPC is busy: try again in a minute.'), {code: 'busy'});
-  if (!r.ok) throw Error('Montra\'s RPC answered HTTP ' + r.status);
-  const j = await r.json(); if (!Array.isArray(j)) throw Error('Montra\'s RPC did not answer the batch');
+  if (!r.ok) throw Object.assign(Error(`${new URL(u).host} answered HTTP ${r.status}`), {code: r.status === 429 ? 'busy' : 'http'});
+  const j = await r.json(); if (!Array.isArray(j)) throw Error(`${new URL(u).host} did not answer the batch`);
   const out = calls.map(() => ({error: 'no answer'}));
   for (const x of j) if (Number.isSafeInteger(x?.id) && x.id < out.length) out[x.id] = x.error ? {error: x.error} : {result: x.result};
+  return out;
+}
+async function rpc(fetcher, calls) {
+  let out = calls.map(() => ({error: 'no answer'})), last = null;
+  for (const u of READ_RPCS) {
+    const need = out.map((o, i) => o.result === undefined ? i : -1).filter(i => i >= 0); if (!need.length) break;
+    try { const got = await rpcOnce(fetcher, u, need.map(i => calls[i])); need.forEach((i, k) => { if (got[k].result !== undefined || out[i].error === 'no answer') out[i] = got[k]; }); }
+    catch (e) { last = e; }
+  }
+  if (out.every(o => o.result === undefined) && last) throw Object.assign(Error('Elysium\'s RPCs are busy: try again in a minute.'), {code: 'busy'});
   return out;
 }
 const ethCall = (to, data) => ['eth_call', [{to, data: '0x' + data}, 'latest']];

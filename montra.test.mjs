@@ -22,7 +22,7 @@ const row = ({quote = 0, fee, early = 0, window = 0, enabled = 1}) => '0x' + [0,
 const ROWS = [row({fee: 10000}), row({fee: 20000}), row({fee: 20000, early: 990000, window: 30}), row({fee: 20000, early: 990000, window: 60, enabled: 0})];
 function fakeRpc(log = []) {
   return async (u, init) => {
-    assert.equal(u, MONTRA_RPC);
+    if (u !== MONTRA_RPC) return new Response('[]', {status: 200});
     const calls = JSON.parse(init.body); log.push(calls);
     const answer = c => {
       if (c.method === 'eth_getCode') return '0x';
@@ -86,6 +86,13 @@ test('montra menu: one batch of at most 50 rows (Montra\'s cap), cached', async 
   const m = await montraMenu({fetcher: fakeRpc(log), kv});
   assert.ok(log.every(b => b.length <= 16)); assert.equal(m.menu.length, 3); assert.equal(m.factory, FACTORY);
   const n = log.length; await montraMenu({fetcher: fakeRpc(log), kv}); assert.equal(log.length, n);
+});
+
+test('montra reads: when Montra\'s RPC says busy, Kinetiq\'s answers the same reads', async () => {
+  const base = fakeRpc(); let kin = 0;
+  const f = async (u, init) => { if (u === MONTRA_RPC) return new Response('busy', {status: 429}); kin++; return base(MONTRA_RPC, init); };
+  const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f});
+  assert.equal(r.status, 'ready'); assert.ok(kin > 0); assert.equal(r.sendVia, MONTRA_RPC);
 });
 
 test('airport: when the first Elysium RPC fails, the next one answers (11-26 Worker read gap)', async () => {
