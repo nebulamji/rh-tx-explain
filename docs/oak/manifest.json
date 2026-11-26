@@ -12,49 +12,167 @@
   },
   "signingRule": "The only thing New Jazz City ever asks anyone to sign for a Relay is a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds.\" Payments are separate, exact and shown in full before a yes. New Jazz City never asks for a key or seed phrase.",
   "reads": [
-    {"tool": "njc_self", "args": {}, "what": "The City brief and live endpoints."},
-    {"tool": "cat_self", "args": {"cat": "integer 1-5678"}, "what": "One JazzCat: identity, holder, payout addresses on 6 chains, record, guard."},
-    {"tool": "send_check", "args": {"from": "0x…", "to": "0x…"}, "what": "Before any payment: blocklist, look-alike and poisoning checks on the recipient."},
-    {"tool": "relay_board", "args": {}, "what": "Relay Jobs (DoJ Standard No. 2): legs, fixed $JAZZ rewards, holder windows, entries."},
-    {"tool": "relay_check", "args": {"address": "0x…", "leg": "integration|security|settlement"}, "what": "Relay safety checks and the holder line for a wallet."},
-    {"tool": "callout_score", "args": {"token": "0x… or $TICKER", "at": "ISO time", "callers": "0x…"}, "what": "Score a coin call from chain logs only. A public record, not advice."},
-    {"tool": "jobs_board", "args": {}, "what": "Open City Jobs and relay legs."}
+    {
+      "tool": "njc_self",
+      "args": {},
+      "what": "The City brief and live endpoints."
+    },
+    {
+      "tool": "cat_self",
+      "args": {
+        "cat": "integer 1-5678"
+      },
+      "what": "One JazzCat: identity, holder, payout addresses on 6 chains, record, guard."
+    },
+    {
+      "tool": "send_check",
+      "args": {
+        "from": "0x…",
+        "to": "0x…"
+      },
+      "what": "Before any payment: blocklist, look-alike and poisoning checks on the recipient."
+    },
+    {
+      "tool": "relay_board",
+      "args": {},
+      "what": "Relay Jobs (DoJ Standard No. 2): legs, fixed $JAZZ rewards, holder windows, entries."
+    },
+    {
+      "tool": "relay_check",
+      "args": {
+        "address": "0x…",
+        "leg": "integration|security|settlement"
+      },
+      "what": "Relay safety checks and the holder line for a wallet."
+    },
+    {
+      "tool": "call_lookup",
+      "args": {
+        "token": "0x… or $TICKER",
+        "at": "ISO time",
+        "callers": "0x…"
+      },
+      "what": "Cat Calls lookup: how any coin call on Robinhood Chain did, from chain logs only. A public record, not advice."
+    },
+    {
+      "tool": "jobs_board",
+      "args": {},
+      "what": "Open City Jobs and relay legs."
+    }
   ],
   "actions": [
     {
       "id": "relay-entry",
       "kind": "sign-only",
       "movesFunds": false,
-      "prepare": {"tool": "relay_message", "args": {"relay": "relay-1|relay-2", "leg": "…", "wallet": "0x…", "agentId": "integer?", "project": "HEY slug (relay-1 integration)", "proof": "object", "x_handle": "string?", "shoutout": "boolean?"},
-        "returns": "a SIWE (EIP-4361) message: domain newjazzcity.pages.dev, chain 4663, single-use nonce, 10 minutes; plus the holder gate result"},
-      "sign": {"method": "personal_sign", "standard": "EIP-4361", "contractWallets": "ERC-1271", "catWallet": "the JazzCat's current holder signs for the Cat's ERC-6551 wallet"},
-      "execute": {"tool": "relay_enter", "args": {"nonce": "from prepare", "signature": "0x…"}},
+      "prepare": {
+        "tool": "relay_message",
+        "args": {
+          "relay": "relay-1",
+          "leg": "integration|security|settlement",
+          "wallet": "0x…",
+          "agentId": "integer?",
+          "project": "HEY slug (relay-1 integration)",
+          "proof": "object",
+          "x_handle": "string?",
+          "shoutout": "boolean?"
+        },
+        "returns": "a SIWE (EIP-4361) message: domain newjazzcity.pages.dev, chain 4663, single-use nonce, 10 minutes; plus the holder gate result"
+      },
+      "sign": {
+        "method": "personal_sign",
+        "standard": "EIP-4361",
+        "contractWallets": "ERC-1271",
+        "catWallet": "the JazzCat's current holder signs for the Cat's ERC-6551 wallet"
+      },
+      "execute": {
+        "tool": "relay_enter",
+        "args": {
+          "nonce": "from prepare",
+          "signature": "0x…"
+        }
+      },
       "approvals": [],
-      "summary": {"what": "Enter a Relay leg", "pay": "nothing", "receive": "a board entry; a verified entry is paid a fixed $JAZZ reward in escrow after a 48h re-check", "to": "newjazzcity.pages.dev", "risk": "none to funds: the signature cannot move funds", "undo": "relay_cancel (another SIWE message)"},
-      "refuseIf": ["the message domain is not newjazzcity.pages.dev", "the request is a transaction, approve, EIP-712 permit or Permit2", "anything asks for a key or seed phrase"]
+      "summary": {
+        "what": "Enter a Relay leg",
+        "pay": "nothing",
+        "receive": "a board entry; a verified entry is paid a fixed $JAZZ reward in escrow after a 48h re-check",
+        "to": "newjazzcity.pages.dev",
+        "risk": "none to funds: the signature cannot move funds",
+        "undo": "relay_cancel (another SIWE message)"
+      },
+      "refuseIf": [
+        "the message domain is not newjazzcity.pages.dev",
+        "the request is a transaction, approve, EIP-712 permit or Permit2",
+        "anything asks for a key or seed phrase"
+      ]
     },
     {
       "id": "paid-read",
       "kind": "x402",
       "movesFunds": true,
-      "prepare": {"how": "call the paid tool or route without payment; the 402 answer lists accepts: scheme exact, USDG on Robinhood Chain (4663) or USDC on Base, the exact amount and payTo"},
-      "sign": {"method": "x402 exact scheme payment authorization for exactly the quoted amount to the quoted payTo", "simulate": "check the amount and payTo against the 402 quote; refuse if either differs"},
-      "execute": {"how": "repeat the call with the X-PAYMENT header"},
+      "prepare": {
+        "how": "call the paid tool or route without payment; the 402 answer lists accepts: scheme exact, USDG on Robinhood Chain (4663) or USDC on Base, the exact amount and payTo"
+      },
+      "sign": {
+        "method": "x402 exact scheme payment authorization for exactly the quoted amount to the quoted payTo",
+        "simulate": "check the amount and payTo against the 402 quote; refuse if either differs"
+      },
+      "execute": {
+        "how": "repeat the call with the X-PAYMENT header"
+      },
       "approvals": [],
-      "summary": {"what": "Buy one chain read", "pay": "the quoted amount (USDG or USDC), shown before the yes", "receive": "the read", "to": "the payTo in the quote", "risk": "the amount quoted, no more", "undo": "none (a paid read)"}
+      "summary": {
+        "what": "Buy one chain read",
+        "pay": "the quoted amount (USDG or USDC), shown before the yes",
+        "receive": "the read",
+        "to": "the payTo in the quote",
+        "risk": "the amount quoted, no more",
+        "undo": "none (a paid read)"
+      }
     },
     {
       "id": "fee-auction-bid",
       "kind": "transaction",
       "movesFunds": true,
-      "contract": {"name": "JazzFeeFlow", "address": "0x338363c90595b8a35539c5F232108Cb4090f0d8e", "chainId": 4663, "ownerless": true},
-      "prepare": {"reads": ["getSlot0() -> (epochId, initPrice, startTime)", "getPrice() -> current price in $JAZZ"], "args": {"assets": "the basket token addresses", "assetsReceiver": "the bidder's wallet", "epochId": "from getSlot0", "deadline": "unix seconds, a few minutes out", "maxPayment": "the price the person accepts, in $JAZZ wei"}},
+      "contract": {
+        "name": "JazzFeeFlow",
+        "address": "0x338363c90595b8a35539c5F232108Cb4090f0d8e",
+        "chainId": 4663,
+        "ownerless": true
+      },
+      "prepare": {
+        "reads": [
+          "getSlot0() -> (epochId, initPrice, startTime)",
+          "getPrice() -> current price in $JAZZ"
+        ],
+        "args": {
+          "assets": "the basket token addresses",
+          "assetsReceiver": "the bidder's wallet",
+          "epochId": "from getSlot0",
+          "deadline": "unix seconds, a few minutes out",
+          "maxPayment": "the price the person accepts, in $JAZZ wei"
+        }
+      },
       "steps": [
-        {"call": "approve(JazzFeeFlow, maxPayment) on $JAZZ 0x1f243c6638a6BEcd787f326b240227687A3835Bc", "exact": true},
-        {"call": "buy(address[] assets, address assetsReceiver, uint16 epochId, uint256 deadline, uint256 maxPayment)", "note": "the $JAZZ paid is burned; the basket goes to assetsReceiver"}
+        {
+          "call": "approve(JazzFeeFlow, maxPayment) on $JAZZ 0x1f243c6638a6BEcd787f326b240227687A3835Bc",
+          "exact": true
+        },
+        {
+          "call": "buy(address[] assets, address assetsReceiver, uint16 epochId, uint256 deadline, uint256 maxPayment)",
+          "note": "the $JAZZ paid is burned; the basket goes to assetsReceiver"
+        }
       ],
       "simulate": "eth_simulateV1 with traceTransfers; refuse if the price at execute exceeds maxPayment or the epoch changed",
-      "summary": {"what": "Bid on the City fee basket", "pay": "at most maxPayment $JAZZ (burned)", "receive": "the basket assets listed in the simulation", "to": "JazzFeeFlow (ownerless)", "risk": "the $JAZZ paid is burned", "undo": "none"}
+      "summary": {
+        "what": "Bid on the City fee basket",
+        "pay": "at most maxPayment $JAZZ (burned)",
+        "receive": "the basket assets listed in the simulation",
+        "to": "JazzFeeFlow (ownerless)",
+        "risk": "the $JAZZ paid is burned",
+        "undo": "none"
+      }
     }
   ]
 }
