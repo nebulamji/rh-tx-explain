@@ -915,7 +915,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (payToken && !req.headers.get('x-payment')) return anyCoinOffer(url, {usd, payToken, payTo: payToken.chain === 'base' ? baseReq?.payTo : requirement.payTo});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
-  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: requirement.resource, description: requirement.description, mimeType: 'application/json'}, accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])]})}});
+  const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
+  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {}), ...extensions}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])], ...extensions})}});
   if (!header && !tokens) return offer('Payment required');
   if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
     {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
@@ -1008,8 +1009,9 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
     payTo: solPayTo, maxTimeoutSeconds: 300, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null;
   const v2 = q => q === solReq ? {...v2Of(q), network: SOL_V2} : q === baseReq ? {...v2Of(q), network: 'eip155:8453'} : v2Of(q);
   const reqs = [base, baseReq, solReq].filter(Boolean);
-  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, accepts: base ? [base, {...base, network: 'eip155:' + CHAIN_ID}, ...reqs.slice(1)] : reqs}),
-    {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: {url: resource, description, mimeType: 'application/json'}, accepts: reqs.map(v2)})}});
+  const ext = url.pathname === '/x402/credit-certificate' ? bazaarCertificate() : null, extensions = ext ? {extensions: ext} : {};
+  const offer = (error, status = 402) => new Response(JSON.stringify({x402Version: 1, error, accepts: base ? [base, {...base, network: 'eip155:' + CHAIN_ID}, ...reqs.slice(1)] : reqs, ...extensions}),
+    {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(resource, description), accepts: reqs.map(v2), ...extensions})}});
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   if (!header) return offer('Payment required');
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
@@ -1410,7 +1412,7 @@ async function cityJobTool(name, a = {}) {
 }
 // KB 11-20: the agents4663 market is retired. Buyers check out on the Cat's own x402 routes, paid straight to the Cat.
 const marketLink = () => null;
-const PAID_TOOLS = [
+export const PAID_TOOLS = [
   {name: 'riff', route: 'riff', price: '0.01', title: 'A riff: one bar about a Robinhood Chain coin', description: 'Paid, 0.01 USDG over x402: one line from a JazzCat about a coin\'s money trail (launch-block buyers, the launcher\'s share, the biggest wallet). Returns the x402 payment link; the full read is money_trail.',
     inputSchema: {type: 'object', properties: {token: {type: 'string'}}, required: ['token']}},
   {name: 'money_trail', route: 'money-trail', price: '0.9', title: 'Money trail for a Robinhood Chain coin', description: 'Paid, 0.90 USDG over x402: who launched a coin and through what, where the supply went, launch-block buyers, top holders. Returns the x402 payment link; call it with payment for the read.',
@@ -1439,6 +1441,56 @@ const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
   {name: 'income_read', route: 'income-read', price: '0.9', title: 'Income read: who actually paid an agent (outside payers vs own wallets, loans, swaps)', description: 'Paid, 0.90 USDG over x402: every USDG into an agent wallet over N days (max 60) by payer, with its own wallets, loans and swap proceeds split out from outside payers. Each Priors or Longbow (Morpho Blue) loan in the window as a loop: the borrow (and its collateral), every USDG the wallet paid out while it was open, and the repayment that closed it, with txs.',
     inputSchema: {type: 'object', properties: {agent: {type: 'string', description: 'ERC-8004 agent id, or a wallet 0x…'}, days: {type: 'number', description: 'days back, max 60'}}, required: ['agent']}}];
+// x402 v2 discovery (the `bazaar` extension, coinbase/x402 specs/extensions/bazaar.md): what a facilitator or an
+// index (Coinbase Bazaar, PayAI, agent402, Autonomo) catalogs from a 402. Built from each read's v1 outputSchema, so the
+// two never drift; the schema validates the info exactly (facilitators check info against schema before cataloging).
+export const BAZAAR_SERVICE = {serviceName: 'New Jazz City', tags: ['onchain-data', 'robinhood-chain', 'ai-agents', 'risk-checks', 'credit'],
+  iconUrl: 'https://newjazzcity.pages.dev/og.png'};
+const BAZAAR_EXAMPLE = {token: '0x1f243c6638a6becd787f326b240227687a3835bc', address: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', days: 7,
+  agentId: '26026', agent: '26026', vault: '0x9fb39e4338ceacf54e3918477293396e1300e96f', wallet: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e',
+  contract: '0x1f243c6638a6becd787f326b240227687a3835bc', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'AAPL',
+  account: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', chain: 'robinhood', from: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906',
+  to: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', cat: '1'};
+export const clampDescription = d => { const t = String(d || '').replace(/\s+/g, ' ').trim(); return t.length <= 500 ? t : t.slice(0, 497).replace(/\s+\S*$/, '') + '...'; };
+const typed = (spec, v) => spec?.type === 'number' || spec?.type === 'integer' ? Number(v) : String(v);
+function bazaarHttp(props, required) {
+  const queryParams = Object.fromEntries(Object.keys(props).filter(k => k in BAZAAR_EXAMPLE).map(k => [k, typed(props[k], BAZAAR_EXAMPLE[k])]));
+  if (required.some(k => !(k in queryParams))) return null; // never publish an example the schema would reject
+  return {bazaar: {info: {input: {type: 'http', method: 'GET', queryParams}, output: {type: 'json'}},
+    schema: {$schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', required: ['input'], properties: {
+      input: {type: 'object', required: ['type', 'method'], additionalProperties: false, properties: {
+        type: {type: 'string', const: 'http'}, method: {type: 'string', enum: ['GET', 'HEAD']},
+        queryParams: {type: 'object', properties: props, ...(required.length ? {required} : {})}}},
+      output: {type: 'object', required: ['type'], properties: {type: {type: 'string'}, example: {type: 'object'}}}}}}};
+}
+// One paid read's discovery block, from its requirement (v1 outputSchema.input.queryParams) and PAID_TOOLS' required inputs.
+export function bazaarOf(r) {
+  const props = r?.outputSchema?.input?.queryParams; if (!props || !r.resource) return null;
+  let route; try { route = new URL(r.resource).pathname.replace(/^\/x402\//, ''); } catch { return null; }
+  const tool = PAID_TOOLS.find(t => t.route === route);
+  return bazaarHttp(props, (tool?.inputSchema?.required || []).filter(k => k in props));
+}
+// The credit certificate takes exactly one subject: cat, agent or wallet. The catalog shows the cat form.
+export const bazaarCertificate = () => bazaarHttp({cat: {type: 'string', description: 'JazzCat number 1-5678 (or use agent= an ERC-8004 id, or wallet= 0x...)'},
+  agent: {type: 'string', description: 'ERC-8004 agent id on Robinhood Chain'}, wallet: {type: 'string', description: 'agent wallet 0x...'}}, ['cat']);
+// The same reads as MCP tools (paid in-band over MCP): catalogued by (resource url, toolName).
+export const bazaarMcp = t => ({bazaar: {info: {input: {type: 'mcp', toolName: t.name, description: clampDescription(t.title), inputSchema: t.inputSchema, transport: 'streamable-http',
+    example: Object.fromEntries((t.inputSchema.required || []).filter(k => k in BAZAAR_EXAMPLE).map(k => [k, typed(t.inputSchema.properties[k], BAZAAR_EXAMPLE[k])]))}, output: {type: 'json'}},
+  schema: {$schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', required: ['input'], properties: {
+    input: {type: 'object', required: ['type', 'toolName', 'inputSchema'], properties: {type: {type: 'string', const: 'mcp'}, toolName: {type: 'string', const: t.name},
+      description: {type: 'string'}, inputSchema: {type: 'object'}, transport: {type: 'string', enum: ['streamable-http', 'sse']}, example: {type: 'object'}}},
+    output: {type: 'object', required: ['type'], properties: {type: {type: 'string'}}}}}}});
+// The v2 `resource` block every 402 carries: url, a description of at most 500 characters, and the service metadata.
+export const v2Resource = (url, description) => ({url, description: clampDescription(description), mimeType: 'application/json', ...BAZAAR_SERVICE});
+// ERC-8004 endpoint-domain verification (EIP-8004, "Endpoint Domain Verification"): this domain serves endpoints for
+// these agents, all held by New Jazz City (the City wallet 2906, the Binder that ties Cat #1's identity to the Cat, and
+// Cat #1's own wallet). Read from chain 11-26: ownerOf and tokenURI of each id on the registry below.
+export const AGENT_REGISTRATIONS = [
+  {agentId: 26221, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: 'New Jazz City (the City agent)'},
+  {agentId: 26026, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: "JazzCat #1: bound to the Cat, so it goes with whoever holds it"},
+  {agentId: 26063, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', note: "JazzCat #1: earlier registration, held in the Cat's own wallet"}];
+export const agentRegistration = () => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'New Jazz City',
+  description: 'Endpoint-domain verification: this HTTPS domain serves the endpoints of the agents listed in registrations.', registrations: AGENT_REGISTRATIONS});
 // route -> [read from the query, its x402 requirement], shared by the HTTP routes' logic and MCP in-band payment
 const PAID_RUN = {
   'money-trail': [q => TRAILS[(q.get('token') || '').toLowerCase()] ?? moneyTrail(q.get('token')), r => trailReq(r)],
@@ -1849,6 +1901,7 @@ export default {
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/self$/); if (c && req.method === 'GET') { try { return json(await catSelf(c[1], env, url.origin)); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/guard/blocklist' && req.method === 'GET') return new Response(JSON.stringify(BLOCKLIST), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
+    if (url.pathname === '/.well-known/agent-registration.json' && req.method === 'GET') return json(agentRegistration());
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
     if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
       resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/send-check?from={from}&to={to}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
@@ -2022,11 +2075,11 @@ export default {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
-        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: r.status !== 200, _meta: r.status === 200 ? {'x402/payment-response': j.payment || null} : {'x402/payment-required': {x402Version: 1, error: j.error, accepts: j.accepts}}});
+        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: r.status !== 200, _meta: r.status === 200 ? {'x402/payment-response': j.payment || null} : {'x402/payment-required': {x402Version: 1, error: j.error, accepts: j.accepts, extensions: bazaarMcp(pt)}}});
       }
       const {accepts} = terms;
       return ok({content: [{type: 'text', text: `Paid read, ${pay.price} on Robinhood to the quoted settlement address ${payTo}. Pay in this call: send the x402 payment (base64 X-PAYMENT payload, or the object) in _meta["x402/payment"] and call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`}],
-        structuredContent: {paymentRequired: pay, accepts}, _meta: {'x402/payment-required': {x402Version: 1, accepts}}});
+        structuredContent: {paymentRequired: pay, accepts}, _meta: {'x402/payment-required': {x402Version: 1, accepts, extensions: bazaarMcp(pt)}}});
     }
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
   },
