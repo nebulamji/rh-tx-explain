@@ -1,0 +1,100 @@
+// Market entry: one free read for ANY agent or wallet on Robinhood Chain, not only JazzCats. Before an agent takes work
+// or a holder pays an agent, it answers five things from the City's existing reads, each with its own provenance:
+//   1. title and control (agent_title), with how old the snapshot is and whether it is still refreshing;
+//   2. payee safety (the City blocklist; if you pass payTo, whether it is exactly the agent's wallet or a look-alike);
+//   3. paid work it could take now (jobs_board), each job's own eligibility and what its source verified;
+//   4. holder benefits only with a verified holder key (holder_pass); otherwise the public tier and how to prove one;
+//   5. exactly one next step, prepared and unsigned.
+// Reads only: it signs, pays, posts and trades nothing. Freshness is reported, never assumed.
+export const FRESH_MINUTES = 60;
+const ADDR = /^0x[0-9a-fA-F]{40}$/, LANES = ['security', 'qa', 'monitor', 'build'];
+export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for any agent or wallet on Robinhood Chain: title, payee safety, work, holder perks, next step',
+  description: 'Free. For any ERC-8004 agent id or 0x wallet on Robinhood Chain: (1) its title and control from agent_title, with the snapshot\'s age and whether it is still refreshing; (2) payee safety: the City blocklist, and with payTo, whether that address is exactly the agent\'s wallet or a look-alike; (3) paid work open now from every board, with each job\'s eligibility and what its source verified; (4) $JAZZ holder perks only with a verified holder key, otherwise the public tier; (5) one next step, prepared and unsigned. Reads only: nothing is signed, paid or traded.',
+  inputSchema: {type: 'object', properties: {
+    id: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id on Robinhood Chain (or pass address)'},
+    address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: '0x wallet (or pass id)'},
+    payTo: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'optional: the address you are about to pay this agent at'},
+    holder: {type: 'string', description: 'optional holder key address.at.signature (personal_sign of the City holder text); unlocks holder perks'},
+    lane: {type: 'string', enum: LANES, description: 'optional work lane filter'}}, additionalProperties: false}};
+
+const lc = a => String(a || '').toLowerCase();
+export function parseEntryArgs(a = {}) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) throw Object.assign(Error('Pass id (ERC-8004 agent id) or address (0x wallet).'), {status: 400});
+  const allowed = ['id', 'address', 'payTo', 'holder', 'lane'], extra = Object.keys(a).filter(k => !allowed.includes(k));
+  if (extra.length) throw Object.assign(Error('Unknown input: ' + extra.join(', ')), {status: 400});
+  const id = a.id == null || a.id === '' ? null : Number(a.id), address = a.address ? String(a.address) : null;
+  if ((id == null) === (address == null)) throw Object.assign(Error('Pass exactly one of id (ERC-8004 agent id) or address (0x wallet).'), {status: 400});
+  if (id != null && !(Number.isSafeInteger(id) && id >= 1)) throw Object.assign(Error('id is a positive ERC-8004 agent id.'), {status: 400});
+  if (address != null && !ADDR.test(address)) throw Object.assign(Error('address is a 0x wallet (40 hex characters).'), {status: 400});
+  if (a.payTo != null && !ADDR.test(String(a.payTo))) throw Object.assign(Error('payTo is a full 0x address (40 hex characters).'), {status: 400});
+  if (a.lane && !LANES.includes(a.lane)) throw Object.assign(Error('lane is ' + LANES.join(', ') + '.'), {status: 400});
+  return {id, address, payTo: a.payTo ? String(a.payTo) : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
+}
+
+// The title's own clock: when it was observed, how many minutes old that is, whether the source says it is refreshing.
+export function titleView(t, now) {
+  if (!t) return null;
+  const observedAt = t.stored?.observedAt || t.observedAt || null, at = Date.parse(observedAt);
+  const ageMinutes = Number.isFinite(t.stored?.ageMinutes) ? t.stored.ageMinutes : Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 60000)) : null;
+  const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing;
+  const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
+  return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh,
+    note: fresh ? `Observed ${ageMinutes} min ago.` : `Snapshot from ${observedAt || 'an unknown time'}${ageMinutes != null ? ` (${ageMinutes} min old)` : ''}${refreshing ? ', and the source is refreshing it' : ''}: re-read before relying on it.`,
+    agentId: agent, name: t.name ?? null, owner: t.owner ?? null, wallet: t.wallet ?? null, verdict: t.verdict ?? null, control: t.control ?? null,
+    agents: Array.isArray(t.agents) ? t.agents.map(x => ({agentId: x.agentId, name: x.name ?? null})).slice(0, 20) : undefined, page: t.page ?? null};
+}
+
+export function payeeView({wallet, payTo, listed, lookalike}) {
+  const hit = a => { const h = a ? listed(a) : null; return h ? {listed: true, why: h.why || h.label || 'on the City blocklist'} : {listed: false}; };
+  const out = {wallet: wallet || null, walletBlocklist: wallet ? hit(wallet) : null, payTo: null,
+    fullCheck: 'send_check({from: <your wallet>, to: <payee>}): this payer\'s history with the payee. Free for $JAZZ holders and Cat holders; otherwise a paid read.'};
+  if (payTo) {
+    const exact = !!wallet && lc(payTo) === lc(wallet), m = wallet && !exact ? lookalike(payTo, wallet) : null, alike = !!m;
+    out.payTo = {address: payTo, exactMatch: exact, lookalike: alike, ...(m ? {sameStart: m.prefix, sameEnd: m.suffix} : {}), blocklist: hit(payTo),
+      verdict: !wallet ? 'no wallet on this agent\'s title to compare against' : exact ? 'exact match to the agent\'s wallet' : alike ? 'LOOK-ALIKE of the agent\'s wallet: do not pay it' : 'a different address than the agent\'s wallet'};
+  }
+  out.danger = !!(out.walletBlocklist?.listed || out.payTo?.blocklist?.listed || out.payTo?.lookalike);
+  return out;
+}
+
+export function workView(b, {limit = 5} = {}) {
+  if (!b) return {ok: false, note: 'The jobs board did not answer; nothing is claimed about open work.'};
+  const jobs = b.jobs || [], by = {};
+  for (const j of jobs) by[j.board] = (by[j.board] || 0) + 1;
+  const take = jobs.filter(j => j.take).slice(0, limit).map(j => ({board: j.board, title: j.title, pay: j.pay, closes: j.closes ?? j.deadline ?? null, take: j.take, url: j.url,
+    eligibility: j.eligibility ?? null, fundingVerified: !!j.fundingVerified, acceptanceVerified: !!j.acceptanceVerified, sourceState: j.sourceState ?? null}));
+  return {ok: true, observedAt: b.observedAt || b.at || null, count: jobs.length, byBoard: by, coverage: b.coverage || null,
+    sources: (b.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null})),
+    firstLook: b.firstLook ?? null, take, how: b.how || 'Source-reported work only; no listing proves payment or eligibility.'};
+}
+
+// Exactly one next step, prepared and unsigned. Danger beats everything; then no identity; then work; then the holder key.
+export function nextStep({subject, title, titleError, payee, work, holder}) {
+  if (payee?.danger) return {why: 'payee safety', do: `Do not pay ${payee.payTo?.address || payee.wallet}. Pay only an address that exactly matches the agent's wallet${payee.wallet ? ` (${payee.wallet})` : ''}, after send_check.`,
+    call: {tool: 'send_check', arguments: {from: '<your wallet>', to: payee.wallet || payee.payTo?.address}}};
+  if (titleError?.status === 404) return {why: 'no ERC-8004 agent found', do: 'Register an ERC-8004 identity on Robinhood Chain (registry eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432) so buyers and boards can read its title, then read this again.',
+    call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
+  const job = work?.take?.[0];
+  if (job) return {why: 'paid work open now', do: `Take "${job.title}" (${job.pay}) on ${job.board}. ${job.take}`, job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
+    caution: 'Recheck the source before working: this board reports the listing; it does not prove funding or acceptance.'};
+  if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
+    call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
+  return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a City Job.', call: {tool: 'jobs_board', arguments: {}}};
+}
+
+export async function marketEntry(args, deps, {now = Date.now()} = {}) {
+  const a = parseEntryArgs(args), subject = a.id != null ? {id: a.id} : {address: a.address};
+  const h = a.holder ? await deps.verifyHolder(a.holder).catch(() => null) : null; // proof first: perks and first look only for a verified key
+  const [t, b] = await Promise.all([deps.title(subject).then(x => ({x}), e => ({e})), deps.board({lane: a.lane, holder: h}).catch(() => null)]);
+  const title = t.x ? titleView(t.x, now) : null, titleError = t.e ? {status: t.e.status || 502, message: String(t.e.message || t.e)} : null;
+  const wallet = title?.wallet || a.address || null;
+  const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike});
+  const work = workView(b);
+  let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free City Job posting) need a verified holder key.'};
+  if (h) { const pass = await deps.holderPass(h.address).catch(() => null); holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass}; }
+  return {schema: 'njc-market-entry/v1', observedAt: new Date(now).toISOString(), subject,
+    title: title ? {ok: true, ...title} : {ok: false, error: titleError?.message, status: titleError?.status},
+    payee, work, holder, next: nextStep({subject, title, titleError, payee, work, holder}),
+    rules: ['Reads only: this signs, pays, posts and trades nothing.', 'A title is a snapshot: check ageMinutes and refreshing before relying on it.',
+      'A job listing is what its board reports; fundingVerified and acceptanceVerified say what was checked.', 'Pay only full addresses that exactly match; run send_check first.']};
+}

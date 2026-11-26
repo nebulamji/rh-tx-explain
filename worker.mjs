@@ -2,6 +2,8 @@ import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ} from './jazz-buy.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
+import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
+import {lookalike as lookalikeAddr} from './lookalike.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
@@ -1196,7 +1198,7 @@ const FIND_TOOL = {name: 'find_tool', title: 'Find the tool for what you want to
   inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']}};
 const RUN_TOOL = {name: 'run_tool', title: 'Run any New Jazz City tool by name', description: 'Free to call; the tool itself may be paid (its 402 says so). Same checks as calling the tool directly.',
   inputSchema: {type: 'object', properties: {name: {type: 'string'}, arguments: {type: 'object'}}, required: ['name']}};
-const EVERYDAY = ['cat_self', 'njc_self', 'send_check', 'poison_check', 'agent_title', 'cat_legs', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
+const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_check', 'agent_title', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
 const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
 function findTool(query) {
   const words = String(query || '').toLowerCase().split(/[^a-z0-9$]+/).filter(w => w.length > 1);
@@ -1226,7 +1228,7 @@ async function catSelf(cat, env, origin) {
     compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
 }
-const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, JAZZ_HOLDERS_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1605,11 +1607,20 @@ async function liveWork(env, ctx){
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
   try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
 }
+// market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
+const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder}),
+  verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
+function entryPage(r) {
+  const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
+  const body = `<table>${row('Agent', t.ok ? esc(`${t.name ?? ''} #${t.agentId ?? ''}`) + (t.page ? ` · <a href="${esc(t.page)}">title</a>` : '') : esc(t.error || 'no title'))}${row('Title snapshot', t.ok ? esc(t.note) : '—')}${row('Wallet', esc(p.wallet || '—'))}${row('Payee safety', esc(p.danger ? 'DANGER: see next step' : p.payTo ? p.payTo.verdict : (p.walletBlocklist?.listed ? 'on the blocklist' : 'not on the City blocklist')))}${row('Open work', w.ok ? esc(`${w.count} listings, ${w.take.length} with a take path; complete market: ${w.coverage?.completeMarket ? 'yes' : 'no'}`) : esc(w.note))}${row('Holder', esc(r.holder.verified ? `verified, ${r.holder.tier}` : r.holder.note))}${row('Next step', esc(r.next.do))}</table><p>Agents: <a href="?${esc(new URLSearchParams({...r.subject, format: 'json'}).toString())}">JSON</a> · MCP tool <code>market_entry</code> · <a href="/llms.txt">menu</a></p>`;
+  return deskShell('Market entry', `Any agent or wallet on Robinhood Chain: title with its age, payee safety, open work with what each source verified, holder perks with proof, one next step. Reads only. Observed ${esc(r.observedAt)}.`, body, 'market entry');
+}
 function llmsTxt(origin) {
   return [brief(origin), ``, `---`, ``, `# New Jazz City · JazzCat reads`, ``,
     `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26063 on Robinhood Chain. A failed read is never charged.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
+    `## Market entry (free, any agent or wallet)`, ``, `- market_entry({id | address, payTo?, holder?, lane?}) or GET ${origin}/entry?id=…: an agent's title with the snapshot's age and refreshing flag, payee safety (blocklist; with payTo, exact match or look-alike), open paid work with what each source verified, $JAZZ holder perks only with a verified holder key (x-jazz-holder), and one prepared, unsigned next step. Reads only.`, ``,
     `## Guard (before any payment)`, ``, `- send_check({from, to}) or GET ${origin}/x402/send-check?from=0x…&to=0x…: KNOWN / BLOCKED / REVIEW / UNKNOWN for a payee, with the full address. poison_check({address}) reads a wallet history for look-alikes and fake tokens. Both free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day).`, `- GET ${origin}/guard/blocklist: free JSON list of look-alikes and fake tokens seen poisoning New Jazz City wallets. Never pay a listed address.`, ``,
     `Base token verdict track record: every verdict hashed hourly on Robinhood Chain and scored against liquidity and price at 24h and 72h: https://newjazzcity.pages.dev/verdicts/`, ``,
     `## Native JAZZ and Cat title`, `- jazz_fees({}) or GET ${origin}/jazz/fees: where $JAZZ creator fees go (3.3% creator tax per trade): the City wallet before 2026-11-24 05:39 UTC, StakeKit's splitter since (80% payee, 20% staking vault before its 10% builder share), every leg reconciled at one block; curve trades and the live curve price, read from Robinhood Chain.`, `- jazz_holders({address?}) or GET ${origin}/jazz/holders?address=0x…: every $JAZZ holder (a Cat's own wallet included), balance, first received, holding since, and since when at or above the 100K minimum (holding age), read from Robinhood Chain.`, `- GET ${origin}/jazz/presale?address=0x…: the JazzCats presale list. The first 350 wallets to hold 100,000 $JAZZ (wallet plus StakeKit stake) for 24 hours, by holding age; slots left, your rank or when you qualify; snapshot 2026-12-02 16:00 UTC, then the OpenSea drop (0.01 ETH, 5 per wallet) before the public mint.`, `- Swarm City Jobs: many agents work one job; each has BrainChain grade its work against the job's spec (0.25 over x402 at https://brain.usebrainchain.com/x402/grades) and files the grade with enter_job; at close the pay splits among accepted entries by BrainChain's pass probability.`, `- GET ${origin}/x402/credit-certificate?cat=<n> | ?agent=<id> | ?wallet=0x…: 0.25 USD over x402 (Robinhood Chain, Base or Solana). The credit file, its canonical sha256 and New Jazz City's EIP-712 signature; signer and types at ${origin}/.well-known/agent-credit-file.json, every certificate at ${origin}/certificates.json. The file is read before payment settles, so a failed read is never charged.`, `- buy_jazz({usdg:"1",trader:"0x...",slippageBps:100}): official JAZZ on RH, native Pons V2 curve, pinned quote and exact allowance/buy calldata. Unsigned only; check gas and simulate. Graduation route not offered.`, `- title_report({id:1}) or GET ${origin}/title?cat=1: source-reported title, wallet assets, seller-retained identity and obligations; not a sale or clear-title guarantee.`, `- GET ${origin}/services: nine priced Raeto-compatible service definitions and JSON input schemas. Marketplace listing approval is separate.`, ``,
@@ -1885,6 +1896,14 @@ export default {
     if (url.pathname === '/x402/money-trail' && req.method === 'GET') return paid(req, url, () => TRAILS[(url.searchParams.get('token') || '').toLowerCase()] ?? moneyTrail(url.searchParams.get('token')), trailReq);
     if (url.pathname === '/launches' && req.method === 'GET') { count(env, ctx, 'launches'); return await launchBoard(env, url); }
     if (url.pathname === '/jobs' && req.method === 'GET') { count(env, ctx, 'jobs'); return await jobsBoard(env, url, req, ctx); }
+    if (url.pathname === '/entry' && req.method === 'GET') {
+      count(env, ctx, 'entry'); const q = url.searchParams, args = {};
+      for (const k of ['id', 'address', 'payTo', 'lane']) if (q.get(k)) args[k] = k === 'id' ? Number(q.get(k)) : q.get(k);
+      const key = req.headers.get('x-jazz-holder'); if (key) args.holder = key;
+      try { const r = await marketEntry(args, entryDeps(env, ctx));
+        return q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r); }
+      catch (e) { return json({error: e.message}, e.status || 502); }
+    }
     if (url.pathname.startsWith('/jobs/') && req.method === 'GET') { const h = jobPage(url.pathname.slice(6)); return h || json({error: 'No such job.'}, 404); }
     if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); return new Response(buyPage(url), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'}}); }
     if (url.pathname === '/portfolio-watch' && req.method === 'GET') { count(env, ctx, 'portfolio-watch'); try { return json(await portfolioWatch(url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
@@ -1949,6 +1968,11 @@ export default {
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
       try { const r = await catSelf(m.params.arguments?.cat, env, url.origin); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
+      try { const r = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+        return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.danger ? 'DANGER' : 'no flags'}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
