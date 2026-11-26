@@ -61,6 +61,7 @@ const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} from './checkpoint.mjs';
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
+import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -1163,6 +1164,15 @@ async function paidCertificate(req, url, env, fac = {}) {
 export {paidCertificate};
 
 // $JAZZ holders and holding age, replayed from the Transfer logs; cached 300s like jazz_fees.
+// The Bandstand: holders replayed at the 1,000,000 minimum (holding age for the seat score) plus lifetime burns.
+async function bandstandCached(env, ctx) {
+  const cache = globalThis.caches?.default, key = new Request('https://bandstand.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  if (hit) return hit.json();
+  const [holders, burns] = await Promise.all([jazzHolders({rpc: calls => rpcBatch(calls, OFFICIAL), minimum: AGE_MINIMUM}), jazzBurnsCached(env, ctx)]);
+  const r = bandstand(holders, burns);
+  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
+  return r;
+}
 async function jazzHoldersCached(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://jazz-holders.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
@@ -1335,7 +1345,7 @@ async function catSelf(cat, env, origin) {
     compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
 }
-const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1968,6 +1978,9 @@ export default {
     if (url.pathname === '/hookr/revenue-tokens' && req.method === 'GET') { count(env, ctx, 'revenue-tokens'); try { const r = await revenueTokensCached(env, ctx); const t = url.searchParams.get('token'); return json(t ? revenueTokenRow(r, t) : r); } catch (e) { return json({error: e.message, execution: false}, /Not a Hookr/.test(e.message) ? 404 : 503); } }
     if (url.pathname === '/jazz/presale' && req.method === 'GET') { count(env, ctx, 'jazz-presale'); try { const p = presaleList(await jazzHoldersCached(env, ctx)); const a = url.searchParams.get('address');
       if (a) return json(presaleRow(p, a)); const {pendingList, waitlist, ...pub} = p; return json(pub); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
+    if (url.pathname === '/jazz/bandstand' && req.method === 'GET') { count(env, ctx, 'bandstand');
+      try { const r = await bandstandCached(env, ctx), a = url.searchParams.get('address'); return json(a ? bandstandRow(r, a) : publicView(r)); }
+      catch (e) { return json({error: /address/.test(e.message) ? e.message : 'The Bandstand could not be read from chain right now. Try again in a minute.'}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/jazz/holders' && req.method === 'GET') { count(env, ctx, 'jazz-holders'); try { const r = await jazzHoldersCached(env, ctx); const a = url.searchParams.get('address'); return json(a ? holderRow(r, a) : r); } catch (e) { return json({error: e.message, execution: false}, /address/.test(e.message) ? 400 : 503); } }
     if (url.pathname === '/callouts/grant' && req.method === 'POST') {
       count(env, ctx, 'callouts');
@@ -2197,6 +2210,11 @@ export default {
     if (m.method === 'tools/call' && STAKE_KIT_TOOLS.some(t => t.name === m.params?.name)) {
       try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === BANDSTAND_TOOL.name) {
+      try { const r = await bandstandCached(env, ctx), a = m.params.arguments?.address; const out = a ? bandstandRow(r, a) : publicView(r);
+        return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: /address/.test(e.message) ? e.message : 'The Bandstand could not be read from chain right now.'}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_INTEL_TOOL.name) {
       try { const a = m.params.arguments ?? {}; const out = await intelInfo(Number(a.cat), {db: env.QDB, rpc: calls => rpcBatch(calls, OFFICIAL), price: a.price});
