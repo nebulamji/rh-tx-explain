@@ -139,3 +139,12 @@ test('airport: a dropped batch answer is retried alone, and a failed read is nev
   assert.ok(ely.notYet.some(s => /JazzCat wallets: not confirmed this hour/.test(s)), 'a failed read says so');
   assert.equal(ely.live.catWalletImplementation, null);
 });
+
+test('tao_subnets: one semantic answer per query per hour comes from the cache', async () => {
+  const store = new Map(), cache = {match: async k => store.has(k) ? new Response(store.get(k)) : undefined, put: async (k, r) => { store.set(k, await r.text()); }};
+  const calls = [], env = {USAGE: kv()}, deps = {env, fetcher: fetcher(calls), now: 1, cache};
+  const a = await taoSubnets({q: 'Social Data'}, deps), b = await taoSubnets({q: 'social data'}, deps);
+  assert.equal(calls.filter(c => c.url.includes('semantic')).length, 1, 'the second, same query is served from the cache');
+  assert.deepEqual(a.subnets.map(s => s.netuid), b.subnets.map(s => s.netuid));
+  assert.equal(b.query.ranking, 'semantic (Metagraphed) then keyword');
+});
