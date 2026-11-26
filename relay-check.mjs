@@ -50,7 +50,7 @@ export function relatedParty(addr, extra = []) {
  * firstFunding(wallet) -> {from, block, at, tx}|null; hey(project) -> HEY project or builder JSON|null; now() -> ms.
  */
 // New Jazz City's own relays are for holders (KB 19:05Z): the holder line, with the way there when the wallet is short.
-const entryLine = h => h.allowed ? {allowed: true, as: h.label || h.kind, how: 'GET https://newjazzcity.pages.dev/api/relay/message (a Sign-In with Ethereum message that cannot move funds), sign it, POST /api/relay/enter {nonce, signature}'}
+const entryLine = h => h.allowed == null ? {allowed: null, retry: true, why: h.why || 'holder read did not answer; retry'} : h.allowed ? {allowed: true, as: h.label || h.kind, how: 'GET https://newjazzcity.pages.dev/api/relay/message (a Sign-In with Ethereum message that cannot move funds), sign it, POST /api/relay/enter {nonce, signature}'}
   : {allowed: false, why: h.why || 'Relay entry is for holders.', ...(h.getThere ? {getThere: h.getThere} : {})};
 /** Plain ?address= (no agentId): check the wallet against each ERC-8004 agent it holds or acts as (at most 5). */
 export async function relayCheckAddress(args, deps) {
@@ -58,7 +58,7 @@ export async function relayCheckAddress(args, deps) {
   if (!ADDR.test(wallet)) throw Object.assign(Error('address is the full 0x wallet.'), {status: 400});
   const t = await withTimeout(deps.title({address: wallet}), 9000, 'agent lookup').catch(e => ({error: e.message}));
   const ids = Array.isArray(t?.agents) ? t.agents.map(a => Number(a.agentId)).filter(Number.isSafeInteger).slice(0, 3) : [];
-  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: false, why: e.message})) : null;
+  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: null, retry: true, why: `${e.message}: the site decides at entry; or GET https://newjazzcity.pages.dev/api/relay/holder?wallet=${wallet}`})) : null;
   const hl = holder ? {holder, entry: entryLine(holder)} : {};
   if (!ids.length) return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: false, agents: [], ...hl,
     why: t?.error ? `Agent lookup unavailable: ${t.error}` : 'No ERC-8004 agent on Robinhood Chain for this wallet: register one (identity is check 1).',
@@ -118,7 +118,7 @@ export async function relayCheck(args, deps) {
   }
 
   const checks = [identity, payee, notUs, ...(builder ? [builder] : [])];
-  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: false, why: e.message})) : null;
+  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: null, retry: true, why: `${e.message}: the site decides at entry; or GET https://newjazzcity.pages.dev/api/relay/holder?wallet=${wallet}`})) : null;
   return {schema: 'doj-relay-check/v1', standard: 'DoJ Standard No. 2 (Relay Jobs) §3', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
     eligible: checks.every(c => c.pass), checks, ...(holder ? {holder, entry: entryLine(holder)} : {}),
     payout: {escrow: 'Bull agreement on Robinhood Chain', payer: JOBS_POOL, payee: wallet, conditions: [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}],
