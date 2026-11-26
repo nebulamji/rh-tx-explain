@@ -16,7 +16,7 @@ const WINDOW = 29000n, WINDOWS = 8; // the public RPC allows ~30k blocks per log
 const PAYEE_TOKENS = ['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc'];
 const PAYEE_DAYS = 14, PAYEE_STEP = 100000n; // the read proxy allows 100k blocks per address-filtered log query
 const BATCH = 20; // and refuses a JSON-RPC batch much past 20 calls
-const PAYEE_MAX = 5000, PAYEE_BUDGET = 15000;
+const PAYEE_MAX = 5000, PAYEE_BUDGET = 15000, WIDE_STEP = 9000000n;
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
 const amount = d => BigInt(d && d !== '0x' ? d : '0x0');
@@ -32,7 +32,7 @@ async function batch(calls) {
   if (!calls.length) return [];
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
-      const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
+      const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}); // a hung proxy call (~10.7 s under load) retries instead of waiting
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
     } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
@@ -61,6 +61,15 @@ async function readPayees(me, days) {
   const secs = now && then ? Number(BigInt(now.timestamp) - BigInt(then.timestamp)) : 0;
   const perSec = secs > 0 ? Number(PAYEE_STEP) / secs : 10; // Robinhood Chain runs about 9-10 blocks a second
   const span = BigInt(Math.ceil(days * 86400 * perSec)), start = latest > span ? latest - span : 0n;
+  // Wide windows first (laptop 21:55Z, send_check took 153 s): the read proxy answers address-filtered queries over ≤9M
+  // blocks in well under a second, so 14 days is one or two queries. If a wide query fails (a very busy wallet), the
+  // 100K-block stepping below runs as before.
+  const wide = [];
+  for (let to = latest; ; to -= WIDE_STEP) { const from = to - WIDE_STEP + 1n > start ? to - WIDE_STEP + 1n : start;
+    // one token per query: the node allows wide ranges only with one value per filter position
+    for (const t of PAYEE_TOKENS) wide.push(['eth_getLogs', [{address: t, topics: [TRANSFER, pad(me)], fromBlock: hex(from), toBlock: hex(to)}]]); if (from === start) break; }
+  const wideOut = await rpc(wide).catch(() => null);
+  if (Array.isArray(wideOut) && wideOut.length === wide.length && wideOut.every(Array.isArray) && wideOut.reduce((n, x) => n + x.length, 0) < 9000) return payeesFrom(wideOut, me, days, start, latest, null, true);
   const calls = [];
   for (let to = latest; ; to -= PAYEE_STEP) {
     const from = to - PAYEE_STEP + 1n > start ? to - PAYEE_STEP + 1n : start;
@@ -74,6 +83,9 @@ async function readPayees(me, days) {
     const part = await rpc(calls.slice(i, i + BATCH)); out.push(...part); rows += part.reduce((n, x) => n + (x?.length || 0), 0);
     if (i + BATCH < calls.length && (rows > PAYEE_MAX || Date.now() - began > PAYEE_BUDGET)) { cut = BigInt(calls[i + BATCH - 1][1][0].fromBlock); break; }
   }
+  return payeesFrom(out, me, days, start, latest, cut, !cut && !out.some(x => x === null));
+}
+function payeesFrom(out, me, days, start, latest, cut, complete) {
   const payees = new Map();
   for (const logs of out) for (const l of logs || []) {
     if (l.topics.length !== 3 || amount(l.data) === 0n) continue;
@@ -81,7 +93,7 @@ async function readPayees(me, days) {
     if (BURN.has(to) || to === me) continue;
     if (!payees.has(to) || payees.get(to).block < block) payees.set(to, {block, token: l.address.toLowerCase() === PAYEE_TOKENS[0] ? 'USDG' : '$JAZZ', tx: l.transactionHash});
   }
-  return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete: !cut && !out.some(x => x === null)};
+  return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete};
 }
 async function read(address) {
   if (!isAddr(address)) throw new Error('address (0x…) is required.');
@@ -154,4 +166,28 @@ export async function sendCheck(from, to) {
     looksLike: [...alikeKnown, ...alikeSeen].slice(0, 5).map(full), poisonedHistory: result.flags,
     payeeWindow: result.payeeWindow, note: 'Native ETH payments leave no log and are not counted. Always compare all 42 characters.',
     by: result.by};
+}
+
+// send_check within ~10 s (laptop 21:55Z: many MCP clients give up near 60 s). A blocklisted payee answers at once; a read
+// still running after the budget answers PENDING as an error (never a verdict, and never charged), keeps running in the
+// background (waitUntil) and lands in the cache, so asking again shortly gets the full answer.
+const sendInflight = new Map(), sendMemo = new Map();
+const SEND_TTL = 5 * 60e3;
+const cacheKey = k => new Request('https://send-check.cache/v1/' + k);
+export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default} = {}) {
+  if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
+  if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
+  const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
+  const m = sendMemo.get(k); if (m && now - m.at < SEND_TTL) return {...m.value, cached: true};
+  const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
+  const onList = listed(to.toLowerCase());
+  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  let p = sendInflight.get(k);
+  if (!p) { p = sendCheck(from, to).then(v => { sendMemo.set(k, {at: Date.now(), value: v}); if (sendMemo.size > 500) sendMemo.clear();
+      if (cache) return cache.put(cacheKey(k), new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}).then(() => v); return v; })
+      .finally(() => sendInflight.delete(k)); sendInflight.set(k, p); }
+  waitUntil?.(p.catch(() => {}));
+  const v = await Promise.race([p, new Promise(r => setTimeout(() => r(null), budgetMs))]);
+  if (v) return v;
+  throw Object.assign(new Error('PENDING: still reading this wallet\'s payment history (a first read takes longer). Do not send yet; ask again in about 30 seconds. Nothing was charged.'), {status: 503, retryAfter: 30});
 }
