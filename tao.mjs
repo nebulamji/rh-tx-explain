@@ -83,7 +83,15 @@ export async function taoSubnets(args = {}, deps = {}) {
   const sem = new Map();
   if (q && deps.semantic !== false) {
     try {
-      const j = await getJson(`${METAGRAPH}/api/v1/search/semantic?q=${encodeURIComponent(q)}`, deps.fetcher ?? hostFetch), w = {n: 0};
+      // One semantic answer per normalized query per hour, from the edge cache (Metagraphed's terms: cache what you can).
+      const cache = deps.cache === undefined ? globalThis.caches?.default : deps.cache, key = `https://tao-semantic.cache/v1?q=${encodeURIComponent(q)}`;
+      let j = cache ? await cache.match(key).then(r => r ? r.json() : null).catch(() => null) : null;
+      if (!j) {
+        j = await getJson(`${METAGRAPH}/api/v1/search/semantic?q=${encodeURIComponent(q)}`, deps.fetcher ?? hostFetch);
+        if (cache) await cache.put(key, new Response(JSON.stringify({ok: true, data: {results: Array.isArray(j.data?.results) ? j.data.results.slice(0, 50) : []}}),
+          {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=3600'}})).catch(() => {});
+      }
+      const w = {n: 0};
       for (const x of (Array.isArray(j.data?.results) ? j.data.results : [])) {
         const n = Number(x?.netuid); if (!Number.isInteger(n) || sem.has(n)) continue;
         sem.set(n, {score: Number(x.score) || 0, about: x.type === 'subnet' ? str(x.subtitle, 160, w) : null});
