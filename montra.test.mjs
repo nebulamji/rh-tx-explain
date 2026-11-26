@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {launchCalldata, attributionSuffix, sel, LAUNCH_SIG, montraLaunch, montraMenu, MONTRA_RPC, MONTRA_REGISTRY} from './montra.mjs';
+import {refreshAirportChecks} from './tao.mjs';
+
+// Golden: the same LaunchParams encoded by viem's encodeFunctionData with Montra's published LaunchFactory ABI (11-26).
+const GOLDEN = '0x579ba2d5000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000001e00000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000abababababababababababababababababababababababababababababababab00000000000000000000000000000000000000000000000000000000000005200000000000000000000000000000000000000000000000000000000000000540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e4a617a7a204361742054687265650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007484f5448454144000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012697066733a2f2f626166796578616d706c650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000002e68747470733a2f2f6170692e6d6f6e7472616d61726b6574732e78797a2f6d657461646174612f782f696d616765000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e41204a617a7a436174277320636f696e2e20c3bc6ec3af636f6465206f6b000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001c68747470733a2f2f782e636f6d2f4a415a5a574f524c445045414345000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001d68747470733a2f2f6e65776a617a7a636974792e70616765732e646576000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
+const P = {name: 'Jazz Cat Three', symbol: 'HOTHEAD', metadataURI: 'ipfs://bafyexample', logo: 'https://api.montramarkets.xyz/metadata/x/image', description: 'A JazzCat\'s coin. ünïcode ok',
+  telegram: '', twitter: 'https://x.com/JAZZWORLDPEACE', discord: '', website: 'https://newjazzcity.pages.dev', extra: '', configId: 16, supply: 0, salt: 'ab'.repeat(32), firstBuyAmount: 0, firstBuyMinOut: 0};
+
+test('montra: launch selector is the documented 0x579ba2d5', () => assert.equal(sel(LAUNCH_SIG), '579ba2d5'));
+test('montra: LaunchParams encode exactly as viem does with Montra\'s ABI', () => assert.equal(launchCalldata(P), GOLDEN));
+test('montra: ERC-8021 suffix matches Montra\'s documented example, and bad codes are refused', () => {
+  assert.equal(attributionSuffix('my-terminal'), '6d792d7465726d696e616c0b0080218021802180218021802180218021');
+  assert.throws(() => attributionSuffix('NJ'), /3-32/); assert.throws(() => attributionSuffix('Bad_Code'), /3-32/);
+});
+
+// A fake Montra RPC: registry -> factory -> menu -> predictTokenAddress -> getCode -> simulation.
+const FACTORY = '0x38d3ef3a06d18fa3286fb5deafe611be725fcd15', TOKEN = '0x' + 'cc'.repeat(20);
+const w = n => BigInt(n).toString(16).padStart(64, '0');
+const row = ({quote = 0, fee, early = 0, window = 0, enabled = 1}) => '0x' + [0, quote, 10n ** 27n, 200, 0, 0, 0, fee, 0, 4000, 0, early, window, 0, 0, 3600, 25, 0, enabled, 1].map(w).join('');
+const ROWS = [row({fee: 10000}), row({fee: 20000}), row({fee: 20000, early: 990000, window: 30}), row({fee: 20000, early: 990000, window: 60, enabled: 0})];
+function fakeRpc(log = []) {
+  return async (u, init) => {
+    assert.equal(u, MONTRA_RPC);
+    const calls = JSON.parse(init.body); log.push(calls);
+    const answer = c => {
+      if (c.method === 'eth_getCode') return '0x';
+      const d = c.params[0].data, to = c.params[0].to.toLowerCase();
+      if (to === MONTRA_REGISTRY.toLowerCase() && d === '0x' + sel('FACTORY()')) return '0x' + 'f'.repeat(64);
+      if (to === MONTRA_REGISTRY.toLowerCase()) return '0x' + w(FACTORY);
+      if (d === '0x' + sel('launchEnabled()')) return '0x' + w(1);
+      if (d === '0x' + sel('launchFee()')) return '0x' + w(0);
+      if (d === '0x' + sel('configCount()')) return '0x' + w(ROWS.length);
+      if (d.startsWith('0x' + sel('getConfig(uint256)'))) return ROWS[Number(BigInt('0x' + d.slice(10)))];
+      if (d.startsWith('0x' + sel('predictTokenAddress(address,bytes32,uint256)'))) return '0x' + w(TOKEN);
+      if (d.startsWith('0x579ba2d5')) return '0x' + w(TOKEN) + 'ee'.repeat(32);
+      throw Error('unexpected ' + d.slice(0, 10));
+    };
+    return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, result: answer(c)}))), {status: 200});
+  };
+}
+
+test('montra_launch: picks the enabled HYPE row for the tier and window, simulates, and adds no builder code unless one is set', async () => {
+  const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: '$meow', noImage: true}, {fetcher: fakeRpc()});
+  assert.equal(r.status, 'ready'); assert.equal(r.config.configId, 2); assert.equal(r.config.antiSnipeSeconds, 30); assert.equal(r.config.feeTierPct, 2);
+  assert.equal(r.transaction.to, FACTORY); assert.equal(r.transaction.chainId, 99901); assert.equal(r.transaction.value, '0x0');
+  assert.ok(r.transaction.data.startsWith('0x579ba2d5')); assert.ok(!r.transaction.data.endsWith('80218021802180218021802180218021'));
+  assert.equal(r.attribution, 'none'); assert.equal(r.simulation.ok, true); assert.equal(r.predictedToken, TOKEN); assert.equal(r.sendVia, MONTRA_RPC);
+  assert.equal(r.execution, false); assert.equal(r.custody, false); assert.match(r.notes.join(' '), /never signs/);
+  const coded = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: fakeRpc(), builderCode: 'newjazzcity'});
+  assert.ok(coded.transaction.data.endsWith(attributionSuffix('newjazzcity'))); assert.match(coded.attribution, /newjazzcity/);
+  const off = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true, antiSnipeSeconds: 60}, {fetcher: fakeRpc()});
+  assert.equal(off.status, 'refused'); assert.equal(off.code, 'no-row'); // the 60s row is switched off
+});
+
+test('montra_launch: refuses bad input and asks for metadata first; never uploads for the caller', async () => {
+  const f = async () => { throw Error('must not be called'); };
+  assert.equal((await montraLaunch({creator: 'nope', name: 'x', symbol: 'X'}, {fetcher: f})).status, 'refused');
+  assert.equal((await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'x', symbol: 'X', feeTierPct: 4}, {fetcher: f})).status, 'refused');
+  assert.equal((await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'x', symbol: 'X', logo: 'javascript:alert(1)', metadataURI: 'ipfs://a'}, {fetcher: f})).status, 'refused');
+  const m = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'x', symbol: 'X'}, {fetcher: f});
+  assert.equal(m.status, 'needs-metadata'); assert.equal(m.steps.length, 2); assert.match(m.steps[0].request, /^POST https:\/\/api\.montramarkets\.xyz/);
+});
+
+test('montra menu: one batch of at most 50 rows (Montra\'s cap), cached', async () => {
+  const log = [], kvStore = new Map(), kv = {get: async k => kvStore.has(k) ? JSON.parse(kvStore.get(k)) : null, put: async (k, v) => kvStore.set(k, v)};
+  const m = await montraMenu({fetcher: fakeRpc(log), kv});
+  assert.ok(log.every(b => b.length <= 50)); assert.equal(m.menu.length, 3); assert.equal(m.factory, FACTORY);
+  const n = log.length; await montraMenu({fetcher: fakeRpc(log), kv}); assert.equal(log.length, n);
+});
+
+test('airport: when the first Elysium RPC fails, the next one answers (11-26 Worker read gap)', async () => {
+  const fetcher = async (u, init) => {
+    if (u.includes('montramarkets')) throw Error('down');
+    const calls = JSON.parse(init.body); const many = Array.isArray(calls) ? calls : [calls];
+    const res = many.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_chainId' ? (u.includes('kinetiq') ? '0x1863d' : '0x3c4') : c.method === 'eth_blockNumber' ? '0x10' : '0x'}));
+    return new Response(JSON.stringify(Array.isArray(calls) ? res : res[0]), {status: 200});
+  };
+  const c = await refreshAirportChecks({}, {fetcher, force: true});
+  assert.equal(c.outposts.elysium.up, true); assert.equal(c.outposts.elysium.chainId, 99901);
+});
