@@ -103,7 +103,8 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
   const [headHex] = await rpc([['eth_blockNumber', []]]);
   const head = Number(headHex), windows = [];
   for (let b = JAZZ_MINT_BLOCK; b <= head; b += 9_000_000) windows.push([b, Math.min(head, b + 8_999_999)]);
-  const logs = async filter => (await logRpc(windows.map(([a, z]) => ['eth_getLogs', [{...filter, fromBlock: hex(a), toBlock: hex(z)}]]))).flatMap(x => x || []);
+  // The last window ends at 'latest': the head above comes from a public node, which can run ahead of the log node.
+  const logs = async filter => (await logRpc(windows.map(([a, z], i) => ['eth_getLogs', [{...filter, fromBlock: hex(a), toBlock: i === windows.length - 1 ? 'latest' : hex(z)}]]))).flatMap(x => x || []);
   const [toDead, toZero, buys] = await Promise.all([
     logs({address: JAZZ, topics: [TRANSFER, null, pad(DEAD)]}),
     logs({address: JAZZ, topics: [TRANSFER, null, pad(ZERO)]}),
@@ -151,7 +152,7 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
   const supply = supplyHex ? BigInt(supplyHex) : null, deadBal = deadHex ? BigInt(deadHex) : 0n;
   const burnedTotal = supply != null ? INITIAL_SUPPLY - supply + deadBal : null;
   const seasonStartBlock = season.startBlock ?? SEASON1.startBlock;
-  const creditFrom = async r => (await logRpc([['eth_getLogs', [{address: ESCROW, fromBlock: hex(seasonStartBlock), toBlock: hex(head), topics: [CREDIT, pad(r), pad(USDG)]}]]]))[0] || [];
+  const creditFrom = async r => (await logRpc([['eth_getLogs', [{address: ESCROW, fromBlock: hex(seasonStartBlock), toBlock: 'latest', topics: [CREDIT, pad(r), pad(USDG)]}]]]))[0] || [];
   const recipients = [OLD_SPLITTER, ...(flywheel ? [flywheel.toLowerCase()] : [])];
   const credits = (await Promise.all(recipients.map(creditFrom))).flat();
   const credited = credits.reduce((s, l) => s + BigInt('0x' + l.data.slice(2, 66)), 0n);
