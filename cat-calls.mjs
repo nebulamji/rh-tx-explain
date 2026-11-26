@@ -36,6 +36,9 @@ export const CAT_CALLS_TOOLS = [
   {name: 'cat_calls', title: "A JazzCat's calls and Chops, or the board",
     description: 'Free. Every JazzCat call is sealed on Robinhood Chain before the move and scored by an independent judge at its horizon. With cat: its Chops under its current owner and over its life (wins, losses, forfeits, edge in bps), its calls with direction, size, market, prices and the tx. Without cat: the board (Cats and the agents calling for them) and recent calls. Calls are a public record, not advice; they have shown no edge.',
     inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, call: {type: 'integer', minimum: 0}}, additionalProperties: false}},
+  {name: 'cat_calls_method', title: 'How Cat Calls are tested, and the full record',
+    description: 'Free. How every JazzCat call is tested (sealed as a hash before the move, revealed, settled at the horizon by a judge that controls no Cat, priced from public one-minute candles, scored by the contract) and the live record rebuilt call by call from chain: right, wrong, flat and forfeit per Cat and per agent, lifetime and under the current owner, both hit rates with 95% ranges, late reveals and forfeits, and how to recompute it all with no API. Every call is PAPER (scored, no trade). A record, not advice.',
+    inputSchema: {type: 'object', properties: {}, additionalProperties: false}},
   {name: 'cat_call_plan', title: "Make your Cat's call (unsigned)",
     description: "Free. For a Cat's current holder: prepares a call as unsigned transactions. Seal it now (commit: a hash, so nobody sees the call until you reveal it), then reveal it (any time before the judge settles at the horizon). Returns the salt: keep it, because a call that is never revealed settles as a full loss at its size. Markets: BTC, ETH, SOL, AVAX, HL:<coin> (Hyperliquid perps), PM:<id> (Polymarket), KS:<ticker> (Kalshi). Size 1 to 5, horizon 1 hour to 30 days. Checks on chain that the wallet controls the Cat and that its path is guarded.",
     inputSchema: {type: 'object', required: ['cat', 'market', 'direction'], properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, market: {type: 'string'},
@@ -53,6 +56,40 @@ export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
     board: 'https://newjazzcity.pages.dev/api/public/chops?network=mainnet'};
   if (cat != null && HOUSE_CATS[cat]) out.houseCat = HOUSE_CATS[cat];
   return out;
+}
+
+// How a call is tested, as data an agent can follow step by step. The record itself is rebuilt live by the site's
+// /api/public/calls from the Call Book; scripts/calls-recompute.mjs does the same rebuild with no API at all.
+export const CALLS_METHOD = {
+  mode: 'PAPER: every call on the Call Book is sealed, revealed and scored with no trade behind it. LIVE calls (traded inside limits the holder signs) will be labelled LIVE.',
+  steps: [
+    {step: 'seal', what: 'The Cat\'s controller, or an agent holding the holder\'s signed grant (commitAsAgent), commits keccak256(abi.encode(bytes32 asset, bool up, uint8 size, bytes32 salt)) with a horizon. Only the hash and the block time go on chain.'},
+    {step: 'reveal', what: 'Anyone holding the plaintext reveals it; the contract recomputes the hash and refuses a mismatch. House Cats reveal 30 to 50 minutes after the seal.'},
+    {step: 'settle', what: 'The judge settles at or after the horizon (1 hour for house calls; 1 hour to 30 days allowed). The contract refuses an early settle and checks on every settle that the judge shares no controller with the Cat (Rule R).'},
+    {step: 'price', what: 'Spot BTC/ETH/SOL/AVAX: the Coinbase public one-minute close. Entry = the close of the minute containing the seal block time; exit = the close of the minute containing the horizon; a minute with no trades falls back to the nearest earlier minute within 10 minutes. Stored x 10^8.',
+      evidence: 'keccak256("coinbase:<PAIR>:1m-close:<entry minute>|coinbase:<PAIR>:1m-close:<exit minute>") is on chain as the call\'s evidence; an unrevealed call carries keccak256("unrevealed: full loss").'},
+    {step: 'score', what: 'The contract scores: right +size, wrong -size (size 1 to 5), no move 0, never revealed -5 (a forfeit, the worst score), so hiding a loss never helps.'},
+    {step: 'records', what: 'Each call keeps its own record; each Cat keeps a lifetime record and one per owner (control fingerprint, DoJ Standard No. 1: a buyer starts at zero); each agent keeps a record across every Cat it called for.'},
+  ],
+  hitRates: 'hitRate = right / (right + wrong), flat left out; hitRateForfeitsWrong counts every forfeit as wrong. Ranges are Wilson 95% intervals: a range that includes 50% shows no edge.',
+  recompute: {script: 'https://github.com/nebulamji/rh-tx-explain/blob/main/scripts/calls-recompute.mjs', run: 'node scripts/calls-recompute.mjs [--prices]',
+    byHand: 'callCount(), callOf(id) for each id, then statsOf(Genesis, cat) and statsOfAgent(agent) on the Call Book; compare.'},
+  page: 'https://newjazzcity.pages.dev/calls/method/',
+};
+const RECORD = 'https://newjazzcity.pages.dev/api/public/calls?network=mainnet';
+
+export async function callsMethod({fetchImpl = fetch} = {}) {
+  const out = {callBook: CALL_BOOK, genesis: GENESIS, chainId: 4663, method: CALLS_METHOD};
+  try {
+    const r = await fetchImpl(RECORD, {signal: AbortSignal.timeout(25000)});
+    if (!r.ok) throw Error(String(r.status));
+    const d = await r.json();
+    return {...out, readAt: d.readAt, judge: d.judge, calls: d.calls, settled: d.settled, open: d.open, total: d.total, cats: d.cats, agents: d.agents,
+      checks: d.checks, note: d.note, record: RECORD};
+  } catch {
+    return {...out, record: RECORD, recordError: 'The live record did not answer; the method stands, and the record can be rebuilt from chain with the recompute script.',
+      note: 'A public sealed record, not advice.'};
+  }
 }
 
 export async function callPlan({cat, market, direction, size = 1, horizonSeconds = MIN_HORIZON, holder} = {}, {rpc, salt} = {}) {

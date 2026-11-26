@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commitmentOf, HOUSE_CATS, marketCode, callPlan, catCalls, CAT_CALLS_TOOLS, CALL_BOOK} from './cat-calls.mjs';
+import {commitmentOf, HOUSE_CATS, marketCode, callPlan, catCalls, callsMethod, CALLS_METHOD, CAT_CALLS_TOOLS, CALL_BOOK} from './cat-calls.mjs';
 
 // The same commitment the Call Book computes (checked against commitmentOf on mainnet by jazzcats scripts/cat-calls-rule.mjs).
 test('commitment matches the Call Book', () => {
@@ -49,5 +49,20 @@ test('cat_calls reads the public board and adds a house Cat\'s rule', async () =
   let asked;
   const out = await catCalls({cat: 2}, {fetchImpl: async u => { asked = u; return new Response(JSON.stringify({cat: 2, lifetime: {settled: 6}})); }});
   assert.match(asked, /cat=2$/);assert.equal(out.lifetime.settled, 6);assert.equal(out.houseCat, 'the chaser');assert.equal(out.rule, undefined, 'no strategy on a public read');assert.match(out.note, /not advice/);
-  assert.deepEqual(CAT_CALLS_TOOLS.map(t => t.name), ['cat_calls', 'cat_call_plan']);
+  assert.deepEqual(CAT_CALLS_TOOLS.map(t => t.name), ['cat_calls', 'cat_calls_method', 'cat_call_plan']);
+});
+
+test('cat_calls_method: the method plus the live record, and the method alone when the record is down', async () => {
+  let asked;
+  const rec = {readAt: '2026-11-26T15:40:00.000Z', judge: '0xf4dd', calls: 259, settled: 256, open: 3, total: {right: 118, wrong: 133, flat: 2, forfeit: 3},
+    cats: [{cat: 1, personality: 'the contrarian'}], agents: [], checks: {rebuiltMatchesContract: true}, note: 'not advice'};
+  const out = await callsMethod({fetchImpl: async u => { asked = u; return new Response(JSON.stringify(rec)); }});
+  assert.match(asked, /\/api\/public\/calls\?network=mainnet$/);
+  assert.equal(out.total.right, 118);assert.equal(out.callBook, CALL_BOOK);assert.equal(out.checks.rebuiltMatchesContract, true);
+  assert.deepEqual(out.method.steps.map(s => s.step), ['seal', 'reveal', 'settle', 'price', 'score', 'records']);
+  assert.match(out.method.mode, /^PAPER/);
+  const down = await callsMethod({fetchImpl: async () => new Response('no', {status: 503})});
+  assert.ok(down.recordError);assert.equal(down.method, CALLS_METHOD);assert.equal(down.total, undefined);
+  // Personalities only: nothing in the method names a rule, a lookback or a size per Cat.
+  assert.doesNotMatch(JSON.stringify(CALLS_METHOD), /follow|fade|lookback|minutes of|loyalty|craving|courage/i);
 });
