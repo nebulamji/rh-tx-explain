@@ -42,3 +42,11 @@ test('builder gate: not on HEY, or no ships, fails the integration leg only', as
   assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'integration', project: 'thin'}, deps({hey: async () => ({researchLevel: 'LISTED', ships: []})}))).eligible, false);
   assert.equal((await relayCheck({agentId: 9, wallet: W, leg: 'settlement'}, deps({hey: async () => null}))).eligible, true);
 });
+import {relayCheckAddress} from './relay-check.mjs';
+test('plain ?address= checks every agent the wallet holds', async () => {
+  const d = deps({title: async x => typeof x === 'object' ? {agents: [{agentId: 9}, {agentId: 10}]} : {agentId: x, owner: W, wallet: W, control: {root: W}, chainOfTitle: {transfers: []}}});
+  const r = await relayCheckAddress({address: W}, d);
+  assert.equal(r.agents.length, 2); assert.equal(r.eligible, true);
+  const none = await relayCheckAddress({address: W}, deps({title: async () => ({agents: []})}));
+  assert.equal(none.eligible, false); assert.match(none.why, /No ERC-8004 agent/);
+});
