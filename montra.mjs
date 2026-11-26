@@ -14,7 +14,7 @@ export const LAUNCH_SIG = 'launch((string,string,string,(string,string,(string,s
 const TIERS = [1, 2, 3, 5, 10];                    // percent of every trade
 const WINDOWS = [0, 5, 10, 30, 60, 300, 900, 1800]; // anti-snipe seconds Montra's form offers today
 const MENU_SCAN = 48;                              // HYPE rows sit at the front of the menu; one batch (Montra's cap is 50)
-const MENU_KEY = 'montra:menu:v1', MENU_TTL = 10 * 60 * 1000;
+const MENU_KEY = 'montra:menu:v2', MENU_TTL = 10 * 60 * 1000, CHUNK = 16;
 const ERC8021_MARKER = '80218021802180218021802180218021';
 
 export const sel = s => bytesToHex(keccak_256(utf8ToBytes(s))).slice(0, 8);
@@ -85,7 +85,13 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
   if (!/^0x[0-9a-f]{40}$/.test(factory) || /^0x0+$/.test(factory)) throw Error('Montra\'s registry names no factory');
   const head = await rpc(fetcher, [ethCall(factory, sel('launchEnabled()')), ethCall(factory, sel('launchFee()')), ethCall(factory, sel('configCount()'))]);
   const count = Number(BigInt(head[2].result || '0x0')), n = Math.min(count, MENU_SCAN);
-  const rows = await rpc(fetcher, Array.from({length: n}, (_, i) => ethCall(factory, sel('getConfig(uint256)') + word(i))));
+  // Batches of 16, and a row a busy node failed is asked once more on its own (11-26: the Worker got part of a 48-row
+  // batch and cached a menu missing the row it needed). A menu with any row unread is never cached.
+  const rowCall = i => ethCall(factory, sel('getConfig(uint256)') + word(i));
+  let rows = [];
+  for (let i = 0; i < n; i += CHUNK) rows = rows.concat(await rpc(fetcher, Array.from({length: Math.min(CHUNK, n - i)}, (_, k) => rowCall(i + k))));
+  for (let i = 0; i < rows.length; i++) if (!rows[i].result) { try { [rows[i]] = await rpc(fetcher, [rowCall(i)]); } catch {} }
+  const unread = rows.filter(r => !r.result).length;
   const menu = [];
   rows.forEach((r, id) => {
     const d = String(r.result || '').slice(2); if (d.length < 64 * 20) return;
@@ -94,8 +100,9 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
     if (!/^0x0{40}$/.test(quote) || w(18) !== 1n || w(19) !== 1n) return; // HYPE-quoted, enabled, exists
     menu.push({configId: id, feePips: Number(w(7)), antiSnipeSeconds: w(11) > 0n ? Number(w(12)) : 0, baseSupply: String(w(2))});
   });
-  const out = {at: now, factory, launchEnabled: BigInt(head[0].result || '0x0') === 1n, launchFee: String(BigInt(head[1].result || '0x0')), menu};
-  if (kv) { try { await kv.put(MENU_KEY, JSON.stringify(out), {expirationTtl: 900}); } catch {} }
+  if (head.some(h => !h.result)) throw Object.assign(Error('Montra\'s RPC is busy: try again in a minute.'), {code: 'busy'});
+  const out = {at: now, factory, launchEnabled: BigInt(head[0].result) === 1n, launchFee: String(BigInt(head[1].result)), menu, unread};
+  if (kv && !unread) { try { await kv.put(MENU_KEY, JSON.stringify(out), {expirationTtl: 900}); } catch {} }
   return out;
 }
 
@@ -128,6 +135,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   let m; try { m = await montraMenu({fetcher, kv, now}); } catch (e) { return refuse(e.message, e.code === 'busy' ? 'busy' : 'unavailable'); }
   if (!m.launchEnabled) return refuse('Montra has paused launches right now.', 'paused');
   const row = m.menu.find(r => r.feePips === tier * 10000 && r.antiSnipeSeconds === window);
+  if (!row && m.unread) return refuse(`Montra's RPC answered only part of its launch menu (${m.unread} rows unread): try again in a minute.`, 'busy');
   if (!row) return refuse(`Montra has no enabled HYPE launch at ${tier}% with a ${window}s anti-snipe window right now.`, 'no-row');
   const salt = args.salt ? String(args.salt).replace(/^0x/, '') : hex(keccak_256(utf8ToBytes(`newjazzcity:montra:${creator.toLowerCase()}:${symbol}:${name}`)));
   if (!/^[0-9a-fA-F]{64}$/.test(salt)) return refuse('salt is 32 bytes of hex.');
