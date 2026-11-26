@@ -29,7 +29,13 @@ export const ISSUER_TOKENS = new Set(['0x1f243c6638a6becd787f326b240227687a3835b
 export const HORIZONS = {'1h': 3600, '24h': 86400, '7d': 7 * 86400};
 export const RUG_MULTIPLE = 0.1, LOOKBACK_SECONDS = 6 * 3600, SOLD_WITHIN_SECONDS = 86400, MIN_VENUE_SHARE = 0.05;
 // The official RPC allows 10M-block windows for single-value topic filters (100K when a position ORs values).
-export const LOG_WINDOW = 9_000_000, POOL_SEARCH_BLOCKS = 45_000_000, BATCH = 12;
+export const LOG_WINDOW = 9_000_000, POOL_SEARCH_BLOCKS = 45_000_000, BATCH = 6, RPC_MAX_BATCH = 40; // the read proxy refuses batches over 40 calls
+// One scoring may spend this long on chain reads; past it the answer is a clear 'busy, try again' rather than no answer.
+export const READ_BUDGET_MS = 40_000, BUSY_RETRY_SECONDS = 60;
+// The error every failed chain read becomes: says what happened, that nothing was scored, and when to retry.
+export class CalloutBusy extends Error {
+  constructor(detail) { super(`Robinhood Chain's read RPC is busy or refused a read while scoring this call (${detail}). Nothing was scored; try again in about a minute.`); this.code = 'rpc-busy'; this.retryAfterSeconds = BUSY_RETRY_SECONDS; }
+}
 
 const hex = n => '0x' + BigInt(n).toString(16);
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
@@ -51,17 +57,25 @@ function str(d) { // ABI string return, or bytes32 for old tokens
 
 async function one(rpc, method, params) { const [r] = await rpc([[method, params]]); return r; }
 
-// Many filters over many windows, in batches; a window that errors (too many results) is split and re-read.
-export async function logsMany(rpc, jobs) {
+// Many filters over many windows, in batches; a window that errors (too many results) is split and re-read. A batch the
+// RPC refuses whole (busy, rate limit) is retried after a pause, never split: splitting a refused batch multiplies the
+// reads exactly when the RPC is asking for fewer.
+export async function logsMany(rpc, jobs, {sleep = ms => new Promise(r => setTimeout(r, ms)), deadline = Infinity, now = () => Date.now()} = {}) {
   let queue = jobs.map((j, k) => ({...j, k})), out = jobs.map(() => []);
   while (queue.length) {
     const next = [];
     for (let i = 0; i < queue.length; i += BATCH) {
       const part = queue.slice(i, i + BATCH);
-      const res = await rpc(part.map(j => ['eth_getLogs', [{...j.filter, fromBlock: hex(j.from), toBlock: hex(j.to)}]]));
+      let res = null, last = '';
+      for (let attempt = 0; attempt < 3 && !res; attempt++) {
+        if (now() > deadline) throw new CalloutBusy('the read budget ran out');
+        try { res = await rpc(part.map(j => ['eth_getLogs', [{...j.filter, fromBlock: hex(j.from), toBlock: hex(j.to)}]])); }
+        catch (e) { last = String(e?.message || e).slice(0, 80); await sleep(1500 * 2 ** attempt); }
+      }
+      if (!res) throw new CalloutBusy(last || 'log read refused');
       part.forEach((j, n) => {
         if (Array.isArray(res[n])) out[j.k].push(...res[n]);
-        else if (j.to - j.from < 20_000) throw Error('log read failed');
+        else if (j.to - j.from < 20_000) throw new CalloutBusy('a log read failed even at 20,000 blocks');
         else { const mid = Math.floor((j.from + j.to) / 2); next.push({...j, to: mid}, {...j, from: mid + 1}); }
       });
     }
@@ -81,7 +95,9 @@ export async function blockAt(ts, {rpc, head, headTs}) {
   const loN = Math.min(head - 1, Math.max(1, Math.floor(est - spread)));
   let lo = {n: loN, t: null}, hi = {n: Math.min(head, Math.max(loN + 1, Math.ceil(est + spread))), t: null};
   for (let round = 0; round < 12; round++) {
-    const step = Math.max(1, Math.floor((hi.n - lo.n) / 32)), ns = [];
+    // At most 32 probes a round (the read proxy refuses batches over 40): ceil, not floor, so a 33-63 block bracket is
+    // probed in steps of 2, not 63 single blocks.
+    const step = Math.max(1, Math.ceil((hi.n - lo.n) / 31)), ns = [];
     for (let n = lo.n; n <= hi.n; n += step) ns.push(n);
     if (ns.at(-1) !== hi.n) ns.push(hi.n);
     const res = await rpc(ns.map(n => ['eth_getBlockByNumber', [hex(n), false]]));
@@ -211,7 +227,18 @@ export function callerFlags(callerLogs, caller, {callBlock, revealBlock, soldBy,
   return {wallet: c, heldAtCall: n(held), boughtBetweenCallAndReveal: revealBlock ? n(boughtBetween) : null, sentOrSoldWithin24h: n(sold), boughtWithin24h: n(boughtAfter), flagged: held > 0n || boughtBetween > 0n || boughtAfter > 0n || sold > 0n};
 }
 
-export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
+// Any list of calls in chunks of at most RPC_MAX_BATCH, results back in order: no read path can exceed the proxy's limit.
+export const chunked = (rpc, max = RPC_MAX_BATCH) => async calls => {
+  if (calls.length <= max) return rpc(calls);
+  const out = []; for (let i = 0; i < calls.length; i += max) out.push(...(await rpc(calls.slice(i, i + max)))); return out;
+};
+export async function scoreCallout(args, {rpc: rawRpc, clock = () => Date.now()}) {
+  // Every read goes through: chunks of at most 40 calls, and any transport failure becomes a clear CalloutBusy.
+  const started = clock(), deadline = started + READ_BUDGET_MS, rpc = async calls => {
+    if (clock() > deadline) throw new CalloutBusy('the read budget ran out');
+    try { return await chunked(rawRpc)(calls); } catch (e) { throw e instanceof CalloutBusy ? e : new CalloutBusy(String(e?.message || e).slice(0, 80)); }
+  };
+  const logOpts = {deadline, now: clock};
   const token = String(args?.token || '').toLowerCase();
   if (!isAddr(token)) throw Error('token must be a 0x address on Robinhood Chain');
   const callers = [...new Set((args.callers || []).map(a => String(a).toLowerCase()))];
@@ -219,7 +246,7 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   // One batched read: the head block, the coin's symbol/decimals/supply, and the City wallets' balances of it.
   const first = await rpc([['eth_getBlockByNumber', ['latest', false]], ['eth_call', [{to: token, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: token, data: '0x313ce567'}, 'latest']], ['eth_call', [{to: token, data: '0x18160ddd'}, 'latest']],
     ...CITY_WALLETS.map(w => ['eth_call', [{to: token, data: '0x70a08231' + w.slice(2).padStart(64, '0')}, 'latest']])]);
-  if (!first[0]) throw Error('RPC unavailable');
+  if (!first[0]) throw new CalloutBusy('the head block did not come back');
   const headNum = Number(BigInt(first[0].number)), headTs = Number(BigInt(first[0].timestamp));
   const [, sym, dec, sup, ...bals] = first;
   let callBlock, callTs;
@@ -249,16 +276,16 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   const search = Math.max(0, headNum - POOL_SEARCH_BLOCKS);
   const initJobs = [2, 3].flatMap(pos => windows({address: POOL_MANAGER, topics: pos === 2 ? [V4_INITIALIZE, null, pad(token)] : [V4_INITIALIZE, null, null, pad(token)]}, search, headNum));
   const launchJobs = windows({address: PONS_FACTORY, topics: [PONS_LAUNCH, pad(token)]}, search, headNum);
-  const got = await logsMany(rpc, [...initJobs, ...launchJobs]);
+  const got = await logsMany(rpc, [...initJobs, ...launchJobs], logOpts);
   const pools = poolsFrom(got.slice(0, initJobs.length).flat(), token).filter(p => p.block <= to);
   const launch = got.slice(initJobs.length, initJobs.length + launchJobs.length).flat()[0] || null;
   const curve = launch ? addr(launch.topics[2]) : null, curveQuote = launch ? '0x' + launch.data.slice(26, 66) : null;
 
-  const swapGot = pools.length ? await logsMany(rpc, pools.map(p => ({filter: {address: POOL_MANAGER, topics: [V4_SWAP, p.id]}, from: lookbackBlock, to}))) : [];
+  const swapGot = pools.length ? await logsMany(rpc, pools.map(p => ({filter: {address: POOL_MANAGER, topics: [V4_SWAP, p.id]}, from: lookbackBlock, to})), logOpts) : [];
   const v4 = pools.flatMap((p, i) => swapTrades(swapGot[i], p, decimals));
 
   // The Pons curve's own Buy/Sell events (two single-topic reads: an OR'd topic would cap the window at 100K blocks).
-  const curveGot = curve && QUOTES[curveQuote] ? await logsMany(rpc, [PONS_BUY, PONS_SELL].map(t => ({filter: {address: curve, topics: [t]}, from: lookbackBlock, to}))) : [];
+  const curveGot = curve && QUOTES[curveQuote] ? await logsMany(rpc, [PONS_BUY, PONS_SELL].map(t => ({filter: {address: curve, topics: [t]}, from: lookbackBlock, to})), logOpts) : [];
   const legs = curve ? curveTrades(curveGot.flat(), curve, curveQuote, decimals) : [];
 
   const series = primarySeries([...v4, ...legs]);
@@ -267,7 +294,7 @@ export async function scoreCallout(args, {rpc, clock = () => Date.now()}) {
   const flags = [];
   if (callers.length) {
     const jobs = callers.flatMap(c => [...windows({address: token, topics: [TRANSFER, pad(c)]}, Math.max(0, headNum - POOL_SEARCH_BLOCKS), headNum), ...windows({address: token, topics: [TRANSFER, null, pad(c)]}, Math.max(0, headNum - POOL_SEARCH_BLOCKS), headNum)]);
-    const res = await logsMany(rpc, jobs), per = jobs.length / callers.length;
+    const res = await logsMany(rpc, jobs, logOpts), per = jobs.length / callers.length;
     callers.forEach((c, i) => flags.push(callerFlags(res.slice(i * per, (i + 1) * per).flat(), c, {callBlock, revealBlock, soldBy: (revealBlock || callBlock) + blocksFor(SOLD_WITHIN_SECONDS), decimals})));
   }
   const cityHolds = bals.some(b => b && b !== '0x' && BigInt(b) > 0n);
