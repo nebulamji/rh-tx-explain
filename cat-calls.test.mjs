@@ -47,8 +47,12 @@ test('plan: blockers for an unguarded Cat or a wallet that does not control it',
   assert.equal(b.ready, false);assert.match(b.blockers[0], /does not control/);
   await assert.rejects(callPlan({cat: 7, market: 'DOGE', direction: 'up'}, {rpc: rpcWith(true)}), /market is/);
   await assert.rejects(callPlan({cat: 7, market: 'ETH', direction: 'up', horizonSeconds: 60}, {rpc: rpcWith(true)}), /horizonSeconds/);
+  // Hyperliquid perps are priced by the v3 judge (house Cats call HL:BNB, HL:HYPE, HL:TAO from 2026-11-26 21:00Z)
   const c = await callPlan({cat: 7, market: 'HL:SOL', direction: 'up', holder: ROOT}, {rpc: rpcWith(true)});
-  assert.equal(c.ready, false);assert.match(c.blockers[0], /judge prices BTC, ETH, SOL and AVAX/);
+  assert.ok(!c.blockers.some(x => /judge prices/.test(x)), 'HL perps are priced');
+  // a market code the registry knows but the v3 judge doesn't post is still blocked
+  const d = await callPlan({cat: 7, market: 'PM:123456', direction: 'up', holder: ROOT}, {rpc: rpcWith(true)});
+  assert.equal(d.ready, false);assert.match(d.blockers[0], /judge prices BTC, ETH, SOL, AVAX and Hyperliquid perps/);
 });
 
 test('cat_calls reads the public board and adds a house Cat\'s rule', async () => {
