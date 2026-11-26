@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, blockAt, chunked, logsMany, CalloutBusy, RPC_MAX_BATCH, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
+import {swapTrades, curveTrades, primarySeries, scoreTrades, callerFlags, scoreCallout, poolsFrom, blockAt, chunked, logsMany, CalloutBusy, RPC_MAX_BATCH, ethUsdAt, ETH_USD_POOL, USDG, NATIVE, PONS_BUY, PONS_SELL, V4_INITIALIZE, V4_SWAP, PONS_LAUNCH, POOL_MANAGER, PONS_FACTORY, TRANSFER} from './callouts.mjs';
 import worker from './worker.mjs';
 
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
@@ -156,4 +156,28 @@ test('GET /callouts/score: a busy chain answers 503 with Retry-After and a JSON 
     assert.equal(r.status, 503); assert.equal(r.headers.get('retry-after'), '60');
     const j = await r.json(); assert.equal(j.code, 'rpc-busy'); assert.equal(j.scored, false); assert.match(j.error, /try again/);
   } finally { globalThis.fetch = real; }
+});
+
+// $BULL 11-26: volumes were compared in raw units, so 300 USDG through two dust USDG pools ($13 and $10 deep) outvoted
+// ~50 ETH (~$85K) through the coin's real ETH pool, and the score came from the dust.
+test('primarySeries: quotes compete in dollars, so dust USDG pools cannot outvote the real ETH pool', () => {
+  const t = (venue, quote, quoteAmount, block) => ({venue, quote, quoteAmount, block, logIndex: 0, price: 1, side: 'buy', tx: '0x' + block});
+  const all = [...Array.from({length: 10}, (_, i) => t('v4:eth-main', 'ETH', 5, 100 + i)), ...Array.from({length: 30}, (_, i) => t('v4:usdg-dust', 'USDG', 10, 200 + i))];
+  assert.equal(primarySeries(all).volumeUnit, 'native', 'without a rate the comparison is in raw units; scoreCallout refuses to score on that');
+  const s = primarySeries(all, {ethUsd: 1693});
+  assert.equal(s.quote, 'ETH'); assert.equal(s.volumeUnit, 'usd'); assert.deepEqual(s.venues, ['v4:eth-main']);
+  assert.equal(Math.round(s.volumes.ETH), 84650); assert.equal(s.volumes.USDG, 300);
+  // a real USDG market still wins when it is bigger in dollars
+  const usdgBig = [...all, ...Array.from({length: 20}, (_, i) => t('v4:usdg-real', 'USDG', 9000, 300 + i))];
+  assert.equal(primarySeries(usdgBig, {ethUsd: 1693}).quote, 'USDG');
+});
+
+test('ethUsdAt: the last swap at or before the block in the deepest WETH/USDG v3 pool', async () => {
+  const sp = BigInt(Math.round(Math.sqrt(1693.17e-12) * 2 ** 96)); // token0 WETH (18), token1 USDG (6): raw = USDG per WETH / 1e12
+  const log = '0x' + w(-1n) + w(1693n) + w(sp) + w(1n) + w(0);
+  let seen = null;
+  const rpc = async calls => { seen = calls[0][1][0]; return calls.map(() => [{data: log, blockNumber: '0x10'}]); };
+  const p = await ethUsdAt(rpc, 1_000_000, {sleep: async () => {}});
+  assert.ok(Math.abs(p - 1693.17) < 0.5, String(p)); assert.equal(seen.address, ETH_USD_POOL);
+  assert.equal(await ethUsdAt(async calls => calls.map(() => []), 1_000_000, {sleep: async () => {}}), null);
 });
