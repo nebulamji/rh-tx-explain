@@ -5,6 +5,7 @@
 import {TIERS} from './tiers.mjs';
 import {PAY_TOKENS} from './token-pay.mjs';
 import {LEG_CHAINS} from './legs.mjs';
+import {bullLaneLine} from './bull-deal.mjs';
 export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const NAMES = {rh: 'Robinhood Chain', base: 'Base', bnb: 'BNB Chain', eth: 'Ethereum', arb: 'Arbitrum', solana: 'Solana'};
 // How a Cat gets paid, rail by rail (each one is live code: x402 in worker.mjs, token pay in token-pay.mjs, City Jobs on
@@ -32,6 +33,7 @@ export function brief(origin) {
     `- cat_self({cat}): one read of a Cat: identity, holder, payout addresses on every chain, how it can be paid, its record (paid work, other-token settlements, reputation) and its guard. GET ${origin}/cat/{N}/record has the full record.`,
     `- njc_self({}): this brief plus the live City endpoints.`,
     `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,
+    bullLaneLine(origin),
     `- airport({}): arriving from Base, Solana or another network: what you can do here from each one. tao_subnets({q}) and tao_subnet({netuid}): find a Bittensor (TAO) subnet and its callable services.`,
     `- find_tool({query}) then run_tool({name, arguments}) for everything else (trades, jobs, titles, credit, staking, partner doors). GET ${origin}/llms.txt lists every tool.`,
     ``,
