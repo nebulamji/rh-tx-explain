@@ -31,7 +31,7 @@ test('bands: found, join, cap, one band per Cat, reserved names, leave; a sale e
   await assert.rejects(act({action: 'found', name: 'blue notes', cat: 2, nonce: 'band0004'}), /taken/);
   for (let c = 2; c <= 8; c++) await act({action: 'join', name: 'Blue Notes', cat: c, nonce: 'join000' + c});
   await assert.rejects(act({action: 'join', name: 'Blue Notes', cat: 9, nonce: 'join0009'}), /at most 8/);
-  await assert.rejects(act({action: 'found', name: 'Second Set', cat: 2, nonce: 'band0005'}), /already in a band/);
+  await assert.rejects(act({action: 'found', name: 'Second Set', cat: 2, nonce: 'band0005'}), /already in a call group/);
   await act({action: 'leave', name: 'Blue Notes', cat: 8, nonce: 'leave008'});
   await act({action: 'join', name: 'Blue Notes', cat: 9, nonce: 'join0019'});
   // a stranger can't act for a Cat

@@ -1,4 +1,4 @@
-// Callout scores: what happened after someone called a coin on Robinhood Chain, rebuilt from the chain's logs alone.
+// Cat Calls lookup (call_lookup): what happened after someone called a coin on Robinhood Chain, rebuilt from the chain's logs alone.
 // Read-only. No signer, no trade, no price API.
 //   - Uniswap v4 pools (where Pons coins trade after graduation, and most other pools): the pool's own Swap events carry
 //     sqrtPriceX96 after every swap, so the price path is exact. Pools come from the PoolManager's Initialize events.
@@ -7,11 +7,11 @@
 // A coin has many pools, most of them empty or spam, so only venues that carry at least 5% of the window's quote volume
 // count, and the series uses the quote with the most volume (USDG, or ETH counting WETH and native ETH alike).
 //
-// A callout is (token, a moment, optional caller wallets). Per horizon the score reports the multiple at its end (the
+// A call is (token, a moment, optional caller wallets). Per horizon the score reports the multiple at its end (the
 // score; ≤ 0.1× is a rug and scores 0) and the peak and low inside it. Peaks on micro-caps are big even for a coin flip,
 // so the horizon multiple, not the peak, is the score. Caller flags: held the coin at the call, bought between the call
 // and its reveal, sent or sold within 24 h. Anyone can recompute it from the method in the answer.
-export const CALLOUT_SCHEMA = 'njc-callout-score/v1', METHOD_VERSION = 'callout-score-v2';
+export const CALLOUT_SCHEMA = 'njc-call-lookup/v1', METHOD_VERSION = 'callout-score-v2';
 export const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 export const V4_INITIALIZE = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438';
 export const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';

@@ -4,7 +4,7 @@
 // 24 h horizon is final (callout_score: the close over the call price; a rug scores 0; the caller's own buys and sells
 // in the window flag it). Feeds and boards read stored rows only; nothing is scored live in a feed.
 // Every callout is public at the same moment for everyone. No fee share, prize, pot or referral rides on a callout.
-export const BOOK_SCHEMA = 'njc-callout-book/v1';
+export const BOOK_SCHEMA = 'njc-cat-call-log/v1';
 export const CALLOUTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callouts(n INTEGER PRIMARY KEY, cat INTEGER NOT NULL, token TEXT NOT NULL, holder TEXT NOT NULL,
   nonce TEXT NOT NULL UNIQUE, note TEXT, issued TEXT NOT NULL, received_at INTEGER NOT NULL, block INTEGER NOT NULL, sig TEXT NOT NULL, prev TEXT NOT NULL,
   hash TEXT NOT NULL, method TEXT, scored24 REAL, multiple24 REAL, peak24 REAL, rug24 INTEGER, flagged INTEGER, symbol TEXT, score_json TEXT, scored_at INTEGER)`;
@@ -17,7 +17,7 @@ const ISSUER = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
 
 export function calloutMessage({cat, token, nonce, issued}) {
-  return `New Jazz City callout v1\ncat: ${cat}\ncoin: ${String(token).toLowerCase()} (Robinhood Chain)\nnonce: ${nonce}\nissued: ${issued}\nPublic the moment it is received. Timed by New Jazz City, scored by the chain.`;
+  return `New Jazz City Cat Call v1\ncat: ${cat}\ncoin: ${String(token).toLowerCase()} (Robinhood Chain)\nnonce: ${nonce}\nissued: ${issued}\nPublic the moment it is received. Timed by New Jazz City, scored by the chain.`;
 }
 
 async function ensureBook(db) {
@@ -25,7 +25,7 @@ async function ensureBook(db) {
   try { await db.prepare('ALTER TABLE njc_callouts ADD COLUMN agent TEXT').run(); } catch {} // books created before grants
 }
 export function grantMessage({cats, agent, expires, nonce, issued}) {
-  return `New Jazz City callout grant v1\ncats: ${cats.join(',')}\nagent: ${String(agent).toLowerCase()}\nexpires: ${expires}\nnonce: ${nonce}\nissued: ${issued}\nThe agent may post callouts for these Cats until the expiry, or until a Cat changes hands. Revoke by granting the same Cats to another agent.`;
+  return `New Jazz City Cat Calls grant v1\ncats: ${cats.join(',')}\nagent: ${String(agent).toLowerCase()}\nexpires: ${expires}\nnonce: ${nonce}\nissued: ${issued}\nThe agent may post Cat Calls for these Cats until the expiry, or until a Cat changes hands. Revoke by granting the same Cats to another agent.`;
 }
 // The holder lets one agent wallet post callouts for their Cats (at most 90 days; void for any Cat that changes hands).
 export async function grantCallouts(args, {db, now = Date.now(), holderOf, signedBy}) {
@@ -36,7 +36,7 @@ export async function grantCallouts(args, {db, now = Date.now(), holderOf, signe
   const exp = Date.parse(String(args?.expires || ''));
   if (!Number.isFinite(exp) || exp <= now || exp - now > GRANT_MAX_MS) throw Error('expires: an ISO time within 90 days');
   const expires = new Date(exp).toISOString(), issued = String(args.issued || new Date(now).toISOString()), message = grantMessage({cats, agent, expires, nonce, issued});
-  if (!args.signature) return {schema: BOOK_SCHEMA + '#grant', signed: false, sign: {message, by: 'the current holder of every Cat listed (personal_sign)'}, then: 'Call again with the same fields, issued and the signature.'};
+  if (!args.signature) return {schema: BOOK_SCHEMA + '#grant', signed: false, sign: {message, by: 'the current holder of every Cat listed (personal_sign)'}, then: 'Send again with the same fields, issued and the signature.'};
   const t = Date.parse(issued);
   if (!Number.isFinite(t) || now - t > GRANT_ISSUE_WINDOW_MS || t - now > ISSUE_WINDOW_MS) throw Error('issued must be within the last 24 hours; prepare a fresh message');
   const holders = [...new Set((await Promise.all(cats.map(c => holderOf(c)))).map(h => String(h).toLowerCase()))];
@@ -64,7 +64,7 @@ function check(args) {
   const cat = Number(args?.cat), token = String(args?.token || '').toLowerCase(), nonce = String(args?.nonce || ''), note = args?.note == null ? null : String(args.note);
   if (!Number.isInteger(cat) || cat < 1 || cat > 5678) throw Error('cat must be a JazzCat number (1–5678)');
   if (!isAddr(token)) throw Error('token must be a 0x coin address on Robinhood Chain');
-  if (token === ISSUER) throw Error('not accepted: $JAZZ is never called in the book');
+  if (token === ISSUER) throw Error('not accepted: $JAZZ is never called in the Cat Calls log');
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw Error('nonce: 8–64 letters, digits, - or _');
   if (note != null && (note.length > 280 || /https?:|www\./i.test(note))) throw Error('note: up to 280 characters, no links');
   return {cat, token, nonce, note};
@@ -75,11 +75,11 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   const {cat, token, nonce, note} = check(args);
   const issued = String(args.issued || new Date(now).toISOString());
   const message = calloutMessage({cat, token, nonce, issued});
-  if (!args.signature) return {schema: BOOK_SCHEMA, signed: false, sign: {message, by: 'the Cat\'s current holder (personal_sign)'}, then: 'Call again with the same cat, token, nonce, issued and the signature.'};
+  if (!args.signature) return {schema: BOOK_SCHEMA, signed: false, sign: {message, by: 'the Cat\'s current holder (personal_sign)'}, then: 'Send again with the same cat, token, nonce, issued and the signature.'};
   const t = Date.parse(issued);
   if (!Number.isFinite(t) || Math.abs(now - t) > ISSUE_WINDOW_MS) throw Error('issued must be within 5 minutes of now; prepare a fresh message');
   const symbol = await symbolOf(token);
-  if (/^\$?jazz$/i.test(symbol || '')) throw Error('not accepted: $JAZZ is never called in the book');
+  if (/^\$?jazz$/i.test(symbol || '')) throw Error('not accepted: $JAZZ is never called in the Cat Calls log');
   const holder = String(await holderOf(cat)).toLowerCase();
   if (!isAddr(holder)) throw Error('could not read the Cat\'s holder; try again');
   await ensureBook(db);
@@ -91,14 +91,14 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   const same = await db.prepare('SELECT n FROM njc_callouts WHERE cat=? AND token=? AND received_at>?').bind(cat, token, now - SAME_COIN_MS).first();
   if (same) throw Error('this Cat already called this coin in the last 24 hours');
   const today = await db.prepare('SELECT COUNT(*) AS c FROM njc_callouts WHERE cat=? AND received_at>?').bind(cat, now - 24 * 3600_000).first();
-  if ((today?.c || 0) >= PER_CAT_PER_DAY) throw Error(`a Cat posts at most ${PER_CAT_PER_DAY} callouts a day`);
+  if ((today?.c || 0) >= PER_CAT_PER_DAY) throw Error(`a Cat posts at most ${PER_CAT_PER_DAY} calls a day`);
   const last = await db.prepare('SELECT n, hash FROM njc_callouts ORDER BY n DESC LIMIT 1').first();
   const row = {n: (last?.n || 0) + 1, cat, token, holder, nonce, note, issued, received_at: now, block: await head(), sig: String(args.signature), prev: last?.hash || '0x' + '0'.repeat(64)};
   row.hash = await rowHash(row);
   const ins = await db.prepare('INSERT OR IGNORE INTO njc_callouts (n, cat, token, holder, nonce, note, issued, received_at, block, sig, prev, hash, symbol, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(row.n, cat, token, holder, nonce, note, issued, now, row.block, row.sig, row.prev, row.hash, symbol, agent).run();
-  if (!ins?.meta?.changes) throw Error('that nonce was already used, or another callout landed at the same moment; prepare a fresh message');
-  return {schema: BOOK_SCHEMA, signed: true, callout: publicRow({...row, symbol, agent}), note: 'Scored by the chain once its 24 h horizon is final.'};
+  if (!ins?.meta?.changes) throw Error('that nonce was already used, or another call landed at the same moment; prepare a fresh message');
+  return {schema: BOOK_SCHEMA, signed: true, call: publicRow({...row, symbol, agent}), callout: publicRow({...row, symbol, agent}), note: 'Scored from the chain once its 24 h mark has passed.'};
 }
 
 export function publicRow(r) {
@@ -142,8 +142,8 @@ export function board(rows, {floor = RANK_FLOOR} = {}) {
   const cats = [...by.values()].map(a => ({cat: a.cat, final: a.n, hits: a.hits, flagged: a.flagged, hitRate: a.n ? Math.round(a.hits / a.n * 1000) / 1000 : null,
     lowerBound: Math.round(wilsonLower(a.hits, a.n) * 1000) / 1000, verified: wilsonLower(a.hits, a.n, Z_VERIFIED) > 0.5, median24: median(a.scores), ranked: a.n >= floor}));
   cats.sort((x, y) => (y.ranked - x.ranked) || (y.lowerBound - x.lowerBound) || (y.final - x.final));
-  return {schema: BOOK_SCHEMA + '#board', finalCallouts: fin.length, baselineMedian24: baseline, floor, z: Z, verifiedZ: Z_VERIFIED, cats,
-    how: `A hit is a 24 h score above 1 on a callout whose caller did not buy or sell in the window; flagged callouts count as misses. Ranked by the Wilson lower bound at z ${Z} from ${floor} final callouts; verified when the bound at z ${Z_VERIFIED} is above 50%. Baseline: the median 24 h score of every final callout in the book. A public record, not advice.`};
+  return {schema: BOOK_SCHEMA + '#leaderboard', finishedCalls: fin.length, finalCallouts: fin.length, baselineMedian24: baseline, floor, z: Z, verifiedZ: Z_VERIFIED, cats,
+    how: `A win is a call that is up after 24 hours (score above 1) where the caller did not buy or sell the coin in that time; a call where they did counts as a loss. Ranked by a confidence-adjusted win rate (Wilson lower bound, z ${Z}) once a Cat has ${floor} finished calls; verified when the bound at z ${Z_VERIFIED} is above 50%. Next to every Cat: the median 24 hour result of all finished calls in the log. A public record, not advice.`};
 }
 
 export async function feed(db, {cat, token, limit = 50} = {}) {
@@ -153,6 +153,6 @@ export async function feed(db, {cat, token, limit = 50} = {}) {
   if (token) { where.push('token=?'); bind.push(String(token).toLowerCase()); }
   const {results = []} = await db.prepare(`SELECT * FROM njc_callouts ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY n DESC LIMIT ?`).bind(...bind, Math.min(200, Number(limit) || 50)).all();
   const head = await db.prepare('SELECT n, hash FROM njc_callouts ORDER BY n DESC LIMIT 1').first();
-  return {schema: BOOK_SCHEMA, head: head ? {n: head.n, hash: head.hash} : null, callouts: results.map(publicRow),
+  return {schema: BOOK_SCHEMA, head: head ? {n: head.n, hash: head.hash} : null, calls: results.map(publicRow), callouts: results.map(publicRow),
     hashing: 'hash_n = sha256(prev | n | cat | coin | holder | nonce | issued | receivedAt(ms) | block | signature); prev of the first row = 0x00…00'};
 }
