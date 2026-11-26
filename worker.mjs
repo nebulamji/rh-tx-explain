@@ -57,6 +57,7 @@ async function quoteSeal(text) {
 const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} from './checkpoint.mjs';
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
+import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -1043,13 +1044,14 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
 const USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', SITE_JOBS = 'https://newjazzcity.pages.dev/api/jobs';
 // One x402 charge for the city's job routes: the price, the payee on each network it accepts, verify, settle. Returns a Response
 // (402 offer or error) or {st, network} once settled. fac (tests) swaps the facilitator and the code read.
-async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004}, fac = {}) {
+async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false}, fac = {}) {
   const resource = url.origin + url.pathname, sol = !!solPayTo && !payTo;
   const base = payTo ? {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo, maxTimeoutSeconds: 300, asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1', ...(erc8004 ? {erc8004} : {})}} : null;
   // A plain or EIP-7702-delegated EOA holds the same key on Base, so it can be paid USDC there too.
   const code = payTo && await (fac.code ? fac.code(payTo) : rpcBatch([['eth_getCode', [payTo, 'latest']]], OFFICIAL).then(x => x[0]).catch(() => null));
-  const plain = code === '0x' || /^0xef0100[0-9a-fA-F]{40}$/.test(code || '');
+  // A payee that exists only on Robinhood Chain (a CatPayees address) is never offered on Base, code or not.
+  const plain = !robinhoodOnly && (code === '0x' || /^0xef0100[0-9a-fA-F]{40}$/.test(code || ''));
   const baseReq = plain ? {...base, network: 'base', asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null;
   const solReq = solPayTo ? {scheme: 'exact', network: 'solana', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo: solPayTo, maxTimeoutSeconds: 300, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null;
@@ -1287,7 +1289,7 @@ async function catSelf(cat, env, origin) {
     compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.']};
 }
-const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -1842,6 +1844,34 @@ export default {
     if (jobMatch && req.method === 'GET') return paidJob(req, url, env, jobMatch[1]);
     const awardMatch = url.pathname.match(/^\/x402\/award\/([0-9a-f]{12})$/);
     if (awardMatch && req.method === 'GET') return paidAward(req, url, env, awardMatch[1]);
+    if (url.pathname === '/x402/intel' && req.method === 'GET') { count(env, ctx, 'x402-intel');
+      const cat = Number(url.searchParams.get('cat'));
+      if (!Number.isInteger(cat) || cat < 1 || cat > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
+      const rpc = calls => rpcBatch(calls, OFFICIAL);
+      let control, price; try { control = await controlOfCat(cat, rpc); price = await intelPrice(env.QDB, cat, control); } catch (e) { return json({error: e.message, paid: false}, 503); }
+      if (!price) return json({error: `JazzCat #${cat}'s call history is not for sale: its holder sets a price (cat_intel, POST /cat/${cat}/intel).`, paid: false}, 404);
+      const description = `JazzCat #${cat}'s full call history across both Call Books, from chain. Paid to the Cat's payee: 90% to its wallet, 10% to JazzFeeFlow. A record, not advice.`;
+      const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+      // The history is read before the payment is checked, so a read that fails is never charged.
+      let history = null;
+      if (paying) { try { history = await catHistory(cat, {rpc}); } catch (e) { return json({error: e.message, paid: false}, 503); } }
+      let charged; try { charged = await x402Charge(req, url, {micro: price.micro, payTo: payeeOf(cat), description, robinhoodOnly: true}); }
+      catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); }
+      if (charged instanceof Response) return charged;
+      return new Response(JSON.stringify({...history, payment: {tx: charged.st.transaction, payer: charged.st.payer, paidTo: charged.paidTo, network: charged.network, price: price.micro / 1e6}}),
+        {headers: {...H402, 'x-payment-response': b64(charged.st), 'payment-response': b64(charged.st)}}); }
+    { const m = url.pathname.match(/^\/cat\/(\d{1,4})\/intel$/);
+      if (m && (req.method === 'GET' || req.method === 'POST')) {
+        const cat = Number(m[1]), rpc = calls => rpcBatch(calls, OFFICIAL);
+        if (cat < 1 || cat > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
+        try {
+          if (req.method === 'GET') return json(await intelInfo(cat, {db: env.QDB, rpc, price: url.searchParams.get('price'), origin: url.origin}));
+          if (!env.QDB) return json({error: 'Offers are not available here.'}, 503);
+          const b = await req.json().catch(() => ({})), control = await controlOfCat(cat, rpc);
+          const r = await saveOffer(env.QDB, cat, b, {control, signedBy: (account, message, signature) => signedBy('rh', account, message, signature)});
+          return json(r, r.status);
+        } catch (e) { return json({error: e.message}, 503); }
+      } }
     if (url.pathname === '/x402/set' && req.method === 'GET') { count(env, ctx, 'x402-set');
       const cat = url.searchParams.get('cat') || '', name = url.searchParams.get('set') || '', deps = orbioDeps(env);
       if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
@@ -2082,6 +2112,11 @@ export default {
     }
     if (m.method === 'tools/call' && STAKE_KIT_TOOLS.some(t => t.name === m.params?.name)) {
       try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === CAT_INTEL_TOOL.name) {
+      try { const a = m.params.arguments ?? {}; const out = await intelInfo(Number(a.cat), {db: env.QDB, rpc: calls => rpcBatch(calls, OFFICIAL), price: a.price});
+        return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && CAT_CALLS_TOOLS.some(t => t.name === m.params?.name)) {
