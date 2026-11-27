@@ -1,4 +1,5 @@
 import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
+import {withNext, nextFor} from './walls.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
@@ -1060,7 +1061,10 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
-  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {}), ...extensions}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])], ...extensions})}});
+  const route = url.pathname.replace('/x402/', ''), paidTool = PAID_TOOLS.find(t => t.route === route);
+  // walls.mjs: the 402 also says what else works (hold, get a Cat) and gives one City link; x402 clients ignore the field.
+  const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, address: url.searchParams.get('from') || url.searchParams.get('address')});
+  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), accepts, ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: [req2, ...(base2 ? [base2] : []), ...(sol2 ? [sol2] : [])], ...extensions})}});
   if (!header && !tokens) return offer('Payment required');
   if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
     {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
@@ -2431,7 +2435,11 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname !== '/mcp' || req.method !== 'POST') return json({error: 'POST /mcp (MCP JSON-RPC), GET /?tx=0x… (free), or GET /x402/ledger?address=0x… (0.05 USDG via x402)'}, 404);
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
-    const ok = result => json({jsonrpc: '2.0', id: m.id, result: plansNamed(result)});
+    // walls.mjs: a paid tool's challenge, or a refusal the walls know (needs the Cat's holder, the holders-first window),
+    // gains one structured `next` (why, options, one City link, the re-check). run_tool's inner call counts as the tool.
+    const call = m.method === 'tools/call' ? (m.params?.name === RUN_TOOL.name ? {tool: m.params?.arguments?.name, args: m.params?.arguments?.arguments || {}} : {tool: m.params?.name, args: m.params?.arguments || {}}) : null;
+    const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
+    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}) : plansNamed(result)});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
     // Cat Calls names (KB 11-26: never "callouts"); the old names still work.
