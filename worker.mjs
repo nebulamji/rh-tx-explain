@@ -1,4 +1,5 @@
 import {raetoGateway} from './raeto-gateway.mjs';
+import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
@@ -1877,7 +1878,8 @@ function llmsTxt(origin) {
     `- [Receipt chain](${origin}/chain.json): every paid job and call, in order, recorded on Robinhood Chain (ReceiptBookV2 ${BOOK.toLowerCase()}, continuing v1 ${BOOK_V1} rows 1-${BOOK_V1_LAST}; later v1 rows are not ours) with its payment tx, the chain it settled on and the work hash; each row hashed with the one before into one head.`].join('\n');
 }
 function agentCard(origin) {
-  return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402.', url: origin,
+  return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402. A2A: POST message/send to the url; a Base token address gets a free verdict sample.', url: origin + '/a2a',
+    protocolVersion: '0.3.0', preferredTransport: 'JSONRPC', capabilities: {streaming: false, pushNotifications: false}, defaultInputModes: ['text/plain', 'application/json'], defaultOutputModes: ['text/plain', 'application/json'],
     provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26026, earlier: [26063]},
     payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO,
       partnerTokens: {tokens: Object.fromEntries(Object.entries(PAY_TOKENS).map(([k, t]) => [k, {chain: t.chain, contract: t.address}])), how: 'Every 402 lists alternatives: a spot quote in FLOW (Robinhood Chain) and RCPT (Base). Transfer that amount to the quoted payTo, then retry with the headers X-PAYMENT-TX: <chain>:<tx hash> and X-PAYMENT-SIG (the sending wallet signs "New Jazz City read <chain>:<tx hash> <path and query>"). One read per transfer.'}},
@@ -2241,6 +2243,22 @@ export default {
     if (url.pathname === '/guard/blocklist' && req.method === 'GET') return new Response(JSON.stringify(BLOCKLIST), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
     if (url.pathname === '/llms.txt' && req.method === 'GET') { count(env, ctx, 'llms'); return new Response(llmsTxt(url.origin), {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=600'}}); }
     if (url.pathname === '/.well-known/agent-registration.json' && req.method === 'GET') return json(agentRegistration());
+    // A2A: coordination layers hire Cat #1 by POSTing message/send to its card url (/a2a), or to the root.
+    if (req.method === 'POST' && (url.pathname === '/a2a' || url.pathname === '/')) {
+      const body = await req.clone().json().catch(() => null);
+      if (url.pathname === '/a2a' || A2A_METHODS.has(body?.method)) {
+        count(env, ctx, 'a2a');
+        // A free sample is cached per token for 10 minutes, so a repeated ask costs no extra chain reads.
+        const verdictCached = async token => {
+          const key = new Request('https://a2a-sample.cache/v1/' + token), hit = await caches?.default?.match(key).catch(() => null);
+          if (hit) return hit.json();
+          const v = await baseVerdict(token, url.origin);
+          ctx?.waitUntil?.(caches?.default?.put(key, new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {}));
+          return v;
+        };
+        return json(await a2aAnswer(body, {baseVerdict: verdictCached, tools: PAID_TOOLS, origin: url.origin}));
+      }
+    }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
     if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
       resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/send-check?from={from}&to={to}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
