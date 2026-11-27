@@ -3,11 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from './worker.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {d1} from './test-d1.mjs';
 const CITY='0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906',A='0x'+'1'.repeat(40),TX='0x'+'2'.repeat(64);
-let verified=0,settled=0,reads=0,verify=true,ownerChanged=false,changeDuringWork=false;
+let lag=0,verified=0,settled=0,reads=0,verify=true,ownerChanged=false,changeDuringWork=false;
 globalThis.fetch=async(input,init)=>{
  const url=String(input),body=JSON.parse(init.body);
- if(url.endsWith('/verify')){verified++;return Response.json({isValid:verify,invalidReason:'synthetic denial'});}
+ if(url.endsWith('/verify')){verified++;if(lag)await new Promise(r=>setTimeout(r,lag));return Response.json({isValid:verify,invalidReason:'synthetic denial'});}
  if(url.endsWith('/settle')){settled++;return Response.json({success:true,transaction:TX,payer:A});}
  assert(Array.isArray(body));
  return Response.json(body.map(x=>{
@@ -22,11 +24,13 @@ globalThis.fetch=async(input,init)=>{
   return {jsonrpc:'2.0',id:x.id,result};
  }));
 };
+// Each request carries its own payment: one payment buys one answer (x402-claim.mjs).
+let n=0;const ENV={CITY_WALLET:CITY,QDB:d1(new DatabaseSync(':memory:'))};
 const request=(network,address=A)=>new Request('https://fixture.example/x402/poison-check?address='+address,
- {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:'fixture-no-signature'})).toString('base64')}});
+ {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:'fixture-no-signature-'+(n++)})).toString('base64')}});
 for(const network of ['robinhood','eip155:8453','solana'])test('successful '+network+' paid handler returns its receipt after one synthetic settlement',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;
- const response=await worker.fetch(request(network),{CITY_WALLET:CITY},{});
+ const response=await worker.fetch(request(network),ENV,{});
  assert.equal(response.status,200);const r=await response.json();
  assert.equal(r.payment.tx,TX);assert.equal(r.payment.cat,1);assert.equal(settled,1);assert.equal(verified,1);assert(reads>0);
  assert.equal(r.payment.network,network==='eip155:8453'?'base':network);
@@ -34,21 +38,21 @@ for(const network of ['robinhood','eip155:8453','solana'])test('successful '+net
 });
 test('a failed read is never settled and a rejected payment never runs work',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;
- const bad=await worker.fetch(request('robinhood','bad'),{CITY_WALLET:CITY},{});
+ const bad=await worker.fetch(request('robinhood','bad'),ENV,{});
  assert.equal(bad.status,400);assert.equal(verified,1);assert.equal(settled,0);assert.equal(reads,0);
  verified=settled=reads=0;verify=false;
- const refused=await worker.fetch(request('robinhood'),{CITY_WALLET:CITY},{});
+ const refused=await worker.fetch(request('robinhood'),ENV,{});
  assert.equal(refused.status,402);assert.equal(settled,0);assert.equal(reads,0);
 });
 test('a seller transfer during work prevents settlement to the old treasury route',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=false;changeDuringWork=true;
- const response=await worker.fetch(request('robinhood'),{CITY_WALLET:CITY},{});
+ const response=await worker.fetch(request('robinhood'),ENV,{});
  assert.equal(response.status,409);assert.equal(verified,1);assert.equal(settled,0);
  ownerChanged=changeDuringWork=false;
 });
 test('Cat1 sold outside the project no longer routes RH to the City or Base to a cached old owner',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=true;changeDuringWork=false;
- const response=await worker.fetch(new Request('https://fixture.example/x402/poison-check?address='+A),{CITY_WALLET:CITY},{});
+ const response=await worker.fetch(new Request('https://fixture.example/x402/poison-check?address='+A),ENV,{});
  assert.equal(response.status,402);const q=await response.json();
  assert.equal(q.accepts.find(x=>x.network==='robinhood').payTo.toLowerCase(),'0x1479be07e26976fd712db34f7bc1b8ac523f806e');
  assert.equal(q.accepts.find(x=>x.network==='base').payTo,'0x'+'3'.repeat(40));
@@ -59,7 +63,16 @@ test('Cat1 sold outside the project no longer routes RH to the City or Base to a
 });
 test('an outside holder is never charged into the project Solana receiver',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=true;changeDuringWork=false;
- const response=await worker.fetch(request('solana'),{CITY_WALLET:CITY},{});
+ const response=await worker.fetch(request('solana'),ENV,{});
  assert.equal(response.status,402);const q=await response.json();assert.match(q.error,/No holder-authorized Solana/);
  assert.equal(verified,0);assert.equal(settled,0);assert.equal(reads,0);ownerChanged=false;
+});
+
+// QA 2026-11-26 (D3): the same paid read sent four times at once with one payment got four answers. Now one.
+test('one payment sent four times at once gets one answer; the other three are refused before any work',async()=>{
+ verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;lag=15;
+ const h={'x-payment':Buffer.from(JSON.stringify({x402Version:1,network:'robinhood',payload:{signature:'0x'+'ab'.repeat(65),authorization:{from:A,nonce:'0x'+'d4'.repeat(32)}}})).toString('base64')};
+ const rs=await Promise.all([0,1,2,3].map(()=>worker.fetch(new Request('https://fixture.example/x402/poison-check?address='+A,{headers:h}),ENV,{})));
+ lag=0;
+ assert.deepEqual(rs.map(r=>r.status).sort(),[200,409,409,409]);assert.equal(settled,1);
 });
