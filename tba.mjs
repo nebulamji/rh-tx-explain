@@ -14,7 +14,10 @@ async function rpc(chain, calls) {
   for (let i = 0; i < 9; i++) {
     try {
       const r = await fetch(urls[i % urls.length], {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
-      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
+      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
+      // HEY Research F-3: only an execution revert is a call's answer (null); any other per-call error fails the attempt.
+      if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');
+      const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
     } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
   throw new Error('Chain RPC unavailable right now; nothing was charged.');
@@ -37,8 +40,12 @@ export async function tbaRead(account, chain = 'base') {
   const logs = []; let to = latest, wins = 0, reachedStart = false;
   while (wins < maxWin) {
     const from = to > step ? to - step + 1n : 0n; wins++;
-    const [w] = await rpc(chain, [['eth_getLogs', [{address: a, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), topics: [[PERM, OVR, LOCK]]}]]]);
-    if (w) logs.unshift(...w);
+    // One query per event (the Robinhood Chain node refuses an OR topic list over 100,000 blocks), merged in chain order; a
+    // window that does not answer fails the read (HEY F-3), never a silent gap.
+    const range = {address: a, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16)};
+    const parts = await rpc(chain, [PERM, OVR, LOCK].map(t => ['eth_getLogs', [{...range, topics: [t]}]]));
+    if (!parts.every(Array.isArray)) throw new Error('The account history could not be read right now; nothing was charged.');
+    logs.unshift(...parts.flat().sort((x, y) => { const d = BigInt(x.blockNumber) - BigInt(y.blockNumber); return d ? (d < 0n ? -1 : 1) : Number(BigInt(x.logIndex) - BigInt(y.logIndex)); }));
     if (from === 0n) { reachedStart = true; break; }
     to = from - 1n;
   }

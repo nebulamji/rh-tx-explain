@@ -66,3 +66,27 @@ test('I-3: a payment on a network the read never offered is refused locally; no 
 test('a partial list (income_read\'s unread parts) is an incomplete read, never charged', () => {
   assert.equal(incompleteRead({partial: ['outgoing transfers']}), true); assert.equal(incompleteRead({partial: []}), false);
 });
+
+// The official node refuses an OR topic list over 100,000 blocks ("send one value per position"): rpcBatch sends one query
+// per value and merges the answers back in chain order, so wide reads (transfer-read, contract-changes) read every event.
+import {splitOrTopics} from './worker.mjs';
+test('an OR topic list becomes one query per value (every position), and single-value queries pass through', () => {
+  const q = splitOrTopics(['eth_getLogs', [{address: '0xa', fromBlock: '0x1', toBlock: 'latest', topics: [['0x1', '0x2'], null, ['0x3', '0x4']]}]]);
+  assert.deepEqual(q.map(c => c[1][0].topics), [['0x1', null, '0x3'], ['0x1', null, '0x4'], ['0x2', null, '0x3'], ['0x2', null, '0x4']]);
+  assert.ok(q.every(c => c[1][0].address === '0xa' && c[1][0].fromBlock === '0x1'));
+  const one = ['eth_getLogs', [{address: '0xa', topics: ['0x1']}]]; assert.deepEqual(splitOrTopics(one), [one]);
+  const call = ['eth_call', [{to: '0xa', data: '0x'}, 'latest']]; assert.deepEqual(splitOrTopics(call), [call]);
+});
+test('transfer-read sends one query per ownership event and merges them in chain order', async () => {
+  const seen = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { const body = JSON.parse(init.body);
+    return Response.json(body.map(x => { seen.push(x.params?.[0]?.topics);
+      if (x.method === 'eth_getLogs') { const t = x.params[0].topics[0]; return {jsonrpc: '2.0', id: x.id, result: t.startsWith('0x38d1') ? [{topics: [t, '0x' + '0'.repeat(24) + 'aa'.repeat(20), '0x' + '0'.repeat(24) + 'bb'.repeat(20)], blockNumber: '0x20', logIndex: '0x1', transactionHash: TX}] : [{topics: [t, '0x' + '0'.repeat(64), '0x' + '0'.repeat(24) + 'aa'.repeat(20)], blockNumber: '0x10', logIndex: '0x0', transactionHash: TX}]}; }
+      if (x.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: x.id, result: '0x1000000'};
+      if (x.method === 'eth_getCode') return {jsonrpc: '2.0', id: x.id, result: '0x6080'};
+      return {jsonrpc: '2.0', id: x.id, result: '0x' + '0'.repeat(24) + (x.params[0].data === '0x8da5cb5b' ? 'aa'.repeat(20) : 'bb'.repeat(20))}; })); };
+  try { const r = await transferRead(A);
+    assert.equal(seen.filter(t => Array.isArray(t) && Array.isArray(t[0])).length, 0, 'no OR list reaches the node');
+    assert.deepEqual(r.events.map(e => e.block), [16, 32]); assert.equal(r.transferOpen, true); assert.ok(r.startedAt);
+  } finally { globalThis.fetch = real; }
+});
