@@ -1,7 +1,8 @@
 // QProof before a buy: qHooks' free, stored token evidence (qproof_check with request:false, so it never runs or queues a
 // scan, and never the paid qproof_scan). A buy of a token QProof marks Danger is refused; every other verdict, including
 // "not checked yet", is passed through with the plan so the agent sees it. Sells are never gated: anyone can always exit.
-// Official $JAZZ, USDG and WETH on Robinhood Chain are never refused (thin-pool flags on $JAZZ are shown, not acted on).
+// Official $JAZZ, USDG and WETH on Robinhood Chain are not sent to QProof at all: they're the City's own known tokens, and
+// QProof's stored $JAZZ report (11-25) measured a dust USDG pool, not $JAZZ's live ETH pool.
 import {chainIdOf, isSolana} from './trade-guard.mjs';
 
 export const QPROOF_EXEMPT = new Set([
@@ -21,7 +22,7 @@ export async function qproofGate(a, qhooks) {
   const side = String(a?.side || '').toLowerCase(), token = String(a?.token || '').toLowerCase();
   const chainId = chainIdOf(a?.chain);
   if (side !== 'buy' || isSolana(a?.chain) || !chainId || !/^0x[0-9a-f]{40}$/.test(token)) return {gate: 'pass', qproof: null};
-  const exempt = QPROOF_EXEMPT.has(`${chainId}:${token}`);
+  if (QPROOF_EXEMPT.has(`${chainId}:${token}`)) return {gate: 'pass', qproof: null};
   let r = null;
   try { r = parse(await qhooks('qproof_check', {chain: String(chainId), token, request: false})); } catch { r = null; }
   if (!r?.verdict) return {gate: 'pass', qproof: {level: 'unavailable', note: 'QProof did not answer; check the token yourself before you sign.'}};
@@ -29,7 +30,7 @@ export async function qproofGate(a, qhooks) {
   const qproof = {level: v.level, label: v.label, headline: v.headline || v.reason || null, checkedAt: r.freshness?.checkedAt ?? r.checkedAt ?? null,
     stale: r.freshness?.stale ?? r.stale ?? null, report: r.links?.report || null, source: 'QProof by qHooks (stored evidence, not a guarantee)'};
   if (v.level === 'incomplete') qproof.note = 'Not fully checked yet: QProof has no complete stored report for this token.';
-  if (v.level === 'danger' && !exempt) return {gate: 'refuse', qproof};
+  if (v.level === 'danger') return {gate: 'refuse', qproof};
   return {gate: 'pass', qproof};
 }
 
