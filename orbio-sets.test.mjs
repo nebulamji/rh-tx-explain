@@ -12,7 +12,8 @@ function d1(db) {
     return {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
       run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; }};
 }
-const MODELS = {data: [SET_MODEL, DEFAULT_MODEL].map(id => ({id, pricing: {prompt: '0.0000001', completion: '0.0000005'}, architecture: {output_modalities: ['text']}}))};
+const MODELS = {data: [...[SET_MODEL, DEFAULT_MODEL].map(id => ({id, pricing: {prompt: '0.0000001', completion: '0.0000005'}, architecture: {output_modalities: ['text']}})),
+  {id: 'orbio/own-flash', pricing: {prompt: '0.00000013', completion: '0.0000005'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']}]};
 // Orbio with each tool's answer and cost set per test.
 function fixture(t, {now = 1795600000} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
@@ -370,4 +371,15 @@ test('token check: a symbol padded with invisible characters past the display cl
   f.state.tools['chain.read'].result = () => ({name: 'Dollar', symbol: padded, decimals: 6});
   const r = await playSet('7', 'token', asHolder(f, {args: {token: FAKE_NEW}}), f.deps);
   assert.equal(r.deliverable.fake, true); assert.match(r.deliverable.read, /^Warning: /);
+});
+
+test('a set checks its model before the first paid step: an unknown or malformed model costs nothing; Orbio\'s own model plays (tg-4d)', async t => {
+  const f = fixture(t); await connected(f);
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'orbio/not-a-model'}), f.deps), e => e.status === 400 && /no model/.test(e.message));
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'not a model id'}), f.deps), e => e.status === 400);
+  assert.equal(spent(f).length, 0, 'no search was paid for');
+  const r = await playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'orbio/own-flash'}), f.deps);
+  assert.equal(r.deliverable.answer, 'The answer [1].');
+  const ask = spent(f).find(c => /completions$/.test(c.url)).body;
+  assert.equal(ask.model, 'orbio/own-flash'); assert.equal(ask.max_cost, undefined); assert.equal(ask.max_tokens, 700 + 1536);
 });
