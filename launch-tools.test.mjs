@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {pumpLaunch, parseTx, b58decode, b58encode, PUMP_PROGRAM, PUMPPORTAL} from './pump.mjs';
+import {ponsLaunch, PONS_FACTORY, RH_RPC, PAIRS} from './pons.mjs';
+import {coinRoute} from './coins.mjs';
+import {sel} from './montra.mjs';
+
+const CREATOR = 'DURr6wSAiKTTNWNevt3DjxyczSm8WtaVzAtVmWroyFkw', MINT = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+// A minimal v0 transaction: 2 empty signatures; keys [payer, mint, program]; one instruction calling the program.
+function fakeTx(payer = CREATOR, mint = MINT, program = PUMP_PROGRAM, sigs = 2) {
+  const k = [payer, mint, program].map(b58decode);
+  return Uint8Array.from([sigs, ...new Array(64 * sigs).fill(0), 0x80, sigs, 0, 1, 3, ...k[0], ...k[1], ...k[2], ...new Array(32).fill(7), 1, 2, 0, 0, 0]);
+}
+const pumpFetch = tx => async (u, init) => { assert.equal(u, PUMPPORTAL); const b = JSON.parse(init.body); assert.equal(b.action, 'create'); assert.equal(b.amount, 0); return new Response(tx, {status: 200}); };
+
+test('base58 round trip and v0 parse', () => {
+  assert.equal(b58encode(b58decode(CREATOR)), CREATOR);
+  const p = parseTx(fakeTx()); assert.equal(p.signatures, 2); assert.equal(p.version, 0); assert.deepEqual(p.keys, [CREATOR, MINT, PUMP_PROGRAM]); assert.deepEqual(p.programs, [PUMP_PROGRAM]);
+});
+
+test('pump_launch: returns the checked, unsigned create transaction; refuses one that fails the checks', async () => {
+  const args = {creator: CREATOR, mint: MINT, name: 'Jazz Cat', symbol: '$jazzcat', metadataUri: 'https://w.example/coins/jazzcat.json'};
+  const r = await pumpLaunch(args, {fetcher: pumpFetch(fakeTx())});
+  assert.equal(r.status, 'ready'); assert.deepEqual(r.transaction.signers, [CREATOR, MINT]); assert.equal(r.coin.symbol, 'JAZZCAT'); assert.equal(r.execution, false);
+  assert.equal(Buffer.from(r.transaction.serialized, 'base64').length, fakeTx().length);
+  for (const bad of [fakeTx(MINT, CREATOR), fakeTx(CREATOR, MINT, '11111111111111111111111111111111'), fakeTx(CREATOR, MINT, PUMP_PROGRAM, 1)])
+    assert.equal((await pumpLaunch(args, {fetcher: pumpFetch(bad)})).code, 'check-failed');
+  assert.equal((await pumpLaunch({...args, metadataUri: undefined}, {fetcher: () => { throw Error('no'); }})).status, 'needs-metadata');
+  for (const a of [{...args, creator: '0xabc'}, {...args, mint: CREATOR}, {...args, symbol: 'TOO-LONG-SYMBOL'}, {...args, metadataUri: 'http://x'}, {...args, devBuySol: 9}])
+    assert.equal((await pumpLaunch(a, {fetcher: () => { throw Error('no'); }})).status, 'refused');
+});
+
+// A fake Robinhood Chain RPC for the Pons factory reads and the simulation.
+const CAT = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', OWNER = '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', TOKEN = 'cc'.repeat(20);
+const w = x => BigInt(x).toString(16).padStart(64, '0');
+function rhFetch({catWallet = false} = {}) {
+  return async (u, init) => {
+    assert.equal(u, RH_RPC);
+    const calls = JSON.parse(init.body);
+    return new Response(JSON.stringify(calls.map(c => {
+      const p = c.params[0] || {}, d = p.data || '', to = String(p.to || c.params[0]).toLowerCase();
+      let result = '0x';
+      if (c.method === 'eth_getCode') result = catWallet ? '0x6080' : '0x';
+      else if (d === '0x' + sel('launchFee()')) result = '0x' + w(500000000000000n);
+      else if (d.startsWith('0x' + sel('previewLaunchEconomics(uint256,address)'))) result = '0x' + 'ee'.repeat(32);
+      else if (d.startsWith('0x' + sel('approvedPairTokens(address)'))) result = '0x' + w(d.endsWith(PAIRS.JAZZ.slice(2).toLowerCase()) ? 0 : 1);
+      else if (d === '0x' + sel('owner()')) result = catWallet ? '0x' + w(OWNER) : '0x';
+      else if (d.startsWith('0x' + sel('execute(address,uint256,bytes,uint8)'))) result = '0x' + w(32) + w(32) + '0'.repeat(24) + TOKEN;
+      else if (to === PONS_FACTORY.toLowerCase()) result = '0x' + '0'.repeat(24) + TOKEN;
+      return {jsonrpc: '2.0', id: c.id, result};
+    })), {status: 200});
+  };
+}
+const base = {name: 'Jazz Cat', symbol: 'JAZZCAT', logo: 'https://w.example/coins/jazzcat.jpg', twitter: 'https://x.com/JAZZCATSOL'};
+
+test('pons_launch: plain wallet sends launchToken with the fee; a Cat wallet is the deployer through execute(); $JAZZ refused until approved', async () => {
+  const eoa = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
+  assert.equal(eoa.status, 'ready'); assert.equal(eoa.transaction.to, PONS_FACTORY); assert.equal(BigInt(eoa.transaction.value), 500000000000000n);
+  assert.ok(eoa.transaction.data.startsWith('0x' + sel('launchToken((string,string,string,string,(string,string,string,string,string),address,uint16,bool,bytes32,bytes32),uint256,address)')));
+  assert.equal(eoa.pair, 'ETH'); assert.equal(eoa.predictedToken, '0x' + TOKEN); assert.equal(eoa.fees.to, OWNER);
+  const cat = await ponsLaunch({...base, deployer: CAT}, {fetcher: rhFetch({catWallet: true})});
+  assert.equal(cat.status, 'ready'); assert.equal(cat.transaction.from, OWNER); assert.equal(cat.transaction.to, CAT); assert.equal(cat.transaction.value, '0x0');
+  assert.ok(cat.transaction.data.startsWith('0x' + sel('execute(address,uint256,bytes,uint8)') + PONS_FACTORY.slice(2).toLowerCase().padStart(64, '0') + w(500000000000000n)));
+  assert.equal(cat.predictedToken, '0x' + TOKEN); assert.match(cat.via, /ERC-6551/);
+  const jz = await ponsLaunch({...base, deployer: CAT, pair: '$JAZZ'}, {fetcher: rhFetch({catWallet: true})});
+  assert.equal(jz.status, 'refused'); assert.equal(jz.code, 'pair-not-approved');
+  for (const a of [{...base, deployer: 'nope'}, {...base, deployer: OWNER, logo: 'http://x'}, {...base, deployer: OWNER, pair: 'DOGE'}, {...base, deployer: OWNER, creatorTaxBps: 2000}])
+    assert.equal((await ponsLaunch(a, {fetcher: rhFetch()})).status, 'refused');
+});
+
+test('coins: metadata document and picture for the City\'s own coins', async () => {
+  const j = await coinRoute('/coins/jazzcat.json', 'https://w.example').json();
+  assert.equal(j.symbol, 'JAZZCAT'); assert.equal(j.image, 'https://w.example/coins/jazzcat.jpg'); assert.match(j.description, /separate from \$JAZZ/);
+  const img = coinRoute('/coins/jazzcat.jpg', 'https://w.example'); assert.equal(img.headers.get('content-type'), 'image/jpeg');
+  assert.equal(coinRoute('/coins/nope.json', 'x').status, 404); assert.equal(coinRoute('/cat/1', 'x'), null);
+});
