@@ -33,6 +33,8 @@ test('incomeRead: USDG released in a customer-zero job transaction is related, n
   assert.equal(a.income.outsideUsdg, 2, 'only the outsider counts');
   const b = await incomeRead('0x' + WALLET, 7);
   assert.equal(b.payers.find(p => p.payer === '0x' + BULL).kind, 'outside', 'without the hint the read is unchanged');
+  const c = await incomeRead('0x' + WALLET, 7, {outsideFrom: new Set(['0x' + BULL])});
+  assert.equal(c.income.outsideFromUsdg, 1, 'outsideFrom totals that payer\'s outside USDG over every row');
 });
 test('creditFile: counts outside jobs only and passes the customer-zero txs to the income read', async t => {
   const real = globalThis.fetch; t.after(() => { globalThis.fetch = real; });
@@ -54,4 +56,14 @@ test('a failed receipts read is unknown, never "no customer zero" (Codex #226)',
   assert.equal(f.outsideIncome30d.usd, 2, 'the escrow USDG is held out of outside income and the limit until the receipts answer');
   const r = catRecord({cat: 1, wallet: '0x' + '1'.repeat(40), rows: [], income: {payers: [], customerZeroChecked: false}, title: null, cityJobs: null});
   assert.equal(r.chain.customerZeroChecked, false); assert.equal(r.cityJobs.error, "not read");
+});
+
+test('the escrow hold-back counts every payer, not only the 40 listed (Codex #226)', async t => {
+  const real = globalThis.fetch; t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async u => String(u).includes('/api/jobs/receipts') ? new Response('busy', {status: 503}) : Response.json({});
+  let seenFrom;
+  const many = Array.from({length: 40}, (_, i) => ({payer: '0x' + (i + 16).toString(16).padStart(40, '0'), usdg: 2, kind: 'outside'}));
+  const f = await creditFile('77', {incomeRead: async (id, d, o) => { seenFrom = o?.outsideFrom; return {wallet: null, income: {outsideUsdg: 81, outsidePayers: 41, outsideFromUsdg: 1}, payers: many}; }});
+  assert.ok(seenFrom?.has('0x7ab58faae65efcf0037635382caa546eac233da6'), 'the income read is asked to total the escrows');
+  assert.equal(f.outsideIncome30d.usd, 80, 'the unlisted 1 USDG Bull payout is held back too');
 });

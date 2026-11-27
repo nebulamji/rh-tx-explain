@@ -56,7 +56,7 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
   // A failed receipts read is unknown, never "no related payouts" (Codex #226): relatedTx is then null, and escrow payouts are
   // held out of the limit below until the receipts answer.
   const receiptsP = get(JOBS), relatedTx = receiptsP.then(rc => Array.isArray(rc?.receipts) ? new Set(rc.receipts.filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())) : null);
-  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), relatedTx.then(t => incomeRead(id, 30, {relatedTx: t})).catch(e => ({error: e.message})), receiptsP]);
+  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), relatedTx.then(t => incomeRead(id, 30, {relatedTx: t, outsideFrom: ESCROWS})).catch(e => ({error: e.message})), receiptsP]);
   const a = check?.agents?.find(x => String(x.agentId) === id) || null;
   const wallet = income?.wallet || null;
   const bull = wallet ? await get(BULL + wallet) : null;
@@ -67,7 +67,9 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
   if (sol && !sol.error) Object.assign(sol, {counted: false, note: 'Shown, not counted toward income or the limit: the agent has not proven it controls this Solana wallet.'});
   // Receipts unread: USDG an escrow released can't be told apart from the City paying its own Cat, so it stays out of the limit.
   const receiptsOk = Array.isArray(receipts?.receipts);
-  const heldBack = receiptsOk ? 0 : Math.round((income?.payers || []).filter(p => p.kind === 'outside' && ESCROWS.has(String(p.payer).toLowerCase())).reduce((t, p) => t + Number(p.usdg || 0), 0) * 1e4) / 1e4;
+  // Totalled over every payer by the income read (the payer list is cut to 40), with the listed rows as the floor (Codex #226).
+  const listed = Math.round((income?.payers || []).filter(p => p.kind === 'outside' && ESCROWS.has(String(p.payer).toLowerCase())).reduce((t, p) => t + Number(p.usdg || 0), 0) * 1e4) / 1e4;
+  const heldBack = receiptsOk ? 0 : Math.max(listed, Number(income?.income?.outsideFromUsdg ?? 0));
   const outside = Math.max(0, (income?.income?.outsideUsdg ?? 0) - heldBack) + (base?.outsideUsdc ?? 0);
   const limit = defaulted ? 0 : Math.min(50, Math.round((5 * repaid + 0.1 * outside) * 100) / 100);
   const mineJobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));

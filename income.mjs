@@ -83,7 +83,9 @@ async function morphoMarkets(borrowLogs, repayLogs, partial = new Set()) {
 }
 // relatedTx (tg-4d 11-27): transaction hashes of City Jobs New Jazz City posted itself (customer zero, from the receipts'
 // customerZero rows). USDG they release to the agent is the City paying its own Cat: related party, never outside pay.
-export async function incomeRead(target, days = 30, {relatedTx = null} = {}) {
+// outsideFrom: payer addresses (lowercase) whose outside USDG is also totalled over every row, before the payer list is
+// cut to 40 (income.outsideFromUsdg), e.g. the escrows a credit file holds back when the receipts can't be read.
+export async function incomeRead(target, days = 30, {relatedTx = null, outsideFrom = null} = {}) {
   days = Math.min(60, Math.max(1, Math.floor(Number(days)) || 30)); // HEY I-6: days=1.5 was a BigInt error
   let agentId = null, wallet = null, own = new Set();
   if (/^\d+$/.test(String(target || ''))) {
@@ -159,7 +161,7 @@ export async function incomeRead(target, days = 30, {relatedTx = null} = {}) {
   }
   if (partial.size) flags.push(`partial read: ${[...partial].join(', ')} could not be read for part of the window`);
   return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, ...(partial.size ? {partial: [...partial]} : {}),
-    income: {outsideUsdg: sum('outside'), outsidePayers: n('outside')}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
+    income: {outsideUsdg: sum('outside'), outsidePayers: n('outside'), ...(outsideFrom?.has ? {outsideFromUsdg: Math.round(rows.filter(r => r.kind === 'outside' && outsideFrom.has(String(r.payer).toLowerCase())).reduce((s, r) => s + r.usdg, 0) * 1e4) / 1e4} : {})}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
     payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',
     by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
