@@ -1,5 +1,5 @@
-// QProof before a buy: Danger refuses (except official $JAZZ, USDG, WETH), everything else rides along, sells and
-// Solana are never checked, and QProof is only ever asked for stored evidence (request:false), never a scan.
+// QProof before a buy: Danger refuses, everything else rides along; official $JAZZ/USDG/WETH, sells and Solana are
+// never checked, and QProof is only ever asked for stored evidence (request:false), never a scan.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {qproofGate, refusalText} from './qproof-gate.mjs';
@@ -26,9 +26,9 @@ test('Watch, Clear, Partly checked and no answer all pass, and say what they are
   assert.equal(threw.gate, 'pass'); assert.equal(threw.qproof.level, 'unavailable');
 });
 
-test('official $JAZZ is never refused; sells and Solana are never checked', async () => {
-  assert.equal((await qproofGate({chain: '4663', token: JAZZ, side: 'buy'}, stub({level: 'danger'}))).gate, 'pass');
+test('official $JAZZ, sells and Solana are never sent to QProof', async () => {
   const q = stub({level: 'danger'});
+  assert.deepEqual(await qproofGate({chain: '4663', token: JAZZ, side: 'buy'}, q), {gate: 'pass', qproof: null});
   assert.deepEqual(await qproofGate({chain: '4663', token: T, side: 'sell'}, q), {gate: 'pass', qproof: null});
   assert.deepEqual(await qproofGate({chain: 'solana', token: T, side: 'buy'}, q), {gate: 'pass', qproof: null});
   assert.equal(q.asked.length, 0);
