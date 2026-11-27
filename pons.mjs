@@ -17,11 +17,23 @@ const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
 const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-pons-launch/v1', status: 'refused', code, error, execution: false, custody: false});
 
+// The worker's Robinhood Chain order (11-27: the official node refused the Worker's batch): the official node with a user
+// agent, the City's read proxy, then a public node. An answer one node failed to give is asked of the next.
+export const RH_RPCS = [RH_RPC, 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
 async function rpc(fetcher, calls) {
-  const r = await fetcher(RH_RPC, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(12000),
-    body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
-  const out = await r.json(); if (!Array.isArray(out)) throw Error('Robinhood Chain RPC refused the batch');
-  return calls.map((_, i) => out.find(x => x.id === i) || {});
+  let got = calls.map(() => null), lastErr = null;
+  for (const u of RH_RPCS) {
+    if (got.every(Boolean)) break;
+    const want = calls.map((c, i) => [c, i]).filter(([, i]) => !got[i]);
+    try {
+      const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(12000),
+        body: JSON.stringify(want.map(([[method, params], id]) => ({jsonrpc: '2.0', id, method, params})))});
+      const out = await r.json(); if (!Array.isArray(out)) throw Error(`${new URL(u).host} refused the batch`);
+      for (const [, i] of want) { const x = out.find(y => y.id === i); if (x && ('result' in x || (x.error && /revert|execution/i.test(JSON.stringify(x.error))))) got[i] = x; }
+    } catch (e) { lastErr = e; }
+  }
+  if (got.every(x => !x) && lastErr) throw lastErr;
+  return got.map(x => x || {});
 }
 const call = (to, data, from) => ['eth_call', [{to, data: '0x' + data, ...(from ? {from} : {})}, 'latest']];
 

@@ -74,3 +74,10 @@ test('coins: metadata document and picture for the City\'s own coins', async () 
   const img = coinRoute('/coins/jazzcat.jpg', 'https://w.example'); assert.equal(img.headers.get('content-type'), 'image/jpeg');
   assert.equal(coinRoute('/coins/nope.json', 'x').status, 404); assert.equal(coinRoute('/cat/1', 'x'), null);
 });
+
+test('pons_launch: when the official node refuses the batch, the next node answers', async () => {
+  let tries = 0; const inner = rhFetch();
+  const f = async (u, init) => { if (u === RH_RPC) { tries++; return new Response('{"error":"batch refused"}', {status: 429}); } return inner(RH_RPC, init); };
+  const r = await ponsLaunch({...base, deployer: OWNER}, {fetcher: f});
+  assert.equal(r.status, 'ready'); assert.ok(tries >= 1); assert.equal(r.predictedToken, '0x' + TOKEN);
+});
