@@ -972,7 +972,9 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
   const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
-  const [rows, income, title, tokenPaid, cityJobs, compute, walletActions, rheilon] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf(), computeOf(), actionsOf(), rheilonOf()]);
+  // The receipts come first so the income read can tell the City's own (customer-zero) job payouts from outside pay.
+  const jobsP = jobsOf(), czTx = jobsP.then(js => new Set((js || []).filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())));
+  const [rows, income, title, tokenPaid, cityJobs, compute, walletActions, rheilon] = await Promise.all([catRows(n), czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsP, computeOf(), actionsOf(), rheilonOf()]);
   const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon});
   if (recordCache.size > 200) recordCache.clear();
   recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
@@ -2152,7 +2154,7 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/credit-file' || url.pathname === '/.well-known/agent-credit-file.json') {
       const agent = url.pathname === '/credit-file' ? url.searchParams.get('agent') : String(NJC_ID || 26221);
       const cache = globalThis.caches?.default, key = new Request('https://credit-file.cache/v1/' + agent + '/' + (url.searchParams.get('solana') || '')), hit = cache ? await cache.match(key).catch(() => null) : null;
-      try { const r = hit ? await hit.json() : await creditFile(agent, {incomeRead: (a, d) => incomeRead(a, d), solana: url.searchParams.get('solana')});
+      try { const r = hit ? await hit.json() : await creditFile(agent, {incomeRead: (a, d, o) => incomeRead(a, d, o), solana: url.searchParams.get('solana')});
         if (!hit && cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
         return json({...r, certificate: certInfo(url.origin)}); } catch (e) { return json({error: e.message}, 400); }
     }

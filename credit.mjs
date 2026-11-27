@@ -50,7 +50,9 @@ export async function solanaIncome(owner, days = 30) {
 export async function creditFile(agentId, {incomeRead, solana = null}) {
   const id = String(agentId);
   if (!/^\d{1,9}$/.test(id)) throw new Error('agent is an ERC-8004 agent number on Robinhood Chain.');
-  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), incomeRead(id, 30).catch(e => ({error: e.message})), get(JOBS)]);
+  // The receipts come first: the City's own (customer-zero) job payouts are related party in the income read, never outside pay.
+  const receiptsP = get(JOBS), relatedTx = receiptsP.then(rc => new Set((rc?.receipts || []).filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())));
+  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), relatedTx.then(t => incomeRead(id, 30, {relatedTx: t})).catch(e => ({error: e.message})), receiptsP]);
   const a = check?.agents?.find(x => String(x.agentId) === id) || null;
   const wallet = income?.wallet || null;
   const bull = wallet ? await get(BULL + wallet) : null;
@@ -61,7 +63,8 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
   if (sol && !sol.error) Object.assign(sol, {counted: false, note: 'Shown, not counted toward income or the limit: the agent has not proven it controls this Solana wallet.'});
   const outside = (income?.income?.outsideUsdg ?? 0) + (base?.outsideUsdc ?? 0);
   const limit = defaulted ? 0 : Math.min(50, Math.round((5 * repaid + 0.1 * outside) * 100) / 100);
-  const jobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));
+  const mineJobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));
+  const jobs = mineJobs.filter(r => r.customerZero !== true), czJobs = mineJobs.filter(r => r.customerZero === true); // outside posters only (tg-4d 11-27)
   return {
     type: 'agent-credit-file/v1', agentId: Number(id), asOf: new Date().toISOString(), wallet, owner: a?.owner || null, name: a?.name || null,
     answer: {unsecuredLimitUsdg: limit, termDays: 7, rule: RULE},
@@ -76,6 +79,7 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
     outsideIncome30d: {usd: Math.round(outside * 100) / 100, robinhood: income?.income?.outsideUsdg ?? 0, base: base?.outsideUsdc ?? 0, solana: sol?.outsideUsdc ?? 0},
     escrow: bull ? {source: 'bull.family/api/v1/agents', asPayee: bull.asPayee, asPayer: bull.asPayer, completionRate: bull.completionRate} : null,
     cityJobs: {source: 'newjazzcity.pages.dev/api/jobs/receipts', released: jobs.length, earned: jobs.reduce((t, r) => t + Number(r.pay || 0), 0),
-      receipts: jobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset, releaseTx: r.releaseTx}))},
+      receipts: jobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset, releaseTx: r.releaseTx})),
+      ...(czJobs.length ? {customerZero: {released: czJobs.length, note: 'Jobs New Jazz City posted itself: not counted as work or income.'}} : {})},
   };
 }
