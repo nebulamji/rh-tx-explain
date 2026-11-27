@@ -35,7 +35,10 @@ async function batch(calls) {
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
       const r = await fetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}); // a hung proxy call (~10.7 s under load) retries instead of waiting
-      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
+      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
+      // HEY Research F-3: only an execution revert is an answer (null); any other per-call error fails the attempt (retry, split, then throw).
+      if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');
+      const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
     } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
   if (calls.length > 1) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }

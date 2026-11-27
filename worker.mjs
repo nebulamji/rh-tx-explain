@@ -102,6 +102,8 @@ const addr = t => '0x' + t.slice(26).toLowerCase();
 const short = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '?';
 
 // One HTTP request for many calls: the public RPC rate-limits by request count.
+export const callReverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
+const rangeTooLarge = m => /exceed|too many results|block range|range too|response size|more than \d+ (results|logs)/i.test(m) && !/rate|too many requests/i.test(m);
 async function rpcBatch(calls, list = RPCS) {
   for (let i = 0; ; i++) {
     const RPC = list[i % list.length];
@@ -111,6 +113,12 @@ async function rpcBatch(calls, list = RPCS) {
     catch (e) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (' + (e?.message || 'network error') + ')'); }
     if (r.status === 429 && i < 7) { await new Promise(res => setTimeout(res, 400 * (i + 1))); continue; }
     const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (HTTP ' + r.status + ')'); }
+    // HEY Research F-3: a per-call error is never an empty answer. An execution revert is the call's own answer (null); any
+    // other error (node error, rate limit, pruned state) fails this attempt and the next node is tried; in the end the read
+    // throws, so a paid read is never settled on it. A range that is too large throws at once, for callers that split it.
+    const bad = j.find(x => x?.error && !callReverted(x.error));
+    if (bad) { const m = String(bad.error.message || bad.error.code || 'error'); if (i < 7 && !rangeTooLarge(m)) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; }
+      throw new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); }
     const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
   }
 }
@@ -815,6 +823,7 @@ export async function control(agentId) {
 }
 
 // Usage counts per route per day (approximate: KV is not atomic). GET /stats reads them.
+const X402_ROUTES = new Set(['base-trail', 'base-verdict', 'credit-certificate', 'full-check', 'halt-check', 'income-read', 'intel', 'ledger', 'line-read', 'money-trail', 'poison-check', 'riff', 'send-check', 'set', 'sol-trail', 'tba-read', 'transfer-read']);
 async function count(env, ctx, route) {
   if (!env?.USAGE) return;
   const k = new Date().toISOString().slice(0, 10) + ':' + route;
@@ -1021,9 +1030,12 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
     {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return offer('Bad payment header'); // HEY I-2: base64 "null" was a 500
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
   if (onSol && !solReq) return offer('No holder-authorized Solana receiver is bound for this Cat; use an advertised payment alternative');
+  // HEY I-3: a payment on a network this read never offered is refused here, never forwarded to a facilitator.
+  if (![...accepts.map(a => a.network), req2?.network, base2?.network, sol2?.network].includes(net)) return offer('Network ' + String(net).slice(0, 40) + ' was not offered for this read');
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net), chosen = onSol ? solReq : onBase ? baseReq : requirement, facilitator = onSol || onBase ? BASE_FACILITATOR : FACILITATOR;
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: onSol ? sol2 : onBase ? base2 : req2} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
@@ -1124,6 +1136,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   if (!header) return offer('Payment required');
   let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return offer('Bad payment header'); // HEY I-2: base64 "null" was a 500
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   const chosen = onSol ? solReq : onBase ? baseReq : base;
   if (!chosen) return offer(`Pay on ${reqs.map(r => r.network).join(' or ')}.`);
@@ -2028,7 +2041,8 @@ export default {
     }
     if (url.pathname.startsWith('/x402/')) {
       const ua = (req.headers.get('user-agent') || 'none').replace(/[^A-Za-z0-9._/ -]/g, '').slice(0, 40);
-      count(env, ctx, url.pathname.slice(6) + (req.headers.get('x-payment') || req.headers.get('payment-signature') ? ':paid-attempt' : ':offer') + ':' + ua);
+      const routed = X402_ROUTES.has(url.pathname.slice(6)) ? url.pathname.slice(6) : 'x402/unrouted'; // HEY I-5: no KV key per made-up path
+      count(env, ctx, routed + (req.headers.get('x-payment') || req.headers.get('payment-signature') ? ':paid-attempt' : ':offer') + ':' + ua);
     }
     if (url.pathname === '/control') count(env, ctx, 'control');
     if (url.pathname === '/mcp' && req.method === 'POST') count(env, ctx, 'mcp');

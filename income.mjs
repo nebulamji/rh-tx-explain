@@ -71,7 +71,7 @@ async function morphoMarkets(borrowLogs, repayLogs) {
     ...repayLogs.filter(l => usdgIds.includes(l.topics[1])).map(l => ev(l, 'repay', word(l.data, 0)))];
 }
 export async function incomeRead(target, days = 30) {
-  days = Math.min(60, Math.max(1, Number(days) || 30));
+  days = Math.min(60, Math.max(1, Math.floor(Number(days)) || 30)); // HEY I-6: days=1.5 was a BigInt error
   let agentId = null, wallet = null, own = new Set();
   if (/^\d+$/.test(String(target || ''))) {
     agentId = String(target); const id = BigInt(agentId).toString(16).padStart(64, '0');
