@@ -1,4 +1,5 @@
 // Official JAZZ only. Public RPC reads and unsigned ERC-20/curve calldata; no signer.
+import {checkQhooksPlan} from './trade-guard.mjs';
 export const JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 export const USDG='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const FACTORY='0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
@@ -106,9 +107,12 @@ export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs 
   let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
   if (res?.isError || !plan || !Array.isArray(plan.transactions) || !plan.transactions.length) throw Object.assign(Error('Graduated $JAZZ route unavailable: ' + String(res?.content?.[0]?.text || 'QHooks did not return a plan').slice(0, 200)), {status: 503});
   if (String(plan.token || '').toLowerCase() !== JAZZ || String(plan.trader || '').toLowerCase() !== trader || plan.amountIn !== wei.toString() || String(plan.chain) !== '4663') throw Object.assign(Error('QHooks plan does not match the request'), {status: 502});
+  // The router, the value, the pair, the amount, the minimum output and the deadline, checked (trade-guard.mjs).
+  const check = checkQhooksPlan(plan, {chain: '4663', token: JAZZ, side: 'buy', amountIn: wei.toString(), trader, slippageBps: slip});
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'qhooks', graduated: true, inputCurrency: 'ETH (native)', amountInWei: wei.toString(), ...(fromUsdg ? {fromUsdg} : {}),
-    slippageBps: slip, deadline: plan.deadline ?? null, transactions: plan.transactions.map(t => ({chainId: 4663, from: trader, ...t})), referrer: referrer || null,
-    note: '$JAZZ graduated off its Pons curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). The minimum output is enforced in the calldata.',
+    slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, router: check.router, cityCheck: check,
+    transactions: plan.transactions.map(t => ({...t, chainId: 4663, from: trader})), referrer: referrer || null,
+    note: '$JAZZ graduated off its Pons curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
     execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
     warning: 'Unsigned preparation only. Check the value, the minimum output and chain 4663 in your signer, simulate, then sign. Prices move; re-request if the deadline passed.'};
 }

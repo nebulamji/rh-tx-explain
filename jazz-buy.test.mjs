@@ -35,12 +35,21 @@ test('graduated route: QHooks ETH plan from eth or usdg, checked against the req
   const sp = BigInt(Math.floor(Math.sqrt(2000e6 / 1e18) * 2 ** 96));
   const fetcher = async () => new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: '0x' + sp.toString(16).padStart(64, '0') + '0'.repeat(64 * 6)}), {headers: {'content-type': 'application/json'}});
   let asked;
-  const qhooks = async (name, a) => { asked = {name, ...a}; return {structuredContent: {chain: '4663', token: a.token, side: 'buy', trader: a.trader, amountIn: a.amountIn, deadline: 1, transactions: [{to: '0x' + '35'.repeat(20), data: '0xa1dfd5d8', value: '0x1'}]}}; };
+  const {qhooksPlan} = await import('./qhooks-fixture.mjs');
+  const qhooks = async (name, a) => { asked = {name, ...a}; return {structuredContent: qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader, net: 5_000_000_000_000_000_000n})}; };
   const p = await jazzBuyGraduated({usdg: '20', trader: T}, {qhooks, fetcher, rpcs: ['x'], referrer: '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'});
   assert.equal(asked.name, 'prepare_trade'); assert.equal(asked.side, 'buy'); assert.equal(asked.referrer, '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906');
   assert.ok(Math.abs(Number(p.amountInWei) / 1e18 - 0.01) < 1e-6, p.amountInWei); assert.equal(p.route, 'qhooks'); assert.equal(p.signed, false);
   const e = await jazzBuyGraduated({eth: '0.002', trader: T}, {qhooks, fetcher, rpcs: ['x']}); assert.equal(e.amountInWei, '2000000000000000');
   await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, {qhooks: async (n, a) => ({structuredContent: {chain: '4663', token: a.token, trader: '0x' + 'cd'.repeat(20), amountIn: a.amountIn, transactions: [{}]}}), fetcher, rpcs: ['x']}), /does not match/);
+  // The steps are checked and pinned: QHooks' router only, exactly the ETH asked, this wallet and chain, a real minimum output.
+  assert.equal(p.router, '0x352a4a1d927ed21bddf5e22b1eed728714438bcd'); assert.equal(p.minimumOutputAtoms, String(5_000_000_000_000_000_000n * 9900n / 10000n));
+  assert.ok(p.transactions.every(t => t.from === T && t.chainId === 4663));
+  const bad = over => ({qhooks: async (n, a) => { const plan = qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader}); plan.transactions = plan.transactions.map(t => ({...t, ...over})); return {structuredContent: plan}; }, fetcher, rpcs: ['x']});
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, bad({to: '0x' + '35'.repeat(20)})), /not sent to QHooks' router/);
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, bad({value: '0x' + (3n * 10n ** 15n).toString(16)})), /sends exactly 2000000000000000 wei/);
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, bad({from: '0x' + 'cd'.repeat(20)})), /another wallet/);
+  await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, bad({chainId: '8453'})), /another chain/);
   assert.throws(() => parseETH('2'), /0.000001 to 1 ETH/);
   await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T, to: 'x'}, {qhooks, fetcher, rpcs: ['x']}), /Unknown buy argument/);
 });

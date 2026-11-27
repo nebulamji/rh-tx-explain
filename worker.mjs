@@ -1,5 +1,6 @@
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
+import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
@@ -1557,11 +1558,26 @@ const QHOOKS_TOOLS = [
   {name: 'qhooks_launch', title: 'Launch a coin on QHooks', description: 'Free. Returns the QHooks launch link for a name and ticker, with New Jazz City as the referrer; the launching wallet completes it on qhooks.com.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'default 4663'}, name: {type: 'string'}, ticker: {type: 'string'}, style: {type: 'string'}}, required: ['name', 'ticker']}}];
 async function qhooksCall(name, args) {
-  const r = await fetch(QHOOKS_MCP, {method: 'POST', headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
-    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
-  const t = await r.text(), line = t.split('\n').map(x => x.replace(/^data: /, '').trim()).find(x => x.startsWith('{'));
-  const res = line ? JSON.parse(line).result : null;
-  return res || {isError: true, content: [{type: 'text', text: 'QHooks did not answer.'}]};
+  try {
+    const r = await fetch(QHOOKS_MCP, {method: 'POST', signal: AbortSignal.timeout(30000), headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
+    const t = await r.text(), line = t.split('\n').map(x => x.replace(/^data: /, '').trim()).find(x => x.startsWith('{'));
+    const res = line ? JSON.parse(line).result : null;
+    if (res && typeof res === 'object') return res;
+  } catch {}
+  return {isError: true, content: [{type: 'text', text: 'QHooks did not answer; try again.'}]};
+}
+// qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
+async function qhooksTrade(a, referrer) {
+  const no = tradeRefusal(a); if (no) return {content: [{type: 'text', text: no}], isError: true};
+  const req = {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
+  const res = await qhooksCall('prepare_trade', {...req, ...(referrer ? {referrer} : {})});
+  let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
+  if (res?.isError || !plan || plan.error) return res;
+  if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
+    return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
+  let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
+  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a New Jazz City job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
@@ -2410,7 +2426,7 @@ export default {
       // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
       const a = m.params.arguments || {}, sol = String(a.chain || '').toLowerCase() === 'solana', referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
       const res = m.params.name === 'qhooks_trade'
-        ? await qhooksCall('prepare_trade', {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {}), ...(referrer ? {referrer} : {})})
+        ? await qhooksTrade(a, referrer)
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(res);
     }
