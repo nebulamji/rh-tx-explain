@@ -30,6 +30,9 @@ const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[
 // rows: this Cat's Book rows; income: incomeRead of the Cat's own wallet (or {error}); title: the public title's data (or
 // null); tokenPaid: token_payments rows naming this Cat; inKind: IN_KIND[cat].
 export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, walletActions = null, rheilon = undefined, at = new Date().toISOString()}) {
+  // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
+  const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
+  const byAsset = js => js.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {});
   const paid = rows.filter(r => Number(r.amount) > 0), anchors = rows.length - paid.length;
   const byBuyer = new Map();
   for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
@@ -53,12 +56,13 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.'},
     anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
-      differsFromBook: differ} : {error: income?.error || 'not read'},
+      differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.'} : {})} : {error: income?.error || 'not read'},
     inKind: inKind.map(x => ({...x})),
     tokenPaid: {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: tokenPaid.length, payments: tokenPaid.slice(0, 50)},
-    cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: cityJobs.length,
-      byAsset: cityJobs.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {}),
-      receipts: cityJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null}))} : {error: 'not read'},
+    cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: outsideJobs.length,
+      byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
+      ...(czJobs.length ? {customerZero: {released: czJobs.length, byAsset: byAsset(czJobs), receipts: czJobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
+        note: 'Jobs New Jazz City posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.'}} : {})} : {error: 'not read'},
     reputation: agent ? {agent: agent.erc8004Agent ?? null,
       reviews: agent.reviews || null,
       trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
@@ -70,7 +74,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     compute: compute ? {source: 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through New Jazz City\'s Orbio app', ...compute} : {error: 'not read'},
     flow: {order: 'paid -> settled -> spent',
       paid: {usdg: sum(paid), source: 'paidWork (the Book)'},
-      settled: cityJobs ? {released: cityJobs.length, byAsset: cityJobs.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {}), source: 'cityJobs (released from escrow)'} : null,
+      settled: cityJobs ? {released: outsideJobs.length, byAsset: byAsset(outsideJobs), source: 'cityJobs (released from escrow, outside posters only)'} : null,
       spent: compute ? {usd: compute.spentUsd, calls: compute.calls, head: compute.head, source: 'compute (Orbio, on the holder\'s balance)'} : null},
   };
 }

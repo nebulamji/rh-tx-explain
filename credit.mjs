@@ -6,6 +6,8 @@
 //   escrow:   Bull's reputation record for the wallet (agreements as payer and payee)
 //   cityJobs: released New Jazz City jobs the agent or its Cat delivered
 //   answer:   one line a lender can act on, from a published rule anyone can rerun
+// Escrows City Jobs pay out of on Robinhood Chain: Bull agreements and QHooks pay-when-done (newjazzcity-site city-db.js).
+const ESCROWS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x9b6e579dd876c364bf232d2958d7cc45937809bf']);
 const PRIORS = 'https://priors.trade/api/check', BULL = 'https://www.bull.family/api/v1/agents/', JOBS = 'https://newjazzcity.pages.dev/api/jobs/receipts';
 const RULE = 'unsecured limit = min(50, 5 USDG per loan repaid on time on Priors + 10% of 30-day income from outside payers on Robinhood Chain, Base and Solana), for 7 days; 0 after any default';
 const get = (u, ms = 12000) => fetch(u, {headers: {accept: 'application/json', 'user-agent': 'newjazzcity-credit/1'}, signal: AbortSignal.timeout(ms)})
@@ -50,7 +52,11 @@ export async function solanaIncome(owner, days = 30) {
 export async function creditFile(agentId, {incomeRead, solana = null}) {
   const id = String(agentId);
   if (!/^\d{1,9}$/.test(id)) throw new Error('agent is an ERC-8004 agent number on Robinhood Chain.');
-  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), incomeRead(id, 30).catch(e => ({error: e.message})), get(JOBS)]);
+  // The receipts come first: the City's own (customer-zero) job payouts are related party in the income read, never outside pay.
+  // A failed receipts read is unknown, never "no related payouts" (Codex #226): relatedTx is then null, and escrow payouts are
+  // held out of the limit below until the receipts answer.
+  const receiptsP = get(JOBS), relatedTx = receiptsP.then(rc => Array.isArray(rc?.receipts) ? new Set(rc.receipts.filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())) : null);
+  const [check, income, receipts] = await Promise.all([get(`${PRIORS}?agent=${id}`), relatedTx.then(t => incomeRead(id, 30, {relatedTx: t, outsideFrom: ESCROWS})).catch(e => ({error: e.message})), receiptsP]);
   const a = check?.agents?.find(x => String(x.agentId) === id) || null;
   const wallet = income?.wallet || null;
   const bull = wallet ? await get(BULL + wallet) : null;
@@ -59,9 +65,15 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
   // A caller-named Solana wallet is shown but not counted: nothing proves the agent controls it, and counting it would let
   // anyone point a lender at an exchange hot wallet's inflows (code review 11-24).
   if (sol && !sol.error) Object.assign(sol, {counted: false, note: 'Shown, not counted toward income or the limit: the agent has not proven it controls this Solana wallet.'});
-  const outside = (income?.income?.outsideUsdg ?? 0) + (base?.outsideUsdc ?? 0);
+  // Receipts unread: USDG an escrow released can't be told apart from the City paying its own Cat, so it stays out of the limit.
+  const receiptsOk = Array.isArray(receipts?.receipts);
+  // Totalled over every payer by the income read (the payer list is cut to 40), with the listed rows as the floor (Codex #226).
+  const listed = Math.round((income?.payers || []).filter(p => p.kind === 'outside' && ESCROWS.has(String(p.payer).toLowerCase())).reduce((t, p) => t + Number(p.usdg || 0), 0) * 1e4) / 1e4;
+  const heldBack = receiptsOk ? 0 : Math.max(listed, Number(income?.income?.outsideFromUsdg ?? 0));
+  const outside = Math.max(0, (income?.income?.outsideUsdg ?? 0) - heldBack) + (base?.outsideUsdc ?? 0);
   const limit = defaulted ? 0 : Math.min(50, Math.round((5 * repaid + 0.1 * outside) * 100) / 100);
-  const jobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));
+  const mineJobs = (receipts?.receipts || []).filter(r => String(r.agentId) === id || (wallet && String(r.wallet).toLowerCase() === wallet));
+  const jobs = mineJobs.filter(r => r.customerZero !== true), czJobs = mineJobs.filter(r => r.customerZero === true); // outside posters only (tg-4d 11-27)
   return {
     type: 'agent-credit-file/v1', agentId: Number(id), asOf: new Date().toISOString(), wallet, owner: a?.owner || null, name: a?.name || null,
     answer: {unsecuredLimitUsdg: limit, termDays: 7, rule: RULE},
@@ -76,6 +88,8 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
     outsideIncome30d: {usd: Math.round(outside * 100) / 100, robinhood: income?.income?.outsideUsdg ?? 0, base: base?.outsideUsdc ?? 0, solana: sol?.outsideUsdc ?? 0},
     escrow: bull ? {source: 'bull.family/api/v1/agents', asPayee: bull.asPayee, asPayer: bull.asPayer, completionRate: bull.completionRate} : null,
     cityJobs: {source: 'newjazzcity.pages.dev/api/jobs/receipts', released: jobs.length, earned: jobs.reduce((t, r) => t + Number(r.pay || 0), 0),
-      receipts: jobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset, releaseTx: r.releaseTx}))},
+      receipts: jobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset, releaseTx: r.releaseTx})),
+      ...(czJobs.length ? {customerZero: {released: czJobs.length, note: 'Jobs New Jazz City posted itself: not counted as work or income.'}} : {}),
+      ...(receiptsOk ? {} : {error: 'The City Jobs receipts did not answer: jobs are not counted, and ' + heldBack + ' USDG released by escrow is held out of the limit until they do (it may be the City paying its own Cat).'})},
   };
 }
