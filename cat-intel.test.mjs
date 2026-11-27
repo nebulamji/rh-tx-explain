@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {payeeOf, offerMessage, saveOffer, intelPrice, catHistory, parseUsd, HOUSE_INTEL_MICRO, CAT_PAYEES} from './cat-intel.mjs';
+import {payeeOf, offerMessage, saveOffer, intelPrice, catHistory, parseUsd, HOUSE_INTEL_MICRO, CAT_PAYEES, LOG_WINDOW} from './cat-intel.mjs';
 
 // Read from the deployed CatPayees 0x5a493B2555fCeEa537d4674b27C050bBcFbD172F on 11-26 (payeeOf(1), payeeOf(2)).
 test('payeeOf matches the deployed CatPayees', () => {
@@ -40,8 +40,11 @@ test('history: v2 calls by id and v3 calls joined from Called + Scored, counted'
   const {keccak_256} = await import('@noble/hashes/sha3');
   const sel = x => Buffer.from(keccak_256(new TextEncoder().encode(x))).toString('hex').slice(0, 8);
   const S = {count: sel('callCountOf(address,uint256)'), ids: sel('callIdsOf(address,uint256,uint256,uint256)'), call: sel('callOf(uint256)')};
+  // The head is 250,000 blocks past Call Book v3's first block: the v3 logs come in windows no wider than LOG_WINDOW.
+  const HEAD = 123660387 + 250_000, ranges = [];
   const rpc2 = async calls => calls.map(([method, params]) => {
-    if (method === 'eth_getLogs') return [];
+    if (method === 'eth_blockNumber') return '0x' + HEAD.toString(16);
+    if (method === 'eth_getLogs') { const f = Number(BigInt(params[0].fromBlock)), t = Number(BigInt(params[0].toBlock)); ranges.push([f, t]); return []; }
     const d = params[0].data.slice(2);
     if (d.startsWith(S.count)) return '0x' + w(2);
     if (d.startsWith(S.ids)) return '0x' + w(32) + w(2) + w(1) + w(0);
@@ -53,6 +56,11 @@ test('history: v2 calls by id and v3 calls joined from Called + Scored, counted'
   assert.equal(h.books.v2.calls[0].market, 'ETH'); assert.equal(h.books.v2.calls[0].score, 3); assert.equal(h.books.v2.calls[1].revealed, false);
   assert.deepEqual(h.summary, {calls: 2, settled: 2, right: 1, wrong: 0, flat: 0, forfeit: 1});
   assert.equal(h.payee, payeeOf(1)); assert.match(h.note, /not advice/);
+  assert.ok(ranges.every(([f, t]) => t - f + 1 <= LOG_WINDOW), 'no log range past the window');
+  assert.deepEqual([ranges[0][0], ranges.at(-1)[1], ranges.length], [123660387, HEAD, 3], 'the windows cover the first block to the head, no gaps');
+  ranges.slice(1).forEach(([f], i) => assert.equal(f, ranges[i][1] + 1));
+  // a window that does not answer fails the read (never a partial history sold)
+  await assert.rejects(catHistory(1, {rpc: async calls => (await rpc2(calls)).map((x, i) => calls[i][0] === 'eth_getLogs' && i === 1 ? null : x)}), /did not answer/);
 });
 
 test('/x402/intel: the 402 names the Cat\'s payee on Robinhood Chain only (never Base), and a Cat not for sale is refused', async () => {
