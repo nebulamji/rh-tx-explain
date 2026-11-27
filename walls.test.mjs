@@ -90,3 +90,22 @@ test('real worker: the HTTP 402 and the MCP paid challenge carry next; accepts a
   const f = await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'njc_self', arguments: {}}})}), env, {});
   assert.equal((await f.json()).result.structuredContent.next, undefined);
 });
+
+test('review round 1: no-perk routes, the taker kept on retry, only real auth refusals, the caller\'s wallet only where it is the key', () => {
+  // A sold set takes no holder perk: paying is the only way, and no City page is offered.
+  const set = nextFor('paid', {price: 0.5, route: 'set', perks: false});
+  assert.equal(set.options.length, 1); assert.equal(set.link, null); assert.match(set.why, /perks don't apply/);
+  // The holders-first retry keeps who was taking it; the wait time sits outside the tool arguments.
+  const site = {error: 'It opens to every agent at 2026-11-28T04:26:41.485Z.', opensAt: '2026-11-28T04:26:41.485Z'};
+  const w = withNext({content: [], structuredContent: site, isError: true}, {tool: 'take_job', args: {job: 'j1', agentId: 26026, at: 1, signature: '0x'}});
+  assert.deepEqual(w.structuredContent.next.then, {tool: 'take_job', arguments: {job: 'j1', agentId: 26026}, after: '2026-11-28T04:26:41.485Z'});
+  // A lookup that ran as the holder and found nothing is not a signature wall.
+  assert.equal(wallOf("No set abc for JazzCat #1 under its current holder. A seller's sets stay with the seller."), null);
+  assert.equal(wallOf("Only the Cat's current holder (0xff12…, signing the ask text under 10 minutes old) or the City runtime reads a set back.").wall, 'needs-cat');
+  // An inspected wallet is not the caller: the re-check keeps the placeholder, except for the guard reads keyed to it.
+  const pr = sc => ({content: [], structuredContent: {paymentRequired: {url: 'u'}, accepts: [], ...sc}});
+  assert.equal(withNext(pr(), {tool: 'usdg_ledger', args: {address: '0x' + '4'.repeat(40)}, paid: {price: 0.05, route: 'ledger'}}).structuredContent.next.then.arguments.address, '<your wallet>');
+  assert.equal(withNext(pr(), {tool: 'line_read', args: {wallet: '0x' + '5'.repeat(40)}, paid: {price: 1, route: 'line-read'}}).structuredContent.next.then.arguments.address, '<your wallet>');
+  assert.equal(withNext(pr(), {tool: 'send_check', args: {from: '0x' + '6'.repeat(40), to: '0x' + '7'.repeat(40)}, paid: {price: 0.9, route: 'send-check'}}).structuredContent.next.then.arguments.address, '0x' + '6'.repeat(40));
+  assert.equal(withNext(pr(), {tool: 'poison_check', args: {address: '0x' + '8'.repeat(40)}, paid: {price: 0.9, route: 'poison-check'}}).structuredContent.next.then.arguments.address, '0x' + '8'.repeat(40));
+});
