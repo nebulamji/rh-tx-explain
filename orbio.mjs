@@ -236,8 +236,9 @@ async function modelPrice(model, deps) {
 // Only the City's runtime (its own secret) or the Cat's current holder (a signed askMessage under 10 minutes old) can
 // spend a Cat's Orbio balance, since it is the holder's money.
 // The City runtime may name what a run is for, so the Cat's record says it: 'holder-service' is JazzCat #1 doing a check for
-// a $JAZZ holder (the Mini App verifies the holder; the run stays inside the Cat's own budget). Any other truthy value is 'runtime'.
-export const RUNTIME_VIAS = Object.freeze(['holder-service']);
+// a $JAZZ holder, 'talk' is JazzCat #1 answering someone in Telegram (the site verifies the person and caps it; the run stays inside
+// the Cat's own budget). Any other truthy value is 'runtime'.
+export const RUNTIME_VIAS = Object.freeze(['holder-service', 'talk']); // talk: JazzCat #1 answering people in Telegram
 async function authorize(cat, {at, signature}, deps, runtime) {
   if (runtime) return RUNTIME_VIAS.includes(runtime) ? runtime : 'runtime';
   const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
