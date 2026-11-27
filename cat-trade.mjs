@@ -9,6 +9,8 @@ const EXECUTE = '0x51945447'; // execute(address,uint256,bytes,uint8), Tokenboun
 export const REGISTRY = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';
 export const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
 const CREATE_ACCOUNT = '0x8a54c52f'; // createAccount(address,bytes32,uint256,address,uint256)
+const WETH_DEPOSIT = '0xd0e30db0'; // deposit(): qHooks' own launches trade against WETH, so a Cat holding ETH wraps first
+const ZERO = '0x' + '0'.repeat(40);
 const word = v => BigInt(v).toString(16).padStart(64, '0');
 const addrWord = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
 
@@ -41,22 +43,26 @@ export async function catTrade(a = {}, deps) {
   const res = await deps.trade({chain: '4663', token: a.token, side: a.side, amountIn: a.amountIn, trader: wallet, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})});
   const plan = res?.structuredContent;
   if (res?.isError || !plan?.cityCheck?.checked || !Array.isArray(plan.transactions)) return res?.isError ? res : fail('QHooks gave no checked plan; nothing to sign.');
-  // The wallet pays: native value on a buy, the token on a sell.
-  const need = a.side === 'buy' ? plan.transactions.reduce((s, t) => s + BigInt(t.value || 0), 0n) : BigInt(a.amountIn);
-  let bal; try { bal = await deps.balances(wallet, a.side === 'sell' ? a.token : null); } catch { bal = null; }
-  const has = bal ? (a.side === 'buy' ? bal.eth : bal.token) : null;
-  if (has != null && has < need) return {...fail(`JazzCat #${cat}'s wallet ${wallet} holds ${has} and this ${a.side} needs ${need} (${a.side === 'buy' ? 'wei of ETH' : 'raw units of the token'}). Fund the Cat's wallet first; nothing to sign yet.`),
-    structuredContent: {fundFirst: {wallet, asset: a.side === 'buy' ? 'ETH' : a.token, need: String(need), has: String(has)}}};
+  // The wallet pays: native value on a buy, WETH on a buy of a WETH-quoted coin (cityCheck.pays), the token on a sell.
+  const pc = String(plan.cityCheck.pays?.currency || ZERO).toLowerCase(), weth = a.side === 'buy' && pc !== ZERO ? pc : null;
+  const need = a.side === 'sell' || weth ? BigInt(a.amountIn) : plan.transactions.reduce((s, t) => s + BigInt(t.value || 0), 0n);
+  let bal; try { bal = await deps.balances(wallet, a.side === 'sell' ? a.token : weth); } catch { bal = null; }
+  let has = bal ? (a.side === 'sell' ? bal.token : weth ? bal.token : bal.eth) : null, wrap = 0n;
+  // Short of WETH but holding the ETH: the plan wraps exactly the shortfall inside the Cat's wallet first.
+  if (weth && has != null && has < need && bal.eth >= need - has) { wrap = need - has; has = need; }
+  if (has != null && has < need) return {...fail(`JazzCat #${cat}'s wallet ${wallet} holds ${has} and this ${a.side} needs ${need} (${a.side === 'sell' ? 'raw units of the token' : weth ? `wei of WETH; its ${bal.eth} wei of ETH is not enough to wrap the rest` : 'wei of ETH'}). Fund the Cat's wallet first; nothing to sign yet.`),
+    structuredContent: {fundFirst: {wallet, asset: a.side === 'sell' ? a.token : weth ? 'WETH' : 'ETH', need: String(need), has: String(has), ...(weth ? {weth, eth: String(bal.eth)} : {})}}};
   const [holderCode, walletCode] = await Promise.all([deps.codeAt(holder).catch(() => null), deps.codeAt(wallet).catch(() => undefined)]);
   if (walletCode === undefined) return fail('The Cat\'s wallet could not be read; nothing to sign. Try again.');
   const holderIsContract = !!holderCode, createWallet = !walletCode;
   const transactions = [...(createWallet ? [{chainId: 4663, from: holder, to: REGISTRY, value: '0', data: createAccountCalldata(cat), purpose: 'create the Cat\'s wallet (it has never been used)'}] : []),
+    ...(wrap ? wrapForCat([{to: weth, value: wrap, data: WETH_DEPOSIT}], {wallet, holder}).map(t => ({...t, purpose: 'wrap the Cat\'s ETH into WETH (this coin trades against WETH)'})) : []),
     ...wrapForCat(plan.transactions, {wallet, holder})];
   const out = {cat: Number(cat), wallet, holder, side: a.side, token: a.token, amountIn: String(a.amountIn), referrer: deps.referrer ?? plan.referrer ?? null,
     transactions, batch: {method: 'wallet_sendCalls', params: {version: '2.0', from: holder, chainId: '0x1237', atomicRequired: true, calls: transactions.map(({to, value, data}) => ({to, value: '0x0', data}))}},
     cityCheck: plan.cityCheck, ...(plan.qproof ? {qproof: plan.qproof} : {}), quote: plan.quote ?? null,
-    walletCreatedHere: createWallet,
-    note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'buy' ? 'ETH' : 'tokens'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
+    walletCreatedHere: createWallet, ...(wrap ? {wrapsEth: String(wrap)} : {}),
+    note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'sell' ? 'tokens' : weth ? 'WETH' + (wrap ? ` (wrapping ${wrap} wei of its ETH first)` : '') : 'ETH'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
       (holderIsContract ? ' The holder is a contract (a Safe, or another Cat\'s wallet): send them from it.' : '')};
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }

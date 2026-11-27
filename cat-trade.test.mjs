@@ -75,3 +75,35 @@ test('a wallet whose code can\'t be read gets no plan', async () => {
   const r = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, deps({codeAt: async a => { if (a === WALLET) throw Error('rpc'); return null; }}));
   assert.ok(r.isError); assert.match(r.content[0].text, /could not be read/);
 });
+
+// qHooks' own launches (QHOOKS, QCAT, QWERTY) trade against WETH: the Cat's wallet pays in WETH (cityCheck.pays), and a wallet
+// short of WETH but holding the ETH gets one wrap step (WETH deposit inside the wallet) before qHooks' approval and swap.
+const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73', QH = '0x20429af7ca3b0ce4d99edbaa0693f26c5df05195';
+const wethPlan = {transactions: [{to: WETH, value: '0', data: '0x095ea7b3aa'}, {to: ROUTER, value: '0', data: '0xf5ec7c4bbb'}], cityCheck: {checked: true, pays: {currency: WETH, amount: '1000'}}, quote: {}};
+const wethDeps = bal => { const seen = []; return {seen, d: deps({trade: async () => ({structuredContent: wethPlan, content: []}), balances: async (w, t) => { seen.push(t); return bal; }})}; };
+
+test('a WETH-quoted buy with enough WETH: the wallet\'s WETH is read and nothing is wrapped', async () => {
+  const {seen, d} = wethDeps({eth: 0n, token: 1000n}), r = await catTrade({cat: 1, token: QH, side: 'buy', amountIn: '1000'}, d);
+  assert.ok(!r.isError); assert.deepEqual(seen, [WETH]); assert.equal(r.structuredContent.transactions.length, 2); assert.ok(!r.structuredContent.wrapsEth);
+  assert.match(r.structuredContent.note, /spends its own WETH and keeps/);
+});
+
+test('a WETH-quoted buy short of WETH wraps exactly the shortfall of the wallet\'s ETH first', async () => {
+  const {d} = wethDeps({eth: 900n, token: 400n}), r = await catTrade({cat: 1, token: QH, side: 'buy', amountIn: '1000'}, d), [w, ap, sw] = r.structuredContent.transactions;
+  assert.ok(!r.isError); assert.equal(r.structuredContent.wrapsEth, '600');
+  assert.deepEqual(w.inner, {to: WETH, value: '600', data: '0xd0e30db0'}); assert.equal(w.to, WALLET); assert.equal(w.value, '0'); assert.match(w.purpose, /wrap/);
+  assert.equal(ap.inner.to, WETH); assert.equal(sw.inner.to, ROUTER); assert.match(r.structuredContent.note, /wrapping 600 wei of its ETH first/);
+  assert.equal(r.structuredContent.batch.params.calls.length, 3);
+});
+
+test('a WETH-quoted buy with too little WETH and ETH together gets "fund first"', async () => {
+  const {d} = wethDeps({eth: 100n, token: 400n}), r = await catTrade({cat: 1, token: QH, side: 'buy', amountIn: '1000'}, d);
+  assert.ok(r.isError); assert.match(r.content[0].text, /wei of WETH; its 100 wei of ETH is not enough/);
+  assert.deepEqual(r.structuredContent.fundFirst, {wallet: WALLET, asset: 'WETH', need: '1000', has: '400', weth: WETH, eth: '100'});
+});
+
+test('a never-used wallet buying a WETH-quoted coin: create, then wrap, then qHooks\' steps', async () => {
+  const {d} = wethDeps({eth: 5000n, token: 0n}); d.codeAt = async () => null;
+  const r = await catTrade({cat: 300, token: QH, side: 'buy', amountIn: '1000'}, d), t = r.structuredContent.transactions;
+  assert.deepEqual(t.map(x => x.to), [REGISTRY, WALLET, WALLET, WALLET]); assert.equal(t[1].inner.value, '1000');
+});
