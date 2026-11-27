@@ -16,6 +16,7 @@ import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mj
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
 import {walletActions as catWalletActions} from './wallet-actions.mjs';
+import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
@@ -970,8 +971,9 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
-  const [rows, income, title, tokenPaid, cityJobs, compute, walletActions] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf(), computeOf(), actionsOf()]);
-  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions});
+  const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
+  const [rows, income, title, tokenPaid, cityJobs, compute, walletActions, rheilon] = await Promise.all([catRows(n), incomeRead(wallet, 30).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsOf(), computeOf(), actionsOf(), rheilonOf()]);
+  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon});
   if (recordCache.size > 200) recordCache.clear();
   recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
   return value;
