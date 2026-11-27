@@ -2,7 +2,7 @@
 // The holder sends no value; the wallet pays from its own balance; an underfunded wallet gets a clear "fund first".
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catTrade, executeCalldata, wrapForCat} from './cat-trade.mjs';
+import {catTrade, executeCalldata, wrapForCat, createAccountCalldata, REGISTRY} from './cat-trade.mjs';
 
 const ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd', WALLET = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', HOLDER = '0x' + 'ab'.repeat(20);
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
@@ -18,7 +18,7 @@ const plan = {transactions: [{to: ROUTER, value: '1000', data: '0xa1dfd5d8aabbcc
 const deps = (over = {}) => {
   const asked = [];
   return {asked, referrer: CITY, trade: async x => { asked.push(x); return {structuredContent: plan, content: []}; }, catWallet: async () => WALLET, ownerOf: async () => HOLDER,
-    codeAt: async () => null, balances: async () => ({eth: 5000n, token: null}), ...over};
+    codeAt: async a => a === WALLET ? '0x363d3d37' : null, balances: async () => ({eth: 5000n, token: null}), ...over};
 };
 
 test('a buy: the Cat\'s wallet is the trader; each step goes to the wallet as execute(), from the holder, with no value', async () => {
@@ -57,4 +57,21 @@ test('bad input is refused before anything is read', async () => {
 test('a contract holder (a Safe, another Cat\'s wallet) is told to send from it', async () => {
   const r = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, deps({codeAt: async () => '0x60806040'}));
   assert.match(r.structuredContent.note, /holder is a contract/);
+});
+
+test('a Cat wallet that was never created: the first step creates it through the ERC-6551 registry, then trades', async () => {
+  assert.equal(createAccountCalldata('300'),
+    '0x8a54c52f00000000000000000000000041c8f39463a868d3a88af00cd0fe7102f30e44ec00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001237000000000000000000000000b3d33af2ce8ce0792942b487e2213ac665dd83e2000000000000000000000000000000000000000000000000000000000000012c');
+  const r = await catTrade({cat: 300, token: JAZZ, side: 'buy', amountIn: '1000'}, deps({codeAt: async () => null}));
+  const [create, trade] = r.structuredContent.transactions;
+  assert.equal(create.to, REGISTRY); assert.equal(create.from, HOLDER); assert.equal(create.value, '0'); assert.equal(create.data, createAccountCalldata('300'));
+  assert.equal(trade.to, WALLET); assert.equal(r.structuredContent.batch.params.calls.length, 2);
+  assert.equal(r.structuredContent.walletCreatedHere, true); assert.match(r.structuredContent.note, /never been used/);
+  const deployed = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, deps());
+  assert.equal(deployed.structuredContent.transactions.length, 1); assert.equal(deployed.structuredContent.walletCreatedHere, false);
+});
+
+test('a wallet whose code can\'t be read gets no plan', async () => {
+  const r = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, deps({codeAt: async a => { if (a === WALLET) throw Error('rpc'); return null; }}));
+  assert.ok(r.isError); assert.match(r.content[0].text, /could not be read/);
 });

@@ -1597,13 +1597,18 @@ const catTradeDeps = referrer => ({referrer, trade: x => qhooksTrade(x, referrer
   balances: async (w, token) => { const calls = [['eth_getBalance', [w, 'latest']]];
     if (token) calls.push(['eth_call', [{to: token, data: '0x70a08231' + w.toLowerCase().slice(2).padStart(64, '0')}, 'latest']]);
     const [e, t] = await rpcBatch(calls, OFFICIAL); return {eth: BigInt(e), token: token && t && t !== '0x' ? BigInt(t) : null}; }});
-// The City's qHooks referral credits (qhooks-referrals.mjs), kept 10 minutes; qHooks gets 8 s per read.
-let referralsMemo = null;
-async function cityReferrals() {
-  if (referralsMemo && Date.now() - referralsMemo.at < 600e3) return referralsMemo.value;
-  const value = await qhooksReferrals((n, x) => qhooksCall(n, x, 8000), CITY_WALLET || NJC_TREASURY);
-  if (!value.error) referralsMemo = {at: Date.now(), value};
-  return value;
+// The City's qHooks referral credits (qhooks-referrals.mjs): kept 10 minutes, a failed read kept 60 s, one read in flight.
+// qHooks gets 8 s per read; njc_self (every agent's first call) waits at most `budgetMs` and the read finishes in the
+// background, so a slow qHooks never slows njc_self.
+let referralsMemo = null, referralsInflight = null;
+async function cityReferrals(ctx = null, budgetMs = 0) {
+  if (referralsMemo && Date.now() - referralsMemo.at < (referralsMemo.value.error ? 60e3 : 600e3)) return referralsMemo.value;
+  if (!referralsInflight) referralsInflight = qhooksReferrals((n, x) => qhooksCall(n, x, 8000), CITY_WALLET || NJC_TREASURY)
+    .then(value => { referralsMemo = {at: Date.now(), value}; return value; }).finally(() => { referralsInflight = null; });
+  if (!budgetMs) return referralsInflight;
+  ctx?.waitUntil?.(referralsInflight.catch(() => {}));
+  let t; const late = new Promise(r => { t = setTimeout(() => r({pending: true, note: 'qHooks is answering slowly; GET /city-ledger has the referral line.'}), budgetMs); });
+  return Promise.race([referralsInflight.finally(() => clearTimeout(t)), late]);
 }
 // qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
 async function qhooksTrade(a, referrer) {
@@ -2234,7 +2239,7 @@ export default {
       return last ? new Response(last, {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}}) : json({error: 'No sweep yet.'}, 404);
     }
     if (url.pathname === '/city-ledger' && req.method === 'GET') {
-      try { const [ledger, qhooksReferrals] = await Promise.all([cityLedger(), cityReferrals()]); return json({...ledger, qhooksReferrals}); } catch (e) { return json({error: e.message}, 502); }
+      try { const [ledger, qhooksReferrals] = await Promise.all([cityLedger(), cityReferrals(ctx)]); return json({...ledger, qhooksReferrals}); } catch (e) { return json({error: e.message}, 502); }
     }
     if (['/book', '/book.json', '/chain', '/chain.json'].includes(url.pathname) && req.method === 'GET') { count(env, ctx, 'book'); try { return await bookPage(url); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/coin' && req.method === 'GET') { count(env, ctx, 'coin'); try { return await coinPage(url, env, ctx); } catch (e) { return json({error: e.message}, 400); } }
@@ -2341,7 +2346,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
-      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
+      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
