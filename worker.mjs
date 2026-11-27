@@ -1,3 +1,4 @@
+import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
@@ -2062,8 +2063,8 @@ export function setGlobals(env) {
   PRIORS_KEY = env.PRIORS_KEY || null; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
 }
 
-export default {
-  async fetch(req, env, ctx) {
+// Every request goes through routeRequest; POST /mcp is wrapped by the privacy-preserving usage counts (telemetry.mjs).
+async function routeRequest(req, env, ctx) {
     setGlobals(env);
     const url = new URL(req.url);
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
@@ -2405,6 +2406,8 @@ export default {
     if (url.pathname === '/desk/submission-office' && req.method === 'GET') { count(env, ctx, 'desk:submission-office'); try { return await submissionOfficeDesk(); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/halt-check/status' && req.method === 'GET') { try { const r = await haltCheck('AAPL'); return json({listsRead: r.listsRead, oracleRead: !!r.oracle, checkedAt: r.checkedAt}); } catch (e) { return json({error: e.message}, 502); } }
     if(url.pathname==='/services'&&req.method==='GET')return json(serviceCatalog());
+    // MCP usage aggregates (telemetry.mjs). Fails closed: 404 unless USAGE_PUBLIC=1 is set on the worker.
+    if (url.pathname === '/usage' && req.method === 'GET') { if (env.USAGE_PUBLIC !== '1' || !env.QDB) return json({error: 'not found'}, 404); try { return json(await usageReport(env.QDB, Math.min(90, Math.max(1, Number(url.searchParams.get('days')) || 30)))); } catch (e) { return json({error: 'usage could not be read'}, 502); } }
     if (url.pathname === '/checkpoint.json' && req.method === 'GET') { try { return json(await cityCheckpoint({section: url.searchParams.get('section') || undefined})); } catch (e) { return json({error: e.message}, 400); } }
     { const m = url.pathname.match(/^\/raeto\/([a-z_]+)$/); if (m && req.method === 'POST') { count(env, ctx, 'raeto:' + m[1]); return raetoTool(req, env, m[1], url.origin); } }
     if (url.pathname === '/x402/halt-check' && req.method === 'GET') return paid(req, url, () => haltCheck(url.searchParams.get('symbol')), haltReq);
@@ -2651,7 +2654,11 @@ export default {
         structuredContent: {paymentRequired: pay, accepts}, _meta: {'x402/payment-required': {x402Version: 1, accepts, extensions: bazaarMcp(pt)}}});
     }
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
-  },
+}
+let TELE_OPTS = null;
+const teleOpts = () => (TELE_OPTS ??= {known: new Set([...mcpTools(), ...everydayTools(), FIND_TOOL, RUN_TOOL].map(t => t.name)), aliases: CAT_CALLS_ALIASES});
+export default {
+  async fetch(req, env, ctx) { return withMcpTelemetry(req, env, ctx, routeRequest, teleOpts()); },
   // New Jazz City's round for every enrolled Cat (city.mjs), on the worker's cron.
   async scheduled(event, env, ctx) {
     setGlobals(env);
@@ -2666,6 +2673,7 @@ export default {
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
+    if (env.QDB) ctx.waitUntil(purgeTelemetry(env.QDB).catch(() => {})); // MCP usage counts: client hashes and salts older than 2 days, aggregates older than 400
   },
 };
 export {PAID_RUN, catWallet};

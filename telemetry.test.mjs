@@ -1,0 +1,130 @@
+// MCP usage telemetry (security audit 2026-11-27 step 5): daily aggregates, a hashed client id, no IP stored.
+// The SQL runs for real: a D1-shaped adapter over Node's built-in SQLite, loaded with migrations/0008-mcp-usage.sql.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import worker from './worker.mjs';
+import {clientKey, toolOf, classify, clientHash, record, purge, usageReport, bump, KEY_CAP, dayOf, withMcpTelemetry} from './telemetry.mjs';
+
+const d1 = () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('./migrations/0008-mcp-usage.sql', import.meta.url), 'utf8'));
+  const stmt = sql => ({bind: (...a) => ({
+    first: async () => db.prepare(sql).get(...a) ?? null,
+    run: async () => { const r = db.prepare(sql).run(...a); return {meta: {changes: r.changes}}; },
+    all: async () => ({results: db.prepare(sql).all(...a)})})});
+  return {raw: db, prepare: stmt};
+};
+const dump = db => db.raw.prepare('SELECT day, metric, key, n FROM mcp_usage ORDER BY metric, key').all().map(r => ({...r}));
+
+test('clientInfo is sanitized: odd or long names count as "other"', () => {
+  assert.equal(clientKey({name: 'claude-code', version: '2.1.0'}), 'claude-code/2.1.0');
+  assert.equal(clientKey({name: 'Cursor', version: 'weird version!'}), 'Cursor/?');
+  assert.equal(clientKey({name: '<script>', version: '1'}), 'other');
+  assert.equal(clientKey({name: 'x'.repeat(49), version: '1'}), 'other');
+  assert.equal(clientKey(undefined), 'other');
+});
+
+test('run_tool is counted as its inner tool; unknown names as "unknown"', () => {
+  const known = new Set(['cat_self', 'call_lookup']);
+  assert.equal(toolOf({name: 'run_tool', arguments: {name: 'cat_self', arguments: {cat: 1}}}, {known}), 'cat_self');
+  assert.equal(toolOf({name: 'callout_score'}, {known, aliases: {callout_score: 'call_lookup'}}), 'call_lookup');
+  assert.equal(toolOf({name: 'rm -rf'}, {known}), 'unknown');
+});
+
+test('classify: initialize, free, paid, challenge, holder-free, tool error, rpc error, 5xx, batch', () => {
+  const call = name => ({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name}});
+  assert.deepEqual(classify({method: 'initialize', params: {clientInfo: {name: 'claude-code', version: '2.1.0'}}}, 200, {result: {}}),
+    [['method', 'initialize'], ['init', 'claude-code/2.1.0']]);
+  assert.deepEqual(classify(call('cat_self'), 200, {result: {content: []}}), [['method', 'tools/call'], ['tool', 'cat_self'], ['pay', 'free']]);
+  assert.deepEqual(classify(call('poison_check'), 200, {result: {_meta: {'x402/payment-response': {tx: '0x1'}}}}), [['method', 'tools/call'], ['tool', 'poison_check'], ['pay', 'paid']]);
+  assert.deepEqual(classify(call('poison_check'), 200, {result: {structuredContent: {paymentRequired: {}}}}), [['method', 'tools/call'], ['tool', 'poison_check'], ['pay', 'challenge']]);
+  assert.deepEqual(classify(call('send_check'), 200, {result: {structuredContent: {payment: {paidWith: 'holder-guard'}}}}), [['method', 'tools/call'], ['tool', 'send_check'], ['pay', 'holder-free']]);
+  assert.deepEqual(classify(call('cat_self'), 200, {result: {isError: true}}), [['method', 'tools/call'], ['tool', 'cat_self'], ['error', 'tool:cat_self']]);
+  assert.deepEqual(classify({method: 'nope', id: 1}, 200, {error: {code: -32601}}), [['method', 'other'], ['error', 'rpc:-32601']]);
+  assert.deepEqual(classify({method: 'ping', id: 1}, 503, null), [['method', 'ping'], ['error', 'http:5xx']]);
+  assert.deepEqual(classify([{method: 'ping'}], 202, null), [['method', 'batch']]);
+  assert.deepEqual(classify(null, 400, null), [['method', 'other'], ['error', 'rpc:-32700']]);
+});
+
+test('the client hash hides the IP and changes with the salt', async () => {
+  const a = await clientHash('salt-a', '203.0.113.7', 'ua'), b = await clientHash('salt-b', '203.0.113.7', 'ua');
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.notEqual(a, b);
+  assert.equal(a, await clientHash('salt-a', '203.0.113.7', 'ua')); // same day, same client: same hash
+  assert.notEqual(a, await clientHash('salt-a', '203.0.113.8', 'ua'));
+});
+
+test('record: daily counts and distinct clients; no IP or User-Agent lands in any table', async () => {
+  const db = d1(), day = '2026-11-27';
+  await record(db, {day, ip: '203.0.113.7', ua: 'agent/1', events: [['method', 'initialize'], ['init', 'claude-code/2.1.0']]});
+  await record(db, {day, ip: '203.0.113.7', ua: 'agent/1', events: [['method', 'tools/call'], ['tool', 'cat_self'], ['pay', 'free']]});
+  await record(db, {day, ip: '198.51.100.9', ua: 'other/2', events: [['method', 'tools/call'], ['tool', 'cat_self'], ['pay', 'free']]});
+  const rows = dump(db);
+  assert.equal(rows.find(r => r.metric === 'clients').n, 2);
+  assert.equal(rows.find(r => r.metric === 'tool' && r.key === 'cat_self').n, 2);
+  assert.equal(rows.find(r => r.metric === 'init').key, 'claude-code/2.1.0');
+  const everything = JSON.stringify([...rows, ...db.raw.prepare('SELECT * FROM mcp_clients').all(), ...db.raw.prepare('SELECT * FROM mcp_salt').all()]);
+  for (const s of ['203.0.113.7', '198.51.100.9', 'agent/1', 'other/2']) assert(!everything.includes(s), `stored ${s}`);
+});
+
+test('each metric is capped at KEY_CAP distinct keys a day; the overflow counts as "other"', async () => {
+  const db = d1(), day = '2026-11-27';
+  for (let i = 0; i < KEY_CAP + 5; i++) await bump(db, day, 'init', 'client-' + i);
+  await bump(db, day, 'init', 'client-0');
+  const init = dump(db).filter(r => r.metric === 'init');
+  assert.equal(init.length, KEY_CAP + 1); // KEY_CAP real keys + "other"
+  assert.equal(init.find(r => r.key === 'other').n, 5);
+  assert.equal(init.find(r => r.key === 'client-0').n, 2);
+});
+
+test('purge: client hashes and salts go after 2 days, aggregates after 400', async () => {
+  const db = d1(), now = Date.parse('2026-11-27T12:00:00Z');
+  for (const day of ['2025-10-01', '2026-11-20', '2026-11-27']) await record(db, {day, ip: '203.0.113.7', ua: 'a', events: [['method', 'ping']]});
+  await purge(db, now);
+  assert.deepEqual(db.raw.prepare('SELECT day FROM mcp_clients').all().map(r => r.day), ['2026-11-27']);
+  assert.deepEqual(db.raw.prepare('SELECT day FROM mcp_salt').all().map(r => r.day), ['2026-11-27']);
+  assert.deepEqual([...new Set(dump(db).map(r => r.day))].sort(), ['2026-11-20', '2026-11-27']);
+});
+
+test('usageReport groups by day and states its limits', async () => {
+  const db = d1(), now = Date.parse('2026-11-27T12:00:00Z');
+  await record(db, {day: dayOf(now), ip: '203.0.113.7', ua: 'a', events: [['method', 'initialize'], ['init', 'claude-code/2.1.0']]});
+  const r = await usageReport(db, 30, now);
+  assert.equal(r.days[0].day, '2026-11-27');
+  assert.equal(r.days[0].clients, 1);
+  assert.equal(r.days[0].init['claude-code/2.1.0'], 1);
+  assert(r.limits.some(l => /IP/.test(l)));
+});
+
+test('the wrapper never changes the answer, records after it, and survives a broken DB', async () => {
+  const db = d1(), jobs = [];
+  const ctx = {waitUntil: p => jobs.push(p)};
+  const body = {jsonrpc: '2.0', id: 7, method: 'initialize', params: {clientInfo: {name: 'test-client', version: '1.0'}}};
+  const req = () => new Request('https://fixture.example/mcp', {method: 'POST', headers: {'cf-connecting-ip': '203.0.113.7', 'user-agent': 'ua'}, body: JSON.stringify(body)});
+  const plain = await worker.fetch(req(), {}, {}).then(r => r.json());
+  const wrapped = await worker.fetch(req(), {QDB: db}, ctx).then(r => r.json());
+  assert.deepEqual(wrapped, plain);
+  await Promise.all(jobs);
+  assert.equal(dump(db).find(r => r.metric === 'init').key, 'test-client/1.0');
+  const broken = {prepare: () => { throw new Error('db down'); }}, jobs2 = [];
+  const r = await worker.fetch(req(), {QDB: broken}, {waitUntil: p => jobs2.push(p)});
+  assert.equal(r.status, 200);
+  await Promise.all(jobs2); // swallowed
+});
+
+test('non-MCP routes are not wrapped', async () => {
+  let called = 0;
+  const res = await withMcpTelemetry(new Request('https://fixture.example/airport'), {QDB: {prepare: () => { called++; }}}, {}, async () => new Response('ok'));
+  assert.equal(await res.text(), 'ok');
+  assert.equal(called, 0);
+});
+
+test('GET /usage fails closed unless USAGE_PUBLIC=1', async () => {
+  const db = d1();
+  assert.equal((await worker.fetch(new Request('https://fixture.example/usage'), {QDB: db}, {})).status, 404);
+  const open = await worker.fetch(new Request('https://fixture.example/usage'), {QDB: db, USAGE_PUBLIC: '1'}, {});
+  assert.equal(open.status, 200);
+  assert(Array.isArray((await open.json()).days));
+});
