@@ -35,13 +35,13 @@ export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10
 // the conversation thread"), so cold posts are refused by X, not here. Paced here, where every post passes: at most QUOTE_PACE.perDay in any 24 hours, QUOTE_PACE.gapS apart, never
 // the same post twice. Its only caller (jc-jobs cat1/jc-quote.mjs on the box) runs the spam gate on the quoted account first.
 export const QUOTE_CATS = Object.freeze([1]);
-// Cold touches (laptop/KB 11-27, "b/a"): X refuses API quotes of cold posts, so Cat #1 may also make its own top-level
-// post in one of two shapes: (b) a MENTION post that starts with the one @handle it's for, with no link; or (a) a URL
-// post carrying exactly one x.com post link (X shows it as a quote card) and no other link, sent with allow_links at X's
-// link rate ($0.20, capped at HOUSE_URL_POST_CAP). Quotes, mention posts and URL posts share one pace (QUOTE_PACE): never
-// the same post, or the same account for a mention, twice.
+// Cold outreach (laptop's lane decision 11-27, "X's named route"): X refuses API quotes of cold posts, so Cat #1 may also
+// make ONE kind of its own top-level post, a URL POST: exactly one x.com/<handle>/status/<id> link of the post it answers
+// (X shows it as a quote card), an @mention of that same handle and no one else, no other link and no media, sent with
+// allow_links at X's link rate ($0.20, capped at HOUSE_URL_POST_CAP). Any other own post is refused. Quotes and URL posts
+// share one pace (QUOTE_PACE: 25 in 24 hours, 10 minutes apart), never the same post twice.
 export const HOUSE_URL_POST_CAP = 300_000;
-export const QUOTE_PACE = Object.freeze({perDay: 20, gapS: 600});
+export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -98,15 +98,12 @@ function housePost(input, cat) {
   if (kind === 'own') {
     const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.match(/@[A-Za-z0-9_]{1,15}/g) || [];
     if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
-    if (urls.length > 1) throw fail('One x.com post link at most.', 400);
-    if (handles.length > 1) throw fail('JazzCat #1\'s own post names one account at most.', 400);
-    if (urls.length === 1) {
-      if (input.media != null) throw fail('A post with an x.com post link carries no media: X shows the linked post.', 400);
-      return {kind: 'url', target: urls[0][2]};
-    }
-    const m = input.text.match(/^@([A-Za-z0-9_]{1,15})\b/);
-    if (!m) throw fail('JazzCat #1\'s own post starts with the @handle it is for (a mention post), or carries one x.com post link (a URL post).', 400);
-    result = {kind: 'mention', target: '@' + m[1].toLowerCase()};
+    if (urls.length !== 1) throw fail('JazzCat #1\'s own post is a URL post: exactly one x.com/<handle>/status/<id> link of the post it answers, and an @mention of that handle.', 400);
+    const author = urls[0][1];
+    if (handles.length !== 1 || handles[0].slice(1).toLowerCase() !== author.toLowerCase())
+      throw fail(`A URL post @mentions the linked post's author (@${author}) and no one else.`, 400);
+    if (input.media != null) throw fail('A URL post carries no media: X shows the linked post.', 400);
+    return {kind: 'url', target: urls[0][2]};
   } else if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
     && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
@@ -134,7 +131,7 @@ async function reserveQuote(db, cat, quoteOf, now) {
   if (last?.at && now - last.at < QUOTE_PACE.gapS)
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
   const oldest = await db.prepare('SELECT MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND at > ?').bind(c, now - 86400).first();
-  throw fail(`${QUOTE_PACE.perDay} quotes in 24 hours is the most: the next can go at ${isoS(Number(oldest?.at || now) + 86400)}. Nothing was called.`, 429);
+  throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(Number(oldest?.at || now) + 86400)}. Nothing was called.`, 429);
 }
 
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never

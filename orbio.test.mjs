@@ -553,9 +553,9 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true}));
   f.state.tool.status = 200; f.state.tool.body = null;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true})).tool, 'social.post');
-  for (let i = 0; i < 18; i++) { f.state.clock += 601 * 1000; await orbioTool('1', {name: 'social.post', arguments: quote('21261165209923720' + String(i).padStart(2, '0'))}, f.deps, {runtime: true}); }
+  for (let i = 0; i < 23; i++) { f.state.clock += 601 * 1000; await orbioTool('1', {name: 'social.post', arguments: quote('21261165209923720' + String(i).padStart(2, '0'))}, f.deps, {runtime: true}); }
   f.state.clock += 601 * 1000;
-  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true}), e => e.status === 429 && /20 quotes in 24 hours/.test(e.message));
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true}), e => e.status === 429 && /25 quotes and URL posts in 24 hours/.test(e.message));
   f.state.clock += 86400 * 1000;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true})).tool, 'social.post');
   // Codex #220: a bad max_cost refuses before any slot is taken; a post Orbio published keeps its slot even if our bookkeeping fails
@@ -587,18 +587,18 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   f.state.tool.body = null;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374100')}, f.deps, {runtime: true})).tool, 'social.post',
     'not marked as quoted, and no 10-minute wait: nothing went out');
-  // laptop/KB 11-27 "b/a": cold touches are Cat #1's own posts, a mention post (b) or a URL post (a), on the same pace
+  // laptop's lane decision 11-27: Cat #1's only own post is a URL post: one x.com status link + an @mention of that author
   f.state.clock += 86400 * 1000;
   const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra});
-  for (const [args, why] of [[own('gm, no handle here'), /starts with the @handle/], [own('@a and @b both'), /one account at most/],
-    [own('@someone see newjazzcity.pages.dev'), /no link but one x.com post link/], [own('look https://x.com/a/status/1 and https://x.com/b/status/2'), /One x.com post link/],
-    [own('look https://x.com/a/status/123', {media: ['https://v3.fal.media/files/cat.png']}), /carries no media/], [own('@someone hi', {poll: {options: ['a', 'b']}}), /own post is text and media/]])
+  const U = 'https://x.com/HorizonPulseAPI/status/2124564152534372835';
+  for (const [args, why] of [[own('gm, no link here'), /is a URL post/], [own('@HorizonPulseAPI a mention alone'), /is a URL post/],
+    [own(`A store would want both answers. ${U}`), /mentions the linked post's author \(@HorizonPulseAPI\)/],
+    [own(`@someone_else look ${U}`), /mentions the linked post's author/], [own(`@HorizonPulseAPI and @another ${U}`), /and no one else/],
+    [own(`@HorizonPulseAPI see newjazzcity.pages.dev ${U}`), /no link but one x.com post link/], [own(`@a look https://x.com/a/status/1 and https://x.com/a/status/2`), /exactly one x.com/],
+    [own(`@HorizonPulseAPI ${U}`, {media: ['https://v3.fal.media/files/cat.png']}), /carries no media/], [own(`@HorizonPulseAPI ${U}`, {poll: {options: ['a', 'b']}}), /own post is text and media/]])
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
-  const mention = await orbioTool('1', {name: 'social.post', arguments: own('@HorizonPulseAPI does your agent hand back what the page showed it?')}, f.deps, {runtime: true});
-  assert.equal(mention.tool, 'social.post'); assert.equal(spent(f).at(-1).body.allow_links, undefined); assert.ok(Number(spent(f).at(-1).body.max_cost) <= 0.05);
-  f.state.clock += 601 * 1000;
-  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('@horizonpulseapi again')}, f.deps, {runtime: true}), e => e.status === 409 && /already sent its cold mention to @horizonpulseapi/.test(e.message));
-  const urlPost = await orbioTool('1', {name: 'social.post', arguments: own('A store would want both answers. https://x.com/HorizonPulseAPI/status/2124564152534372835')}, f.deps, {runtime: true});
+  assert.equal(spent(f).filter(c => /status\/2124564152534372835/.test(c.body?.text || '')).length, 0, 'nothing refused reached Orbio');
+  const urlPost = await orbioTool('1', {name: 'social.post', arguments: own(`@horizonpulseapi a store would want both answers. ${U}`)}, f.deps, {runtime: true});
   assert.equal(urlPost.tool, 'social.post'); assert.equal(spent(f).at(-1).body.allow_links, true, 'X\'s link rate, set by the worker');
   assert.ok(Number(spent(f).at(-1).body.max_cost) > 0.2 && Number(spent(f).at(-1).body.max_cost) <= 0.3);
   f.state.clock += 601 * 1000;
