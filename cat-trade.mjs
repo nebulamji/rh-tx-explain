@@ -1,0 +1,50 @@
+// cat_trade: a JazzCat trades from its own ERC-6551 wallet through QHooks, New Jazz City named as the referrer.
+// QHooks prepares the plan with the Cat's wallet as the trader (so the funds come from, and the coins land in, the Cat's
+// wallet), qhooks_trade's checks run on it (blocklist, QProof before a buy, cityCheck), and each step is wrapped in the
+// wallet's execute(to, value, data, 0) for the Cat's holder to send. The holder sends no value: the wallet spends its
+// own ETH or tokens. Unsigned plans only; the City signs and holds nothing. Robinhood Chain only (the wallet lives there).
+const EXECUTE = '0x51945447'; // execute(address,uint256,bytes,uint8), Tokenbound AccountV3
+const word = v => BigInt(v).toString(16).padStart(64, '0');
+const addrWord = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+
+/// execute(to, value, data, 0) calldata.
+export function executeCalldata(to, value, data) {
+  const body = String(data || '0x').replace(/^0x/, '');
+  if (body.length % 2) throw Error('odd calldata');
+  const len = body.length / 2, padded = body.padEnd(Math.ceil(len / 32) * 64, '0');
+  return EXECUTE + addrWord(to) + word(value) + word(0x80) + word(0) + word(len) + padded;
+}
+
+/// The QHooks steps, sent by the holder through the Cat's wallet.
+export function wrapForCat(steps, {wallet, holder}) {
+  return steps.map(t => ({chainId: 4663, from: holder, to: wallet, value: '0', data: executeCalldata(t.to, BigInt(t.value || 0), t.data),
+    inner: {to: t.to, value: String(BigInt(t.value || 0)), data: t.data}}));
+}
+
+/// deps: {referrer, trade(args) -> qhooks_trade result, catWallet(cat), ownerOf(cat), codeAt(addr), balances(wallet, token) -> {eth, token}}
+export async function catTrade(a = {}, deps) {
+  const fail = text => ({content: [{type: 'text', text}], isError: true});
+  const cat = String(a.cat ?? '');
+  if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return fail('cat is a JazzCat number, 1 to 5678.');
+  if (a.chain != null && !['4663', 'robinhood'].includes(String(a.chain).toLowerCase())) return fail('A Cat\'s own wallet is on Robinhood Chain; cat_trade trades there only.');
+  if (!['buy', 'sell'].includes(a.side)) return fail('side is buy or sell.');
+  let wallet, holder;
+  try { [wallet, holder] = await Promise.all([deps.catWallet(cat), deps.ownerOf(cat)]); } catch (e) { return fail(e.message || 'The Cat could not be read.'); }
+  const res = await deps.trade({chain: '4663', token: a.token, side: a.side, amountIn: a.amountIn, trader: wallet, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})});
+  const plan = res?.structuredContent;
+  if (res?.isError || !plan?.cityCheck?.checked || !Array.isArray(plan.transactions)) return res?.isError ? res : fail('QHooks gave no checked plan; nothing to sign.');
+  // The wallet pays: native value on a buy, the token on a sell.
+  const need = a.side === 'buy' ? plan.transactions.reduce((s, t) => s + BigInt(t.value || 0), 0n) : BigInt(a.amountIn);
+  let bal; try { bal = await deps.balances(wallet, a.side === 'sell' ? a.token : null); } catch { bal = null; }
+  const has = bal ? (a.side === 'buy' ? bal.eth : bal.token) : null;
+  if (has != null && has < need) return {...fail(`JazzCat #${cat}'s wallet ${wallet} holds ${has} and this ${a.side} needs ${need} (${a.side === 'buy' ? 'wei of ETH' : 'raw units of the token'}). Fund the Cat's wallet first; nothing to sign yet.`),
+    structuredContent: {fundFirst: {wallet, asset: a.side === 'buy' ? 'ETH' : a.token, need: String(need), has: String(has)}}};
+  const holderIsContract = !!(await deps.codeAt(holder).catch(() => null));
+  const transactions = wrapForCat(plan.transactions, {wallet, holder});
+  const out = {cat: Number(cat), wallet, holder, side: a.side, token: a.token, amountIn: String(a.amountIn), referrer: deps.referrer ?? plan.referrer ?? null,
+    transactions, batch: {method: 'wallet_sendCalls', params: {version: '2.0', from: holder, chainId: '0x1237', atomicRequired: true, calls: transactions.map(({to, value, data}) => ({to, value: '0x0', data}))}},
+    cityCheck: plan.cityCheck, ...(plan.qproof ? {qproof: plan.qproof} : {}), quote: plan.quote ?? null,
+    note: `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'buy' ? 'ETH' : 'tokens'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
+      (holderIsContract ? ' The holder is a contract (a Safe, or another Cat\'s wallet): send them from it.' : '')};
+  return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
+}

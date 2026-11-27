@@ -4,6 +4,7 @@ import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mj
 import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
 import {qproofGate, refusalText} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
+import {catTrade} from './cat-trade.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
@@ -1573,6 +1574,8 @@ const QHOOKS_TOOLS = [
   {name: 'qhooks_trade', title: 'Trade a token on QHooks (unsigned plan)', description: 'Free. QHooks prepares an unsigned buy or sell for your own wallet to sign, on Robinhood Chain, Base, Ethereum, Arbitrum, BNB or Solana. New Jazz City checks every EVM plan before you get it (QHooks\' router, the value, the approval, the minimum output and the deadline; cityCheck) and refuses tokens on its poisoner blocklist. Before a buy it reads QProof (stored token evidence from QHooks): a token QProof marks Danger is refused, and any other verdict comes back with the plan. Same price and fees as trading on QHooks directly; New Jazz City is named as the referrer. amountIn is in raw units of the input currency.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'e.g. 4663 for Robinhood Chain'}, token: {type: 'string'}, side: {type: 'string', enum: ['buy', 'sell']},
       amountIn: {type: 'string', description: 'raw units'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['chain', 'token', 'side', 'amountIn', 'trader']}},
+  {name: 'cat_trade', title: 'Trade from a JazzCat\'s own wallet on QHooks (unsigned plan for its holder)', description: 'Free. A JazzCat buys or sells on Robinhood Chain from its own ERC-6551 wallet through QHooks: the Cat\'s wallet is the trader, spends its own ETH or tokens and keeps what it buys. Every check of qhooks_trade runs on the plan (blocklist, QProof before a buy, cityCheck), and each step comes wrapped in the wallet\'s execute() for the Cat\'s holder to send. New Jazz City is named as the referrer. amountIn is in raw units of the input currency (wei of ETH on a buy).',
+    inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, token: {type: 'string'}, side: {type: 'string', enum: ['buy', 'sell']}, amountIn: {type: 'string', description: 'raw units'}, slippageBps: {type: 'integer'}}, required: ['cat', 'token', 'side', 'amountIn']}},
   {name: 'qhooks_launch', title: 'Launch a coin on QHooks', description: 'Free. Returns the QHooks launch link for a name and ticker, with New Jazz City as the referrer; the launching wallet completes it on qhooks.com.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'default 4663'}, name: {type: 'string'}, ticker: {type: 'string'}, style: {type: 'string'}}, required: ['name', 'ticker']}}];
 async function qhooksCall(name, args, timeoutMs = 30000) {
@@ -1585,6 +1588,15 @@ async function qhooksCall(name, args, timeoutMs = 30000) {
   } catch {}
   return {isError: true, content: [{type: 'text', text: 'QHooks did not answer; try again.'}]};
 }
+// cat_trade's reads (cat-trade.mjs): the Cat's wallet, its direct holder, whether the holder is a contract, and the wallet's
+// ETH and token balance, all from Robinhood Chain.
+const catTradeDeps = referrer => ({referrer, trade: x => qhooksTrade(x, referrer), catWallet,
+  ownerOf: async n => { const [o] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
+    if (typeof o !== 'string' || o.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.'); return '0x' + o.slice(26); },
+  codeAt: async a => { const [c] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return c && c !== '0x' ? c : null; },
+  balances: async (w, token) => { const calls = [['eth_getBalance', [w, 'latest']]];
+    if (token) calls.push(['eth_call', [{to: token, data: '0x70a08231' + w.toLowerCase().slice(2).padStart(64, '0')}, 'latest']]);
+    const [e, t] = await rpcBatch(calls, OFFICIAL); return {eth: BigInt(e), token: token && t && t !== '0x' ? BigInt(t) : null}; }});
 // The City's qHooks referral credits (qhooks-referrals.mjs), kept 10 minutes; qHooks gets 8 s per read.
 let referralsMemo = null;
 async function cityReferrals() {
@@ -2480,7 +2492,8 @@ export default {
       // The City's referrer is an EVM wallet; QHooks refuses it for Solana ("Invalid referrer"), so Solana plans go
       // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
       const a = m.params.arguments || {}, sol = String(a.chain || '').toLowerCase() === 'solana', referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
-      const res = m.params.name === 'qhooks_trade'
+      const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer))
+        : m.params.name === 'qhooks_trade'
         ? await qhooksTrade(a, referrer)
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(res);
