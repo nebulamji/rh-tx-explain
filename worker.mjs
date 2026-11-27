@@ -2,6 +2,8 @@ import {raetoGateway} from './raeto-gateway.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
+import {qproofGate, refusalText} from './qproof-gate.mjs';
+import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
@@ -1568,14 +1570,14 @@ const PARTNER_DOORS_TOOL = {name: 'partner_doors', title: 'Partner tools for age
   description: 'Free. Paid tools other agent builders run, with ready URLs that name New Jazz City as the referrer: Bucks\' stock-token reads on Robinhood Chain (one ticker 0.02, up to 50 tickers 1 USDG/USDC), token holder structure and launch buyers (0.10 USDG) and Undertow economics receipts (0.10 USDG). Call the URL, pay the partner over x402 from your own wallet, retry with the payment. New Jazz City never holds the payment. Pass ticker, tickers or token to fill the URLs.',
   inputSchema: {type: 'object', properties: {partner: {type: 'string', description: 'optional, e.g. "bucks"'}, ticker: {type: 'string'}, tickers: {type: 'string', description: 'comma-separated, up to 50'}, token: {type: 'string', description: '0x token on Robinhood Chain'}}, additionalProperties: false}};
 const QHOOKS_TOOLS = [
-  {name: 'qhooks_trade', title: 'Trade a token on QHooks (unsigned plan)', description: 'Free. QHooks prepares an unsigned buy or sell for your own wallet to sign, on Robinhood Chain, Base, Ethereum, Arbitrum, BNB or Solana. New Jazz City checks every EVM plan before you get it (QHooks\' router, the value, the approval, the minimum output and the deadline; cityCheck) and refuses tokens on its poisoner blocklist. Same price and fees as trading on QHooks directly; New Jazz City is named as the referrer. amountIn is in raw units of the input currency.',
+  {name: 'qhooks_trade', title: 'Trade a token on QHooks (unsigned plan)', description: 'Free. QHooks prepares an unsigned buy or sell for your own wallet to sign, on Robinhood Chain, Base, Ethereum, Arbitrum, BNB or Solana. New Jazz City checks every EVM plan before you get it (QHooks\' router, the value, the approval, the minimum output and the deadline; cityCheck) and refuses tokens on its poisoner blocklist. Before a buy it reads QProof (stored token evidence from QHooks): a token QProof marks Danger is refused, and any other verdict comes back with the plan. Same price and fees as trading on QHooks directly; New Jazz City is named as the referrer. amountIn is in raw units of the input currency.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'e.g. 4663 for Robinhood Chain'}, token: {type: 'string'}, side: {type: 'string', enum: ['buy', 'sell']},
       amountIn: {type: 'string', description: 'raw units'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['chain', 'token', 'side', 'amountIn', 'trader']}},
   {name: 'qhooks_launch', title: 'Launch a coin on QHooks', description: 'Free. Returns the QHooks launch link for a name and ticker, with New Jazz City as the referrer; the launching wallet completes it on qhooks.com.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'default 4663'}, name: {type: 'string'}, ticker: {type: 'string'}, style: {type: 'string'}}, required: ['name', 'ticker']}}];
-async function qhooksCall(name, args) {
+async function qhooksCall(name, args, timeoutMs = 30000) {
   try {
-    const r = await fetch(QHOOKS_MCP, {method: 'POST', signal: AbortSignal.timeout(30000), headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+    const r = await fetch(QHOOKS_MCP, {method: 'POST', signal: AbortSignal.timeout(timeoutMs), headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
       body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
     const t = await r.text(), line = t.split('\n').map(x => x.replace(/^data: /, '').trim()).find(x => x.startsWith('{'));
     const res = line ? JSON.parse(line).result : null;
@@ -1583,9 +1585,20 @@ async function qhooksCall(name, args) {
   } catch {}
   return {isError: true, content: [{type: 'text', text: 'QHooks did not answer; try again.'}]};
 }
+// The City's qHooks referral credits (qhooks-referrals.mjs), kept 10 minutes; qHooks gets 8 s per read.
+let referralsMemo = null;
+async function cityReferrals() {
+  if (referralsMemo && Date.now() - referralsMemo.at < 600e3) return referralsMemo.value;
+  const value = await qhooksReferrals((n, x) => qhooksCall(n, x, 8000), CITY_WALLET || NJC_TREASURY);
+  if (!value.error) referralsMemo = {at: Date.now(), value};
+  return value;
+}
 // qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
 async function qhooksTrade(a, referrer) {
   const no = tradeRefusal(a); if (no) return {content: [{type: 'text', text: no}], isError: true};
+  // QProof before a buy (qproof-gate.mjs): Danger refuses; anything else rides along with the plan.
+  const {gate, qproof} = await qproofGate(a, (n, x) => qhooksCall(n, x, 8000));
+  if (gate === 'refuse') return {content: [{type: 'text', text: refusalText(qproof)}], structuredContent: {refused: 'qproof', qproof}, isError: true};
   const req = {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
   const res = await qhooksCall('prepare_trade', {...req, ...(referrer ? {referrer} : {})});
   let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
@@ -1593,7 +1606,8 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
-  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}};
+  const extra = qproof ? {cityCheck, qproof} : {cityCheck};
+  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify(extra)}], structuredContent: {...plan, ...extra}};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a New Jazz City job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
@@ -2208,7 +2222,7 @@ export default {
       return last ? new Response(last, {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}}) : json({error: 'No sweep yet.'}, 404);
     }
     if (url.pathname === '/city-ledger' && req.method === 'GET') {
-      try { return json(await cityLedger()); } catch (e) { return json({error: e.message}, 502); }
+      try { const [ledger, qhooksReferrals] = await Promise.all([cityLedger(), cityReferrals()]); return json({...ledger, qhooksReferrals}); } catch (e) { return json({error: e.message}, 502); }
     }
     if (['/book', '/book.json', '/chain', '/chain.json'].includes(url.pathname) && req.method === 'GET') { count(env, ctx, 'book'); try { return await bookPage(url); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/coin' && req.method === 'GET') { count(env, ctx, 'coin'); try { return await coinPage(url, env, ctx); } catch (e) { return json({error: e.message}, 400); } }
@@ -2315,7 +2329,7 @@ export default {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
-      const r = {brief: brief(url.origin), paidIn: RAILS(), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
+      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
