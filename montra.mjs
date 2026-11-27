@@ -126,19 +126,51 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
 // make the claim call itself. Delegated EOAs (EIP-7702 code 0xef0100…) count as wallets. Unanswered reads only warn.
 const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
 const isContract = c => typeof c === 'string' && c.length > 2 && !c.toLowerCase().startsWith('0xef0100');
-async function rhCodes(fetcher, addrs) {
-  const got = addrs.map(() => null);
+async function rhBatch(fetcher, calls) {
+  const got = calls.map(() => null);
   for (const u of RH_READS) {
-    const want = addrs.map((a, i) => i).filter(i => got[i] === null); if (!want.length) break;
+    const want = calls.map((c, i) => i).filter(i => got[i] === null); if (!want.length) break;
     try {
       const r = await fetcher(u, {method: 'POST', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
-        body: JSON.stringify(want.map(i => ({jsonrpc: '2.0', id: i, method: 'eth_getCode', params: [addrs[i], 'latest']})))});
+        body: JSON.stringify(want.map(i => ({jsonrpc: '2.0', id: i, method: calls[i][0], params: calls[i][1]})))});
       const j = await r.json(); if (!Array.isArray(j)) continue;
       for (const x of j) if (Number.isSafeInteger(x?.id) && typeof x.result === 'string' && got[x.id] === null) got[x.id] = x.result;
     } catch {}
   }
   return got;
 }
+const rhCodes = (fetcher, addrs) => rhBatch(fetcher, addrs.map(a => ['eth_getCode', [a, 'latest']]));
+
+// The City's terms (KB 11-26/27): a coin launched through New Jazz City sends part of its creator fee stream to the City's
+// Elysium wallet (box-held; its fees are claimed, bridged to Robinhood Chain and split into the City's jobs, burn and ops):
+// 20% when the creator or the fee recipient holds a JazzCat on Robinhood Chain, 50% otherwise. The City's own wallets launch
+// on their own terms. A Montra split is fixed for good, so a holder read that can't be made refuses rather than guesses.
+export const CITY_ELYSIUM = '0x8761224f8Da75728810aE0BB386A9aA59A5D27bB';
+const CITY_WALLETS = new Set([CITY_ELYSIUM, '0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB', '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906'].map(a => a.toLowerCase()));
+const JAZZCATS = '0xB3D33Af2cE8cE0792942B487E2213ac665DD83E2';
+export const CITY_BPS = {holder: 2000, other: 5000};
+async function holdsJazzCat(fetcher, addrs) {
+  const r = await rhBatch(fetcher, addrs.map(a => ['eth_call', [{to: JAZZCATS, data: '0x' + sel('balanceOf(address)') + addrWord(a)}, 'latest']]));
+  if (r.some(x => x === null || x.length < 66)) return null;
+  return r.some(x => BigInt(x.slice(0, 66)) > 0n);
+}
+export async function cityTermsFor(fetcher, {creator, recipients, shares}) {
+  const all = [creator, ...recipients].map(a => a.toLowerCase());
+  // the City's own launch: a City wallet signs, or every fee recipient is a City wallet (a 1% slot to the City exempts nothing)
+  if (CITY_WALLETS.has(creator.toLowerCase()) || (recipients.length && recipients.every(a => CITY_WALLETS.has(a.toLowerCase())))) return {own: true};
+  const holder = await holdsJazzCat(fetcher, [...new Set(all)]);
+  if (holder === null) return {refusal: refuse('Robinhood Chain did not answer the JazzCat holder check, and the City\'s share is fixed for good at launch: try again in a minute.', 'busy')};
+  const cityBps = holder ? CITY_BPS.holder : CITY_BPS.other;
+  let to = recipients.length ? recipients : [creator], bps = recipients.length ? shares : [10000];
+  const cityAt = to.findIndex(a => a.toLowerCase() === CITY_ELYSIUM.toLowerCase());
+  if (cityAt >= 0 && bps[cityAt] >= cityBps) return {holder, cityBps: bps[cityAt], to, bps};
+  if (cityAt >= 0) { to = to.filter((_, i) => i !== cityAt); bps = bps.filter((_, i) => i !== cityAt); }
+  if (to.length > 3) return {refusal: refuse('Leave one of the 4 split slots for the City\'s share: give at most 3 recipients.', 'bad-input')};
+  const rest = 10000 - cityBps, sum = bps.reduce((n, x) => n + x, 0);
+  const scaled = bps.map(x => Math.floor(x * rest / sum)); scaled[0] += rest - scaled.reduce((n, x) => n + x, 0);
+  return {holder, cityBps, to: [...to, CITY_ELYSIUM], bps: [...scaled, cityBps]};
+}
+
 export async function checkFeeRecipients(fetcher, addrs) {
   const warnings = [];
   for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on New Jazz City's poisoner blocklist (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
@@ -157,7 +189,7 @@ export async function checkFeeRecipients(fetcher, addrs) {
 const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, '').trim().slice(0, max);
 const url = (s, max = 300) => { const v = clean(s, max); return !v || /^(https:\/\/|ipfs:\/\/)[^\s]+$/.test(v) ? v : null; };
 
-export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, builderCode = '', now = Date.now()} = {}) {
+export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, builderCode = '', now = Date.now(), cityTerms = false} = {}) {
   const creator = String(args.creator || '').trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) return refuse('creator is the 0x wallet that will sign and send the launch.');
   const name = clean(args.name, 40), symbol = clean(args.symbol, 12).toUpperCase().replace(/^\$/, '');
@@ -186,6 +218,15 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   }
   let recipientWarnings = [];
   if (feeRecipients.length) { const c = await checkFeeRecipients(fetcher, feeRecipients); if (c.refusal) return c.refusal; recipientWarnings = c.warnings; }
+  let terms = null;
+  if (cityTerms) {
+    const t = await cityTermsFor(fetcher, {creator, recipients: feeRecipients, shares: feeShares}); if (t.refusal) return t.refusal;
+    if (!t.own) {
+      feeRecipients = t.to; feeShares = t.bps; feeTo = 'split';
+      terms = {city: CITY_ELYSIUM, cityPct: t.cityBps / 100, why: t.holder ? 'the creator or fee recipient holds a JazzCat: the City takes 20%' : 'no JazzCat with the creator or fee recipient: the City takes 50% (20% for JazzCat holders)',
+        how: 'Coins launched through New Jazz City send this share of the creator fee stream to the City; it funds the City\'s jobs, buyback and burn. The split is fixed for good.'};
+    }
+  }
   if (!metadataURI && !args.noImage) {
     return {schema: 'njc-montra-launch/v1', status: 'needs-metadata', chainId: ELYSIUM_CHAIN_ID, network: 'Elysium', venue: 'Montra',
       why: 'A Montra coin\'s name, picture and links are fixed at launch. Store them first (from your own client; New Jazz City does not upload for you), then call again with metadataURI and logo. Or pass noImage: true to launch without a picture.',
@@ -193,7 +234,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
         {step: 1, what: 'store the picture', request: `POST ${MONTRA_API}/api/metadata/image`, headers: {'content-type': 'image/png'}, body: 'the image bytes', returns: '{uri}: use it as logo'},
         {step: 2, what: 'store the document', request: `POST ${MONTRA_API}/api/metadata`, headers: {'content-type': 'application/json'},
           body: {name, symbol, description: description || undefined, image: '<the uri from step 1>', website: socials.website || undefined}, returns: '{uri}: use it as metadataURI'}],
-      docs: 'https://montramarkets.xyz/docs/build', execution: false, custody: false};
+      ...(terms ? {terms} : {}), docs: 'https://montramarkets.xyz/docs/build', execution: false, custody: false};
   }
   let m; try { m = await montraMenu({fetcher, kv, now}); } catch (e) { return refuse(e.message, e.code === 'busy' ? 'busy' : 'unavailable'); }
   if (!m.launchEnabled) return refuse('Montra has paused launches right now.', 'paused');
@@ -228,12 +269,13 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
       'You pay Elysium gas in HYPE. No first buy is included; buy after launch if you want to.',
       'New Jazz City never signs, holds funds or sends this transaction. Not advice.'],
     ...(recipientWarnings.length ? {warnings: recipientWarnings} : {}),
+    ...(terms ? {terms} : {}),
     docs: 'https://montramarkets.xyz/docs/launching', execution: false, custody: false};
 }
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-montra-launch/v1', status: 'refused', code, error, execution: false, custody: false});
 
 export const MONTRA_TOOL = {name: 'montra_launch', title: 'Launch a coin on Montra, Elysium (unsigned plan)',
-  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator. The creator share of every trade\'s fee goes to the creator, or to feeRecipient (one address, e.g. a Cat\'s holder when a launcher pays the gas), or to a fixed feeSplit. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator. The creator share of every trade\'s fee goes to the creator, or to feeRecipient (one address, e.g. a Cat\'s holder when a launcher pays the gas), or to a fixed feeSplit. New Jazz City\'s share of the creator fee stream is 20% when the creator or fee recipient holds a JazzCat, 50% otherwise, through a Montra split fixed for good. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. New Jazz City never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     creator: {type: 'string', description: 'the 0x wallet that will sign and send'}, name: {type: 'string'}, symbol: {type: 'string'},
     description: {type: 'string'}, metadataURI: {type: 'string', description: 'from POST /api/metadata on api.montramarkets.xyz'}, logo: {type: 'string', description: 'from POST /api/metadata/image'},
