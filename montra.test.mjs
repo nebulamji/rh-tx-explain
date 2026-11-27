@@ -127,3 +127,28 @@ test('montra_launch: fee stream to one other address (shares [10000]) or a 2-4 w
   const plain = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: fakeRpc()});
   assert.equal(plain.fees.to, creator);
 });
+
+// 11-27: fee recipients that could never claim on Elysium are refused before anything else is read.
+test('montra_launch: refuses a recipient that is a contract on Robinhood Chain but not on Elysium (a JazzCat wallet), and a blocklisted one; warns on an Elysium contract', async () => {
+  const creator = '0x' + '11'.repeat(20), CATW = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', ELYC = '0x' + 'e1'.repeat(20), HOLDER = '0x' + 'ab'.repeat(20);
+  const RH = 'https://rpc.mainnet.chain.robinhood.com', D7702 = '0xef0100' + 'aa'.repeat(20);
+  const codes = {rh: {[CATW]: '0x6080', [HOLDER]: D7702}, ely: {[ELYC]: '0x6080'}};
+  const inner = fakeRpc();
+  const f = async (u, init) => {
+    const calls = JSON.parse(init.body);
+    if (u === RH) return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, result: codes.rh[c.params[0].toLowerCase()] || '0x'}))), {status: 200});
+    if (u === MONTRA_RPC && calls.every(c => c.method === 'eth_getCode') && calls.some(c => codes.ely[c.params[0].toLowerCase()] || codes.rh[c.params[0].toLowerCase()]))
+      return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, result: codes.ely[c.params[0].toLowerCase()] || '0x'}))), {status: 200});
+    return inner(u, init);
+  };
+  const cat = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: CATW}, {fetcher: f});
+  assert.equal(cat.status, 'refused'); assert.equal(cat.code, 'recipient-not-on-elysium'); assert.match(cat.error, /holder's own wallet/);
+  const split = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: CATW, bps: 8000}, {to: HOLDER, bps: 2000}]}, {fetcher: f});
+  assert.equal(split.code, 'recipient-not-on-elysium');
+  const poison = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: '0x6d98229aff84765b96ef21fbee38e3e716080cc8'}, {fetcher: f});
+  assert.equal(poison.code, 'blocklisted');
+  const elyContract = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: ELYC}, {fetcher: f});
+  assert.equal(elyContract.status, 'ready'); assert.match(elyContract.warnings.join(' '), /contract on Elysium/);
+  const delegated = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: HOLDER}, {fetcher: f});
+  assert.equal(delegated.status, 'ready'); assert.equal(delegated.warnings, undefined); // an EIP-7702 wallet on RH is still a wallet
+});

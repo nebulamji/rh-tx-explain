@@ -4,6 +4,7 @@
 // Sends go through Montra's RPC, which forwards Montra's own transactions into Elysium's inbox (direct sequencer access
 // is limited to a few parties). Docs: https://montramarkets.xyz/llms-full.txt
 import {keccak_256} from '@noble/hashes/sha3';
+import {listed} from './blocklist.mjs';
 import {utf8ToBytes, bytesToHex} from '@noble/hashes/utils';
 
 export const MONTRA_RPC = 'https://rpc.montramarkets.xyz';
@@ -119,6 +120,40 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
   return out;
 }
 
+// Fee recipients (11-27): a Montra pool pays its fee stream on Elysium, and only the recipient can claim it there. A contract
+// that exists on Robinhood Chain but has no code on Elysium (every JazzCat's own ERC-6551 wallet today) could never claim, so
+// it is refused; so is an address on the City's poisoner blocklist. A contract on Elysium is allowed with a warning: it must
+// make the claim call itself. Delegated EOAs (EIP-7702 code 0xef0100…) count as wallets. Unanswered reads only warn.
+const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
+const isContract = c => typeof c === 'string' && c.length > 2 && !c.toLowerCase().startsWith('0xef0100');
+async function rhCodes(fetcher, addrs) {
+  const got = addrs.map(() => null);
+  for (const u of RH_READS) {
+    const want = addrs.map((a, i) => i).filter(i => got[i] === null); if (!want.length) break;
+    try {
+      const r = await fetcher(u, {method: 'POST', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
+        body: JSON.stringify(want.map(i => ({jsonrpc: '2.0', id: i, method: 'eth_getCode', params: [addrs[i], 'latest']})))});
+      const j = await r.json(); if (!Array.isArray(j)) continue;
+      for (const x of j) if (Number.isSafeInteger(x?.id) && typeof x.result === 'string' && got[x.id] === null) got[x.id] = x.result;
+    } catch {}
+  }
+  return got;
+}
+export async function checkFeeRecipients(fetcher, addrs) {
+  const warnings = [];
+  for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on New Jazz City's poisoner blocklist (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
+  let ely = null; try { ely = (await rpc(fetcher, addrs.map(a => ['eth_getCode', [a, 'latest']]))).map(x => typeof x.result === 'string' ? x.result : null); } catch {}
+  const rh = await rhCodes(fetcher, addrs);
+  for (const [i, a] of addrs.entries()) {
+    const e = ely?.[i] ?? null, r = rh[i];
+    if (e !== null && !isContract(e) && isContract(r))
+      return {refusal: refuse(`${a} is a contract on Robinhood Chain with no code on Elysium (a JazzCat's own wallet is one today), so nobody could ever claim the fees sent there. Use the holder's own wallet address.`, 'recipient-not-on-elysium')};
+    if (isContract(e)) warnings.push(`${a} is a contract on Elysium: it must call the Montra hook's claim itself, or its fees stay in the pool.`);
+    if (e === null || r === null) warnings.push(`${a} could not be checked on ${e === null ? 'Elysium' : 'Robinhood Chain'} just now. Use a wallet you control, never a contract from another chain.`);
+  }
+  return {warnings};
+}
+
 const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, '').trim().slice(0, max);
 const url = (s, max = 300) => { const v = clean(s, max); return !v || /^(https:\/\/|ipfs:\/\/)[^\s]+$/.test(v) ? v : null; };
 
@@ -149,6 +184,8 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
     if (!isAddr(args.feeRecipient)) return refuse('feeRecipient is a 0x address.');
     if (args.feeRecipient.toLowerCase() !== creator.toLowerCase()) { feeRecipients = [args.feeRecipient]; feeShares = [10000]; feeTo = 'address'; }
   }
+  let recipientWarnings = [];
+  if (feeRecipients.length) { const c = await checkFeeRecipients(fetcher, feeRecipients); if (c.refusal) return c.refusal; recipientWarnings = c.warnings; }
   if (!metadataURI && !args.noImage) {
     return {schema: 'njc-montra-launch/v1', status: 'needs-metadata', chainId: ELYSIUM_CHAIN_ID, network: 'Elysium', venue: 'Montra',
       why: 'A Montra coin\'s name, picture and links are fixed at launch. Store them first (from your own client; New Jazz City does not upload for you), then call again with metadataURI and logo. Or pass noImage: true to launch without a picture.',
@@ -190,6 +227,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
     notes: ['Add Elysium to your wallet with RPC ' + MONTRA_RPC + ' (chain 99901, HYPE) and send there: it forwards Montra transactions into Elysium within about 30 seconds.',
       'You pay Elysium gas in HYPE. No first buy is included; buy after launch if you want to.',
       'New Jazz City never signs, holds funds or sends this transaction. Not advice.'],
+    ...(recipientWarnings.length ? {warnings: recipientWarnings} : {}),
     docs: 'https://montramarkets.xyz/docs/launching', execution: false, custody: false};
 }
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-montra-launch/v1', status: 'refused', code, error, execution: false, custody: false});
