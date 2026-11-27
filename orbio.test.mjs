@@ -32,7 +32,7 @@ function fixture(t, {now = 1795600000, wallet = '0x' + 'C'.repeat(40)} = {}) {
       if (body.grant_type === 'refresh_token' && state.refresh) return Response.json(state.refresh.error ? {error: state.refresh.error} : {}, {status: state.refresh.status});
       state.issued++; return Response.json({access_token: 'orbio_at_' + state.issued, refresh_token: 'orbio_rt_' + state.issued, expires_in: 3600, scope: state.scope}); }
     if (u === ORBIO.revoke) return new Response(null, {status: 200});
-    if (u === ORBIO.userinfo) return Response.json({sub: 'u1', ...(state.wallet ? {wallet_address: state.wallet} : {email: 'cat@example.com'})});
+    if (u === ORBIO.userinfo) return Response.json({sub: state.sub ?? 'u1', ...(state.wallet ? {wallet_address: state.wallet} : {email: 'cat@example.com'})});
     if (u === ORBIO.models) return state.models ? Response.json(MODELS) : new Response('down', {status: 502});
     if (u === ORBIO.gateway + '/key') return state.key.status !== 200 ? new Response('no', {status: state.key.status})
       : Response.json({object: 'key', balance: {currency: 'USD', available: '5', used: '0.001', available_micro_usd: state.key.available, used_micro_usd: state.key.used}, app: {client_id: 'orbio_app_1', fee_bps: state.key.fee}});
@@ -525,4 +525,38 @@ test('media.image takes reference images as data URLs up to 1.5 MB; other tools 
   assert.equal((await orbioTool('7', {name: 'media.image', arguments: {prompt: 'the cat, as a poster', images: [png]}}, f.deps, {runtime: true})).tool, 'media.image');
   await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'x', images: ['data:image/png;base64,' + 'A'.repeat(1600000)]}}, f.deps, {runtime: true}), /bytes/);
   await assert.rejects(orbioTool('7', {name: 'web.scrape', arguments: {url: png}}, f.deps, {runtime: true}), /bytes/);
+});
+
+test('reconnect: the same Orbio account (same sub or same wallet) replaces the session without revoking it; any other account\'s is revoked', async t => {
+  const f = fixture(t); await connected(f);
+  const revokes = () => f.state.calls.filter(x => x.url === ORBIO.revoke).length;
+  await connected(f); assert.equal(revokes(), 0);
+  assert.deepEqual(await unseal(f.db.prepare('SELECT sealed FROM njc_orbio_grants WHERE cat=7').get().sealed, KEY), {access: 'orbio_at_2', refresh: 'orbio_rt_2'});
+  assert.equal((await orbioTool('7', {name: 'chain.read', arguments: {}}, f.deps, {runtime: true})).tool, 'chain.read');
+  f.state.sub = 'u2'; f.state.wallet = '0x' + 'D'.repeat(40); await connected(f); assert.equal(revokes(), 1); // another wallet account
+  assert.equal(f.state.calls.filter(x => x.url === ORBIO.revoke).at(-1).body.token, 'orbio_rt_2');
+  f.state.sub = 'u3'; f.state.wallet = null; await connected(f); assert.equal(revokes(), 2);            // another (email) account
+  await connected(f); assert.equal(revokes(), 2);                                                       // the same email account
+  f.state.sub = 'u4'; await connected(f); assert.equal(revokes(), 3);                                   // a different email account
+  assert.equal(f.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=7').get().sub, 'u4');
+});
+
+test('reconnect: a grant table from before sub gets the column at the next sign-in, and the old grant keeps working until then', async t => {
+  const f = fixture(t);
+  f.db.exec(`CREATE TABLE njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`);
+  await connected(f);
+  assert.ok(f.db.prepare('PRAGMA table_info(njc_orbio_grants)').all().some(c => c.name === 'sub'));
+  assert.equal((await orbioTool('7', {name: 'chain.read', arguments: {}}, f.deps, {runtime: true})).tool, 'chain.read');
+  await connected(f); assert.equal(f.state.calls.filter(x => x.url === ORBIO.revoke).length, 0);
+});
+
+test('reconnect: production today, a grant in a table without sub, same Orbio wallet: no revoke, and sub is saved', async t => {
+  const f = fixture(t);
+  f.db.exec(`CREATE TABLE njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`);
+  f.db.prepare('INSERT INTO njc_orbio_grants VALUES (7,?,?,?,?,?,?,?,0,?)').run(HOLDER, FP1.toLowerCase(), '3', ('0x' + 'C'.repeat(40)).toLowerCase(), SCOPE,
+    await seal({access: 'old_at', refresh: 'old_rt'}, KEY), f.now + 3000, f.now - 100);
+  assert.equal((await orbioTool('7', {name: 'chain.read', arguments: {}}, f.deps, {runtime: true})).tool, 'chain.read'); // the old grant works before the column exists
+  await connected(f);
+  assert.equal(f.state.calls.filter(x => x.url === ORBIO.revoke).length, 0);
+  assert.equal(f.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=7').get().sub, 'u1');
 });
