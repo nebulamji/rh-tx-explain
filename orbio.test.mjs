@@ -560,3 +560,27 @@ test('reconnect: production today, a grant in a table without sub, same Orbio wa
   assert.equal(f.state.calls.filter(x => x.url === ORBIO.revoke).length, 0);
   assert.equal(f.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=7').get().sub, 'u1');
 });
+
+test('app fee: the rate Orbio reports is the rate counted, 0 on the app owner\'s own account; only a missing read counts 10%', async t => {
+  // Orbio: "Your own account pays no fee through your own app" (fee_bps 0). JazzCat #1 runs on the app owner's account.
+  const f = fixture(t); f.state.key.fee = 0; await connected(f);
+  f.state.tool.header = '0.010000';
+  const a = await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}}, f.deps, {runtime: true});
+  assert.equal(a.spend.appFeeBps, 0); assert.equal(a.spend.cost, '0.01'); assert.equal(a.spend.charged, '0.01');
+  assert.equal(spent(f).at(-1).body.max_cost, '0.050000'); // the tool's whole cap: no fee taken out of the room
+  assert.equal(rows(f).at(-1).fee_bps, 0);
+  assert.equal((await orbioStatus('7', f.deps)).budget.spent.today, '0.01');
+  // an outside holder's account: Orbio reports the app's 10%, counted on top
+  const g = fixture(t); await connected(g); g.state.tool.header = '0.010000';
+  const b = await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}}, g.deps, {runtime: true});
+  assert.equal(b.spend.appFeeBps, 1000); assert.equal(b.spend.charged, '0.011');
+  // the rate could not be read (no fee_bps, or out of range): the registered 10% is counted, never less
+  for (const fee of [null, -5, 20000]) {
+    const h = fixture(t); h.state.key.fee = fee; await connected(h); h.state.tool.header = '0.010000';
+    const c = await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}}, h.deps, {runtime: true});
+    assert.equal(c.spend.appFeeBps, 1000, String(fee)); assert.equal(c.spend.charged, '0.011');
+  }
+  const k = fixture(t); k.state.key.status = 503; await connected(k); k.state.tool.header = '0.010000';
+  const d = await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}}, k.deps, {runtime: true});
+  assert.equal(d.spend.appFeeBps, 1000);
+});

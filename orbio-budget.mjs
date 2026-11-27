@@ -8,7 +8,7 @@
 // and spend is summed per holder: after a sale the buyer starts at the defaults and from zero, never the seller's.
 
 export const MICRO = 1_000_000, BPS = 10_000;
-export const APP_FEE_BPS = 1000; // the City's Orbio app was registered at 10% (11-25); a higher fee read from Orbio wins
+export const APP_FEE_BPS = 1000; // the City's Orbio app was registered at 10% (11-25); used only when Orbio's own read of the rate is missing
 export const DEFAULT_BUDGET = Object.freeze({daily: 1_000_000, monthly: 10_000_000, perCall: 250_000});
 export const BUDGET_CEILING = Object.freeze({daily: 250_000_000, monthly: 2_500_000_000, perCall: 5_000_000});
 export const BUDGET_WINDOW_S = 900;

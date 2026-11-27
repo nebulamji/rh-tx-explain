@@ -212,7 +212,7 @@ async function keyRead(cat, holder, token, deps) {
   if (!res.ok || !res.j?.balance) return null;
   const b = res.j.balance, int = v => /^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null;
   const k = {holder: lower(holder), at: now, available: int(b.available_micro_usd) ?? micro(b.available, false), used: int(b.used_micro_usd) ?? micro(b.used, false),
-    feeBps: Number.isSafeInteger(res.j.app?.fee_bps) ? res.j.app.fee_bps : null};
+    feeBps: Number.isSafeInteger(res.j.app?.fee_bps) && res.j.app.fee_bps >= 0 && res.j.app.fee_bps <= BPS ? res.j.app.fee_bps : null};
   per.set(Number(cat), k);
   await saveBalance(deps.db, cat, holder, k, now).catch(() => {});
   return k;
@@ -257,7 +257,9 @@ async function spendCall(cat, {kind, name, via, plan, send, done}, deps) {
   const budget = await budgetNow(deps.db, cat, ctl, now);
   if (budget.left <= 0) throw budgetRefusal(cat, budget);
   const token = await accessFor(row, deps), key = await keyRead(cat, row.holder, token, deps);
-  const fee = Math.max(Number(deps.config.feeBps ?? APP_FEE_BPS), key?.feeBps ?? 0);
+  // The rate Orbio reports for this person is the rate it charges, 0 included (Orbio: "Your own account pays no fee through
+  // your own app", so JazzCat #1 on the app owner's account pays none). Only a missing read falls back to the registered 10%.
+  const fee = key?.feeBps ?? Number(deps.config.feeBps ?? APP_FEE_BPS);
   if (key?.available === 0) throw refusal(cat, {status: 402, j: null}, 0);
   let room = Math.floor(budget.left * BPS / (BPS + fee)); if (key?.available != null) room = Math.min(room, key.available);
   const p = plan(room, budget);
