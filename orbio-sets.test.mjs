@@ -33,11 +33,11 @@ function fixture(t, {now = 1795600000} = {}) {
     if (u === ORBIO.userinfo) return Response.json({sub: 'u1', wallet_address: HOLDER});
     if (u === ORBIO.models) return Response.json(MODELS);
     if (u === ORBIO.gateway + '/key') return Response.json({balance: {available_micro_usd: state.available, used_micro_usd: '0'}, app: {fee_bps: 1000}});
-    if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: state.chat.answer}}], usage: {cost: state.chat.cost}});
+    if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: state.chat.answers?.length ? state.chat.answers.shift() : state.chat.answer}}], usage: {cost: state.chat.cost}});
     if (u.startsWith(ORBIO.gateway + '/tools/')) {
-      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length)), s = state.toolStatus[name] ?? 200, a = state.tools[name];
+      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length)), st = state.toolStatus[name], s = (typeof st === 'function' ? st(body) : st) ?? 200, a = state.tools[name];
       if (s !== 200) return Response.json({error: {code: 'invalid_request'}}, {status: s});
-      return Response.json({id: 'call_' + name, tool: name, status: 'completed', result: a.result, cost: {credit: a.cost}}); }
+      return Response.json({id: 'call_' + name, tool: name, status: 'completed', result: typeof a.result === 'function' ? a.result(body) : a.result, cost: {credit: a.cost}}); }
     return new Response('no', {status: 404});
   };
   const deps = {db: d1(db), fetcher, clock: () => state.clock, leaseWaitMs: 20,
@@ -281,4 +281,93 @@ test('the token check on the City\'s own $JAZZ says most posts are ours and does
   assert.match(decide.body.state, /New Jazz City's own token/);
   const other = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
   assert.equal(other.deliverable.own, undefined);
+});
+
+// ---- tg-4d's customer-zero round, 11-27 -------------------------------------------------------------------------------
+const REAL_USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+const FAKE_LISTED = '0x0bf77184e3b23b3bdb3bb8e30e121cf88ebf47ab', FAKE_LISTED2 = '0xa1e87f506118ad30d6a35102c6c1226a4830dd52', FAKE_NEW = '0x' + '7e'.repeat(20);
+const META = {[REAL_USDG]: {name: 'Global Dollar', symbol: 'USDG', decimals: 6}, [JAZZ]: {name: 'JAZZ', symbol: 'JAZZ', decimals: 18},
+  [FAKE_LISTED]: {name: 'United States Globall Dollars Gold', symbol: 'USDG', decimals: 18}, [FAKE_LISTED2]: {name: 'United States Globall Dollars', symbol: 'USDG', decimals: 18},
+  [FAKE_NEW]: {name: 'Global Dollar', symbol: 'US​DG', decimals: 6}};
+const wallet = held => b => b.method === 'alchemy_getTokenBalances' ? {tokenBalances: held.map(t => ({contractAddress: t, tokenBalance: '0x0de0b6b3a7640000'}))}
+  : b.method === 'alchemy_getAssetTransfers' ? {transfers: []} : b.method === 'alchemy_getTokenMetadata' ? META[b.params[0]] ?? {name: null, symbol: null} : null;
+
+test('wallet brief: fake USDG (blocklisted or a look-alike symbol) is flagged, never shown as USDG; the real one is not', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['chain.read'].result = wallet([REAL_USDG, FAKE_LISTED, JAZZ, FAKE_LISTED2, FAKE_NEW]);
+  f.state.chat.answer = 'It holds USDG and JAZZ.';
+  const r = await playSet('7', 'wallet', asHolder(f, {args: {address: '0x1479be07e26976fd712db34f7bc1b8ac523f806e'}}), f.deps);
+  const by = Object.fromEntries(r.deliverable.holdings.map(h => [h.token, h]));
+  assert.equal(by[REAL_USDG].symbol, 'USDG'); assert.equal(by[REAL_USDG].fake, undefined);
+  for (const t of [FAKE_LISTED, FAKE_LISTED2, FAKE_NEW]) { assert.equal(by[t].fake, true, t); assert.equal(by[t].symbol, undefined, t); assert.ok(by[t].symbolShown, t); }
+  assert.match(by[FAKE_LISTED].why, /blocklist/); assert.match(by[FAKE_NEW].why, /not the USDG contract/);
+  assert.equal(r.deliverable.warnings.length, 3);
+  assert.ok(r.deliverable.brief.startsWith('Warning: ' + FAKE_LISTED), 'the brief opens with the warnings, addresses in full');
+  assert.ok(r.deliverable.brief.includes(REAL_USDG)); assert.doesNotMatch(r.deliverable.brief, /0x[0-9a-f]{2,8}…/);
+  // the model is told which holdings are fakes
+  const ask = spent(f).find(c => /completions$/.test(c.url)).body.messages[1].content;
+  assert.match(ask, /"fake":true/); assert.match(spent(f).find(c => /completions$/.test(c.url)).body.messages[0].content, /never by the symbol it shows/);
+});
+
+test('wallet brief: the chain reads run at once, each inside its share of the cap, so together they never pass it', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['chain.read'].result = wallet([REAL_USDG, JAZZ, FAKE_LISTED]);
+  let inFlight = 0, most = 0; const slow = f.deps.fetcher;
+  f.deps.fetcher = async (u, i) => { if (String(u).includes('/tools/chain.read')) { inFlight++; most = Math.max(most, inFlight); await new Promise(r => setTimeout(r, 15)); inFlight--; } return slow(u, i); };
+  await playSet('7', 'wallet', asHolder(f), f.deps);
+  assert.ok(most >= 2, `reads overlapped (at most ${most} at once)`);
+  const reads = spent(f).filter(c => c.url.endsWith('/chain.read'));
+  assert.equal(reads.length, 2 + 3, 'balances, transfers, then one metadata read per holding');
+  const firstTwo = reads.slice(0, 2).reduce((n, c) => n + Number(c.body.max_cost), 0);
+  assert.ok(firstTwo <= Number(SETS.wallet.cap) / 1e6 + 1e-9, `the parallel reads' caps (${firstTwo}) fit inside the set's cap`);
+});
+
+test('a model reply with room to reason; an empty reply is asked again once, and twice empty ends the set instead of delivering nothing', async t => {
+  const f = fixture(t); await connected(f);
+  await playSet('7', 'research', asHolder(f, {args: {question: 'q?'}}), f.deps);
+  assert.equal(spent(f).find(c => /completions$/.test(c.url)).body.max_tokens, 700 + 1536);
+  f.state.chat.answers = ['', 'Now it speaks.'];
+  assert.equal((await playSet('7', 'research', asHolder(f, {args: {question: 'q?'}}), f.deps)).deliverable.answer, 'Now it speaks.');
+  const asks = spent(f).filter(c => /completions$/.test(c.url)).slice(-2);
+  assert.ok(asks[1].body.max_tokens > asks[0].body.max_tokens, 'the second try gets more room');
+  f.state.chat.answers = ['', ''];
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}}), f.deps), e => e.status === 502 && /gave no text twice/.test(e.message));
+  assert.equal((await setsStatus('7', f.deps)).played.length, 2, 'the empty run is not recorded as a finished set');
+});
+
+test('token check on a fake USDG says so first', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['chain.read'].result = wallet([]);
+  const r = await playSet('7', 'token', asHolder(f, {args: {token: FAKE_LISTED2}}), f.deps);
+  assert.equal(r.deliverable.fake, true); assert.ok(r.deliverable.read.startsWith('Warning: ' + FAKE_LISTED2));
+  const real = await playSet('7', 'token', asHolder(f, {args: {token: REAL_USDG}}), f.deps);
+  assert.equal(real.deliverable.fake, undefined); assert.doesNotMatch(real.deliverable.read, /^Warning/);
+});
+
+test('a set asked without the holder\'s signature answers with the exact text to sign (tg-4d: cat_sets never said what it is)', async t => {
+  const f = fixture(t); await connected(f);
+  await assert.rejects(playSet('7', 'research', {args: {question: 'q?'}}, f.deps), e => {
+    assert.equal(e.status, 401); assert.equal(e.sign, askMessage({cat: '7', holder: HOLDER, at: f.now})); assert.equal(e.at, f.now);
+    assert.ok(e.message.includes(e.sign)); return true; });
+  assert.equal(spent(f).length, 0, 'nothing reached Orbio');
+});
+
+test('a parallel batch with one hard failure still settles every call it started before the set stops (Codex #211)', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['chain.read'].result = wallet([REAL_USDG]);
+  f.state.toolStatus['chain.read'] = b => b.method === 'alchemy_getTokenBalances' ? 503 : 200;
+  const slow = f.deps.fetcher;
+  f.deps.fetcher = async (u, i) => { if (String(u).includes('/tools/chain.read') && JSON.parse(i.body).method === 'alchemy_getAssetTransfers') await new Promise(r => setTimeout(r, 40)); return slow(u, i); };
+  await assert.rejects(playSet('7', 'wallet', asHolder(f), f.deps));
+  const open = ledger(f).filter(r => r.ok === null);
+  assert.equal(open.length, 0, 'no receipt is left reserved at its cap');
+  assert.equal(ledger(f).filter(r => r.name === 'chain.read').length, 2);
+});
+
+test('token check: a symbol padded with invisible characters past the display clip is still caught (Codex #211)', async t => {
+  const f = fixture(t); await connected(f);
+  const padded = 'U' + '​'.repeat(20) + 'SDG';
+  f.state.tools['chain.read'].result = () => ({name: 'Dollar', symbol: padded, decimals: 6});
+  const r = await playSet('7', 'token', asHolder(f, {args: {token: FAKE_NEW}}), f.deps);
+  assert.equal(r.deliverable.fake, true); assert.match(r.deliverable.read, /^Warning: /);
 });

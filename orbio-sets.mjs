@@ -13,6 +13,8 @@
 // the app fee, so a sale never costs the holder more than it pays. Offers end when the Cat sells.
 import {orbioAsk, orbioTool, seal, unseal, askMessage} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
+import {listed, BLOCKLIST} from './blocklist.mjs';
+import {skeleton} from './lookalike.mjs';
 
 export const SET_MODEL = 'anthropic/claude-haiku-5.5';
 export const AUTOPLAY_EVERY = Object.freeze({'6h': 21600, '12h': 43200, daily: 86400, weekly: 604800});
@@ -43,7 +45,26 @@ const hits = x => (Array.isArray(x?.web) ? x.web : Array.isArray(x?.results) ? x
 const rpc = x => (x && typeof x === 'object' && x.result && typeof x.result === 'object' && !Array.isArray(x.result) ? x.result : x);
 // New Jazz City's own coins on Robinhood Chain, by address: the token check says so instead of scoring their talk.
 export const CITY_TOKENS = Object.freeze({'0x1f243c6638a6becd787f326b240227687a3835bc': '$JAZZ'});
-const WALLET_NAMED = 6; // holdings the wallet brief names from the chain (one cheap chain.read each)
+const WALLET_NAMED = 12; // holdings the wallet brief names from the chain (one cheap chain.read each, all at once)
+// Models that reason spend part of max_tokens thinking before they write (Haiku 5.5 used 378 of 450 on 11-27, and the
+// wallet and token sets came back with no text, charged). Every set's model call gets this much on top of its answer.
+export const REASONING_ROOM = 1536;
+// Fake tokens in a wallet (tg-4d's customer-zero round, 11-27: the wallet brief listed two fake "USDG" in JazzCat #1's
+// wallet as USDG). On Robinhood Chain a token is fake when the City's blocklist names it, or when its symbol or name reads
+// as a real token's (once invisible and look-alike characters are dropped) and it is not that token's contract.
+const REAL = Object.freeze({robinhood: {USDG: BLOCKLIST.realUSDG}});
+export function fakeToken(token, network, meta) {
+  if (network !== 'robinhood') return null;
+  const t = lower(token), hit = listed(t), real = REAL.robinhood;
+  if (hit && hit.kind === 'fake-token') return {fake: true, why: `Not ${hit.symbolShown?.split(' ')[0] || 'a real token'}: New Jazz City's blocklist names this contract as a fake sent to wallets. The real USDG is ${real.USDG}.`};
+  if (hit) return {fake: true, why: `New Jazz City's blocklist names this address (${hit.kind}).`};
+  for (const [symbol, contract] of Object.entries(real)) {
+    const shows = [meta?.symbol, meta?.name].some(v => v != null && skeleton(v) === symbol);
+    if (shows && t !== contract) return {fake: true, why: `Calls itself ${symbol} but is not the ${symbol} contract (${contract}): a look-alike token, likely sent to make a fake payment show up in the wallet's history.`};
+  }
+  return null;
+}
+const warningLine = (h, network) => `Warning: ${h.token} on ${network} is a fake${h.symbolShown ? ` "${h.symbolShown}"` : ''} token. ${h.why} Never send it, swap it or approve it.`;
 // A raw on-chain integer (hex or decimal string) as a decimal amount in whole tokens, exact, trimmed to 6 places.
 const units = (raw, decimals) => {
   let v; try { v = BigInt(raw); } catch { return null; }
@@ -90,44 +111,55 @@ export const SETS = Object.freeze({
     args: {address: '0x address (default: the Cat\'s holder)', network: NETWORKS.join(' | ') + ' (default robinhood)'}, cap: 100_000,
     check: (a, ctx) => ({address: a.address == null || a.address === '' ? lower(ctx.holder) : address(a.address, 'address'), network: network(a.network)}),
     async play(run, a) {
-      const balances = await run.tool('chain.read', {method: 'alchemy_getTokenBalances', params: [a.address], network: a.network}, {soft: true});
-      const moved = await run.tool('chain.read', {method: 'alchemy_getAssetTransfers', network: a.network,
-        params: [{fromAddress: a.address, category: ['external', 'erc20'], order: 'desc', maxCount: '0x14', withMetadata: true}]}, {soft: true});
+      const [balances, moved] = await run.tools([
+        ['chain.read', {method: 'alchemy_getTokenBalances', params: [a.address], network: a.network}, {soft: true}],
+        ['chain.read', {method: 'alchemy_getAssetTransfers', network: a.network,
+          params: [{fromAddress: a.address, category: ['external', 'erc20'], order: 'desc', maxCount: '0x14', withMetadata: true}]}, {soft: true}]]);
       const raw = (rpc(balances)?.tokenBalances || []).filter(t => t?.tokenBalance && !/^0x0*$/.test(t.tokenBalance)).slice(0, 25)
         .map(t => ({token: lower(t.contractAddress), raw: t.tokenBalance}));
       // Name the first holdings from the chain (name, symbol, decimals) so the brief says "437,800 USDG", not a guess at
-      // decimals. A soft read Orbio refuses just leaves that token unnamed.
-      const held = [];
-      for (const [i, h] of raw.entries()) {
-        const m = i < WALLET_NAMED ? rpc(await run.tool('chain.read', {method: 'alchemy_getTokenMetadata', params: [h.token], network: a.network}, {soft: true})) : null;
-        const named = m && typeof m === 'object' && (m.symbol != null || m.name != null);
-        held.push(named ? {...h, name: clip(m.name, 60), symbol: clip(m.symbol, 20), ...(Number.isInteger(m.decimals) ? {amount: units(h.raw, m.decimals)} : {})} : h);
-      }
+      // decimals, all at once. A soft read Orbio refuses just leaves that token unnamed. Then flag the fakes.
+      const named = raw.length ? await run.tools(raw.slice(0, WALLET_NAMED).map(h => ['chain.read', {method: 'alchemy_getTokenMetadata', params: [h.token], network: a.network}, {soft: true}])) : [];
+      const held = raw.map((h, i) => {
+        const m = rpc(named[i]), ok = m && typeof m === 'object' && (m.symbol != null || m.name != null);
+        const row = ok ? {...h, name: clip(m.name, 60), symbol: clip(m.symbol, 20), ...(Number.isInteger(m.decimals) ? {amount: units(h.raw, m.decimals)} : {})} : h;
+        const fake = fakeToken(h.token, a.network, ok ? m : null);
+        if (!fake) return row;
+        const {symbol, ...rest} = row; // a fake keeps the symbol it shows, never as its symbol
+        return {...rest, ...(symbol != null ? {symbolShown: symbol} : {}), fake: true, why: fake.why};
+      });
+      const warnings = held.filter(h => h.fake).map(h => warningLine(h, a.network));
       const recent = (rpc(moved)?.transfers || []).slice(0, 20).map(t => ({to: lower(t.to), asset: t.asset ?? null, value: t.value ?? null, hash: t.hash ?? null,
         at: t.metadata?.blockTimestamp ?? null}));
       const brief = await run.ask('You are a JazzCat explaining a wallet to its owner. From the holdings and the latest outgoing transfers: what it holds, '
         + 'what it did lately, and anything that looks risky (approvals, unknown tokens, look-alike addresses). Use each holding\'s amount and symbol '
-        + 'where given; say plainly when a token has no name on chain. Write an address in full or not at all, never shortened. Plain text, no markdown. Under 200 words. No investment advice.',
+        + 'where given; say plainly when a token has no name on chain. A holding marked fake is a look-alike token someone sent to the wallet: '
+        + 'call it a fake, never by the symbol it shows, and never count it as money. Write an address in full or not at all, never shortened. Plain text, no markdown. Under 200 words. No investment advice.',
         `Wallet ${a.address} on ${a.network}.\nHoldings (amount is the balance in whole tokens; raw is the on-chain integer): ${JSON.stringify(held)}\nRecent outgoing: ${JSON.stringify(recent)}`, 600);
-      return {address: a.address, network: a.network, holdings: held, recent, brief};
+      return {address: a.address, network: a.network, holdings: held, recent, ...(warnings.length ? {warnings} : {}),
+        brief: warnings.length ? warnings.join('\n') + '\n\n' + brief : brief};
     }},
   token: {title: 'Token check', gives: 'A plain read on a token: what the chain says it is, what X is saying, and calibrated odds that the talk is coordinated.',
     args: {token: '0x token address', network: NETWORKS.join(' | ') + ' (default robinhood)'}, cap: 300_000,
     check: a => ({token: address(a.token, 'token'), network: network(a.network)}),
     async play(run, a) {
-      const meta = await run.tool('chain.read', {method: 'alchemy_getTokenMetadata', params: [a.token], network: a.network}, {soft: true});
-      const talk = await run.tool('social.x.posts', {query: a.token, sort: 'Latest', limit: 10}, {soft: true});
+      const [meta, talk] = await run.tools([
+        ['chain.read', {method: 'alchemy_getTokenMetadata', params: [a.token], network: a.network}, {soft: true}],
+        ['social.x.posts', {query: a.token, sort: 'Latest', limit: 10}, {soft: true}]]);
       const m = rpc(meta), metadata = m && typeof m === 'object' && (m.name != null || m.symbol != null) ? {name: clip(m.name, 80), symbol: clip(m.symbol, 20), decimals: m.decimals ?? null} : null;
+      // the unclipped metadata: padding a symbol with invisible characters must not push the real letters past the clip (Codex #211)
+      const fake = fakeToken(a.token, a.network, m && typeof m === 'object' ? m : null), warning = fake ? warningLine({token: a.token, symbolShown: metadata?.symbol, why: fake.why}, a.network) : null;
       const posts = (talk?.tweets || []).slice(0, 10).map(t => ({author: t.user?.screen_name ?? null, text: clip(t.full_text, 240), followers: t.user?.followers_count ?? null}));
       // The City's own coins: most posts naming them are the City's own accounts, so "coordinated" would only measure us.
       const own = a.network === 'robinhood' ? CITY_TOKENS[a.token] : undefined;
-      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.${own ? `\nThis is ${own}, New Jazz City's own token: most posts naming it come from the City's own accounts.` : ''}\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
+      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.${fake ? `\nIt is a FAKE: ${fake.why} Say so first.` : ''}${own ? `\nThis is ${own}, New Jazz City's own token: most posts naming it come from the City's own accounts.` : ''}\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
       const odds = await run.tool('text.decide', {state, questions: {
         ...(own ? {} : {coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'}}),
         building: {type: 'noul', instructions: 'Is there evidence in the posts of a team shipping a working product?'}}}, {soft: true});
       const read = await run.ask('You are a JazzCat checking a token for your holder. Say what it is, how much real talk there is, and the red flags. '
         + 'Never tell anyone to buy or sell. Never repeat links, @handles or addresses from the posts. Plain text, no markdown. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
-      return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts, ...(own ? {own} : {})};
+      return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, ...(fake ? {fake: true, warnings: [warning]} : {}),
+        read: warning ? warning + '\n\n' + read : read, posts, ...(own ? {own} : {})};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',
     args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000, sellable: false, // a slow render could settle before the buyer can collect it
@@ -165,14 +197,30 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
   const room = () => { const l = left(); if (l < 1) throw fail(`The ${name} set reached its cap ($${usd(set.cap)}), so it stopped; what it spent is on the Cat's record.`, 402, {degraded: true}); return usd(l); };
   const as = runtime && via === 'holder-service' ? 'holder-service' : runtime; // each step's receipt says what the run was for
   const run = {
-    async tool(tool, a, {soft = false} = {}) {
-      try { const r = await orbioTool(cat, {name: tool, arguments: a, max_cost: room(), ...auth}, deps, {runtime: as}); note(r.spend); return r.result ?? r; }
+    async tool(tool, a, {soft = false, share = null} = {}) {
+      const max_cost = share == null ? room() : (share >= 1 ? usd(share) : room());
+      try { const r = await orbioTool(cat, {name: tool, arguments: a, max_cost, ...auth}, deps, {runtime: as}); note(r.spend); return r.result ?? r; }
       catch (e) { if (soft && e.status === 400 && e.degraded) return null; throw e; }
     },
+    // Steps that don't depend on each other run at once (the wallet brief took 70 s one read after another, 11-27). Each
+    // gets an equal share of what is left of the cap, so together they can never spend past it. Every started call
+    // settles its receipt before a failure is passed on (Codex #211: a call left running could be charged at its cap).
+    async tools(steps) {
+      room(); const share = Math.floor(left() / steps.length);
+      const done = await Promise.allSettled(steps.map(([tool, a, opts]) => run.tool(tool, a, {...opts, share})));
+      const failed = done.find(x => x.status === 'rejected'); if (failed) throw failed.reason;
+      return done.map(x => x.value);
+    },
+    // One model call, with room to reason before it writes. A reply with no text is asked again once with twice the room;
+    // a second empty reply ends the set (what both cost stays on the record) instead of delivering nothing as done.
     async ask(system, user, maxTokens) {
-      const r = await orbioAsk(cat, {model: input?.model || SET_MODEL, max_tokens: maxTokens, max_cost: room(), ...auth,
-        messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime: as});
-      note(r.spend); return r.answer;
+      for (let tries = 0, room_ = maxTokens + REASONING_ROOM; tries < 2; tries++, room_ *= 2) {
+        const r = await orbioAsk(cat, {model: input?.model || SET_MODEL, max_tokens: room_, max_cost: room(), ...auth,
+          messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime: as});
+        note(r.spend);
+        if (String(r.answer ?? '').trim()) return r.answer;
+      }
+      throw fail(`The ${name} set's model gave no text twice, so the set stopped; what it spent is on the Cat's record.`, 502, {degraded: true});
     },
   };
   const deliverable = await set.play(run, args, {cat: Number(cat), holder: facts.owner});

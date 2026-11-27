@@ -300,8 +300,12 @@ async function authorize(cat, {at, signature}, deps, runtime) {
   if (runtime) return RUNTIME_VIAS.includes(runtime) ? runtime : 'runtime';
   const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
   if (!Number.isSafeInteger(t) || t > now + 60 || now - t > ASK_WINDOW_S || typeof signature !== 'string'
-    || !(await deps.signedBy(facts.owner, askMessage({cat, holder: facts.owner, at: t}), signature)))
-    throw fail(`Only the City's runtime or the Cat's current holder (${facts.owner}, signing the ask text under 10 minutes old) can spend this Cat's Orbio balance.`, 401);
+    || !(await deps.signedBy(facts.owner, askMessage({cat, holder: facts.owner, at: t}), signature))) {
+    // The refusal carries the exact text to sign (tg-4d, 11-27: cat_sets refused without ever saying what the text is).
+    const sign = askMessage({cat, holder: facts.owner, at: now});
+    throw fail(`Only the City's runtime or the Cat's current holder (${facts.owner}, signing the ask text under 10 minutes old) can spend this Cat's Orbio balance. `
+      + `The holder personal_signs exactly the text below and sends the same call again with {at: ${now}, signature} within 10 minutes. Nothing was called or charged.\n\n${sign}`, 401, {sign, at: now});
+  }
   return 'holder';
 }
 // A holder's Cat: social.accounts takes the ask text like any call; social.post takes the holder's signature over that
