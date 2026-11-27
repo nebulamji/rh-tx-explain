@@ -207,7 +207,9 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
         season: {wallet: SEASON_POOL, usdg: whole(BigInt(poolUsdg || '0x0'), 6), jazz: whole(BigInt(seasonJazz || '0x0')), jazzValueUsd: jazzUsd(seasonJazz)},
         how: 'What each pool wallet holds now, read from chain; a $JAZZ holding\'s value is at the $JAZZ/USDG pool\'s price this block, never a projection.'},
       bull: bull ? {ref: bullRef, deals: bull.deals ?? null, volumeUsd: bull.volumeUsd ?? null, feesUsd: bull.feesUsd ?? null, owedUsd: bull.owedUsd ?? null,
-        how: 'Bull pays partners half of its fee on deals built with our ref, in BULL; New Jazz City forwards it to buyback & burn, where it buys back and burns $JAZZ.'} : null},
+        how: bullRef === FEE_FLOW
+          ? 'Bull pays partners half of its fee on deals built with our ref, in BULL. Our ref is JazzFeeFlow itself, so the BULL lands straight in buyback & burn, where it buys back and burns $JAZZ.'
+          : 'Bull pays partners half of its fee on deals built with our ref, in BULL; New Jazz City forwards it to buyback & burn, where it buys back and burns $JAZZ.'} : null},
     note: 'Burns, supply and fees read from Robinhood Chain at this block; Bull partner stats from bull.family. Copy is a mechanism, never a promise: no price, no returns.'};
 }
 
