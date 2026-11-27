@@ -41,6 +41,8 @@ const missing = e => /no such table/i.test(e?.message || '');
 // itself ({name, symbol}, {tokenBalances}, {transfers}), not an envelope. The older shapes ({results}, {result: {...}}) are still read.
 const hits = x => (Array.isArray(x?.web) ? x.web : Array.isArray(x?.results) ? x.results : []);
 const rpc = x => (x && typeof x === 'object' && x.result && typeof x.result === 'object' && !Array.isArray(x.result) ? x.result : x);
+// New Jazz City's own coins on Robinhood Chain, by address: the token check says so instead of scoring their talk.
+export const CITY_TOKENS = Object.freeze({'0x1f243c6638a6becd787f326b240227687a3835bc': '$JAZZ'});
 const WALLET_NAMED = 6; // holdings the wallet brief names from the chain (one cheap chain.read each)
 // A raw on-chain integer (hex or decimal string) as a decimal amount in whole tokens, exact, trimmed to 6 places.
 const units = (raw, decimals) => {
@@ -117,13 +119,15 @@ export const SETS = Object.freeze({
       const talk = await run.tool('social.x.posts', {query: a.token, sort: 'Latest', limit: 10}, {soft: true});
       const m = rpc(meta), metadata = m && typeof m === 'object' && (m.name != null || m.symbol != null) ? {name: clip(m.name, 80), symbol: clip(m.symbol, 20), decimals: m.decimals ?? null} : null;
       const posts = (talk?.tweets || []).slice(0, 10).map(t => ({author: t.user?.screen_name ?? null, text: clip(t.full_text, 240), followers: t.user?.followers_count ?? null}));
-      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
+      // The City's own coins: most posts naming them are the City's own accounts, so "coordinated" would only measure us.
+      const own = a.network === 'robinhood' ? CITY_TOKENS[a.token] : undefined;
+      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.${own ? `\nThis is ${own}, New Jazz City's own token: most posts naming it come from the City's own accounts.` : ''}\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
       const odds = await run.tool('text.decide', {state, questions: {
-        coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'},
+        ...(own ? {} : {coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'}}),
         building: {type: 'noul', instructions: 'Is there evidence in the posts of a team shipping a working product?'}}}, {soft: true});
       const read = await run.ask('You are a JazzCat checking a token for your holder. Say what it is, how much real talk there is, and the red flags. '
         + 'Never tell anyone to buy or sell. Plain text, no markdown. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
-      return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts};
+      return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts, ...(own ? {own} : {})};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',
     args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000, sellable: false, // a slow render could settle before the buyer can collect it

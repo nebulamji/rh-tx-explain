@@ -270,3 +270,15 @@ test('the City runtime can play a set as a holder service: the set and every ste
   assert.equal(plain.set, 'pulse');
   assert.equal(ledger(f).at(-1).via, 'runtime', 'a runtime play without serve stays runtime');
 });
+
+test('the token check on the City\'s own $JAZZ says most posts are ours and does not score them as coordinated', async t => {
+  const f = fixture(t); await connected(f);
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+  const r = await playSet('7', 'token', asHolder(f, {args: {token: JAZZ}}), f.deps);
+  assert.equal(r.deliverable.own, '$JAZZ');
+  const decide = f.state.calls.find(c => c.url.endsWith('/tools/text.decide'));
+  assert.ok(decide && !('coordinated' in decide.body.questions) && 'building' in decide.body.questions, 'no coordinated question for our own coin');
+  assert.match(decide.body.state, /New Jazz City's own token/);
+  const other = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
+  assert.equal(other.deliverable.own, undefined);
+});

@@ -14,7 +14,7 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
@@ -2146,8 +2146,10 @@ export default {
         if (!c[2] && req.method === 'GET') return out(await orbioStatus(c[1], deps));
         if (c[2] === '/connect' && req.method === 'POST') return out(await orbioConnect(c[1], body, deps));
         if (c[2] === '/disconnect' && req.method === 'POST') return out(await orbioDisconnect(c[1], body, deps));
-        if (c[2] === '/ask' && req.method === 'POST') return out(await orbioAsk(c[1], body, deps, {runtime: isRuntime(req, env)}));
-        if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: isRuntime(req, env)}));
+        // The runtime may say what a call is for (body.as, one of RUNTIME_VIAS), so the Cat's record shows it.
+        const rt = isRuntime(req, env) ? (RUNTIME_VIAS.includes(body?.as) ? body.as : true) : false;
+        if (c[2] === '/ask' && req.method === 'POST') return out(await orbioAsk(c[1], body, deps, {runtime: rt}));
+        if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: rt}));
         if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
         if (c[2] === '/budget' && req.method === 'POST') return out(await orbioBudget(c[1], body, deps));
         if (c[2] === '/credit' && req.method === 'GET') return out(await orbioCredit(c[1], q, deps));
