@@ -29,7 +29,9 @@ async function read(url,fetcher){
 // Who holds, without spending a free read: the same signed proof as consumeHolderRead (the site's /api/city/holder over
 // today's message, the City's own config), returning the wallet and its tier, or null. Used for access perks such as
 // first look on new jobs, which must never burn the holder's paid-read quota.
-export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
+// perk:true (the jobs board only): a proof that names a site perk tier (perkTier) also counts, so a perk holder sees first
+// look like a $JAZZ holder. Every other caller (market_entry's holder perks, the fee-free posting note) stays $JAZZ-only.
+export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.now(),perk=false}={}){
  const match=KEY.exec(header??'');
  if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ)return null;
  const address=match[1],at=Number(match[2]),signature=match[3],day=new Date(clock()).toISOString().slice(0,10);
@@ -37,8 +39,10 @@ export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.
   const config=await read(CITY+'/api/city',fetcher);
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
   const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
-  if(proof.holder!==true||proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n||BigInt(standingOf(proof))<BigInt(proof.min))return null;
-  return {address:address.toLowerCase(),tier:tierOf(standingOf(proof))};
+  if(proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day||!uint(proof.balance)||!uint(proof.min)||BigInt(proof.min)<=0n)return null;
+  if(proof.holder===true&&BigInt(standingOf(proof))>=BigInt(proof.min))return {address:address.toLowerCase(),tier:tierOf(standingOf(proof))};
+  const q=perk?perkTier(proof):null;
+  return q?{address:address.toLowerCase(),tier:q,via:'perk'}:null;
  }catch{return null;}
 }
 export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){

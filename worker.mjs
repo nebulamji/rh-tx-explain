@@ -1904,7 +1904,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = ''} = {}) {
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
   if (lane && !LANES.includes(lane)) return json({error: `lane is ${LANES.join(', ')}.`}, 400);
-  const b = await boardFor(env, ctx, {lane, holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
+  const b = await boardFor(env, ctx, {lane, holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env, {perk: true})});
   if (url.searchParams.get('format') === 'json') return json(b);
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
   const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
@@ -2603,7 +2603,7 @@ async function routeRequest(req, env, ctx) {
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
       const lane=m.params.arguments?.lane??'';
       if(lane&&!LANES.includes(lane))return ok({content:[{type:'text',text:`lane is ${LANES.join(', ')}.`}],isError:true});
-      const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
+      const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env,{perk:true});
       const b=await boardFor(env,ctx,{board,holder,lane});count(env,ctx,'mcp-jobs');
       const summary=b.jobs.map(j=>`${j.board}${j.lane?' | '+j.lane:''} | ${j.title} | ${j.pay} | ${j.url}${j.take?' | take: '+j.take:''}`).join('\n') || 'No current source-reported paid work in this observation; check coverage and separate lanes.';
       return ok({content:[{type:'text',text:summary}],structuredContent:b});

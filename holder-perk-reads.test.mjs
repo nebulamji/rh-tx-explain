@@ -46,3 +46,10 @@ test('verifyHolder stays $JAZZ-only: a perk-only proof is not a holder',async t=
  const f=await fixture(t,{holder:false,balance:'0',standing:'0',perk:{level:3}});
  assert.equal(await verifyHolder(header,f.env,f),null);
 });
+test('verifyHolder with perk:true (the jobs board) counts a perk-only proof; a $JAZZ proof is unchanged',async t=>{
+ const f=await fixture(t,{holder:false,balance:'0',standing:'0',perk:{level:3}});
+ const v=await verifyHolder(header,f.env,{...f,perk:true});assert.equal(v.tier.name,'Bandleader');assert.equal(v.via,'perk');
+ const g=await fixture(t,{holder:true,balance:MIN,standing:MIN,perk:{level:3}});
+ const w=await verifyHolder(header,g.env,{...g,perk:true});assert.equal(w.tier.name,'Member');assert.equal(w.via,undefined);
+ for(const perk of [{level:1},{level:4},{}]){const h=await fixture(t,{holder:false,balance:'0',standing:'0',perk});assert.equal(await verifyHolder(header,h.env,{...h,perk:true}),null);}
+});
