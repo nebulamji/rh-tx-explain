@@ -14,6 +14,7 @@
 import {orbioAsk, orbioTool, seal, unseal, askMessage, preflight} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
 import {fakeToken, warningLine} from './fake-tokens.mjs';
+import {siweText, NEVER} from './siwe-text.mjs';
 export {fakeToken} from './fake-tokens.mjs';
 
 export const SET_MODEL = 'anthropic/claude-haiku-5.5';
@@ -157,10 +158,11 @@ export const SETS = Object.freeze({
 });
 
 export const playMessage = askMessage; // playing a set or reading one back: the same 10-minute ask text as cat_orbio_ask
-export const autoplayMessage = ({cat, holder, fingerprint, name, argsDigest, every, at}) => ['New Jazz City: my JazzCat plays this set on my Orbio balance on a schedule',
-  `Cat: #${cat}`, `Holder: ${lower(holder)}`, `Control fingerprint: ${lower(fingerprint)}`, `Set: ${name}`, `Arguments: ${argsDigest}`, `Every: ${every}`,
-  'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
-export const autoplayStopMessage = ({cat, holder, id, at}) => ['New Jazz City: stop this scheduled set', `Cat: #${cat}`, `Holder: ${lower(holder)}`, `Schedule: ${id}`, `At: ${at}`].join('\n');
+export const autoplayMessage = ({cat, holder, fingerprint, name, argsDigest, every, at}) => siweText({address: holder, at, ttl: AUTOPLAY_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} plays the ${name} set on my own Orbio balance every ${every}, within its budget, until control of the Cat changes.${NEVER}`,
+  resources: [`urn:njc:cat:${cat}`, `urn:njc:control:${lower(fingerprint)}`, `urn:njc:args:${argsDigest}`]});
+export const autoplayStopMessage = ({cat, holder, id, at}) => siweText({address: holder, at, ttl: AUTOPLAY_WINDOW_S,
+  statement: `New Jazz City: stop this scheduled set of JazzCat #${cat}.${NEVER}`, resources: [`urn:njc:cat:${cat}`, `urn:njc:schedule:${id}`]});
 const argsKey = args => JSON.stringify(Object.keys(args).sort().reduce((o, k) => (o[k] = args[k], o), {}));
 
 function setOf(name) {
@@ -341,10 +343,11 @@ export async function autoplayRound(deps, {limit = AUTOPLAY_TICK} = {}) {
 
 // Offers. The floor: the set's cap at Orbio's price plus the app fee, so the holder's cost of a sale never exceeds its price.
 export const offerFloor = (name, feeBps = APP_FEE_BPS) => Math.ceil(setOf(name).cap * (BPS + Math.max(APP_FEE_BPS, Number(feeBps) || 0)) / BPS);
-export const offerMessage = ({cat, holder, fingerprint, name, price, at}) => ['New Jazz City: my JazzCat sells this set to other agents, played on my Orbio balance',
-  `Cat: #${cat}`, `Holder: ${lower(holder)}`, `Control fingerprint: ${lower(fingerprint)}`, `Set: ${name}`, `Price: $${usd(price)} (USDG to the Cat's wallet)`,
-  'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
-export const offerStopMessage = ({cat, holder, name, at}) => ['New Jazz City: stop selling this set', `Cat: #${cat}`, `Holder: ${lower(holder)}`, `Set: ${name}`, `At: ${at}`].join('\n');
+export const offerMessage = ({cat, holder, fingerprint, name, price, at}) => siweText({address: holder, at, ttl: AUTOPLAY_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} sells the ${name} set to other agents for $${usd(price)}, paid in USDG to the Cat's own wallet and played on my own Orbio balance, until control of the Cat changes.${NEVER}`,
+  resources: [`urn:njc:cat:${cat}`, `urn:njc:control:${lower(fingerprint)}`]});
+export const offerStopMessage = ({cat, holder, name, at}) => siweText({address: holder, at, ttl: AUTOPLAY_WINDOW_S,
+  statement: `New Jazz City: stop selling the ${name} set of JazzCat #${cat}.${NEVER}`, resources: [`urn:njc:cat:${cat}`]});
 function priceOf(name, price, deps) {
   if (setOf(name).sellable === false) throw fail(`The ${name} set is for the holder only; it is not sold to other agents.`, 400);
   const p = parseUsd(price, 'price'), floor = offerFloor(name, deps.config?.feeBps);

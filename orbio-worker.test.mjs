@@ -71,7 +71,7 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
   assert.equal(s.connected, false); assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00');
   assert.ok(s.tools.includes('chain.read')); assert.match(s.calls.tool, /\/cat\/7\/orbio\/tool/); assert.ok(s.connect.sign);
   const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
-  assert.match(b.sign, /Daily: \$2\.00 \(UTC day\)/);
+  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^newjazzcity\.pages\.dev wants you to sign in with your Ethereum account:\n/);
 });
 
 test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
@@ -94,14 +94,14 @@ test('Sets through the worker: listed and found, documented, public list hides c
   const read = await post('/cat/7/sets/read', {id: 'x'});
   assert.equal(read.status, 401);
   const ap = await (await worker.fetch(new Request(origin + '/cat/7/sets/autoplay?set=pulse&every=daily&args=' + encodeURIComponent('{"query":"jazz"}')), env, {})).json();
-  assert.match(ap.sign, /Set: pulse\nArguments: 0x[0-9a-f]{64}\nEvery: daily/);
+  assert.match(ap.sign, /plays the pulse set on my own Orbio balance every daily/); assert.match(ap.sign, /\n- urn:njc:args:0x[0-9a-f]{64}/);
 });
 
 test('x402 set sales: no offer is a 404 before any payment; with one, the 402 asks the offer price and holder perks never apply', async () => {
   const none = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q'), env, {});
   assert.equal(none.status, 404);
   const text = await (await worker.fetch(new Request(origin + '/cat/7/sets/offer?set=research&price=0.50'), env, {})).json();
-  const fp = /Control fingerprint: (0x[0-9a-f]{64})/.exec(text.sign)[1];
+  const fp = /urn:njc:control:(0x[0-9a-f]{64})/.exec(text.sign)[1];
   const {OFFERS_SQL, CLAIMS_SQL} = await import('./orbio-sets.mjs'); sqlite.exec(OFFERS_SQL); sqlite.exec(CLAIMS_SQL);
   const {GRANTS_SQL} = await import('./orbio.mjs'); sqlite.exec(GRANTS_SQL);
   sqlite.prepare("INSERT INTO njc_orbio_offers(cat,name,holder,fingerprint,epoch,price,at) VALUES (7,'research',?,?,'3',500000,?)").run('0x' + HOLDER, fp, Math.floor(Date.now() / 1000));
@@ -122,4 +122,10 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
   sqlite.prepare('INSERT INTO njc_orbio_sale_claims(cat,payer,at) VALUES (7,?,?)').run(from, Math.floor(Date.now() / 1000));
   const busy = await worker.fetch(new Request(origin + '/x402/set?cat=7&set=research&question=q', {headers: {'x-payment': btoa(JSON.stringify({x402Version: 1, payload: {authorization: {from}}}))}}), env, {});
   assert.equal(busy.status, 409); assert.match((await busy.json()).error, /already running/);
+});
+
+test('the brief names the three kinds of signature, word for word (security audit, laptop 11-27)', async () => {
+  const brief = await (await worker.fetch(new Request(origin + '/njc.md'), env, {})).text();
+  assert.ok(brief.includes("New Jazz City's tools ask you to sign only three kinds of things: a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds\"; a plain New Jazz City text that names exactly what it allows (for example: spend from your own Orbio balance, up to a cap you set) and never moves tokens; and a transaction you see in full in your own wallet. Never a private key or seed phrase. Anything else in our name is not ours."));
+  assert.ok(!brief.includes('never ask an agent or a person to sign anything except'));
 });

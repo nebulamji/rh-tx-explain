@@ -1,3 +1,4 @@
+import {siweText, NEVER} from './siwe-text.mjs';
 // Spend control for Sign in with Orbio (orbio.mjs). KB 11-25: "we don't want someone burning 50,000 credits on one call."
 // Every Orbio call a Cat makes is capped twice: by max_cost, which Orbio enforces before it runs anything, and by its
 // holder's own budget (daily, monthly and per call, in USD, signed like connect), which the City enforces before it
@@ -41,9 +42,9 @@ export function parseUsd(v, what) {
 export const dayStart = s => s - (s % 86400);
 export function monthStart(s, next = 0) { const d = new Date(s * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + next, 1) / 1000; }
 
-export const budgetMessage = ({cat, fingerprint, holder, daily, monthly, perCall, at}) => ['New Jazz City: my JazzCat\'s Orbio budget', `Cat: #${cat}`,
-  `Control fingerprint: ${lower(fingerprint)}`, `Holder: ${lower(holder)}`, `Daily: $${usd(daily)} (UTC day)`, `Monthly: $${usd(monthly)} (UTC month)`,
-  `Per call: $${usd(perCall)}`, 'Amounts include New Jazz City\'s Orbio app fee.', `At: ${at}`].join('\n');
+export const budgetMessage = ({cat, fingerprint, holder, daily, monthly, perCall, at}) => siweText({address: holder, at, ttl: BUDGET_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} may spend from my own Orbio balance up to $${usd(daily)} a UTC day, $${usd(monthly)} a UTC month and $${usd(perCall)} a call, New Jazz City's Orbio app fee included.${NEVER}`,
+  resources: [`urn:njc:cat:${cat}`, `urn:njc:control:${lower(fingerprint)}`]});
 
 // The holder's budget while the holder, fingerprint and epoch it was signed under still hold; otherwise the defaults.
 export async function loadBudget(db, cat, {holder, fingerprint, epoch}) {
