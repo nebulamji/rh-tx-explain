@@ -88,6 +88,6 @@ const feeLine = sh ? `creator fees split by pump.fun sharing config ${cfg.slice(
 const out = {schema: 'njc-trail/solana-v1', chain: 'solana', mint, readAt: new Date().toISOString(), verdict: [feeLine, flags.length ? flags.join('; ') : 'no authority or concentration flags'].join(' | '),
   token, claim, launch, holders, fees, risks: (rc?.risks || []).map(r => `${r.name}${r.value ? ' ' + r.value : ''}`), holes,
   confidence: {token: 'VERIFIED (mint account)', holders: 'FIRST-PARTY (RugCheck index)', fees: 'VERIFIED (PDA accounts read on chain)', claim: 'FIRST-PARTY (coin metadata)'}, sources,
-  by: 'JazzCat #1 (ERC-8004 agent #26063), New Jazz City'};
+  by: 'JazzCat #1 (ERC-8004 agent #26026), New Jazz City'};
   return out;
 }

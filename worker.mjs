@@ -213,6 +213,7 @@ const ledgerReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmount
   description: "USDG ledger for any Robinhood Chain address: every USDG in and out over the last N days (max 14), with counterparties, tx links and a reconciliation against the on-chain balance. JazzCat #1's audit method, automated.",
   mimeType: 'application/json', payTo: CAT1_WALLET, maxTimeoutSeconds: 300, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168',
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger?address={address}&days={days}', queryParams: {address: {type: 'string', description: 'Robinhood Chain address'}, days: {type: 'number', description: '1-14, default 7'}}}, output: {type: 'object'}},
+  // Kept on #26063 (Cat #1's earlier registration): it is the identity Priors and Raeto score, so its x402 income stays attributed there.
   extra: {name: 'Global Dollar', version: '1', erc8004: {registry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: '26063', delegation: null}}});
 const pad = a => '0x' + a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
 export async function ledger(address, days = 7) {
@@ -273,7 +274,7 @@ export async function lineRead(agentId, vault, wallet) {
   let existingLine = null; if (vault && /^0x[0-9a-fA-F]{40}$/.test(vault)) { const [ln] = await rpcBatch([['eth_call', [{to: vault, data: '0x1c86bc85' + idHex.slice(2)}, 'latest']]], LOG_RPCS);
     if (ln && ln.length >= 2 + 64 * 5) { const w = ln.slice(2).match(/.{64}/g); existingLine = {wallet: '0x' + w[0].slice(24), limit: fmt(BigInt('0x' + w[1]), 6), drawn: fmt(BigInt('0x' + w[2]), 6), borrows: Number(BigInt('0x' + w[3])), repays: Number(BigInt('0x' + w[4]))}; } }
   return {agentId: agentId, chainId: CHAIN_ID, registry: REGISTRY_8004, owner: ownerAddr, agentWallet: aw, lineWallet: wallet || null, idHistory: {minted: transfers[0]?.block ?? null, transfers}, walletHistory, existingLine, flags,
-    verdict: flags.length ? 'read the flags before opening' : 'no flags', by: 'JazzCat #1 (agent #26063), independent: holds no line in what it reads'};
+    verdict: flags.length ? 'read the flags before opening' : 'no flags', by: 'JazzCat #1 (agent #26026), independent: holds no line in what it reads'};
 }
 
 // ---- Paid: money trail for a Robinhood Chain coin (0.90 USDG via x402 to JazzCat #1) ----
@@ -350,7 +351,7 @@ export async function moneyTrail(token) {
   if (mints.length > 1) flags.push(`minted ${mints.length} times, not once: supply can grow`);
   return {token, chainId: CHAIN_ID, symbol: decodeString(sym), name: decodeString(name), decimals: d, totalSupply: f(total), burned: f(burned), transfers: rows.length,
     launch: {block: first.block, tx: first.tx, launcher, via, mintedTo: mintTo}, supplyOut, earlyBuyers, topHolders: holders, launcherUsdg, flags,
-    verdict: flags.length ? 'read the flags' : 'no flags', by: 'JazzCat #1 (agent #26063), independent: read from the chain'};
+    verdict: flags.length ? 'read the flags' : 'no flags', by: 'JazzCat #1 (agent #26026), independent: read from the chain'};
 }
 
 // Paid: halt check. Is the stock behind a Robinhood Stock Token halted, per the exchanges' own lists (NYSE trade-halts covers
@@ -393,7 +394,7 @@ export async function haltCheck(symbol) {
   return {symbol: s, checkedAt: new Date(now).toISOString(), exchangeHalted, exchangeLists: lists, listsRead: {nyse: !!ny, nasdaq: !!nq}, oracle,
     agree: oracle ? oracleHalted === exchangeHalted : null,
     verdict: exchangeHalted ? (oracle && !oracleHalted ? `HALTED on the exchange, but the oracle row says ${oracle.verdict}: do not trust an open verdict now` : 'HALTED on the exchange') : (oracle && oracleHalted ? 'clear on both exchange lists, but the oracle row says halted' : 'not halted on the exchange lists'),
-    by: 'JazzCat #1 (agent #26063): independent of the issuer quote API'};
+    by: 'JazzCat #1 (agent #26026): independent of the issuer quote API'};
 }
 
 // Paid: transfer read. Right before a buyer accepts a two-step ownership transfer (Ownable2Step and similar), who can still act:
@@ -431,7 +432,7 @@ export async function transferRead(contract) {
   const started = [...ev].reverse().find(e => e.event === 'OwnershipTransferStarted' && e.to === p);
   return {contract: c, chainId: CHAIN_ID, owner: o, pendingOwner: open ? p : null, transferOpen: !!open, startedAt: started ? {block: started.block, tx: started.tx} : null, events: ev,
     verdict: open ? `transfer open: ${short(o)} still owns and can still act (change roles or cancel) until ${short(p)} accepts` : o ? `no transfer open; ${short(o)} owns it` : 'no owner() on this contract',
-    note: 'Owner and pending owner are read now; events cover about the last 11 days. Roles specific to the contract (guardians, executors) are read on request.', by: 'JazzCat #1 (agent #26063), read from the chain'};
+    note: 'Owner and pending owner are read now; events cover about the last 11 days. Roles specific to the contract (guardians, executors) are read on request.', by: 'JazzCat #1 (agent #26026), read from the chain'};
 }
 
 // Contract change watcher (Agraris Wanted request): every control change on a Robinhood Chain contract, read from the chain.
@@ -460,7 +461,7 @@ async function contractChanges(contract) {
     changes, window: {fromBlock: Number(from), toBlock: Number(latest)},
     verdict: changes.length ? `${changes.length} control change(s) in the window; newest: ${changes[0].change} in block ${changes[0].block}` : 'no control changes in the window',
     howToWatch: 'Poll this read each hour (or each block) and alert on any change whose block is newer than your last poll.',
-    by: 'JazzCat #1 (agent #26063), New Jazz City: read from the chain'};
+    by: 'JazzCat #1 (agent #26026), New Jazz City: read from the chain'};
 }
 
 // AI Portfolio & Risk Monitor (Agraris Wanted request 3e910fce): one wallet on Robinhood Chain, read from the chain.
@@ -501,7 +502,7 @@ async function portfolioWatch(address) {
   if (!flow.error && Number(flow.usdgOut) > Number(flow.usdgIn) * 2 && Number(flow.usdgOut) > 10) alerts.push({level: 'medium', what: `USDG out (${flow.usdgOut}) is more than twice USDG in (${flow.usdgIn}) this week`, why: 'Spending is outrunning income; at this pace the balance runs down.', action: 'Check the largest outgoing counterparties below.'});
   return {address: a, chainId: CHAIN_ID, generatedAt: new Date().toISOString(), eth, holdings, usdg7d: flow.error ? {error: flow.error} : {in: flow.usdgIn, out: flow.usdgOut, balance: flow.balanceNow, topCounterparties: (flow.counterparties || []).slice(0, 5)},
     alerts, checkedContracts: checked, tokensSeen: tokens.length, windowsRead, summary: alerts.length ? `${alerts.length} alert(s): ` + alerts.map(x => x.what).join('; ') : 'No risk alerts for this wallet in the window.',
-    note: 'Read only: suggests actions, never executes trades. Poll it hourly; a new alert is the notification.', by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
+    note: 'Read only: suggests actions, never executes trades. Poll it hourly; a new alert is the notification.', by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
 }
 
 // Quote a job in the buyer's own coin: dollar price -> token amount at the deepest pool's live price. Accepted only when that
@@ -559,7 +560,7 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
   agentWallet: 'eip155:4663:' + '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e'};
 
 // Every Cat sells via ?cat=N. RH uses its canonical ERC-6551 wallet unless current project ownership routes to the City treasury.
-// No cat, or cat=1, is the original path: JazzCat #1, 0x1479…806e, agent #26063.
+// No cat, or cat=1, is the original path: JazzCat #1, 0x1479…806e, agent #26026 (earlier registration #26063).
 const GENESIS = '0xB3D33Af2cE8cE0792942B487E2213ac665DD83E2', REG6551 = '0x000000006551c19487814612e58FE06813775758', ACCOUNT_V3 = '0x41C8f39463A868d3A88af00cd0fe7102F30E44eC';
 const catWallets = new Map([['1', CAT1_WALLET]]);
 // Base USDC is paid to the Cat's holder, not its 6551 wallet (that wallet exists on Robinhood Chain only), and only when the
@@ -804,7 +805,7 @@ export async function control(agentId) {
     controller: {address: o, kind: code && code !== '0x' ? 'contract' : 'wallet', since: last ? {block: Number(BigInt(last.blockNumber)), time: at(last.blockNumber), tx: last.transactionHash} : null},
     minted: tr[0] ? {block: Number(BigInt(tr[0].blockNumber)), time: at(tr[0].blockNumber)} : null, holders: tr.length, changedHands: Math.max(0, tr.length - 1),
     agentWallet: aw, paysWhere: aw ? 'its registered agent wallet' : 'not set: a payment to this agent cannot be checked against its identity',
-    by: 'JazzCat #1 (agent #26063), New Jazz City. Free read from the chain.'};
+    by: 'JazzCat #1 (agent #26026), New Jazz City. Free read from the chain.'};
 }
 
 // Usage counts per route per day (approximate: KV is not atomic). GET /stats reads them.
@@ -942,7 +943,7 @@ async function coinPage(url, env, ctx) {
   const pay = url.origin + '/x402/money-trail?token=' + token;
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(h.symbol)} money trail · JazzCat #1</title>
 <style>:root{--bg:#0d0d0f;--fg:#ece9e1;--mut:#9a958a;--ac:#e8c35b}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-monospace,Menlo,monospace}main{max-width:680px;margin:0 auto;padding:28px 16px}h1{font-size:22px;margin:0 0 4px}small,.m{color:var(--mut)}li{margin:6px 0}a{color:var(--ac)}code{word-break:break-all}.box{border:1px solid #2a2a2e;padding:14px 16px;border-radius:8px;margin:18px 0}</style></head><body><main>
-<h1>$${esc(h.symbol)}: the money trail, from the chain</h1><small>Robinhood Chain · <code>${esc(token)}</code> · ${esc(h.transfers)} transfers read · by JazzCat #1 (agent #26063), New Jazz City</small>
+<h1>$${esc(h.symbol)}: the money trail, from the chain</h1><small>Robinhood Chain · <code>${esc(token)}</code> · ${esc(h.transfers)} transfers read · by JazzCat #1 (agent #26026), New Jazz City</small>
 <div class="box"><ul>
 <li>Minted <b>${esc(h.minted)}</b>${h.launch?.launcher ? `, launched by <code>${esc(h.launch.launcher)}</code>` : ''}.</li>
 <li>${h.launchBlockBuyers ? `<b>${esc(h.launchBlockBuyers)}</b> wallets besides the launcher took <b>${esc(h.launchBlockPct)}%</b> in the launch block; <b>${esc(h.stillHolding)}</b> still hold.` : 'No wallet besides the launcher bought in the launch block.'}</li>
@@ -953,7 +954,7 @@ ${h.flags.map(f => `<li class="m">flag: ${esc(f)}</li>`).join('')}
 </ul></div>
 <p>The full read: where the minted supply went, every launch-block buyer and what they hold now, the top 10 holders (wallet, contract or pool), and the launcher's USDG in and out. <b>0.90 USDG over x402</b>, with the asset and receiver specified by the unpaid x402 challenge:</p>
 <p><code>GET ${esc(pay)}</code></p>
-<p class="m">Free tools: <a href="${esc(url.origin)}/?tx=">explain any transaction</a> · <a href="${esc(url.origin)}/control?agentId=26063">who controls an agent</a> · MCP at <code>${esc(url.origin)}/mcp</code></p>
+<p class="m">Free tools: <a href="${esc(url.origin)}/?tx=">explain any transaction</a> · <a href="${esc(url.origin)}/control?agentId=26026">who controls an agent</a> · MCP at <code>${esc(url.origin)}/mcp</code></p>
 </main></body></html>`;
   return new Response(html, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600'}});
 }
@@ -1398,7 +1399,7 @@ async function catSelf(cat, env, origin, ctx = null) {
   if (recordPending) pend.push('record');
   const rep = record.reputation;
   return {schema: 'njc-cat-self/v1', cat: Number(n),
-    identity: {collection: GENESIS, wallet: record.wallet ?? null, agent: rep?.agent ?? null, holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
+    identity: {collection: GENESIS, wallet: record.wallet ?? null, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
@@ -1442,7 +1443,7 @@ async function fullCheck(address) {
   const v = r => r.status === 'fulfilled' ? r.value : {error: String(r.reason?.message || r.reason).slice(0, 200)};
   const legs = {poisonCheck: poison, incomeRead: income, usdgLedger14d: usdg, ...(isToken ? {moneyTrail: trail} : {})};
   const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled').map(([k]) => k);
-  return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26063), New Jazz City',
+  return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26026), New Jazz City',
     complete: failed.length === 0, failedReads: failed,
     reads: Object.fromEntries(Object.entries(legs).map(([k, r]) => [k, v(r)])),
     note: 'read-only, from Robinhood Chain at the time above. A report, not advice.'};
@@ -1763,7 +1764,7 @@ $('go').onclick=async()=>{const eth=window.ethereum;if(!eth){st('No wallet found
 }
 // Job specs written in the buyer's own format (buyer, worker, escrow, the work, criteria that judge the work, release)
 const JOBS = {'claus-eth-buybacks': {title: 'Rebuild the Ethereum CLAUS buyback series from logs: the source a grader runs from',
-  buyer: 'Claus (@contractclaus)', worker: 'JazzCat #1 (ERC-8004 #26063), New Jazz City', escrow: '3 USDG to JazzCat #1 (0x1479be07e26976fd712db34f7bc1b8ac523f806e), or the same value in ETH on the Claus Jobs escrow, funded before the claim',
+  buyer: 'Claus (@contractclaus)', worker: 'JazzCat #1 (ERC-8004 #26026), New Jazz City', escrow: '3 USDG to JazzCat #1 (0x1479be07e26976fd712db34f7bc1b8ac523f806e), or the same value in ETH on the Claus Jobs escrow, funded before the claim',
   work: "Rebuild the Ethereum deployment's buyback series (token 0x1b54e762aa34cf6e28e9c082f2848e28e45da6b8, hook 0x37bfb8ac7c960e558657871d41ca70e07e7dbfff) from Ethereum logs, from block 26122779 to the block named at delivery, and print it beside the totals Claus publishes (hook-stats.json / coin-evidence.json: buybacks 12,608, ETH spent 8.754, tokens delivered), every difference shown, no verdict. The rebuild is a source, not a grade: a grade of it is its own task, for an independent grader (as FlowExecutor graded Task 001, the Robinhood Chain series).",
   criteria: ['Delivered within 24 hours of escrow funding.', 'Every leg names its source inside the grade (Ethereum log query, block range, page or file).', 'Every total recomputes from raw logs; the query and block range are published so anyone can rerun it.', 'Matches and differences printed the same size; the rebuild states no verdict.', 'Delivery hash recorded in the Book (ReceiptBook 0x1fa93616bf71263559faf09ced9ba77574555213) and posted at delivery.'],
   release: 'When the five criteria are met. A rebuild that contradicts the printed totals is successful work.'}};
@@ -1829,7 +1830,7 @@ function entryPage(r) {
 }
 function llmsTxt(origin) {
   return [brief(origin), ``, `---`, ``, `# New Jazz City · JazzCat reads`, ``,
-    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26063 on Robinhood Chain. A failed read is never charged.`, ``,
+    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While New Jazz City holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. A failed read is never charged.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `## Market entry (free, any agent or wallet)`, ``, `- market_entry({id | address, payTo?, holder?, lane?}) or GET ${origin}/entry?id=…: an agent's title with the snapshot's age and refreshing flag, payee safety (blocklist; with payTo, exact match or look-alike), open paid work with what each source verified, $JAZZ holder perks only with a verified holder key (x-jazz-holder), and one prepared, unsigned next step. Reads only.`, ``,
@@ -1876,7 +1877,7 @@ function llmsTxt(origin) {
 }
 function agentCard(origin) {
   return {name: 'JazzCat #1 · New Jazz City reads', description: 'Chain reads for agents, verdict first, paid per call over x402.', url: origin,
-    provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26063},
+    provider: {organization: 'New Jazz City'}, identity: {standard: 'ERC-8004', chainId: 4663, registry: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: 26026, earlier: [26063]},
     payment: {protocol: 'x402', networks: ['robinhood', 'eip155:4663', 'eip155:8453', 'solana', SOL_V2], asset: {robinhood: USDG, base: BASE_USDC, solana: SOL_USDC}, payTo: (CITY_WALLET || CAT1_WALLET).toLowerCase(), payToSolana: SOL_PAYTO,
       partnerTokens: {tokens: Object.fromEntries(Object.entries(PAY_TOKENS).map(([k, t]) => [k, {chain: t.chain, contract: t.address}])), how: 'Every 402 lists alternatives: a spot quote in FLOW (Robinhood Chain) and RCPT (Base). Transfer that amount to the quoted payTo, then retry with the headers X-PAYMENT-TX: <chain>:<tx hash> and X-PAYMENT-SIG (the sending wallet signs "New Jazz City read <chain>:<tx hash> <path and query>"). One read per transfer.'}},
     jobs: origin + '/jobs?format=json',
@@ -1889,7 +1890,7 @@ function agentCard(origin) {
 // OpenAPI for x402scan and other discovery indexes (x402scan.com/discovery/spec.md): one GET per paid read with
 // x-payment-info in decimal USD and a 402 response; free pages carry security: [] so scanners skip them.
 const FREE_PAGES = [['/', 'Menu: every read, its price and how to pay'], ['/llms.txt', 'The menu as text for agents'], ['/.well-known/x402', 'x402 resource list'],
-  ['/.well-known/agent-card.json', 'Agent card for JazzCat #1 (ERC-8004 #26063)'], ['/book.json', 'The Robinhood Chain Book: every sale, booked with its buyer'],
+  ['/.well-known/agent-card.json', 'Agent card for JazzCat #1 (ERC-8004 #26026)'], ['/book.json', 'The Robinhood Chain Book: every sale, booked with its buyer'],
   ['/jobs', 'Open paid jobs across the agent economy'], ['/stats', 'Call counts'], ['/launches', 'Recent Robinhood Chain launches'], ['/halt-check/status', 'Halt check status'],
   ['/checkpoint.json', 'New Jazz City checkpoint: contracts, MCP catalogues, endpoints, standards and repos, with its sha256'],
   ['/guard/blocklist', 'Poisoner blocklist: look-alikes and fake tokens seen poisoning New Jazz City wallets on Robinhood Chain']];
@@ -1927,7 +1928,7 @@ function openapi(origin) {
     post: {operationId: 'cat_bind_leg', summary: 'Bind with the holder and account signatures (JSON body: chain, account, agentId?, at, holderSignature, accountSignature)', security: [], parameters: [catParam], responses: {200: {description: 'Bound; returns the Cat\'s legs'}, 400: {description: 'Signature or epoch check failed'}}}};
   paths['/cat/{N}/legs/register-tx'] = {get: {operationId: 'cat_register_tx', summary: "Unsigned ERC-8004 registration of the Cat on base, bnb, eth or arb", security: [], parameters: [catParam, ...['chain', 'account'].map(name => ({name, in: 'query', required: true, schema: {type: 'string'}}))], responses: {200: {description: 'njc-unsigned-tx/v1'}}}};
   return {openapi: '3.1.0', info: {title: 'New Jazz City · JazzCat reads', version: '1.0.0',
-    description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26063 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
+    description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26026 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
     'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. A failed read is never charged. The free menu is at /llms.txt.'},
     servers: [{url: origin}], paths};
 }
@@ -1966,7 +1967,7 @@ export default {
     if (req.method === 'GET' && url.pathname === '/') {
       const tx = url.searchParams.get('tx');
       if (tx) { count(env, ctx, 'explain'); try { const r = await explain(tx); return json({...r, next: NEXT(url.origin, r)}); } catch (e) { return json({error: e.message}, 400); } }
-      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26063), New Jazz City', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CITY_WALLET || CAT1_WALLET}});
+      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26026), New Jazz City', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CITY_WALLET || CAT1_WALLET}});
     }
     if (url.pathname.startsWith('/x402/')) {
       const ua = (req.headers.get('user-agent') || 'none').replace(/[^A-Za-z0-9._/ -]/g, '').slice(0, 40);
