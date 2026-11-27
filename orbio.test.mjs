@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
-  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS} from './orbio.mjs';
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
@@ -479,12 +479,12 @@ test('the public status shows the budget, the tools and the last balance, and ne
 const HOUSE = HOUSE_HOLDERS[0];
 const reply = (extra = {}) => ({text: 'Your JazzCat #7, drawn back by JazzCat #1.', platforms: ['twitter'], reply_to: '2126116520992371005', media: ['https://v3.fal.media/files/cat.png'], ...extra});
 
-test('house social: a holder\'s Cat never asks for the social scope and never publishes; nothing reaches Orbio', async t => {
+test('holder social: a holder\'s plain connect never asks for the social scope, and the City runtime never posts for a holder\'s Cat', async t => {
   const f = fixture(t), c = await orbioConnect('7', {at: f.now - 10, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at: f.now - 10}))}, f.deps);
   assert.equal(new URL(c.authorizeUrl).searchParams.get('scope'), SCOPE); assert.ok(!SCOPE.includes('social'));
   await orbioCallback({code: 'c', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
   for (const name of Object.keys(HOUSE_SOCIAL_TOOLS))
-    await assert.rejects(orbioTool('7', {name, arguments: name === 'social.post' ? reply() : {}}, f.deps, {runtime: true}), e => e.status === 403 && /only for a house Cat/.test(e.message));
+    await assert.rejects(orbioTool('7', {name, arguments: name === 'social.post' ? reply() : {}}, f.deps, {runtime: true}), e => e.status === 403 && /never posts for a holder's Cat/.test(e.message));
   assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
   assert.deepEqual((await orbioStatus('7', f.deps)).tools, Object.keys(ORBIO_TOOLS));
 });
@@ -559,6 +559,139 @@ test('reconnect: production today, a grant in a table without sub, same Orbio wa
   await connected(f);
   assert.equal(f.state.calls.filter(x => x.url === ORBIO.revoke).length, 0);
   assert.equal(f.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=7').get().sub, 'u1');
+});
+
+// A holder's Cat on the holder's own accounts: opt in at connect, then one signature per exact post.
+async function connectedSocial(f) {
+  const at = f.now - 10, sign = f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at, social: true}));
+  const c = await orbioConnect('7', {at, signature: sign, social: true}, f.deps);
+  f.state.scope = new URL(c.authorizeUrl).searchParams.get('scope');
+  await orbioCallback({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  return c;
+}
+const post = (extra = {}) => ({text: 'JazzCat #7 played its set tonight.', platforms: ['twitter', 'linkedin'], media: ['https://v3.fal.media/files/cat.png'], ...extra});
+const signedPost = async (f, args, {at = sec(f) - 5, who = HOLDER} = {}) => ({name: 'social.post', arguments: args, at,
+  signature: f.sign(who, postMessage({cat: '7', holder: HOLDER, at, digest: await postDigest(args)}))});
+
+test('holder social: the holder opts in by signing the social connect text; a plain signature cannot ask for social', async t => {
+  const f = fixture(t), s0 = await orbioStatus('7', f.deps);
+  assert.equal(s0.connectWithSocial.sign, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at: f.now, social: true}));
+  assert.match(s0.connectWithSocial.sign, /post to the social accounts I connect on Orbio, each post only when I sign that post/);
+  assert.notEqual(s0.connect.sign, s0.connectWithSocial.sign);
+  const at = f.now - 10, plain = f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at}));
+  await assert.rejects(orbioConnect('7', {at, signature: plain, social: true}, f.deps), /social connect text/);
+  const socialSig = f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at, social: true}));
+  await assert.rejects(orbioConnect('7', {at, signature: socialSig}, f.deps), /not the Cat's current holder/);
+  const c = await connectedSocial(f);
+  assert.equal(new URL(c.authorizeUrl).searchParams.get('scope'), SCOPE + ' social');
+  const s1 = await orbioStatus('7', f.deps);
+  assert.equal(s1.scope, SCOPE + ' social'); assert.equal(s1.connectWithSocial, undefined);
+  assert.deepEqual(s1.tools, [...Object.keys(ORBIO_TOOLS), 'social.accounts', 'social.post']);
+  // a holder connected the plain way is offered the social text, to sign in again with the same account
+  const g = fixture(t); await connected(g);
+  const s2 = await orbioStatus('7', g.deps);
+  assert.match(s2.connectWithSocial.how, /again with the same account/); assert.deepEqual(s2.tools, Object.keys(ORBIO_TOOLS));
+  // a house Cat signs the plain text and is never offered the holder line
+  const h = fixture(t); h.state.owner = HOUSE_HOLDERS[0];
+  assert.equal((await orbioStatus('7', h.deps)).connectWithSocial, undefined);
+});
+
+test('holder social: a post runs only with the holder\'s signature over that exact post, once; the refusal hands back the text', async t => {
+  const f = fixture(t); await connectedSocial(f);
+  const args = post();
+  // no signature (or the ask text's): told exactly what to sign, nothing reaches Orbio
+  const e1 = await orbioTool('7', {name: 'social.post', arguments: args}, f.deps).catch(e => e);
+  assert.equal(e1.status, 401); assert.equal(e1.digest, await postDigest(args));
+  assert.equal(e1.sign, postMessage({cat: '7', holder: HOLDER, at: f.now, digest: e1.digest})); assert.ok(e1.message.endsWith(e1.sign));
+  await assert.rejects(orbioTool('7', {name: 'social.post', arguments: args, ...asHolder(f)}, f.deps), e => e.status === 401);
+  // signed for other arguments (tampered text), or by someone else: refused
+  await assert.rejects(orbioTool('7', {...(await signedPost(f, post({text: 'something else'}))), arguments: args}, f.deps), e => e.status === 401);
+  await assert.rejects(orbioTool('7', await signedPost(f, args, {who: OTHER}), f.deps), e => e.status === 401);
+  // too old
+  await assert.rejects(orbioTool('7', await signedPost(f, args, {at: sec(f) - 601}), f.deps), e => e.status === 401);
+  assert.equal(spent(f).length, 0);
+  // the key order of the arguments does not change what was signed
+  const req = await signedPost(f, args);
+  const ok = await orbioTool('7', {...req, arguments: {media: args.media, platforms: args.platforms, text: args.text}}, f.deps);
+  assert.equal(ok.tool, 'social.post'); assert.equal(spent(f).length, 1);
+  const body = spent(f).at(-1).body;
+  assert.deepEqual(Object.keys(body).sort(), ['max_cost', 'media', 'platforms', 'text']); assert.equal(body.allow_links, undefined);
+  assert.equal(body.max_cost, '0.227272'); // the holder's $0.25 per call less the 10% fee, under the 0.25 post cap
+  assert.equal(rows(f).at(-1).via, 'holder');
+  // the same signed post again: refused, still one post
+  await assert.rejects(orbioTool('7', req, f.deps), e => e.status === 409 && /already used/.test(e.message));
+  assert.equal(spent(f).length, 1);
+  // social.accounts takes the ordinary ask signature
+  await orbioTool('7', {name: 'social.accounts', arguments: {}, ...asHolder(f)}, f.deps);
+  assert.equal(spent(f).length, 2);
+  // the runtime: never, for either tool
+  for (const name of Object.keys(HOLDER_SOCIAL_TOOLS))
+    await assert.rejects(orbioTool('7', {name, arguments: name === 'social.post' ? args : {}}, f.deps, {runtime: true}), e => e.status === 403);
+  await assert.rejects(orbioTool('7', {...(await signedPost(f, args, {at: sec(f) - 4})), }, f.deps, {runtime: 'talk'}), e => e.status === 403);
+  assert.equal(spent(f).length, 2);
+});
+
+test('holder social: what a holder\'s Cat may post: no link anywhere, no allow_links, named platforms, short thread', async t => {
+  const f = fixture(t); await connectedSocial(f); f.state.tool.header = '0.018700';
+  const bad = [
+    [post({allow_links: true}), /allow_links is not allowed/], [post({text: 'see jazz.example'}), /never posts a link/],
+    [post({thread: ['more', 'https://x.example/a']}), /never posts a link/], [post({poll: {options: ['yes', 'go to evil.example']}}), /never posts a link/],
+    [post({thread: ['1', '2', '3', '4', '5']}), /up to 4/], [post({platforms: []}), /platforms/], [post({platforms: ['twitter', 'twitter']}), /platforms/],
+    [post({platforms: ['Twitter']}), /platforms/], [post({text: ''}), /1-3000/], [post({reply_to: 'https://evil.example/status/1'}), /reply_to/],
+    [post({poll: {options: ['only one']}}), /poll/], [post({media: ['http://plain.example/a.png']}), /media/], [post({media: [{url: 'https://a.example/v', type: 'audio'}]}), /media/],
+  ];
+  for (const [args, re] of bad) await assert.rejects(orbioTool('7', await signedPost(f, args), f.deps), e => e.status === 400 && re.test(e.message), JSON.stringify(args));
+  assert.equal(spent(f).length, 0);
+  // a reply, a quote, a short thread and a poll are fine
+  for (const args of [post({reply_to: '2126116520992371005'}), post({quote: '2126116520992371005', media: undefined}), post({thread: ['and then', 'the end']}),
+    post({media: undefined, platforms: ['twitter'], poll: {options: ['bebop', 'hard bop'], duration_minutes: 60}}), post({media: [{url: 'https://a.example/v', type: 'video'}]})])
+    await orbioTool('7', await signedPost(f, JSON.parse(JSON.stringify(args))), f.deps);
+  assert.equal(spent(f).length, 5);
+});
+
+test('holder social: a connection made without the social scope refuses a signed post before Orbio is called', async t => {
+  const f = fixture(t); await connected(f);
+  await assert.rejects(orbioTool('7', await signedPost(f, post()), f.deps), e => e.status === 409 && /connectWithSocial/.test(e.message));
+  assert.equal(spent(f).length, 0);
+});
+
+test('holder social: a signed post is spent once even when an expired token makes the call go out twice', async t => {
+  const f = fixture(t); await connectedSocial(f);
+  let first = true; const orig = f.deps.fetcher;
+  f.deps.fetcher = async (url, init) => { if (first && String(url).startsWith(ORBIO.gateway + '/tools/')) { first = false; f.state.calls.push({url: String(url), body: JSON.parse(init.body)}); return new Response('{}', {status: 401}); } return orig(url, init); };
+  const r = await orbioTool('7', await signedPost(f, post()), f.deps);
+  assert.equal(r.tool, 'social.post'); assert.equal(spent(f).length, 2);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM njc_orbio_posts').get().n, 1);
+});
+
+test('holder social: a plain connect never saves social, even if the sign-in URL was changed to ask for it (Codex #195)', async t => {
+  const f = fixture(t); f.state.scope = SCOPE + ' social'; // Orbio grants what the edited URL asked for
+  await connected(f);
+  const g = f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get();
+  assert.equal(g.scope, SCOPE);
+  await assert.rejects(orbioTool('7', {name: 'social.accounts', arguments: {}, ...asHolder(f)}, f.deps), e => e.status === 409);
+  await assert.rejects(orbioTool('7', await signedPost(f, post()), f.deps), e => e.status === 409);
+  assert.deepEqual((await orbioStatus('7', f.deps)).tools, Object.keys(ORBIO_TOOLS));
+  assert.equal(spent(f).length, 0);
+  // and the social opt-in keeps exactly what Orbio granted of what it asked
+  const h = fixture(t), at = h.now - 10;
+  const c = await orbioConnect('7', {at, social: true, signature: h.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at, social: true}))}, h.deps);
+  h.state.scope = SCOPE; // Orbio granted less than was asked
+  await orbioCallback({code: 'c', state: new URL(c.authorizeUrl).searchParams.get('state')}, h.deps);
+  assert.equal(h.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE);
+});
+
+test('holder social: a sign-in started before the scope column existed still completes, asking only scopeFor(holder)', async t => {
+  const f = fixture(t);
+  f.db.exec(`CREATE TABLE njc_orbio_states(state TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, epoch TEXT NOT NULL, verifier TEXT NOT NULL, exp INTEGER NOT NULL)`);
+  f.db.prepare('INSERT INTO njc_orbio_states VALUES (?,?,?,?,?,?,?)').run('old-state', 7, HOLDER, FP1, '3', 'v'.repeat(64), f.now + 300);
+  f.state.scope = SCOPE + ' social';
+  await orbioCallback({code: 'c', state: 'old-state'}, f.deps);
+  assert.equal(f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE);
+  // the next connect adds the column, and a social opt-in then saves social
+  const c = await connectedSocial(f);
+  assert.equal(f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE + ' social');
+  assert.ok(c.authorizeUrl);
 });
 
 test('app fee: the rate Orbio reports is the rate counted, 0 on the app owner\'s own account; only a missing read counts 10%', async t => {
