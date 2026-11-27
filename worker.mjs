@@ -34,7 +34,7 @@ import {taoSubnets, taoSubnet, airport, refreshTao, refreshAirportChecks} from '
 import {montraLaunch, MONTRA_TOOL} from './montra.mjs';
 import {pumpLaunch, PUMP_TOOL} from './pump.mjs';
 import {ponsLaunch, PONS_TOOL} from './pons.mjs';
-import {coinRoute} from './coins.mjs';
+import {coinRoute, JAZZCAT_LAUNCHES} from './coins.mjs';
 import {rank} from './search.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
 import {revenueTokens} from './revenue-tokens.mjs';
@@ -614,6 +614,29 @@ async function catWallet(n) {
 // Each Cat's one agent: the ERC-8004 identity bound to the Cat at activation (it follows whoever holds the Cat), listed with
 // the house Cats' earlier registrations so readers know they are the same agent (KB 11-24: one Cat, one agent).
 const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': [26063], '2': [26078], '3': [26079]};
+// The coins a Cat names on chain: its ERC-8004 agent's "coins" metadata ({SYMBOL: {caip2: address}, job}), written by the
+// Cat's holder and read live here. The City's own launches get their venue facts (coins.mjs); anything else is shown as
+// written. A failed read says so; an agent with no "coins" entry has none.
+const GET_METADATA = '0xcb4799f2', COINS_KEY = '0000000000000000000000000000000000000000000000000000000000000005' + '636f696e73'.padEnd(64, '0');
+async function catCoins(agent) {
+  if (!agent) return {coins: [], note: 'no ERC-8004 agent known for this Cat'};
+  const data = GET_METADATA + BigInt(agent).toString(16).padStart(64, '0') + '40'.padStart(64, '0') + COINS_KEY;
+  const [raw] = await rpcBatch([['eth_call', [{to: REGISTRY_8004, data}, 'latest']]]);
+  if (typeof raw !== 'string' || raw.length < 130) return {agent, coins: [], source: `ERC-8004 #${agent} metadata "coins"`};
+  const len = Number(BigInt('0x' + raw.slice(66, 130))), text = new TextDecoder().decode(Uint8Array.from(raw.slice(130, 130 + len * 2).match(/../g) || [], h => parseInt(h, 16)));
+  let v; try { v = JSON.parse(text); } catch { return {agent, coins: [], source: `ERC-8004 #${agent} metadata "coins"`, unreadable: text.slice(0, 200)}; }
+  const coins = [];
+  for (const [symbol, where] of Object.entries(v || {})) {
+    if (!where || typeof where !== 'object' || symbol === 'job') continue;
+    for (const [caip2, address] of Object.entries(where)) {
+      const l = symbol === 'JAZZCAT' ? JAZZCAT_LAUNCHES.find(x => x.caip2 === caip2 && (x.token || x.mint) === String(address)) : null;
+      coins.push({symbol, caip2, address: String(address).slice(0, 64), ...(l ? {chain: l.chain, venue: l.venue, pair: l.pair, launchTx: l.launchTx, page: l.page} : {})});
+    }
+  }
+  return {agent, source: `ERC-8004 #${agent} metadata "coins" on ${REGISTRY_8004}`, coins,
+    ...(v?.job ? {job: `https://newjazzcity.pages.dev/api/jobs/${String(v.job).replace(/[^a-z0-9]/gi, '').slice(0, 24)}`} : {}),
+    ...(coins.some(c => c.symbol === 'JAZZCAT' && c.launchTx) ? {delivered: '/coins/jazzcat/result.json'} : {})};
+}
 // Round-2 review: CAT_AGENTS only knew the house Cats. Any Cat's bound agent is read from the city's title report (the
 // title store, which reads the binding from chain), cached ten minutes; the house list is the fallback if it doesn't answer.
 // A cold title read can take ~10s, so nothing on a paid path waits for it: catAgentNow answers from the cache or the house
@@ -931,9 +954,9 @@ const catRows = async n => (await bookRows()).filter(r => n === '1' ? !/^Cat #\d
 async function catPage(n, url) {
   const wallet = await catWallet(n), holder = await catHolderEOA(n).catch(() => null);
   const [bal] = await rpcBatch([['eth_call', [{to: USDG, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']]]);
-  const rows = await catRows(n);
+  const [rows, coins] = await Promise.all([catRows(n), catCoins(catAgentNow(n)).catch(() => null)]);
   const balanceAtoms=typeof bal==='string'&&/^0x[0-9a-f]+$/i.test(bal)?String(BigInt(bal)):null;
-  return new Response(renderPublicCat({cat:n,wallet,holder,balanceAtoms,rows,inKind:IN_KIND[n]||[],origin:url.origin}),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=60'}});
+  return new Response(renderPublicCat({cat:n,wallet,holder,balanceAtoms,rows,inKind:IN_KIND[n]||[],origin:url.origin,coins}),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=60'}});
 }
 // A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
@@ -1436,7 +1459,8 @@ async function catSelf(cat, env, origin, ctx = null) {
   const legsKey = new Request('https://cat-legs.cache/v1/' + n), legsHit = await caches?.default?.match(legsKey).catch(() => null);
   const legsP = legsHit ? legsHit.json() : legsOf(n, env).then(v => { if (!v?.error) ctx?.waitUntil?.(caches?.default?.put(legsKey, new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {})); return v; }).catch(e => ({error: e.message}));
   ctx?.waitUntil?.(legsP.catch(() => {}));
-  const [legs0, record0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message}))]);
+  const coinsP = catCoins(catAgentNow(n)).catch(e => ({error: 'coins not read: ' + String(e.message).slice(0, 120)}));
+  const [legs0, record0, coins0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message})), within(coinsP, 4000, 'coins', pend)]);
   const legs = legs0 === PENDING ? {error: 'pending: still reading the payout addresses; ask again in about 30 seconds'} : legs0;
   const recordPending = !!record0?.partial;
   const record = recordPending ? {error: 'pending: still reading the record (a first read of a Cat takes longer); ask again in about 30 seconds'} : record0;
@@ -1452,6 +1476,7 @@ async function catSelf(cat, env, origin, ctx = null) {
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
       reputation: rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
         credit: rep.credit ? {score: rep.credit.score, rung: rep.credit.rung, activeLoans: rep.credit.activeLoans, scoresRegistration: rep.credit.scoresRegistration} : null} : null},
+    coins: coins0 === PENDING ? {error: 'pending: still reading the coins; ask again in about 30 seconds'} : coins0?.delivered ? {...coins0, delivered: origin + coins0.delivered} : coins0,
     guard: {sendCheck: `${origin}/x402/send-check?from=<payer>&to=<payee>`, blocklist: `${origin}/guard/blocklist`, free: 'for Cat holders, a Cat\'s own wallet and $JAZZ holders'},
     links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, orbio: `${origin}/cat/${n}/orbio`, brief: `${origin}/njc.md`},
     compute: 'The Cat thinks on its holder\'s Orbio balance, within the holder\'s budget: cat_orbio (connect, budget, CREDIT), cat_orbio_ask (models), cat_orbio_tool (web, X, chain, image).',
@@ -2147,7 +2172,7 @@ export default {
     if ((url.pathname === '/meows' || url.pathname === '/yaps') && req.method === 'GET') { count(env, ctx, 'meows'); const b = await meowBoard(env, ctx), h = (url.searchParams.get('handle') || '').replace(/^@/, '').toLowerCase(); return json(h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b); }
     if (url.pathname === '/holder-pass' && req.method === 'GET') { count(env, ctx, 'holder-pass'); try { return json(await holderPassFor(env, ctx, url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/meows/link' && req.method === 'POST') { try { return json(await meowLink(env, await req.json())); } catch (e) { return json({error: e.message, linked: false}, 400); } }
-    if (url.pathname.startsWith('/coins/') && req.method === 'GET') { const r = coinRoute(url.pathname, url.origin); if (r) return r; }
+    if (url.pathname.startsWith('/coins/') && (req.method === 'GET' || req.method === 'HEAD')) { const r = coinRoute(url.pathname, url.origin, req.method); if (r) return r; }
     if ((url.pathname === '/airport' || url.pathname === '/airport.json') && req.method === 'GET') { count(env, ctx, 'airport'); try { return json(await airport(url.origin, {env})); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/tao/subnets' && req.method === 'GET') { count(env, ctx, 'tao-subnets'); try { return json(await taoSubnets(Object.fromEntries(url.searchParams), {env})); } catch (e) { return json({error: e.message}, /is one of/.test(e.message) ? 400 : 502); } }
     { const t = url.pathname.match(/^\/tao\/subnet\/(\d{1,4})$/); if (t && req.method === 'GET') { count(env, ctx, 'tao-subnet'); try { return json(await taoSubnet(t[1], {env})); } catch (e) { return json({error: e.message}, /No subnet/.test(e.message) ? 404 : /netuid must be/.test(e.message) ? 400 : 502); } } }

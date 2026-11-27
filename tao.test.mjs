@@ -114,6 +114,13 @@ test('airport: outpost rows come from chain reads; nothing claims identity or Ca
   assert.ok(tao.notYet.some(s => /ERC-8004/.test(s))); assert.ok(tao.notYet.some(s => /JazzCat wallets/.test(s)));
   assert.equal(ely.chainId, 99901); assert.ok(ely.notYet.some(s => /HYPE/.test(s)));
   assert.equal(ely.cityCoins[0].symbol, 'JAZZCAT'); assert.equal(ely.cityCoins[0].chainId, 99901); assert.match(ely.cityCoins[0].note, /Separate from \$JAZZ/);
+  assert.equal(ely.cityCoins[0].token, '0x5b0f9f769d5b906e33f41074996ca4feed285d2e'); assert.equal(ely.cityCoins[0].feeOnEveryTradePct, 3);
+  assert.equal(ely.cityCoins[1].token, '0x371b8876350de1b3b2a8592c7eaa859efad63346'); assert.equal(ely.cityCoins[1].test, true); assert.match(ely.cityCoins[1].note, /untraded test/);
+  const rh = a.arrivals.find(x => x.id === 'rh'), sol = a.arrivals.find(x => x.id === 'solana');
+  assert.equal(rh.cityCoins[0].token, '0x623bd60147c0369599016c8bb1592f5f5722acd8'); assert.equal(rh.cityCoins[0].venue, 'Pons (v2)'); assert.equal(rh.cityCoins[0].pair, 'ETH');
+  assert.equal(sol.cityCoins[0].mint, 'BTMXbHN1qYDnQNo188D7SGB7STKnpVGU5kjpyuXe1QBk'); assert.equal(sol.cityCoins[0].venue, 'pump.fun');
+  for (const c of [rh, sol, ely].map(x => x.cityCoins[0])) assert.match(c.note, /Separate from \$JAZZ/);
+  assert.equal(rh.coins, undefined);
   assert.equal(tao.cityCoins, undefined);
   assert.equal(a.tao.subnets, 4);
   for (const row of a.arrivals) for (const y of row.youCan) assert.ok(y.tool, `${row.id}: every capability names its tool`);
