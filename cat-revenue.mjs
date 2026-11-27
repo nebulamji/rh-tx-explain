@@ -12,6 +12,7 @@
 import {HOUSE_HOLDERS} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, MICRO, usd} from './orbio-budget.mjs';
 import {FEE_FLOW} from './jazz-burns.mjs';
+import {duesTotals, RULE as DUES_RULE} from './city-dues.mjs';
 
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const ORBIO_CLAIM_MIN = 10 * MICRO; // Orbio pays a claim from $10 of earnings
@@ -79,8 +80,16 @@ export async function orbioFeeView(db) {
     flow: 'Orbio pays the fee in USDG on Robinhood Chain when claimed; it is claimed to JazzFeeFlow, which sells its fee basket for $JAZZ at auction and burns the $JAZZ. Burns start once the first auction runs.'};
 }
 
+// P3-13: the City round's dues (city-dues.mjs). A Cat takes new work in the round only while its Cat Calls ON days are paid.
+export async function duesView(db, nowS) {
+  const t = await duesTotals(db, nowS);
+  return {what: 'The City round\'s dues: a Cat takes new work in New Jazz City\'s round only while its Cat Calls ON days are paid.', rule: DUES_RULE,
+    catsPaidNow: t.catsPaidNow, catsEver: t.catsEver, payments: t.payments, daysBought: t.daysBought, usd: t.usd.toFixed(2), jazzPaid: t.jazzPaid, to: FEE_FLOW,
+    flow: 'Paid in $JAZZ straight to JazzFeeFlow, whose burnHeld() burns it (anyone can call it; the flywheel keeper does). The house pays no one\'s dues.'};
+}
+
 export async function catRevenue(db, {now = Date.now()} = {}) {
   return {schema: 'njc-cat-revenue/v1', observedAt: new Date(now).toISOString(),
     note: 'What Cat activity earns New Jazz City. Revenue for the City, never a payout to holders.',
-    orbioAppFee: await orbioFeeView(db)};
+    orbioAppFee: await orbioFeeView(db), roundDues: await duesView(db, Math.floor(now / 1000))};
 }
