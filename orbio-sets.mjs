@@ -147,7 +147,8 @@ export const SETS = Object.freeze({
         ['chain.read', {method: 'alchemy_getTokenMetadata', params: [a.token], network: a.network}, {soft: true}],
         ['social.x.posts', {query: a.token, sort: 'Latest', limit: 10}, {soft: true}]]);
       const m = rpc(meta), metadata = m && typeof m === 'object' && (m.name != null || m.symbol != null) ? {name: clip(m.name, 80), symbol: clip(m.symbol, 20), decimals: m.decimals ?? null} : null;
-      const fake = fakeToken(a.token, a.network, metadata), warning = fake ? warningLine({token: a.token, symbolShown: metadata?.symbol, why: fake.why}, a.network) : null;
+      // the unclipped metadata: padding a symbol with invisible characters must not push the real letters past the clip (Codex #211)
+      const fake = fakeToken(a.token, a.network, m && typeof m === 'object' ? m : null), warning = fake ? warningLine({token: a.token, symbolShown: metadata?.symbol, why: fake.why}, a.network) : null;
       const posts = (talk?.tweets || []).slice(0, 10).map(t => ({author: t.user?.screen_name ?? null, text: clip(t.full_text, 240), followers: t.user?.followers_count ?? null}));
       // The City's own coins: most posts naming them are the City's own accounts, so "coordinated" would only measure us.
       const own = a.network === 'robinhood' ? CITY_TOKENS[a.token] : undefined;
@@ -202,10 +203,13 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
       catch (e) { if (soft && e.status === 400 && e.degraded) return null; throw e; }
     },
     // Steps that don't depend on each other run at once (the wallet brief took 70 s one read after another, 11-27). Each
-    // gets an equal share of what is left of the cap, so together they can never spend past it.
+    // gets an equal share of what is left of the cap, so together they can never spend past it. Every started call
+    // settles its receipt before a failure is passed on (Codex #211: a call left running could be charged at its cap).
     async tools(steps) {
       room(); const share = Math.floor(left() / steps.length);
-      return Promise.all(steps.map(([tool, a, opts]) => run.tool(tool, a, {...opts, share})));
+      const done = await Promise.allSettled(steps.map(([tool, a, opts]) => run.tool(tool, a, {...opts, share})));
+      const failed = done.find(x => x.status === 'rejected'); if (failed) throw failed.reason;
+      return done.map(x => x.value);
     },
     // One model call, with room to reason before it writes. A reply with no text is asked again once with twice the room;
     // a second empty reply ends the set (what both cost stays on the record) instead of delivering nothing as done.

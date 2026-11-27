@@ -35,7 +35,7 @@ function fixture(t, {now = 1795600000} = {}) {
     if (u === ORBIO.gateway + '/key') return Response.json({balance: {available_micro_usd: state.available, used_micro_usd: '0'}, app: {fee_bps: 1000}});
     if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: state.chat.answers?.length ? state.chat.answers.shift() : state.chat.answer}}], usage: {cost: state.chat.cost}});
     if (u.startsWith(ORBIO.gateway + '/tools/')) {
-      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length)), s = state.toolStatus[name] ?? 200, a = state.tools[name];
+      const name = decodeURIComponent(u.slice((ORBIO.gateway + '/tools/').length)), st = state.toolStatus[name], s = (typeof st === 'function' ? st(body) : st) ?? 200, a = state.tools[name];
       if (s !== 200) return Response.json({error: {code: 'invalid_request'}}, {status: s});
       return Response.json({id: 'call_' + name, tool: name, status: 'completed', result: typeof a.result === 'function' ? a.result(body) : a.result, cost: {credit: a.cost}}); }
     return new Response('no', {status: 404});
@@ -350,4 +350,24 @@ test('a set asked without the holder\'s signature answers with the exact text to
     assert.equal(e.status, 401); assert.equal(e.sign, askMessage({cat: '7', holder: HOLDER, at: f.now})); assert.equal(e.at, f.now);
     assert.ok(e.message.includes(e.sign)); return true; });
   assert.equal(spent(f).length, 0, 'nothing reached Orbio');
+});
+
+test('a parallel batch with one hard failure still settles every call it started before the set stops (Codex #211)', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.tools['chain.read'].result = wallet([REAL_USDG]);
+  f.state.toolStatus['chain.read'] = b => b.method === 'alchemy_getTokenBalances' ? 503 : 200;
+  const slow = f.deps.fetcher;
+  f.deps.fetcher = async (u, i) => { if (String(u).includes('/tools/chain.read') && JSON.parse(i.body).method === 'alchemy_getAssetTransfers') await new Promise(r => setTimeout(r, 40)); return slow(u, i); };
+  await assert.rejects(playSet('7', 'wallet', asHolder(f), f.deps));
+  const open = ledger(f).filter(r => r.ok === null);
+  assert.equal(open.length, 0, 'no receipt is left reserved at its cap');
+  assert.equal(ledger(f).filter(r => r.name === 'chain.read').length, 2);
+});
+
+test('token check: a symbol padded with invisible characters past the display clip is still caught (Codex #211)', async t => {
+  const f = fixture(t); await connected(f);
+  const padded = 'U' + '​'.repeat(20) + 'SDG';
+  f.state.tools['chain.read'].result = () => ({name: 'Dollar', symbol: padded, decimals: 6});
+  const r = await playSet('7', 'token', asHolder(f, {args: {token: FAKE_NEW}}), f.deps);
+  assert.equal(r.deliverable.fake, true); assert.match(r.deliverable.read, /^Warning: /);
 });
