@@ -104,7 +104,23 @@ const short = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '?';
 // One HTTP request for many calls: the public RPC rate-limits by request count.
 export const callReverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
 const rangeTooLarge = m => /exceed|too many results|block range|range too|response size|more than \d+ (results|logs)/i.test(m) && !/rate|too many requests/i.test(m);
+// The official node serves a wide log range only with one value per topic position ("send one value per position"); an
+// OR list over more than 100,000 blocks is refused. So an eth_getLogs with OR lists is sent as one query per value, in the
+// same batch, and the answers are merged back in chain order (block, then log index).
+export function splitOrTopics(call) {
+  const [method, params] = call; if (method !== 'eth_getLogs' || !Array.isArray(params?.[0]?.topics)) return [call];
+  const f = params[0], i = f.topics.findIndex(t => Array.isArray(t) && t.length > 1); if (i < 0) return [call];
+  return f.topics[i].flatMap(v => splitOrTopics([method, [{...f, topics: f.topics.map((t, k) => k === i ? v : t)}, ...params.slice(1)]]));
+}
+const chainOrder = (a, b) => { const d = BigInt(a.blockNumber) - BigInt(b.blockNumber); return d ? (d < 0n ? -1 : 1) : Number(BigInt(a.logIndex) - BigInt(b.logIndex)); };
 async function rpcBatch(calls, list = RPCS) {
+  const plan = calls.map(splitOrTopics);
+  if (plan.every(p => p.length === 1)) return rpcBatchRaw(calls, list);
+  const got = await rpcBatchRaw(plan.flat(), list); let k = 0;
+  return plan.map(p => { const parts = got.slice(k, k += p.length); if (p.length === 1) return parts[0];
+    return parts.every(Array.isArray) ? parts.flat().sort(chainOrder) : null; });
+}
+async function rpcBatchRaw(calls, list = RPCS) {
   for (let i = 0; ; i++) {
     const RPC = list[i % list.length];
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
