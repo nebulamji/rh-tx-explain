@@ -548,10 +548,10 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371006')}, f.deps, {runtime: true}), e => e.status === 429 && /10 minutes apart/.test(e.message));
   f.state.clock += 601 * 1000;
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371005')}, f.deps, {runtime: true}), e => e.status === 409 && /already quoted/.test(e.message));
-  // a failed Orbio call gives its slot back: the next quote may go at once
-  f.state.tool.status = 500;
+  // Orbio's refusal (4xx) gives the slot back: the next quote may go at once
+  f.state.tool.status = 400; f.state.tool.body = {error: {code: 'BAD', message: 'refused'}};
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true}));
-  f.state.tool.status = 200;
+  f.state.tool.status = 200; f.state.tool.body = null;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true})).tool, 'social.post');
   for (let i = 0; i < 18; i++) { f.state.clock += 601 * 1000; await orbioTool('1', {name: 'social.post', arguments: quote('21261165209923720' + String(i).padStart(2, '0'))}, f.deps, {runtime: true}); }
   f.state.clock += 601 * 1000;
@@ -570,6 +570,14 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   assert.equal(spent(f).at(-1).body.quote, '2126116520992374001', 'Orbio published it');
   f.state.clock += 601 * 1000;
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374001')}, f.deps, {runtime: true}), /already quoted/, 'published, so never again');
+  // Codex #220: a lost answer (network) or a 5xx may hide a published post, so the slot stays
+  for (const [k, v] of [['throws', true], ['status', 503]]) {
+    f.state.clock += 601 * 1000; const qid = k === 'throws' ? '2126116520992374002' : '2126116520992374003';
+    f.state.tool[k] = v;
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote(qid)}, f.deps, {runtime: true}));
+    f.state.tool.throws = false; f.state.tool.status = 200; f.state.clock += 601 * 1000;
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote(qid)}, f.deps, {runtime: true}), /already quoted/, `${k}: uncertain, so the slot stays`);
+  }
   // replies stay as they were for Cat #1, and other house Cats still only reply
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true})).tool, 'social.post');
 });
