@@ -2337,19 +2337,26 @@ export default {
         count(env, ctx, 'a2a');
         // ADR 2026-11-27 D6 (caps ship first): an 8 KB body cap, 20 messages an hour and 100 a day per sender IP (hashed, never
         // stored raw), and free samples capped at 10 a day per IP and 500 a day overall. Without the counter store, samples
-        // are off (fail closed on the expensive path); messages still get the menu.
+        // are off (fail closed on the expensive path); messages still get the menu. Counters are in D1 (a2a_rate).
         const limit = (msg, retry) => json({jsonrpc: '2.0', id: body?.id ?? null, error: {code: -32029, message: msg, data: {retryAfterSeconds: retry}}});
         if (raw.length > 8192) return limit('Message too large: 8 KB at most.', 0);
         const ipH = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('a2a-ip:' + (req.headers.get('cf-connecting-ip') || 'unknown'))))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
         const hour = Math.floor(Date.now() / 3600e3), day = Math.floor(Date.now() / 864e5);
-        const bump = async (k, ttl) => { if (!env.USAGE) return 0; const n = (Number(await env.USAGE.get(k).catch(() => 0)) || 0) + 1; ctx?.waitUntil?.(env.USAGE.put(k, String(n), {expirationTtl: ttl}).catch(() => {})); return n; };
+        // Counters live in D1 (atomic upsert returning the new count): KV reads are edge-cached ~60 s, so a KV counter never trips.
+        const now = Date.now();
+        const bump = async (k, ttl) => {
+          if (!env.QDB) return 0;
+          const r = await env.QDB.prepare('INSERT INTO a2a_rate (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1 RETURNING n').bind(k, now + ttl * 1000).first().catch(() => null);
+          if (Math.random() < 0.01) ctx?.waitUntil?.(env.QDB.prepare('DELETE FROM a2a_rate WHERE exp < ?').bind(now).run().catch(() => {}));
+          return r ? Number(r.n) : 0;
+        };
         if (await bump(`a2a:h:${ipH}:${hour}`, 7200) > 20) return limit('Rate limit: 20 messages an hour per sender. Try again later.', 3600 - Math.floor(Date.now() / 1000) % 3600);
         if (await bump(`a2a:d:${ipH}:${day}`, 172800) > 100) return limit('Rate limit: 100 messages a day per sender.', 86400 - Math.floor(Date.now() / 1000) % 86400);
         // A free sample is cached per token for 10 minutes, so a repeated ask costs no extra chain reads.
         const verdictCached = async token => {
           const key = new Request('https://a2a-sample.cache/v1/' + token), hit = await caches?.default?.match(key).catch(() => null);
           if (hit) return hit.json();
-          if (!env.USAGE) throw new Error('free samples are off right now; the paid read still works');
+          if (!env.QDB) throw new Error('free samples are off right now; the paid read still works');
           if (await bump(`a2a:s:${ipH}:${day}`, 172800) > 10 || await bump(`a2a:sg:${day}`, 172800) > 500) throw new Error('the free sample limit for today is reached; the paid Base token verdict still works over x402');
           const v = await baseVerdict(token, url.origin);
           ctx?.waitUntil?.(caches?.default?.put(key, new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {}));
