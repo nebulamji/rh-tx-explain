@@ -41,6 +41,14 @@ const missing = e => /no such table/i.test(e?.message || '');
 // itself ({name, symbol}, {tokenBalances}, {transfers}), not an envelope. The older shapes ({results}, {result: {...}}) are still read.
 const hits = x => (Array.isArray(x?.web) ? x.web : Array.isArray(x?.results) ? x.results : []);
 const rpc = x => (x && typeof x === 'object' && x.result && typeof x.result === 'object' && !Array.isArray(x.result) ? x.result : x);
+const WALLET_NAMED = 6; // holdings the wallet brief names from the chain (one cheap chain.read each)
+// A raw on-chain integer (hex or decimal string) as a decimal amount in whole tokens, exact, trimmed to 6 places.
+const units = (raw, decimals) => {
+  let v; try { v = BigInt(raw); } catch { return null; }
+  if (!(decimals >= 0 && decimals <= 36)) return null;
+  const base = 10n ** BigInt(decimals), whole = v / base, frac = (v % base).toString().padStart(decimals, '0').slice(0, 6).replace(/0+$/, '');
+  return whole.toLocaleString('en-US') + (frac ? '.' + frac : '');
+};
 async function tables(db) { for (const q of [SETS_SQL, SETS_INDEX_SQL, AUTOPLAY_SQL, OFFERS_SQL, CLAIMS_SQL]) await db.prepare(q).run(); }
 
 // Arguments, checked before anything is spent.
@@ -83,13 +91,22 @@ export const SETS = Object.freeze({
       const balances = await run.tool('chain.read', {method: 'alchemy_getTokenBalances', params: [a.address], network: a.network}, {soft: true});
       const moved = await run.tool('chain.read', {method: 'alchemy_getAssetTransfers', network: a.network,
         params: [{fromAddress: a.address, category: ['external', 'erc20'], order: 'desc', maxCount: '0x14', withMetadata: true}]}, {soft: true});
-      const held = (rpc(balances)?.tokenBalances || []).filter(t => t?.tokenBalance && !/^0x0*$/.test(t.tokenBalance)).slice(0, 25)
+      const raw = (rpc(balances)?.tokenBalances || []).filter(t => t?.tokenBalance && !/^0x0*$/.test(t.tokenBalance)).slice(0, 25)
         .map(t => ({token: lower(t.contractAddress), raw: t.tokenBalance}));
+      // Name the first holdings from the chain (name, symbol, decimals) so the brief says "437,800 USDG", not a guess at
+      // decimals. A soft read Orbio refuses just leaves that token unnamed.
+      const held = [];
+      for (const [i, h] of raw.entries()) {
+        const m = i < WALLET_NAMED ? rpc(await run.tool('chain.read', {method: 'alchemy_getTokenMetadata', params: [h.token], network: a.network}, {soft: true})) : null;
+        const named = m && typeof m === 'object' && (m.symbol != null || m.name != null);
+        held.push(named ? {...h, name: clip(m.name, 60), symbol: clip(m.symbol, 20), ...(Number.isInteger(m.decimals) ? {amount: units(h.raw, m.decimals)} : {})} : h);
+      }
       const recent = (rpc(moved)?.transfers || []).slice(0, 20).map(t => ({to: lower(t.to), asset: t.asset ?? null, value: t.value ?? null, hash: t.hash ?? null,
         at: t.metadata?.blockTimestamp ?? null}));
       const brief = await run.ask('You are a JazzCat explaining a wallet to its owner. From the holdings and the latest outgoing transfers: what it holds, '
-        + 'what it did lately, and anything that looks risky (approvals, unknown tokens, look-alike addresses). Under 200 words. No investment advice.',
-        `Wallet ${a.address} on ${a.network}.\nHoldings (raw balances): ${JSON.stringify(held)}\nRecent outgoing: ${JSON.stringify(recent)}`, 600);
+        + 'what it did lately, and anything that looks risky (approvals, unknown tokens, look-alike addresses). Use each holding\'s amount and symbol '
+        + 'where given; say plainly when a token has no name on chain. Plain text, no markdown. Under 200 words. No investment advice.',
+        `Wallet ${a.address} on ${a.network}.\nHoldings (amount is the balance in whole tokens; raw is the on-chain integer): ${JSON.stringify(held)}\nRecent outgoing: ${JSON.stringify(recent)}`, 600);
       return {address: a.address, network: a.network, holdings: held, recent, brief};
     }},
   token: {title: 'Token check', gives: 'A plain read on a token: what the chain says it is, what X is saying, and calibrated odds that the talk is coordinated.',
@@ -105,7 +122,7 @@ export const SETS = Object.freeze({
         coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'},
         building: {type: 'noul', instructions: 'Is there evidence in the posts of a team shipping a working product?'}}}, {soft: true});
       const read = await run.ask('You are a JazzCat checking a token for your holder. Say what it is, how much real talk there is, and the red flags. '
-        + 'Never tell anyone to buy or sell. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
+        + 'Never tell anyone to buy or sell. Plain text, no markdown. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
       return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',

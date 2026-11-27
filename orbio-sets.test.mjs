@@ -124,6 +124,9 @@ test('wallet brief defaults to the holder\'s own wallet; portrait returns the im
   const w = await playSet('7', 'wallet', asHolder(f, {args: {}}), f.deps);
   assert.equal(w.deliverable.address, HOLDER);
   assert.equal(w.deliverable.holdings[0].token, TOKEN);
+  assert.deepEqual([w.deliverable.holdings[0].symbol, w.deliverable.holdings[0].name, w.deliverable.holdings[0].amount], ['JAZZ', 'Jazz', '0.000000'.replace(/\.?0+$/, '')],
+    'each holding is named from the chain, with its amount in whole tokens');
+  assert.ok(ledger(f).some(r => r.name === 'chain.read'), 'naming a holding is a receipt too');
   const p = await playSet('7', 'portrait', asHolder(f, {args: {style: 'blue note cover'}}), f.deps);
   assert.deepEqual(p.deliverable.images, ['https://img.example/1.png']);
   assert.match(p.deliverable.prompt, /JazzCat #7.*blue note cover/);
