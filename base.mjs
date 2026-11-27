@@ -1,7 +1,9 @@
 // Base launch read: the money trail for a recent ERC-20 on Base (Clanker and other launchpads). Same verdict-first shape
 // as the Robinhood Chain money trail: who launched it and through what, where the minted supply went, launch-block
 // buyers, top holders with pools and burns labelled, flags. Reads the chain only. Coins up to ~7 days old.
-const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
+// publicnode and mainnet.base.org serve 10K-block log windows; tenderly and blastapi serve calls only (their log refusals
+// fail over to the next node). llamarpc no longer answers (11-27).
+const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://gateway.tenderly.co/public/base', 'https://base-mainnet.public.blastapi.io'];
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const ZERO = '0x0000000000000000000000000000000000000000', DEAD = '0x000000000000000000000000000000000000dead';
 const KNOWN_BASE = {'0x498581ff718922c3f8e6a244956af099b2652b2b': 'Uniswap v4 PoolManager: pool liquidity, not a holder'};
@@ -11,7 +13,12 @@ async function rpc(calls) {
     const url = BASE_RPCS[i % BASE_RPCS.length];
     try {
       const r = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
-      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
+      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
+      // A rate limit inside the batch (every entry refused, or any entry rate-limited) is a miss to retry, never a null
+      // result: read as null, it made a live coin look like "Not an ERC-20" (MCP report D9).
+      const limited = x => x?.error && (x.error.code === -32005 || x.error.code === 429 || /rate|limit|too many|capacity|exceeded/i.test(x.error.message || ''));
+      if (j.some(limited) || (j.length && j.every(x => x?.error && x.error.code !== 3 && !/revert/i.test(x.error.message || '')))) throw new Error('refused');
+      const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
     } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
   throw new Error('Base RPC unavailable right now; nothing was charged.');
