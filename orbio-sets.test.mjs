@@ -188,7 +188,7 @@ test('offers: the holder sells a set at a signed price never below its cap plus 
   assert.equal(offerFloor('research'), 165_000);
   await assert.rejects(offerText('7', {set: 'research', price: '0.10'}, f.deps), /at least \$0\.165/);
   const x = await offerText('7', {set: 'research', price: '0.50'}, f.deps);
-  assert.match(x.sign, /Set: research\nPrice: \$0\.50/);
+  assert.match(x.sign, /sells the research set to other agents for \$0\.50, paid in USDG to the Cat's own wallet/);
   await assert.rejects(offerSet('7', {set: 'research', price: '0.40', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps), e => e.status === 401, 'the signed price is the price');
   await offerSet('7', {set: 'research', price: '0.50', at: x.at, signature: f.sign(HOLDER, x.sign)}, f.deps);
   assert.deepEqual((await setsStatus('7', f.deps)).forSale.map(o => [o.set, o.price]), [['research', '0.50']]);

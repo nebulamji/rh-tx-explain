@@ -7,6 +7,7 @@
 // v2 (11-25, ORBIO-THESIS-v2 B1): every call carries max_cost and passes the holder's budget first (orbio-budget.mjs),
 // tools run from an allowlist, each call is a sequenced receipt on the Cat's record, the session renews before it
 // expires, and the holder can buy CREDIT for their own balance as unsigned transactions (orbio-credit.mjs).
+import {siweText, NEVER} from './siwe-text.mjs';
 import {APP_FEE_BPS, BPS, MICRO, BUDGET_WINDOW_S, budgetMessage, budgetNow, budgetView, budgetRefusal, charged, credit, loadBalance, loadBudget,
   parseUsd, release, reserve, resolveBudget, saveBalance, saveBudget, settle, usd} from './orbio-budget.mjs';
 import {creditPlan} from './orbio-credit.mjs';
@@ -113,18 +114,19 @@ function holderPost(input) {
 const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
   : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
 export const postDigest = async input => [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(canon(input))))].map(b => b.toString(16).padStart(2, '0')).join('');
-export const postMessage = ({cat, holder, at, digest}) => ['New Jazz City: my JazzCat may publish this one post on my social accounts', `Cat: #${cat}`,
-  `Holder: ${lower(holder)}`, `Post: ${digest}`, `At: ${at}`].join('\n');
+// The texts a holder signs are Sign-In with Ethereum messages that name exactly what they allow (siwe-text.mjs).
+export const postMessage = ({cat, holder, at, digest}) => siweText({address: holder, at, ttl: ASK_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} may publish this one post on my social accounts, once.${NEVER}`, resources: [`urn:njc:cat:${cat}`, `urn:njc:post:${digest}`]});
 export const POSTS_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_posts(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, at INTEGER NOT NULL)';
 
-export const connectMessage = ({cat, fingerprint, holder, at, social = false}) => ['New Jazz City: run my JazzCat on my Orbio balance', `Cat: #${cat}`,
-  `Control fingerprint: ${fingerprint}`, `Holder: ${lower(holder)}`,
-  ...(social ? ['It may also post to the social accounts I connect on Orbio, each post only when I sign that post.'] : []),
-  'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
-export const disconnectMessage = ({cat, holder, at}) => ['New Jazz City: stop running my JazzCat on my Orbio balance', `Cat: #${cat}`,
-  `Holder: ${lower(holder)}`, `At: ${at}`].join('\n');
-export const askMessage = ({cat, holder, at}) => ['New Jazz City: my JazzCat may ask Orbio for the next 10 minutes', `Cat: #${cat}`,
-  `Holder: ${lower(holder)}`, `At: ${at}`].join('\n');
+export const connectMessage = ({cat, fingerprint, holder, at, social = false}) => siweText({address: holder, at, ttl: CONNECT_WINDOW_S,
+  statement: `New Jazz City: run JazzCat #${cat} on my own Orbio balance, within its budget, until control of the Cat changes.`
+    + (social ? ' It may also post to the social accounts I connect on Orbio, each post only when I sign that post.' : '') + NEVER,
+  resources: [`urn:njc:cat:${cat}`, `urn:njc:control:${lower(fingerprint)}`]});
+export const disconnectMessage = ({cat, holder, at}) => siweText({address: holder, at, ttl: CONNECT_WINDOW_S,
+  statement: `New Jazz City: stop running JazzCat #${cat} on my Orbio balance.${NEVER}`, resources: [`urn:njc:cat:${cat}`]});
+export const askMessage = ({cat, holder, at}) => siweText({address: holder, at, ttl: ASK_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} may spend from my own Orbio balance for the next 10 minutes, within its budget.${NEVER}`, resources: [`urn:njc:cat:${cat}`]});
 export {budgetMessage};
 
 // deps: {db, fetcher, clock, config: {clientId, clientSecret, redirectUri, tokenKey, feeBps?}, facts(cat) -> {owner, epoch},

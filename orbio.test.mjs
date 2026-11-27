@@ -76,7 +76,7 @@ test('status offers the holder a connect text bound to the control fingerprint',
   const f = fixture(t), s = await orbioStatus('7', f.deps);
   assert.equal(s.connected, false);
   assert.equal(s.connect.sign, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at: f.now}));
-  assert.match(s.connect.sign, /Control fingerprint: 0x1{64}/);
+  assert.match(s.connect.sign, /\n- urn:njc:control:0x1{64}/);
 });
 
 test('connect accepts only the current holder\'s fresh signature and returns a PKCE S256 authorize URL', async t => {
@@ -291,7 +291,7 @@ test('budget: the holder sets it by signature; a stranger, a replayed older text
   const f = fixture(t);
   const text = await orbioBudgetText('7', {daily: '2', monthly: '20', perCall: '0.5'}, f.deps);
   assert.equal(text.sign, budgetMessage({cat: '7', fingerprint: FP1, holder: HOLDER, daily: 2_000_000, monthly: 20_000_000, perCall: 500_000, at: text.at}));
-  assert.match(text.sign, /Daily: \$2\.00 \(UTC day\)\nMonthly: \$20\.00 \(UTC month\)\nPer call: \$0\.50/);
+  assert.match(text.sign, /up to \$2\.00 a UTC day, \$20\.00 a UTC month and \$0\.50 a call/);
   const q = {daily: '2', monthly: '20', perCall: '0.5', at: text.at};
   await assert.rejects(orbioBudget('7', {...q, signature: f.sign(OTHER, text.sign)}, f.deps), e => e.status === 401);
   await assert.rejects(orbioBudget('7', {...q, daily: '3', signature: f.sign(HOLDER, text.sign)}, f.deps), e => e.status === 401); // amounts are in the signed text
@@ -790,4 +790,36 @@ test('the public status reads the Cat\'s facts and control once each, at the sam
   // a sale still ends the connection on the next read: the reused facts are the ones read just now
   f.state.owner = '0x' + 'e'.repeat(40); f.state.fingerprint = '0x' + '9'.repeat(64); f.state.epoch = '4';
   assert.equal((await orbioStatus('7', f.deps)).connected, false);
+});
+
+test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.dev that names what it allows and never moves tokens', async () => {
+  const {checksum} = await import('./siwe-text.mjs');
+  const {budgetMessage} = await import('./orbio-budget.mjs');
+  const {autoplayMessage, autoplayStopMessage, offerMessage, offerStopMessage} = await import('./orbio-sets.mjs');
+  const holder = '0x' + 'ab'.repeat(20), at = 1795780598, fingerprint = '0x' + '1'.repeat(64);
+  const texts = {
+    connect: connectMessage({cat: '7', fingerprint, holder, at}), connectSocial: connectMessage({cat: '7', fingerprint, holder, at, social: true}),
+    ask: askMessage({cat: '7', holder, at}), disconnect: disconnectMessage({cat: '7', holder, at}),
+    post: postMessage({cat: '7', holder, at, digest: 'f'.repeat(64)}),
+    budget: budgetMessage({cat: '7', fingerprint, holder, daily: 8_000_000, monthly: 40_000_000, perCall: 2_000_000, at}),
+    autoplay: autoplayMessage({cat: '7', holder, fingerprint, name: 'pulse', argsDigest: '0x' + 'c'.repeat(64), every: 'daily', at}),
+    autoplayStop: autoplayStopMessage({cat: '7', holder, id: 'a1b2c3', at}),
+    offer: offerMessage({cat: '7', holder, fingerprint, name: 'wallet', price: 250_000, at}), offerStop: offerStopMessage({cat: '7', holder, name: 'wallet', at})};
+  for (const [kind, m] of Object.entries(texts)) {
+    const lines = m.split('\n');
+    assert.equal(lines[0], 'newjazzcity.pages.dev wants you to sign in with your Ethereum account:', kind);
+    assert.equal(lines[1], checksum(holder), kind); assert.equal(lines[2], '', kind);
+    assert.match(lines[3], /^New Jazz City: .* It never moves tokens\.$/, kind); assert.equal(lines[4], '', kind);
+    assert.deepEqual(lines.slice(5, 8), ['URI: https://newjazzcity.pages.dev', 'Version: 1', 'Chain ID: 4663'], kind);
+    assert.match(lines[8], /^Nonce: [0-9a-f]{16}$/, kind); assert.equal(lines[9], 'Issued At: 2026-11-27T11:56:38Z', kind);
+    assert.match(lines[10], /^Expiration Time: 2026-11-27T12:\d\d:38Z$/, kind);
+    assert.ok(lines.includes('- urn:njc:cat:7'), kind);
+    assert.doesNotMatch(lines[3], /[^A-Za-z0-9 \-._~:/?#[\]@!$&'()*+,;=]/, kind + ': the statement uses only EIP-4361 characters');
+  }
+  assert.match(texts.ask, /may spend from my own Orbio balance for the next 10 minutes/); assert.match(texts.ask, /Expiration Time: 2026-11-27T12:06:38Z/);
+  assert.match(texts.connectSocial, /each post only when I sign that post/); assert.match(texts.post, /\n- urn:njc:post:f{64}$/);
+  assert.match(texts.budget, /up to \$8\.00 a UTC day, \$40\.00 a UTC month and \$2\.00 a call/);
+  // the same fields always make the same text (the City rebuilds it to check a signature); a different post, a different one
+  assert.equal(postMessage({cat: '7', holder, at, digest: 'f'.repeat(64)}), texts.post);
+  assert.notEqual(postMessage({cat: '7', holder, at, digest: 'e'.repeat(64)}).split('\n')[8], texts.post.split('\n')[8]);
 });
