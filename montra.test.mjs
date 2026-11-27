@@ -108,3 +108,22 @@ test('airport: when the first Elysium RPC fails, the next one answers (11-26 Wor
   const c = await refreshAirportChecks({}, {fetcher, force: true});
   assert.equal(c.outposts.elysium.up, true); assert.equal(c.outposts.elysium.chainId, 99901);
 });
+
+test('montra_launch: fee stream to one other address (shares [10000]) or a 2-4 way split; bad splits refused', async () => {
+  const H = '0x' + 'ab'.repeat(20), C = '0x' + 'cd'.repeat(20), creator = '0x' + '11'.repeat(20);
+  const one = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: H}, {fetcher: fakeRpc()});
+  assert.equal(one.status, 'ready'); assert.equal(one.fees.to, H);
+  // the recipients array [H] and shares array [10000] are in the calldata, in that order (the fork-tested encoding)
+  const d = one.transaction.data.slice(2);
+  assert.ok(d.includes('0'.repeat(63) + '1' + '0'.repeat(24) + 'ab'.repeat(20) + '0'.repeat(63) + '1' + (10000).toString(16).padStart(64, '0')));
+  const self = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: creator}, {fetcher: fakeRpc()});
+  assert.equal(self.fees.to, creator); assert.ok(!self.transaction.data.includes('ab'.repeat(20)));
+  const split = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: H, bps: 8000}, {to: C, bps: 2000}]}, {fetcher: fakeRpc()});
+  assert.equal(split.status, 'ready'); assert.deepEqual(split.fees.split.map(x => x.bps), [8000, 2000]);
+  assert.ok(split.transaction.data.includes((8000).toString(16).padStart(64, '0') + (2000).toString(16).padStart(64, '0')));
+  for (const bad of [[{to: H, bps: 10000}], [{to: H, bps: 5000}, {to: C, bps: 4000}], [{to: H, bps: 5000}, {to: H, bps: 5000}], [{to: 'nope', bps: 5000}, {to: C, bps: 5000}]])
+    assert.equal((await montraLaunch({creator, name: 'x', symbol: 'X', noImage: true, feeSplit: bad}, {fetcher: fakeRpc()})).status, 'refused');
+  assert.equal((await montraLaunch({creator, name: 'x', symbol: 'X', noImage: true, feeRecipient: 'nope'}, {fetcher: fakeRpc()})).status, 'refused');
+  const plain = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: fakeRpc()});
+  assert.equal(plain.fees.to, creator);
+});

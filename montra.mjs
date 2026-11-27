@@ -52,7 +52,7 @@ const PARAMS = {tuple: ['string', 'string', 'string', PROFILE, 'uint', 'uint', '
 // LaunchFactory.launch calldata. A single dynamic tuple argument: its offset, then the tuple.
 export function launchCalldata(p) {
   const v = [p.name, p.symbol, p.metadataURI, [p.logo, p.description, [p.telegram, p.twitter, p.discord, p.website, p.extra]],
-    p.configId, p.supply, p.salt, [], [], p.firstBuyAmount, p.firstBuyMinOut, [0, 0, '0'.repeat(64), '0'.repeat(64)]];
+    p.configId, p.supply, p.salt, p.feeRecipients || [], p.feeShares || [], p.firstBuyAmount, p.firstBuyMinOut, [0, 0, '0'.repeat(64), '0'.repeat(64)]];
   return '0x' + sel(LAUNCH_SIG) + word(32) + encode(PARAMS, v);
 }
 
@@ -136,6 +136,19 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   if (metadataURI === null || logo === null) return refuse('metadataURI and logo are https:// or ipfs:// links.');
   const socials = {telegram: clean(args.telegram, 100), twitter: clean(args.twitter, 100), discord: clean(args.discord, 100), website: url(args.website, 200) ?? '', extra: ''};
   const description = clean(args.description, 500);
+  // Who the pool's fee stream pays (fork-tested 11-27 on Elysium): nobody named = the creator; one address = feeShares [10000]
+  // (it keeps the right to lower the fee); 2-4 addresses on fixed basis-point shares summing to 10000 = a Montra splitter (fee fixed for good).
+  const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(String(a || ''));
+  let feeRecipients = [], feeShares = [], feeTo = 'creator';
+  if (args.feeSplit != null) {
+    const sp = Array.isArray(args.feeSplit) ? args.feeSplit : null;
+    if (!sp || sp.length < 2 || sp.length > 4 || !sp.every(x => isAddr(x?.to) && Number.isInteger(x?.bps) && x.bps > 0) || sp.reduce((n, x) => n + x.bps, 0) !== 10000
+      || new Set(sp.map(x => x.to.toLowerCase())).size !== sp.length) return refuse('feeSplit is 2-4 {to: 0x address, bps} on different addresses whose bps add up to 10000.');
+    feeRecipients = sp.map(x => x.to); feeShares = sp.map(x => x.bps); feeTo = 'split';
+  } else if (args.feeRecipient != null) {
+    if (!isAddr(args.feeRecipient)) return refuse('feeRecipient is a 0x address.');
+    if (args.feeRecipient.toLowerCase() !== creator.toLowerCase()) { feeRecipients = [args.feeRecipient]; feeShares = [10000]; feeTo = 'address'; }
+  }
   if (!metadataURI && !args.noImage) {
     return {schema: 'njc-montra-launch/v1', status: 'needs-metadata', chainId: ELYSIUM_CHAIN_ID, network: 'Elysium', venue: 'Montra',
       why: 'A Montra coin\'s name, picture and links are fixed at launch. Store them first (from your own client; New Jazz City does not upload for you), then call again with metadataURI and logo. Or pass noImage: true to launch without a picture.',
@@ -152,7 +165,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   if (!row) return refuse(`Montra has no enabled HYPE launch at ${tier}% with a ${window}s anti-snipe window right now.`, 'no-row');
   const salt = args.salt ? String(args.salt).replace(/^0x/, '') : hex(keccak_256(utf8ToBytes(`newjazzcity:montra:${creator.toLowerCase()}:${symbol}:${name}`)));
   if (!/^[0-9a-fA-F]{64}$/.test(salt)) return refuse('salt is 32 bytes of hex.');
-  const data = launchCalldata({name, symbol, metadataURI: metadataURI || '', logo: logo || '', description, ...socials, configId: row.configId, supply: 0, salt, firstBuyAmount: 0, firstBuyMinOut: 0});
+  const data = launchCalldata({name, symbol, metadataURI: metadataURI || '', logo: logo || '', description, ...socials, configId: row.configId, supply: 0, salt, feeRecipients, feeShares, firstBuyAmount: 0, firstBuyMinOut: 0});
   const suffix = builderCode ? attributionSuffix(builderCode) : '';
   const value = BigInt(m.launchFee), tx = {chainId: ELYSIUM_CHAIN_ID, to: m.factory, data: data + suffix, value: '0x' + value.toString(16)};
   let predictedToken = null, taken = null, simulation = null;
@@ -169,7 +182,10 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
     transaction: tx, sendVia: MONTRA_RPC, creator, predictedToken, salt: '0x' + salt.toLowerCase(),
     config: {configId: row.configId, feeTierPct: tier, antiSnipeSeconds: window, quote: 'HYPE', supply: '1,000,000,000'},
     launchFeeWei: m.launchFee, simulation,
-    youGet: 'The signing wallet is the coin\'s creator: it receives the creator share of the fee on every trade, paid in HYPE. The whole supply goes into a locked Uniswap v4 pool; there is no owner, no minting and no tax.',
+    fees: feeTo === 'creator' ? {to: creator, how: 'the creator (the signing wallet); it can lower the fee or hand the stream on'}
+      : feeTo === 'address' ? {to: feeRecipients[0], how: 'this address, not the signer; it can lower the fee or hand the stream on'}
+      : {split: feeRecipients.map((a, i) => ({to: a, bps: feeShares[i]})), how: 'a Montra splitter on fixed shares; the fee is fixed for good'},
+    youGet: (feeTo === 'creator' ? 'The signing wallet is the coin\'s creator and receives the creator share of the fee on every trade, paid in HYPE.' : 'The signing wallet is the coin\'s creator; the creator share of the fee on every trade, paid in HYPE, goes where fees says.') + ' The whole supply goes into a locked Uniswap v4 pool; there is no owner, no minting and no tax.',
     attribution: suffix ? `Montra builder code "${builderCode}" is on the transaction: Montra pays New Jazz City a share of Montra's own fee on this coin's trades. Your fees are unchanged.` : 'none',
     notes: ['Add Elysium to your wallet with RPC ' + MONTRA_RPC + ' (chain 99901, HYPE) and send there: it forwards Montra transactions into Elysium within about 30 seconds.',
       'You pay Elysium gas in HYPE. No first buy is included; buy after launch if you want to.',
@@ -179,11 +195,13 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-montra-launch/v1', status: 'refused', code, error, execution: false, custody: false});
 
 export const MONTRA_TOOL = {name: 'montra_launch', title: 'Launch a coin on Montra, Elysium (unsigned plan)',
-  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator, which receives the creator share of every trade\'s fee. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator. The creator share of every trade\'s fee goes to the creator, or to feeRecipient (one address, e.g. a Cat\'s holder when a launcher pays the gas), or to a fixed feeSplit. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. New Jazz City never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     creator: {type: 'string', description: 'the 0x wallet that will sign and send'}, name: {type: 'string'}, symbol: {type: 'string'},
     description: {type: 'string'}, metadataURI: {type: 'string', description: 'from POST /api/metadata on api.montramarkets.xyz'}, logo: {type: 'string', description: 'from POST /api/metadata/image'},
     website: {type: 'string'}, twitter: {type: 'string'}, telegram: {type: 'string'}, discord: {type: 'string'},
     feeTierPct: {type: 'integer', enum: TIERS, description: 'fee on every trade, percent; default 3. Permanent ceiling: it can be lowered later, never raised'},
     antiSnipeSeconds: {type: 'integer', enum: WINDOWS, description: 'buys pay a falling 99% fee for this long; default 30'},
+    feeRecipient: {type: 'string', description: 'optional: one 0x address that receives the fee stream instead of the signer (e.g. a Cat holder when a launcher pays the gas); it keeps the right to lower the fee'},
+    feeSplit: {type: 'array', items: {type: 'object', properties: {to: {type: 'string'}, bps: {type: 'integer'}}, required: ['to', 'bps']}, description: 'optional: 2-4 recipients on fixed shares, bps adding up to 10000, through a Montra splitter (fee fixed for good)'},
     noImage: {type: 'boolean'}, salt: {type: 'string'}}, required: ['creator', 'name', 'symbol']}};
