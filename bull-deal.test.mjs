@@ -16,8 +16,8 @@ const bull = (over = {}) => { const calls = [];
       next: 'Send the steps from the payer wallet, in order, within 1 hour.', ...over}), {headers: {'content-type': 'application/json'}}); };
   return {f, calls}; };
 
-test('a two-party deal goes to Bull\'s agreements with our ref (query and body), USDG, and a payer attest', async () => {
-  const b = bull(), r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2.5', terms: 'Audit my vault'}, {fetch: b.f});
+test('a two-party payer_release deal goes to Bull\'s agreements with our ref (query and body), USDG, and a payer attest', async () => {
+  const b = bull(), r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2.5', terms: 'Audit my vault', kind: 'payer_release'}, {fetch: b.f});
   assert.equal(b.calls.length, 1);
   assert.match(b.calls[0].url, /\/api\/v1\/agreements\?ref=0x338363c90595b8a35539c5f232108cb4090f0d8e$/);
   assert.equal(b.calls[0].body.ref, BULL_REF_DEFAULT); assert.equal(b.calls[0].body.asset, 'usdg'); assert.equal(b.calls[0].body.amount, '2.5');
@@ -26,6 +26,20 @@ test('a two-party deal goes to Bull\'s agreements with our ref (query and body),
   assert.equal(r.agreementContract, AGREEMENTS.toLowerCase()); assert.equal(r.custody, false); assert.equal(r.execution, false);
   assert.equal(r.burn.line, BURN_LINE); assert.ok(r.burn.how.includes(JAZZ_FEE_FLOW)); assert.ok(r.burn.how.includes(BULL_REF_DEFAULT));
   assert.ok(r.guard.sendCheck.endsWith(`from=${PAYER}&to=${PAYEE}`));
+});
+
+test('deal types (TM 11-27): quick deals default to optimistic, large ones to payer_release, bad combinations refused', async () => {
+  let b = bull(), r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '20', terms: 'Quick read'}, {fetch: b.f});
+  assert.match(b.calls[0].url, /\/api\/v1\/templates\?ref=0x338363c90595b8a35539c5f232108cb4090f0d8e$/);
+  assert.equal(b.calls[0].body.template, 'optimistic'); assert.equal(b.calls[0].body.windowHours, 24); assert.equal(b.calls[0].body.arbiter, undefined);
+  assert.equal(r.kind, 'optimistic'); assert.equal(r.windowHours, 24); assert.match(r.release, /^Optimistic: unless the payer objects/);
+  b = bull(); r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '20', terms: 'Quick read', windowHours: 6, expiryHours: 24}, {fetch: b.f});
+  assert.equal(b.calls[0].body.windowHours, 6); assert.equal(b.calls[0].body.expiryHours, 24);
+  b = bull(); r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '500', terms: 'Big build'}, {fetch: b.f});
+  assert.equal(r.kind, 'payer_release'); assert.match(b.calls[0].url, /\/api\/v1\/agreements\?ref=/);
+  for (const bad of [{kind: 'optimistic', arbiter: ARBITER}, {kind: 'arbiter_escrow'}, {kind: 'nope'}, {windowHours: 72}, {windowHours: 0}]) {
+    const x = bull(); await assert.rejects(bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '20', terms: 'x', ...bad}, {fetch: x.f})); assert.equal(x.calls.length, 0, JSON.stringify(bad));
+  }
 });
 
 test('with an arbiter it is Bull\'s arbiter_escrow template, still with our ref', async () => {

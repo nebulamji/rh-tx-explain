@@ -17,6 +17,12 @@ export const BULL_REF_DEFAULT = JAZZ_FEE_FLOW;
 export const BULL_LANE = 'https://newjazzcity.pages.dev/bull/';
 export const BURN_LINE = 'Fees on deals through New Jazz City burn $JAZZ.';
 export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, maxHours: 720, defaultHours: 72};
+// Deal types (TM, Bull's founder, 11-27: "Optimistic for quick jobs, Arbiter escrow for larger ones"); the same rule as the
+// site's Bull lane. With an arbiter: arbiter_escrow. Without: optimistic up to QUICK_MAX_USDG (the payee is paid automatically
+// after windowHours unless the payer objects first), payer_release above it. `kind` picks one explicitly.
+export const QUICK_MAX_USDG = 100;
+export const WINDOW = {min: 1, max: 168, default: 24};
+export const KINDS = ['optimistic', 'payer_release', 'arbiter_escrow'];
 export const bullRef = env => /^0x[0-9a-fA-F]{40}$/.test(env?.BULL_REF || '') ? env.BULL_REF.toLowerCase() : BULL_REF_DEFAULT;
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -24,17 +30,19 @@ const termsHash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
 const low = a => String(a || '').toLowerCase();
 
 export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bull through New Jazz City (unsigned steps)',
-  description: 'Free, plans only. For any two wallets on Robinhood Chain (a JazzCat\'s own wallet can be payer, payee or arbiter): Bull\'s unsigned approve + createAgreement steps for a USDG deal, built with New Jazz City\'s Bull partner ref, for the payer to sign in its own wallet. With arbiter: Bull\'s arbiter_escrow (the arbiter attests delivery, then anyone releases). Without: the payer attests delivery to release. After expiry anyone can refund the payer. A blocklisted address is refused; run send_check({from, to}) for the full payee check. Fees on deals through New Jazz City burn $JAZZ. New Jazz City never holds the funds and sends nothing. Web door: ' + BULL_LANE,
+  description: 'Free, plans only. For any two wallets on Robinhood Chain (a JazzCat\'s own wallet can be payer, payee or arbiter): Bull\'s unsigned approve + createAgreement steps for a USDG deal, built with New Jazz City\'s Bull partner ref, for the payer to sign in its own wallet. With arbiter: Bull\'s arbiter_escrow (the arbiter attests delivery, then anyone releases). Without one, up to 100 USDG: optimistic (the payee is paid automatically after windowHours, default 24, unless the payer objects first); above 100: the payer attests delivery to release. kind picks one explicitly. After expiry anyone can refund the payer. A blocklisted address is refused; run send_check({from, to}) for the full payee check. Fees on deals through New Jazz City burn $JAZZ. New Jazz City never holds the funds and sends nothing. Web door: ' + BULL_LANE,
   inputSchema: {type: 'object', required: ['payer', 'payee', 'amountUsdg', 'terms'], additionalProperties: false, properties: {
     payer: {type: 'string', description: 'full 0x address of the wallet that pays and signs the steps'},
     payee: {type: 'string', description: 'full 0x address of the wallet that gets paid'},
     amountUsdg: {type: ['string', 'number'], description: `USDG, ${LIMITS.minUsdg} to ${LIMITS.maxUsdg}`},
     terms: {type: 'string', description: `what is delivered, up to ${LIMITS.terms} characters; Bull locks its hash in the agreement`},
     arbiter: {type: 'string', description: 'optional full 0x address of a third wallet that confirms delivery'},
+    kind: {type: 'string', enum: KINDS, description: `optional deal type. Default: optimistic up to ${QUICK_MAX_USDG} USDG with no arbiter (paid automatically after windowHours unless the payer objects), payer_release above, arbiter_escrow with an arbiter`},
+    windowHours: {type: 'integer', minimum: WINDOW.min, maximum: WINDOW.max, description: `optimistic only: hours the payer has to object, default ${WINDOW.default}; must end before expiryHours`},
     expiryHours: {type: 'integer', minimum: LIMITS.minHours, maximum: LIMITS.maxHours, description: `default ${LIMITS.defaultHours}`}}}};
 
 // One line for llms.txt and the City brief, next to the other tools.
-export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
+export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
 
 export function checkDealArgs(a = {}) {
   const payer = String(a.payer || '').trim(), payee = String(a.payee || '').trim(), arbiter = a.arbiter == null || a.arbiter === '' ? null : String(a.arbiter).trim();
@@ -50,11 +58,22 @@ export function checkDealArgs(a = {}) {
   if (!terms || terms.length > LIMITS.terms) throw new Error(`terms say what is delivered, 1 to ${LIMITS.terms} characters.`);
   const hours = a.expiryHours == null ? LIMITS.defaultHours : Number(a.expiryHours);
   if (!Number.isInteger(hours) || hours < LIMITS.minHours || hours > LIMITS.maxHours) throw new Error(`expiryHours is a whole number from ${LIMITS.minHours} to ${LIMITS.maxHours}.`);
+  const asked = a.kind == null || a.kind === '' ? null : String(a.kind).trim();
+  if (asked !== null && !KINDS.includes(asked)) throw new Error(`kind is one of ${KINDS.join(', ')} (or leave it out).`);
+  if (arbiter && asked && asked !== 'arbiter_escrow') throw new Error('With an arbiter the deal is arbiter_escrow; leave kind out or drop the arbiter.');
+  if (!arbiter && asked === 'arbiter_escrow') throw new Error('arbiter_escrow needs an arbiter: the full 0x address of a third wallet.');
+  const kind = arbiter ? 'arbiter_escrow' : asked || (n <= QUICK_MAX_USDG ? 'optimistic' : 'payer_release');
+  let window = null;
+  if (kind === 'optimistic') {
+    window = a.windowHours == null || a.windowHours === '' ? WINDOW.default : Number(a.windowHours);
+    if (!Number.isInteger(window) || window < WINDOW.min || window > WINDOW.max) throw new Error(`windowHours is a whole number from ${WINDOW.min} to ${WINDOW.max}.`);
+    if (window >= hours) throw new Error(`windowHours (${window}) must end before expiryHours (${hours}), or the payee can never be paid.`);
+  }
   for (const [role, w] of [['payer', payer], ['payee', payee], ['arbiter', arbiter]]) {
     const hit = w && listed(w);
     if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
   }
-  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours};
+  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours, kind, window};
 }
 
 // Bull's answer is relayed only if it is the deal that was asked for: the same terms hash, every step from the payer, and
@@ -71,19 +90,22 @@ export function checkBullSteps(deal, {payer, terms}) {
 // args: {payer, payee, amountUsdg, terms, arbiter?, expiryHours?}. deps: {fetch, ref, origin}.
 export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BULL_REF_DEFAULT, origin = 'https://njc-tx-explain.departmentofjazz.workers.dev'} = {}) {
   const d = checkDealArgs(args);
-  const body = d.arbiter
+  const body = d.kind === 'optimistic'
+    ? {template: 'optimistic', payer: d.payer, payee: d.payee, asset: 'usdg', amount: d.amount, expiryHours: d.hours, windowHours: d.window, terms: d.terms, ref}
+    : d.arbiter
     ? {template: 'arbiter_escrow', payer: d.payer, payee: d.payee, arbiter: d.arbiter, asset: 'usdg', amount: d.amount, expiryHours: d.hours, terms: d.terms, ref}
     : {payer: d.payer, payee: d.payee, asset: 'usdg', amount: d.amount, expiryHours: d.hours, terms: d.terms, conditions: [{type: 'attest', by: d.payer}], ref};
-  const path = (d.arbiter ? '/templates' : '/agreements') + '?ref=' + ref;
+  const path = (d.kind === 'payer_release' ? '/agreements' : '/templates') + '?ref=' + ref;
   const deal = await f(BULL_API + path, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-bull-lane/1'}, body: JSON.stringify(body), signal: AbortSignal.timeout(15000)})
     .then(r => r.json()).catch(() => null);
   checkBullSteps(deal, d);
-  return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.arbiter ? 'arbiter_escrow' : 'payer_release',
+  return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.kind, windowHours: d.window,
     payer: low(d.payer), payee: low(d.payee), arbiter: d.arbiter ? low(d.arbiter) : null, asset: 'USDG', amount: d.amount, expiryHours: d.hours,
     terms: d.terms, termsHash: low(deal.termsHash), agreementContract: low(deal.agreement), feeUsd: deal.feeUsd ?? null, feePaidIn: 'ETH, by the payer, on top of the amount (createAgreement value)',
     expiresAt: deal.expiresAt ?? null, quoteExpiresAt: deal.quoteExpiresAt ?? null, ref, steps: deal.steps,
     next: deal.next || 'Send the steps from the payer wallet, in order.',
-    release: d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
+    release: d.kind === 'optimistic' ? `Optimistic: unless the payer objects on ${low(deal.agreement)} within ${d.window} hours of funding, the payee is paid; after the window anyone can release to the payee.`
+      : d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
       : `The payer attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`,
     refund: 'After expiresAt, anyone can send refund and the payer gets the money back.',
     guard: {blocklist: 'clear: no party is on New Jazz City\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
