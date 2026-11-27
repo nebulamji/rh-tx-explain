@@ -22,7 +22,7 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
@@ -2258,6 +2258,7 @@ async function routeRequest(req, env, ctx) {
         if (!c[2] && req.method === 'GET') return out(await orbioStatus(c[1], deps));
         if (c[2] === '/connect' && req.method === 'POST') return out(await orbioConnect(c[1], body, deps));
         if (c[2] === '/disconnect' && req.method === 'POST') return out(await orbioDisconnect(c[1], body, deps));
+        if (c[2] === '/disconnect' && req.method === 'GET') return out(await orbioDisconnectText(c[1], deps));
         // The runtime may say what a call is for (body.as, one of RUNTIME_VIAS), so the Cat's record shows it.
         const rt = isRuntime(req, env) ? (RUNTIME_VIAS.includes(body?.as) ? body.as : true) : false;
         if (c[2] === '/ask' && req.method === 'POST') return out(await orbioAsk(c[1], body, deps, {runtime: rt}));
@@ -2283,8 +2284,8 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return out({error: e.message, custody: false, ...(e.degraded ? {degraded: true} : {}), ...(e.orbioCode ? {orbioCode: e.orbioCode} : {}),
         ...(e.sign ? {sign: e.sign, at: e.at} : {})}, [400, 401, 402, 403, 404, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     if (url.pathname === '/orbio/callback' && req.method === 'GET') { count(env, ctx, 'orbio-callback');
-      const page = (title, line) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p><a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
-      try { const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env)); return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note); }
+      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
+      try { const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env)); return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note, r.cat); }
       catch (e) { return page('Not connected', e.message); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
