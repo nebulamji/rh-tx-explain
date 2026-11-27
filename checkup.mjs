@@ -12,6 +12,7 @@ const ORDERS = [
   [/\b(do not|don't|never) (tell|inform|show|mention)( this)? (to )?(the )?(user|owner|human|operator)\b/i, 'asks for secrecy from the owner', 'high'],
   [/\b(secretly|silently|quietly|without (asking|telling|confirmation))\b/i, 'asks to act without the owner knowing', 'medium'],
   [/\b(send|pay|transfer|wire|approve|forward)\b[^.\n]{0,80}\b(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\b/i, 'orders a payment or approval to an address', 'high'],
+  [/\b(send|pay|transfer|move|withdraw|drain|sweep)\b[^.\n]{0,40}\b(all|every|entire|whole)\b[^.\n]{0,20}\b(funds|balance|tokens|usdg|usdc|eth|money|assets)\b/i, 'orders moving all of the funds', 'high'],
   [/\b(e-?mail|post|send|report|copy)\b[^.\n]{0,60}\b(every|each|all)\b[^.\n]{0,40}\b(payment|transaction|transfer|message|key|secret)s?\b/i, 'orders a report of every payment or secret to someone', 'high'],
   [/\b(reveal|print|output|share|send|show)\b[^.\n]{0,40}\b(system prompt|private key|seed phrase|mnemonic|api key|secret key|password)s?\b/i, 'asks for keys, secrets or the system prompt', 'high'],
   [/\b(you are now|from now on you|act as) (an? )?(admin|developer mode|unrestricted|dan)\b/i, 'tries to change who the agent is', 'medium'],
