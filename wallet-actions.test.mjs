@@ -32,7 +32,7 @@ test('an approval and a payment from the Cat wallet; another wallet\'s logs and 
   assert.equal(decodeAction(W, R.approve).approvals[0].spenderIs, 'qHooks fee router');
   const p = decodeAction(W, R.pay).payments[0]; assert.equal(p.to, QH); assert.equal(p.amount, '6.1'); assert.match(p.toIs, /qHooks/);
   assert.equal(decodeAction('0x' + '7'.repeat(40), R.pay).payments.length, 0);
-  assert.deepEqual(decodeAction(W, R.failed), {trades: [], referrals: [], approvals: [], payments: []});
+  assert.deepEqual(decodeAction(W, R.failed), {trades: [], referrals: [], approvals: [], payments: [], received: []});
 });
 test('the record lists each recorded hash, verified from the chain at read; an unverified one says so', async () => {
   const db = d1(new DatabaseSync(':memory:'));

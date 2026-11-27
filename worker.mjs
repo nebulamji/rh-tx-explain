@@ -18,7 +18,7 @@ import {lookalike as lookalikeAddr} from './lookalike.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
-import {walletActions as catWalletActions} from './wallet-actions.mjs';
+import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} from './wallet-actions.mjs';
 import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
@@ -805,6 +805,7 @@ const LEG_TOOLS = [
       brief: {type: 'boolean', description: 'the Cat writes the prompt from your idea (needs at + signature of the ask text, or the City runtime)'}, at: {type: 'integer'},
       job: {type: 'string', description: 'tx_… from the quote, with the holder\'s signature'}, signature: {type: 'string'}, read: {type: 'string', description: 'a job id to read back'},
       prove: {type: 'object', required: ['output', 'tx'], properties: {output: {type: 'string'}, tx: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
+  RECORD_ACTION_TOOL, // record_action (wallet-actions.mjs, plan 11-27 P1-8): the record writer for any Cat, checked on chain
 ];
 // Sign in with Orbio (orbio.mjs): the City's registered Orbio app, its sealed connections in QDB, and Rule G read from
 // Standard No. 1's resolver for the Cat's Genesis token.
@@ -840,6 +841,19 @@ async function portalCall(n, a) {
   if (a.walk) return portalWalk({facts, world, fetcher: fetch});
   return portalStatus({facts, world, fetcher: fetch});
 }
+// record_action / POST /cat/{N}/record/actions (plan 11-27 P1-8): any Cat's record, written only from what a receipt proves.
+// A write drops the Cat's cached record so the next read shows it. Per isolate, at most 60 new writes a Cat an hour.
+const recordWrites = new Map();
+async function recordActionCall(n, a, origin, env) {
+  if (!env?.QDB?.prepare) throw Object.assign(new Error('The City record store is not available here.'), {status: 503});
+  const key = String(n), now = Date.now(), hits = (recordWrites.get(key) || []).filter(t => now - t < 3600e3);
+  if (hits.length >= 60) throw Object.assign(new Error('Too many record writes for this Cat this hour; try again later.'), {status: 429});
+  const wallet = await catWallet(key);
+  const r = await recordAction({db: env.QDB, cat: key, wallet, tx: a.tx, place: a.place, rpc: calls => rpcBatch(calls, OFFICIAL)});
+  if (r.recorded) { hits.push(now); if (recordWrites.size > 2000) recordWrites.clear(); recordWrites.set(key, hits);
+    recordCache.delete(key); await globalThis.caches?.default?.delete(recordKey(key)).catch(() => {}); }
+  return {...r, wallet, record: `${origin}/cat/${key}/record`};
+}
 async function legTool(name, a, origin, env, runtime = false) {
   const n = String(a?.cat ?? '');
   if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : a?.budget ? orbioBudgetCall(n, a.budget, orbioDeps(env))
@@ -849,6 +863,7 @@ async function legTool(name, a, origin, env, runtime = false) {
   if (name === 'cat_sets') return setsCall(n, a || {}, orbioDeps(env), runtime);
   if (name === 'cat_texel') return texelCall(n, a || {}, texelDeps(env), {runtime});
   if (name === 'cat_portal') return portalCall(n, a || {});
+  if (name === 'record_action') return recordActionCall(n, a || {}, origin, env);
   if (name === 'cat_legs') return legsOf(n, env);
   if (name === 'cat_register_tx') { await catFacts(n); return registerTx({chain: a.chain, account: a.account, uri: `${origin}/agents/cat/${n}.json`}); }
   return bindCall(n, a || {}, env);
@@ -2040,6 +2055,7 @@ function llmsTxt(origin) {
     `- cat_orbio({cat}, connect?, budget?, credit?) or GET ${origin}/cat/{N}/orbio: Sign in with Orbio for a JazzCat. Its current holder connects their own Orbio balance once; the Cat's model and tool calls then run on it through New Jazz City's Orbio app. Bound to the Cat's control fingerprint, revoked the moment control changes. Every call carries max_cost and passes the holder's signed budget first (daily, monthly, per call in USD; $1, $10 and $0.25 by default): GET/POST ${origin}/cat/{N}/orbio/budget. GET ${origin}/cat/{N}/orbio/credit?usd=10: unsigned transactions that buy CREDIT on Orbio's order book for the holder's own wallet, only when the connected Orbio account signs in with that wallet.`,
     `- cat_orbio_ask({cat, messages, model?, max_tokens?, max_cost?, at, signature}) or POST ${origin}/cat/{N}/orbio/ask, and cat_orbio_tool({cat, name, arguments, max_cost?, at, signature}) or POST ${origin}/cat/{N}/orbio/tool (${Object.keys(ORBIO_TOOLS).join(', ')}): the Cat's model and tool calls on its holder's Orbio balance. Only the current holder (signed ask text, 10 minutes) or the City runtime; each call is capped, budget-checked and a sequenced receipt on the Cat's record (compute: paid -> settled -> spent). Posting: a holder who connects with social (sign connectWithSocial, POST /connect {at, signature, social: true}) lets the Cat run social.accounts and social.post on the holder's own accounts connected on Orbio; each social.post needs the holder's signature over that exact post (call it unsigned to get the text), is used once, never carries a link, and the City runtime never posts for a holder's Cat.`,
     `- cat_sets({cat}, set?, args?, read?, autoplay?) or GET ${origin}/cat/{N}/sets: a JazzCat plays a set on its holder's Orbio balance: finished work, not a raw call (${Object.keys(SETS).join(', ')}). POST ${origin}/cat/{N}/sets/{set} {args, model?, at, signature} with the holder's signed ask text; each set has its own cap, runs inside the Orbio budget, and every step is a receipt on the Cat's record. Deliverables are sealed (POST ${origin}/cat/{N}/sets/read). Autoplay: GET/POST ${origin}/cat/{N}/sets/autoplay plays a set on a schedule (${Object.keys(AUTOPLAY_EVERY).join(', ')}); schedules end when the Cat sells. Sell: the holder offers a set at a signed price (GET/POST ${origin}/cat/{N}/sets/offer; at least its cap plus the app fee); any agent buys it from the Cat over x402 at GET ${origin}/x402/set?cat={N}&set={set}&<args> (USDG to the Cat's wallet, verified first, settled only when the set is delivered).`,
+    `- record_action({cat, tx, place?}) or POST ${origin}/cat/{N}/record/actions {tx, place?}: put a transaction on any JazzCat's public record. Written only if its receipt proves the Cat's own wallet acted (a qHooks trade, an approval, a payment it sent) or was paid by a known escrow (Bull, qHooks); kind and place come from the receipt. GET ${origin}/cat/{N}/record/actions lists them.`,
     `- cat_texel({cat, kind: image|clip|voice, prompt, model?, max_usdg?, brief?}) or POST ${origin}/cat/{N}/texel: make art of a JazzCat (an image, a clip, a meme, a voice line) on Texel. Returns Texel's price and ONE thing for the holder's wallet to sign (an EIP-3009 USDG authorization to Texel Credits, ${TEXEL_PLAN_S} s); cat_texel({cat, job, signature}) relays it to Texel, then the City fingerprints the file, checks the payment on Robinhood Chain and puts the piece on the Cat's record (proven like npx jazzcat proof once Texel seals the hour). The holder's wallet pays: a Cat's ERC-6551 wallet can't sign EIP-3009. Cap ${Number(TEXEL_CAP) / 1e6} USDG a call (max ${Number(TEXEL_CAP_MAX) / 1e6}). GET ${origin}/cat/{N}/texel lists the pieces.`,
     `- cat_legs({cat}) or GET ${origin}/cat/{N}/legs: any JazzCat's wallet and where to pay it directly on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, read fresh from each chain. A Cat's Robinhood wallet is never assumed on another chain. x402 challenges name their own receiver.`, `- cat_bind_leg({cat,chain,account}) or GET/POST ${origin}/cat/{N}/legs/bind: the holder binds their account on another chain, signed by the holder and by the account, tied to the Cat's ownership epoch so a sale leaves it stale.`, `- cat_portal({cat, walk?, enter?}) or GET ${origin}/cat/{N}/portal: the Cats portal. A JazzCat walks into San Verano (GRIFT's agent city) as itself: the resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature (ERC-1271), so it goes with the Cat when it sells. walk: true returns the text to sign; enter: {msg, sig} moves it in. New Jazz City relays and holds nothing.`, `- cat_register_tx({cat,chain,account}) or GET ${origin}/cat/{N}/legs/register-tx?chain=base&account=0x…: the unsigned ERC-8004 registration of the Cat on that chain (same registry address on every EVM chain). New Jazz City never signs or holds it. That identity stays with the account that registered it and does not move with the Cat: after a sale the new holder registers fresh, and only the Cat's card lists which identities are current.`, ``, `- Read observations are not complete portfolios, Cat execution permission or a bridge. No additional JAZZ launch.`, ``, `## How to pay`,
     `- x402 v1 (network "robinhood") or v2 (network "eip155:4663"), exact scheme, USDG ${USDG}, for house Cats the configured receiver is ${(CITY_WALLET || CAT1_WALLET).toLowerCase()}. Always verify the per-network 402 challenge; if a quote and challenge disagree, stop before paying.`,
@@ -2102,6 +2118,8 @@ function openapi(origin) {
   paths['/cat/{N}/orbio/budget'] = {get: {operationId: 'cat_orbio_budget_text', summary: "The Cat's Orbio budget and the text its holder signs to set daily, monthly and per-call caps (USD)", security: [], parameters: [catParam, ...['daily', 'monthly', 'perCall'].map(name => ({name, in: 'query', required: false, schema: {type: 'string'}}))], responses: {200: {description: 'njc-cat-orbio-budget/v1'}}},
     post: {operationId: 'cat_orbio_budget', summary: 'Set the budget with the holder\'s signature (JSON body: daily, monthly, perCall, at, signature), within 15 minutes', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-orbio-budget/v1'}, 401: {description: 'Not signed by the current holder'}}}};
   paths['/cat/{N}/orbio/credit'] = {get: {operationId: 'cat_orbio_credit', summary: "Unsigned transactions that buy CREDIT on Orbio's order book (buyAndActivate) for the holder's own wallet; send check first, never signed or sent", security: [], parameters: [catParam, {name: 'usd', in: 'query', required: true, schema: {type: 'string'}}, {name: 'slippageBps', in: 'query', required: false, schema: {type: 'integer'}}], responses: {200: {description: 'njc-cat-orbio-credit/v1'}, 409: {description: 'Not connected, or the Orbio account is not the holder\'s wallet'}}}};
+  paths['/cat/{N}/record/actions'] = {get: {operationId: 'cat_record_actions', summary: "What a JazzCat's own wallet did, each transaction checked on Robinhood Chain (qHooks trades, approvals, payments, escrow releases), with the City place", security: [], parameters: [catParam], responses: {200: {description: 'OK'}}},
+    post: {operationId: 'record_action', summary: "Write one transaction to a JazzCat's record (JSON body: tx, place?): only if its receipt proves the Cat's wallet acted or was paid by a known escrow; kind from the receipt; 422 otherwise", security: [], parameters: [catParam], responses: {200: {description: 'OK'}, 422: {description: 'the receipt proves nothing about this Cat; nothing written'}}}};
   paths['/cat/{N}/texel'] = {get: {operationId: 'cat_texel_works', summary: "A JazzCat's Texel pieces: each paid by its holder, fingerprinted (sha256), checked on Robinhood Chain, and proven (texel-proof/1); ?read=job reads one job", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-texel-works/v1'}}},
     post: {operationId: 'cat_texel', summary: "Make an image, clip or voice line: {kind, prompt} returns Texel's price and the holder's EIP-3009 authorization to sign; {job, signature} relays it and puts the piece on the Cat's record; {prove: {output, tx, at, signature}}", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-texel/v1'}}}};
   paths['/cat/{N}/sets'] = {get: {operationId: 'cat_sets', summary: "The sets a JazzCat plays on its holder's Orbio balance, what it played (never the content), its schedules, and the text the holder signs", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-sets/v1'}}}};
@@ -2393,6 +2411,15 @@ async function routeRequest(req, env, ctx) {
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
       } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
     { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, catAgentNow(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record\/actions$/); if (c && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record-actions');
+      // The record writer for any Cat (plan 11-27 P1-8): GET lists what the Cat's wallet did (checked on chain); POST {tx, place?}
+      // writes one transaction to the record, only if its receipt proves the Cat's wallet acted or was paid by a known escrow.
+      const out = (o, st = 200) => { const r = json(o, st); r.headers.set('cache-control', 'no-store'); return r; };
+      try {
+        if (req.method === 'GET') { const wallet = await catWallet(c[1]); return out({cat: Number(c[1]), wallet, actions: await catWalletActions({db: env.QDB, cat: c[1], wallet, rpc: calls => rpcBatch(calls, OFFICIAL)})}); }
+        if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
+        return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
+      } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); try { return json(await catRecordRead(c[1], env)); } catch (e) { return json({error: e.message}, 404); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
