@@ -1,4 +1,5 @@
 import {raetoGateway} from './raeto-gateway.mjs';
+import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
@@ -1570,8 +1571,8 @@ const CONTROL_TOOL = {name: 'who_controls_agent', title: 'Who controls an ERC-80
 const QHOOKS_MCP = 'https://qhooks.com/mcp?ref=newjazzcity';
 // $JAZZ, once live (JAZZ_TOKEN): an unsigned buy through QHooks for the caller's own wallet, New Jazz City as referrer.
 let JAZZ_TOKEN = null;
-const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. $JAZZ has graduated from its Pons curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer. Unsigned only: your wallet checks, simulates and signs.',
-  inputSchema: {type: 'object', properties: {eth: {type: 'string', description: 'ETH to spend, e.g. "0.01"'}, usdg: {type: 'string', description: 'or a USDG value to spend in ETH at the live price, e.g. "5"'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
+const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. On Robinhood Chain: $JAZZ has graduated from its Pons curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer. From Base: pass from "base" and usdc (1-5000) and the plan is two Base transactions for your wallet (an exact USDC approval and a Relay deposit); Relay fills it and $JAZZ arrives on chain 4663, at your address or recipient. Unsigned only: your wallet checks, simulates and signs.',
+  inputSchema: {type: 'object', properties: {from: {type: 'string', enum: ['robinhood', 'base'], description: 'where you pay from (default robinhood)'}, eth: {type: 'string', description: 'ETH to spend, e.g. "0.01"'}, usdg: {type: 'string', description: 'or a USDG value to spend in ETH at the live price, e.g. "5"'}, usdc: {type: 'string', description: 'from base: USDC on Base to spend, e.g. "5" (1-5000)'}, recipient: {type: 'string', description: 'from base: where $JAZZ lands on chain 4663 (default: trader)'}, trader: {type: 'string', description: 'the wallet that will sign'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
 // Free: the agent check-up (planted orders, hidden characters, look-alike addresses, risky tools) for any skill, memory
 // note, MCP config or tool description. Text in, or an https URL to a public file.
 const CHECKUP_TOOL = {name: 'agent_checkup', title: 'Check an agent\'s instructions, skills, MCP config or tool descriptions for poisoning',
@@ -2529,6 +2530,8 @@ export default {
         // Since graduation the curve plan refuses; then (or when the caller asks for eth) the graduated QHooks route answers.
         let r;
         // Any curve failure falls through: input errors are re-checked by the graduated route itself.
+        // From Base: USDC on Base buys $JAZZ on 4663 through Relay (base-buy.mjs checks every step before it answers).
+        if (a.from === 'base' || (a.usdc != null && a.eth == null && a.usdg == null)) { const rb = await jazzBuyFromBase(a); return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb}); }
         if (a.eth == null) { try { r = await jazzBuyPlan(a); } catch {} }
         if (!r) r = await jazzBuyGraduated(a, {qhooks: qhooksCall, referrer: CITY_WALLET || NJC_TREASURY});
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
