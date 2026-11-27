@@ -18,7 +18,10 @@ const MODELS = {data: [
   {id: DEFAULT_MODEL, pricing: {prompt: '0.000002', completion: '0.00001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-opus-x', pricing: {prompt: '0.00001', completion: '0.0001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-tiered', pricing: {prompt: '0.000001', completion: '0.000005', overrides: [{min_prompt_tokens: 100000, prompt: '0.000004', completion: '0.00002'}]}, architecture: {output_modalities: ['text']}},
-  {id: 'acme/image-only', pricing: {prompt: '0', completion: '0', image: '0.04'}, architecture: {output_modalities: ['image']}}]};
+  {id: 'acme/image-only', pricing: {prompt: '0', completion: '0', image: '0.04'}, architecture: {output_modalities: ['image']}},
+  // Orbio's own models list their parameters and refuse any other (orbio/deepseek-v4.1-flash-uncensored lists no max_cost).
+  {id: 'orbio/own-flash', pricing: {prompt: '0.00000013', completion: '0.0000005'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'temperature', 'reasoning', 'include_reasoning']},
+  {id: 'orbio/no-limit', pricing: {prompt: '0.00000013', completion: '0.0000005'}, architecture: {output_modalities: ['text']}, supported_parameters: ['temperature']}]};
 // Orbio's endpoints, with knobs for each test: refresh refusals, chat and tool answers, the balance, the price list.
 function fixture(t, {now = 1795600000, wallet = '0x' + 'C'.repeat(40)} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
@@ -38,6 +41,7 @@ function fixture(t, {now = 1795600000, wallet = '0x' + 'C'.repeat(40)} = {}) {
       : Response.json({object: 'key', balance: {currency: 'USD', available: '5', used: '0.001', available_micro_usd: state.key.available, used_micro_usd: state.key.used}, app: {client_id: 'orbio_app_1', fee_bps: state.key.fee}});
     if (u === ORBIO.gateway + '/chat/completions') {
       if (state.chat.status !== 200) return Response.json({error: state.chat.error || {message: 'internal kaboom ' + init.headers.authorization, code: 'server_error'}}, {status: state.chat.status});
+      if (state.chat.reply) return Response.json({model: body.model, choices: [{message: {content: state.chat.reply.content}}], usage: state.chat.reply.usage});
       return Response.json({model: body.model, choices: [{message: {content: state.chat.echo ? 'ok from ' + init.headers.authorization : 'ok'}}], usage: {total_tokens: 12, ...(state.chat.cost != null ? {cost: state.chat.cost} : {})}},
         {headers: state.chat.header ? {'x-orbio-cost': state.chat.header} : {}}); }
     if (u.startsWith(ORBIO.gateway + '/tools/')) {
@@ -735,4 +739,45 @@ test('app fee: the rate Orbio reports is the rate counted, 0 on the app owner\'s
   const k = fixture(t); k.state.key.status = 503; await connected(k); k.state.tool.header = '0.010000';
   const d = await orbioTool('7', {name: 'web.search', arguments: {query: 'jazz'}}, k.deps, {runtime: true});
   assert.equal(d.spend.appFeeBps, 1000);
+});
+
+const chats = f => f.state.calls.filter(c => c.url === ORBIO.gateway + '/chat/completions');
+test('Orbio\'s own models get only the parameters they list (no max_cost: tg-4d\'s unsupported_parameter); the cap holds on our side', async t => {
+  const f = fixture(t); await connected(f); f.state.chat.cost = 0.0001;
+  const r = await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 500, max_cost: '0.01', messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  const sent = chats(f).at(-1).body;
+  assert.deepEqual(Object.keys(sent).sort(), ['max_tokens', 'messages', 'model']); assert.equal(sent.max_tokens, 500);
+  assert.equal(r.maxTokens, 500); assert.ok(Number(r.spend.maxCost) <= 0.01, 'the reservation stays inside the cap');
+  // a cap too small for the asked tokens cuts max_tokens down, as for any model
+  await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 4000, max_cost: '0.000300', messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.ok(chats(f).at(-1).body.max_tokens < 4000 && chats(f).at(-1).body.max_tokens * 0.5 <= 300, 'max_tokens fits the cap');
+  // other models keep Orbio's max_cost too
+  await orbioAsk('7', {messages: [{role: 'user', content: 'hi'}], max_cost: '0.05'}, f.deps, {runtime: true});
+  assert.ok('max_cost' in chats(f).at(-1).body);
+});
+
+test('a model with no token limit is refused before anything is reserved or called', async t => {
+  const f = fixture(t); await connected(f); const before = chats(f).length;
+  await assert.rejects(orbioAsk('7', {model: 'orbio/no-limit', messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), e => e.status === 400 && /no token limit/.test(e.message));
+  assert.equal(chats(f).length, before); assert.equal(rows(f).length, 0);
+});
+
+test('a reply that went all to reasoning says so', async t => {
+  const f = fixture(t); await connected(f);
+  f.state.chat.reply = {content: '', usage: {cost: 0.0001, completion_tokens: 200, completion_tokens_details: {reasoning_tokens: 199}}};
+  const r = await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 200, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.equal(r.answer, ''); assert.match(r.note, /199 of its 200 tokens reasoning/);
+});
+
+test('a call that cannot carry max_cost counts a token per byte of prompt, so dense text cannot push it past the cap (Codex #213)', async t => {
+  const f = fixture(t); await connected(f);
+  const dense = Array.from({length: 4000}, (_, i) => String.fromCharCode(33 + (i * 7919) % 94)).join(''); // high-entropy ASCII
+  // at 0.13 micro-USD a token, 4,000 bytes is up to ~0.00053 USD of prompt: a 0.0004 cap leaves no room, so nothing runs
+  await assert.rejects(orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 100, max_cost: '0.0004', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true}), e => e.status === 402);
+  assert.equal(chats(f).length, 0);
+  const r = await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 100, max_cost: '0.01', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true});
+  assert.ok(Number(r.spend.maxCost) * 1e6 >= (4000 + 16 + 64) * 0.13, 'the reservation covers a token per byte');
+  // a model that takes max_cost keeps the lighter estimate (Orbio stops it at the cap)
+  await orbioAsk('7', {max_tokens: 100, max_cost: '0.01', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true});
+  assert.ok('max_cost' in chats(f).at(-1).body);
 });

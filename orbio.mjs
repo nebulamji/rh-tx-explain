@@ -274,6 +274,34 @@ async function keyRead(cat, holder, token, deps) {
 }
 // A chat model's price per token in micro-USD, at its highest tier, from Orbio's public catalogue (kept an hour).
 const modelCache = new WeakMap();
+// What Orbio's price list says about a model: its highest per-token prices (micro-USD) and the request parameters it
+// takes (supported_parameters). Orbio's own models (orbio/*) refuse any parameter they don't list with
+// unsupported_parameter (tg-4d, 11-27: orbio/deepseek-v4.1-flash-uncensored, which lists no max_cost), so for those the
+// request carries only listed parameters and the cost cap is kept on the City's side: the budget reservation and a
+// max_tokens worked out from the cap, which bound what the call can cost at the listed prices.
+const MODEL_ID = /^[a-z0-9~-]+\/[a-z0-9.:-]+$/i;
+export async function checkModel(model, deps) {
+  if (typeof model !== 'string' || !MODEL_ID.test(model)) throw fail('model is an Orbio model id such as ' + DEFAULT_MODEL + '. GET https://www.orbio.so/api/v1/models lists them.', 400);
+  const info = await modelPrice(model, deps);
+  if (info.own && info.params && !info.params.has('max_tokens') && !info.params.has('max_completion_tokens'))
+    throw fail(`${model} takes no token limit, so the City cannot cap what a call to it costs; nothing was called.`, 400);
+  return info;
+}
+// Before a set's first paid step: who is asking, whether the Cat is connected, then whether Orbio takes the model, so a
+// model Orbio would refuse costs nothing (tg-4d, 11-27: the set's searches were paid before the model call was refused).
+// model is null for a set that never calls a chat model (portrait): it still needs the signer and the connection.
+export async function preflight(cat, {at, signature} = {}, model, deps, runtime = false) {
+  configured(deps);
+  await authorize(cat, {at, signature}, deps, runtime);
+  const live = await liveGrant(cat, deps); if (!live.row) throw noGrant(cat, live);
+  return model == null ? null : checkModel(model, deps);
+}
+// The body of one chat call: for an orbio/* model, only the parameters it lists.
+export function chatRequest(model, info, {messages, maxTokens, maxCost}) {
+  if (!info.own || !info.params) return {model, messages, max_tokens: maxTokens, max_cost: credit(maxCost)};
+  return {model, messages, ...(info.params.has('max_tokens') ? {max_tokens: maxTokens} : {max_completion_tokens: maxTokens}),
+    ...(info.params.has('max_cost') ? {max_cost: credit(maxCost)} : {})};
+}
 async function modelPrice(model, deps) {
   const now = sec(deps.clock()); let c = modelCache.get(deps.fetcher);
   if (!c || now - c.at > MODELS_TTL_S) {
@@ -287,7 +315,8 @@ async function modelPrice(model, deps) {
   const top = k => Math.max(...tiers.map(t => Number(t?.[k])).filter(Number.isFinite)), out = m.architecture?.output_modalities;
   const prompt = top('prompt'), completion = top('completion');
   if (!(prompt >= 0) || !(completion >= 0) || (Array.isArray(out) && !out.includes('text'))) throw fail(model + ' has no per-token text price, so its cost cannot be capped. Pick a chat model.', 400);
-  return {prompt: prompt * MICRO, completion: completion * MICRO};
+  return {prompt: prompt * MICRO, completion: completion * MICRO, own: /^orbio\//i.test(model),
+    params: Array.isArray(m.supported_parameters) ? new Set(m.supported_parameters.map(String)) : null};
 }
 
 // Only the City's runtime (its own secret) or the Cat's current holder (a signed askMessage under 10 minutes old) can
@@ -457,10 +486,15 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
     throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
   if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw fail('messages are over ' + MAX_PROMPT_CHARS + ' characters.', 400);
-  const want = typeof model === 'string' && /^[a-z0-9~-]+\/[a-z0-9.:-]+$/i.test(model) ? model : DEFAULT_MODEL;
+  const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
-  const price = await modelPrice(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
-  const promptTokens = Math.ceil(body.reduce((n, m) => n + enc.encode(m.content).length, 0) / 2) + 8 * body.length, promptCost = Math.ceil(promptTokens * price.prompt);
+  const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
+  // The prompt's cost at most. With Orbio's max_cost on the call, bytes / 2 is a fair bound, since Orbio stops the call at
+  // the cap anyway. A call that cannot carry max_cost (an orbio/* model that doesn't list it) has only this bound to keep
+  // it under the cap, so it counts a token per UTF-8 byte, the most a byte-level tokenizer can make, plus framing for
+  // each message and the chat template (Codex #213).
+  const bytes = body.reduce((n, m) => n + enc.encode(m.content).length, 0), uncapped = !!(price.own && price.params && !price.params.has('max_cost'));
+  const promptTokens = uncapped ? bytes + 16 * body.length + 64 : Math.ceil(bytes / 2) + 8 * body.length, promptCost = Math.ceil(promptTokens * price.prompt);
   const {res, p, spend} = await spendCall(cat, {kind: 'model', name: want, via,
     plan: room => {
       const cap = ceiling == null ? room : Math.min(room, ceiling);
@@ -471,11 +505,13 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
     },
     send: (token, p) => orbioCall(deps, ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
-      body: JSON.stringify({model: want, messages: body, max_tokens: p.maxTokens, max_cost: credit(p.maxCost)})}),
+      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost}))}),
     done: res => Array.isArray(res.j?.choices) && res.j.choices.length > 0}, deps);
-  const j = res.j;
-  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: j.choices[0].message?.content ?? '', usage: j.usage ?? null,
-    maxTokens: p.maxTokens, spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
+  const j = res.j, answer = j.choices[0].message?.content ?? '', reasoning = Number(j.usage?.completion_tokens_details?.reasoning_tokens) || 0;
+  // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
+  const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens.` : undefined;
+  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer, usage: j.usage ?? null,
+    maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }
 
 // The Cat runs one Orbio tool from the allowlist on its holder's balance. Its cap is the smallest of the tool's own cap,

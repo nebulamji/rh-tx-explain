@@ -11,7 +11,7 @@
 // Chain to the Cat's own wallet); the City verifies the payment, plays the set on the holder's Orbio balance, and settles
 // only when the set is delivered, so a set that fails is never charged. The price can never be below the set's cap plus
 // the app fee, so a sale never costs the holder more than it pays. Offers end when the Cat sells.
-import {orbioAsk, orbioTool, seal, unseal, askMessage} from './orbio.mjs';
+import {orbioAsk, orbioTool, seal, unseal, askMessage, preflight} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
 import {listed, BLOCKLIST} from './blocklist.mjs';
 import {skeleton} from './lookalike.mjs';
@@ -162,7 +162,7 @@ export const SETS = Object.freeze({
         read: warning ? warning + '\n\n' + read : read, posts, ...(own ? {own} : {})};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',
-    args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000, sellable: false, // a slow render could settle before the buyer can collect it
+    args: {style: 'text, up to 200 characters (optional)'}, cap: 250_000, sellable: false, chat: false, // a slow render could settle before the buyer can collect it; no chat model (Codex #213)
     check: a => ({style: a.style == null || a.style === '' ? 'smoky late-night club, warm stage light' : text(a.style, 'style', 200)}),
     async play(run, a, ctx) {
       const prompt = `JazzCat #${ctx.cat}, a cat jazz musician with an instrument, ${a.style}. Original art, no text.`;
@@ -196,6 +196,9 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
   const note = spend => { receipts.push(spend.receipt); charged += parseUsd(spend.charged, 'charged'); fee = spend.appFeeBps ?? fee; };
   const room = () => { const l = left(); if (l < 1) throw fail(`The ${name} set reached its cap ($${usd(set.cap)}), so it stopped; what it spent is on the Cat's record.`, 402, {degraded: true}); return usd(l); };
   const as = runtime && via === 'holder-service' ? 'holder-service' : runtime; // each step's receipt says what the run was for
+  // Who is asking, the connection, then the model, all before the first paid step: a model Orbio would refuse costs
+  // nothing (tg-4d, 11-27: the set's searches were paid before Orbio refused the model call).
+  await preflight(cat, auth, set.chat === false ? null : input?.model || SET_MODEL, deps, as);
   const run = {
     async tool(tool, a, {soft = false, share = null} = {}) {
       const max_cost = share == null ? room() : (share >= 1 ? usd(share) : room());

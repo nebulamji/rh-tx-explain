@@ -12,7 +12,8 @@ function d1(db) {
     return {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
       run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; }};
 }
-const MODELS = {data: [SET_MODEL, DEFAULT_MODEL].map(id => ({id, pricing: {prompt: '0.0000001', completion: '0.0000005'}, architecture: {output_modalities: ['text']}}))};
+const MODELS = {data: [...[SET_MODEL, DEFAULT_MODEL].map(id => ({id, pricing: {prompt: '0.0000001', completion: '0.0000005'}, architecture: {output_modalities: ['text']}})),
+  {id: 'orbio/own-flash', pricing: {prompt: '0.00000013', completion: '0.0000005'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']}]};
 // Orbio with each tool's answer and cost set per test.
 function fixture(t, {now = 1795600000} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
@@ -31,7 +32,7 @@ function fixture(t, {now = 1795600000} = {}) {
     if (u === ORBIO.token) { state.issued++; return Response.json({access_token: 'at' + state.issued, refresh_token: 'rt' + state.issued, expires_in: 3600, scope: 'openid wallet balance inference tools'}); }
     if (u === ORBIO.revoke) return new Response(null, {status: 200});
     if (u === ORBIO.userinfo) return Response.json({sub: 'u1', wallet_address: HOLDER});
-    if (u === ORBIO.models) return Response.json(MODELS);
+    if (u === ORBIO.models) return state.modelsDown ? new Response('down', {status: 503}) : Response.json(MODELS);
     if (u === ORBIO.gateway + '/key') return Response.json({balance: {available_micro_usd: state.available, used_micro_usd: '0'}, app: {fee_bps: 1000}});
     if (u === ORBIO.gateway + '/chat/completions') return Response.json({model: body.model, choices: [{message: {content: state.chat.answers?.length ? state.chat.answers.shift() : state.chat.answer}}], usage: {cost: state.chat.cost}});
     if (u.startsWith(ORBIO.gateway + '/tools/')) {
@@ -370,4 +371,24 @@ test('token check: a symbol padded with invisible characters past the display cl
   f.state.tools['chain.read'].result = () => ({name: 'Dollar', symbol: padded, decimals: 6});
   const r = await playSet('7', 'token', asHolder(f, {args: {token: FAKE_NEW}}), f.deps);
   assert.equal(r.deliverable.fake, true); assert.match(r.deliverable.read, /^Warning: /);
+});
+
+test('a set checks its model before the first paid step: an unknown or malformed model costs nothing; Orbio\'s own model plays (tg-4d)', async t => {
+  const f = fixture(t); await connected(f);
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'orbio/not-a-model'}), f.deps), e => e.status === 400 && /no model/.test(e.message));
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'not a model id'}), f.deps), e => e.status === 400);
+  assert.equal(spent(f).length, 0, 'no search was paid for');
+  const r = await playSet('7', 'research', asHolder(f, {args: {question: 'q?'}, model: 'orbio/own-flash'}), f.deps);
+  assert.equal(r.deliverable.answer, 'The answer [1].');
+  const ask = spent(f).find(c => /completions$/.test(c.url)).body;
+  assert.equal(ask.model, 'orbio/own-flash'); assert.equal(ask.max_cost, undefined); assert.equal(ask.max_tokens, 700 + 1536);
+});
+
+test('portrait never calls a chat model, so it plays while Orbio\'s model list is down (Codex #213); a chat set waits', async t => {
+  const f = fixture(t); await connected(f); f.state.modelsDown = true;
+  const r = await playSet('7', 'portrait', asHolder(f), f.deps);
+  assert.deepEqual(r.deliverable.images, ['https://img.example/1.png']);
+  await assert.rejects(playSet('7', 'research', asHolder(f, {args: {question: 'q?'}}), f.deps), e => e.status === 503);
+  assert.equal(spent(f).filter(c => c.url.endsWith('/web.search')).length, 0, 'the research set paid for nothing');
+  await assert.rejects(playSet('7', 'portrait', {}, f.deps), e => e.status === 401, 'portrait still needs the holder');
 });
