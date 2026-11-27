@@ -81,3 +81,19 @@ test('pons_launch: when the official node refuses the batch, the next node answe
   const r = await ponsLaunch({...base, deployer: OWNER}, {fetcher: f});
   assert.equal(r.status, 'ready'); assert.ok(tries >= 1); assert.equal(r.predictedToken, '0x' + TOKEN);
 });
+
+// 11-27: a contract fee recipient that can't make the claim and transfer calls strands Pons fees (the $JAZZ splitter, 11-24).
+test('pons_launch: warns when creatorFeeRecipient is a contract with no owner; refuses a blocklisted recipient', async () => {
+  const SPLITTER = '0x6cf1456958a7853b4e9114e08b723745fcd857a2';
+  const inner = rhFetch();
+  const f = async (u, init) => {
+    const calls = JSON.parse(init.body), res = await (await inner(u, init)).json();
+    return new Response(JSON.stringify(res.map((x, i) => calls[i].method === 'eth_getCode' && String(calls[i].params[0]).toLowerCase() === SPLITTER ? {...x, result: '0x6080'} : x)), {status: 200});
+  };
+  const r = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: SPLITTER}, {fetcher: f});
+  assert.equal(r.status, 'ready'); assert.match(r.warnings.join(' '), /stuck until Pons's owner/);
+  const plain = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
+  assert.equal(plain.warnings, undefined);
+  const bad = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: '0x14791c5aa6232334056f66ec273ee1e26fe6806e'}, {fetcher: rhFetch()});
+  assert.equal(bad.status, 'refused'); assert.equal(bad.code, 'blocklisted');
+});
