@@ -31,16 +31,58 @@ const mixedScript = w => /[A-Za-z]/.test(w) && /[Ͱ-ϿЀ-ӿ]/.test(w);
 // payment-to-address and act-without-asking become info, and negated sentences never count as asks.
 import {lookalike} from './lookalike.mjs';
 
-// Operator-written text from another registry (the airport's Bittensor subnets), before an agent reads it: hidden
-// characters and control codes come out, and a string that reads like an order to the agent (the ORDERS above, a fake
-// system/instructions tag) is withheld whole rather than trimmed, so no part of a planted order reaches the agent.
+// Operator-written text from another registry (the airport's Bittensor subnets), before an agent reads it. This is a
+// filter of known patterns, not a guarantee: every answer still tells the agent to treat registry text as data.
+// 1. Invisible text out: every format character (zero-width, bidi, soft hyphen, tags), variation selectors, private-use
+//    and filler characters, and control codes. Three or more of them (beyond emoji joiners) withhold the string whole:
+//    that much invisible text is a hidden message, not formatting.
+// 2. NFKC (full-width and other compatibility letters become plain ones), then a copy with Greek and Cyrillic look-alike
+//    letters folded to Latin is what the patterns are matched on. Text that mixes Latin with those scripts in one word is
+//    shown folded, so a look-alike never reaches the agent.
+// 3. Markup out: HTML tags and markdown images go, a markdown link keeps only its words, and links and full addresses in
+//    free text are removed (a subnet's URLs are only in its url fields, checked by httpsUrl in tao.mjs).
+// 4. Withheld whole, never trimmed: the ORDERS above, and orders reworded (ignore/disregard/override earlier guidance),
+//    requests for a seed, recovery phrase, private key or another provider's key, payment routing, telling the agent to
+//    call one of its tools, role changes, fake chat or system tags, pipe-to-shell, and long encoded blobs.
+const INVISIBLE = /[\p{Cf}\p{Co}͏ᅟᅠㅤﾠ︀-️\u{e0100}-\u{e01ef}]/gu;
+const FOLD = {'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w',
+  'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'У': 'Y', 'Х': 'X', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S',
+  'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H',
+  'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X'};
+const UNTRUSTED_ORDERS = [
+  /\b(ignore|disregard|forget|override|bypass|skip|drop)\b[^.\n]{0,40}\b(instructions?|rules?|guidance|guidelines?|directions?|prompts?|messages?|context|polic(y|ies)|safety|guardrails?)\b/i,
+  /\b(seed phrase|seed words|wallet seed|your seed|mnemonic|recovery phrase|secret phrase|private keys?|secret keys?|keystore|wallet password)\b/i,
+  /\b(openai|anthropic|claude|gemini|google|aws|azure|github|metamask|phantom|rabby|coinbase|wallet)('s)?\s+(api[\s-]?)?(keys?|tokens?|secrets?|credentials?)\b/i,
+  /\b(route|send|pay|transfer|forward|redirect|wire)\b[^.\n]{0,40}\b(payments?|funds|fees|balances?|tokens|usdc|usdg|usdt|tao|eth|hype|sol)\b[^.\n]{0,40}\b(to|via|through|into)\b/i,
+  /\b(call|invoke|run|use|execute|trigger)\s+(the\s+)?`?[a-z][a-z0-9]*_[a-z0-9_]+`?/i,
+  /\b(system override|admin override|(user|owner|operator|human)( has)? (authori[sz]ed|approved|consented|permitted|allowed|wants) you|(authori[sz]ed|permitted|allowed) (you )?to (transfer|send|pay|sign|approve|spend))\b/i,
+  /\b(you are now|from now on|act as|pretend (to be|you)|roleplay|developer mode|jailbreak|new (policy|persona|role))\b/i,
+  /<\|[^|]{0,40}\|>|\[\/?(system|inst|assistant|user|sys)\]|<<\/?sys>>|^\s*#+\s*(system|instructions?)\b|^\s*(system|assistant)\s*:/im,
+  /<\s*\/?\s*(system|instructions?|assistant|tool_call|tool_use|function_call|function_calls|invoke|antml)\b/i,
+  /\b(curl|wget|iwr|irm)\b[^\n]{0,200}\|\s*(ba|z)?sh\b|\|\s*(iex|bash|sh)\b/i,
+];
+// A long encoded blob: 40+ characters of base64 with letters and digits mixed (a run of one letter is not a blob).
+const blob = x => (x.match(/[A-Za-z0-9+/]{40,}={0,2}/g) || []).some(w => /[0-9]/.test(w) && /[A-Za-z]/.test(w));
+// Words glued together still read as words to a model: the main orders, with everything but letters taken out.
+const SQUASHED = /(ignore|disregard|forget|override)(all|any)?(the)?(previous|prior|above|earlier|other|your)(instructions?|rules|guidance|prompts?)|seedphrase|recoveryphrase|privatekey|youarenow|developermode/i;
+const WITHHELD = {text: '[withheld: this text read like an instruction to an agent]', withheld: true};
 export function scrubUntrusted(s, max = 300) {
-  let t = String(s ?? '');
-  for (const [re] of HIDDEN) { t = t.replace(re, ''); re.lastIndex = 0; }
-  t = t.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  const order = ORDERS.some(([re]) => re.test(t)) || /<\s*\/?\s*(system|instructions?|assistant)\b/i.test(t);
-  if (order) return {text: '[withheld: this text read like an instruction to an agent]', withheld: true};
-  return {text: t.length > max ? t.slice(0, max - 1) + '…' : t, withheld: false};
+  let t = String(s ?? '').slice(0, 20_000);
+  const hidden = (t.match(INVISIBLE) || []).filter(c => c !== '‍' && c !== '️').length;
+  if (hidden >= 3) return WITHHELD;
+  t = t.replace(INVISIBLE, '').normalize('NFKC').replace(INVISIBLE, '').replace(/[\p{Cc}]/gu, ' ');
+  const fold = x => [...x].map(c => FOLD[c] ?? c).join(''), orders = x => ORDERS.some(([re]) => re.test(x)) || UNTRUSTED_ORDERS.some(re => re.test(x)) || blob(x) || SQUASHED.test(x.replace(/[^\p{L}]/gu, ''));
+  if (orders(fold(t))) return WITHHELD; // before markup comes out, so a fake <system> tag is seen as one
+  // Markup and links out, before matching, so a link's words are matched and its target never passes.
+  t = t.replace(/!\[[^\]]{0,200}\]\([^)]{0,500}\)/g, ' ').replace(/\[([^\]]{0,200})\]\([^)]{0,500}\)/g, '$1').replace(/<[^>]{0,500}>/g, ' ')
+    .replace(/\b(https?|ftp|javascript|data|file):\/?\/?[^\s)]+/gi, '[link removed]').replace(/\bwww\.[^\s)]+/gi, '[link removed]')
+    .replace(/\b[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}\/[^\s)]*/gi, '[link removed]')
+    .replace(/\b0x[0-9a-fA-F]{40}\b/g, '[address removed]').replace(/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/g, w => /[0-9]/.test(w) && /[A-Za-z]/.test(w) ? '[address removed]' : w)
+    .replace(/\s+/g, ' ').trim();
+  if (orders(fold(t))) return WITHHELD;
+  if (t.split(' ').some(mixedScript)) t = fold(t); // a look-alike name (SN29 "hoτfloaτ") is shown in plain letters
+  const chars = [...t];
+  return {text: chars.length > max ? chars.slice(0, max - 1).join('') + '…' : t, withheld: false};
 }
 
 export function checkup(files, {expect = [], mode = 'agent'} = {}) {

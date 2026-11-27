@@ -2,6 +2,7 @@
 // the no-key services it lists actually answer? Runs against production (or EVAL_BASE). Read-only: GET and tools/call only.
 // node evals/airport-eval.mjs [--json out.json]
 import fs from 'node:fs';
+import {httpsUrl} from '../tao.mjs';
 const BASE = process.env.EVAL_BASE || 'https://njc-tx-explain.departmentofjazz.workers.dev';
 const UA = 'new-jazz-city-airport-eval/1';
 const out = process.argv.includes('--json') ? process.argv[process.argv.indexOf('--json') + 1] : null;
@@ -66,7 +67,10 @@ for (const s of top) {
   const svc = (d.services || []).find(x => x.key === 'none' && x.method === 'GET' && x.live === 'ok' && !/[{}%]/.test(x.url));
   if (!svc) { report.work.push({netuid: s.netuid, name: s.name, called: false, why: 'no no-key live GET service listed'}); continue; }
   const t = Date.now();
-  try { const r = await fetch(svc.url, {headers: {'user-agent': UA, accept: 'application/json, */*'}, redirect: 'follow', signal: AbortSignal.timeout(10000)});
+  // A registry-listed URL is never followed through a redirect (the machine running the eval could be sent to its own
+  // internal services); a 3xx counts as an answer, not as work done.
+  if (!httpsUrl(svc.url)) { report.work.push({netuid: s.netuid, name: s.name, called: false, why: 'url refused by httpsUrl'}); continue; }
+  try { const r = await fetch(svc.url, {headers: {'user-agent': UA, accept: 'application/json, */*'}, redirect: 'manual', signal: AbortSignal.timeout(10000)});
     const body = await r.arrayBuffer();
     report.work.push({netuid: s.netuid, name: s.name, called: true, url: svc.url, status: r.status, ok: r.ok, bytes: body.byteLength, ms: Date.now() - t, type: r.headers.get('content-type')});
   } catch (e) { report.work.push({netuid: s.netuid, name: s.name, called: true, url: svc.url, ok: false, error: String(e.message).slice(0, 80), ms: Date.now() - t}); }
