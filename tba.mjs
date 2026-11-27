@@ -68,5 +68,5 @@ export async function tbaRead(account, chain = 'base') {
   return {chain, chainId: CHAIN_ID[chain], account: a, nft, owner, ownerKind, state: state ? BigInt(state).toString() : null, isLocked, lockedUntil,
     callers, overrides, lockHistory: lockEvents, coverage: covered,
     verdict: live.length || liveO.length ? 'not clean: someone besides the owner can act' : isLocked ? 'clean but locked' : 'clean: only the NFT holder can act',
-    flags, by: `JazzCat #1 (agent #26063), New Jazz City: read from ${chain === 'base' ? 'Base' : 'Robinhood Chain'}`};
+    flags, by: `JazzCat #1 (agent #26026), New Jazz City: read from ${chain === 'base' ? 'Base' : 'Robinhood Chain'}`};
 }

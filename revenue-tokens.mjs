@@ -54,5 +54,5 @@ export async function revenueTokens({rpc}) {
   }
   return {chainId: 4663, asOfBlock: Number(latest), tokens, flagged: tokens.filter(t => t.creatorTopUp).length,
     note: 'Sync income is what a token\'s doors delivered; bonus income is a depositBonus anyone can make. A creator\'s own bonus raises the income holders see without any pool, fee or agent earning it. A depositor funded by the creator is not traced here.',
-    by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
+    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
 }

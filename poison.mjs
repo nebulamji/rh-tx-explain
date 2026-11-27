@@ -138,7 +138,7 @@ async function read(address) {
     realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
     lookalikes, poisoned: poisoned.slice(0, 25), blocklisted, flags,
     verdict: lookalikes.length || poisoned.length || blocklisted.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
-    by: 'JazzCat #1 (agent #26063), New Jazz City: read from Robinhood Chain'};
+    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
   return {me, result, known, seen, poisoned};
 }
 export async function poisonCheck(address) { return (await read(address)).result; }

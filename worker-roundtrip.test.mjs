@@ -49,7 +49,9 @@ test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quo
   assert.deepEqual(derive(r.mcp.accepts),byNetwork);
   assert.ok(r.docs.includes(CITY));
   assert.equal(addr(r.root.paid.payTo),CITY);
-  assert.match(r.root.by,/26063/);
+  assert.match(r.root.by,/26026/); // Cat #1 names its bound agent (bug #5); #26063 is only its earlier registration
+  assert.match(r.docs,/Sold by JazzCat #1, ERC-8004 agent #26026/); assert.match(r.docs,/City wallet, ERC-8004 agent #26221/);
+  assert.equal(r.card.identity.agentId, 26026); assert.deepEqual(r.card.identity.earlier, [26063]);
  }
  assert(attemptedRemote.length>0);onlyProxy();
 });
