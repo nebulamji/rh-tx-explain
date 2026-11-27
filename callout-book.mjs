@@ -9,7 +9,7 @@ export const CALLOUTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callouts(n INTEGER P
   nonce TEXT NOT NULL UNIQUE, note TEXT, issued TEXT NOT NULL, received_at INTEGER NOT NULL, block INTEGER NOT NULL, sig TEXT NOT NULL, prev TEXT NOT NULL,
   hash TEXT NOT NULL, method TEXT, scored24 REAL, multiple24 REAL, peak24 REAL, rug24 INTEGER, flagged INTEGER, symbol TEXT, score_json TEXT, scored_at INTEGER)`;
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_callout_grants(id INTEGER PRIMARY KEY, holder TEXT NOT NULL, agent TEXT NOT NULL, cats TEXT NOT NULL,
-  expires INTEGER NOT NULL, nonce TEXT NOT NULL UNIQUE, issued TEXT NOT NULL, sig TEXT NOT NULL, created_at INTEGER NOT NULL)`;
+  expires INTEGER NOT NULL, nonce TEXT NOT NULL UNIQUE, issued TEXT NOT NULL, sig TEXT NOT NULL, created_at INTEGER NOT NULL, epochs TEXT)`;
 export const GRANT_MAX_MS = 90 * 24 * 3600_000, GRANT_ISSUE_WINDOW_MS = 24 * 3600_000; // a holder signs a grant by hand, so a day; the nonce stops replay
 export const ISSUE_WINDOW_MS = 5 * 60_000, PER_CAT_PER_DAY = 10, SAME_COIN_MS = 24 * 3600_000, FINAL_AFTER_MS = 24 * 3600_000 + 10 * 60_000;
 export const RANK_FLOOR = 50, Z = 1.96, Z_VERIFIED = 3.7;
@@ -23,19 +23,31 @@ export function calloutMessage({cat, token, nonce, issued}) {
 async function ensureBook(db) {
   await db.prepare(CALLOUTS_SQL).run(); await db.prepare(GRANTS_SQL).run();
   try { await db.prepare('ALTER TABLE njc_callouts ADD COLUMN agent TEXT').run(); } catch {} // books created before grants
+  try { await db.prepare('ALTER TABLE njc_callout_grants ADD COLUMN epochs TEXT').run(); } catch {} // grants before epochs (none in production)
 }
-export function grantMessage({cats, agent, expires, nonce, issued}) {
-  return `New Jazz City Cat Calls grant v1\ncats: ${cats.join(',')}\nagent: ${String(agent).toLowerCase()}\nexpires: ${expires}\nnonce: ${nonce}\nissued: ${issued}\nThe agent may post Cat Calls for these Cats until the expiry, or until a Cat changes hands. Revoke by granting the same Cats to another agent.`;
+// v2 (11-27, Standard No. 1): the grant names each Cat's control fingerprint (the Call Book resolver's controlOf), so it is
+// bound to this ownership epoch. A v1 grant was looked up by holder only and came back to life when a seller bought the Cat
+// back (QA bug #9); v1 grants are never honored (there were none in production).
+export function grantMessage({cats, agent, expires, nonce, issued, controls = {}}) {
+  return `New Jazz City Cat Calls grant v2\ncats: ${cats.join(',')}\ncontrol: ${cats.map(c => `${c}=${String(controls[c] || '').toLowerCase()}`).join(',')}\nagent: ${String(agent).toLowerCase()}\nexpires: ${expires}\nnonce: ${nonce}\nissued: ${issued}\nThe agent may post Cat Calls for these Cats until the expiry, or until a Cat changes hands (a new control fingerprint), even if it comes back to this wallet. Revoke by granting the same Cats to another agent.`;
+}
+const FP = /^0x[0-9a-f]{64}$/;
+// Each Cat's control fingerprint now, lowercased; null when any can't be read.
+async function controlsOf(cats, controlOf) {
+  const fps = await Promise.all(cats.map(c => Promise.resolve(controlOf?.(c)).then(x => String(x?.fingerprint || '').toLowerCase()).catch(() => '')));
+  return fps.every(f => FP.test(f)) ? Object.fromEntries(cats.map((c, i) => [c, fps[i]])) : null;
 }
 // The holder lets one agent wallet post callouts for their Cats (at most 90 days; void for any Cat that changes hands).
-export async function grantCallouts(args, {db, now = Date.now(), holderOf, signedBy}) {
+export async function grantCallouts(args, {db, now = Date.now(), holderOf, signedBy, controlOf}) {
   const cats = [...new Set((args?.cats || []).map(Number))].sort((a, b) => a - b), agent = String(args?.agent || '').toLowerCase(), nonce = String(args?.nonce || '');
   if (!cats.length || cats.length > 20 || cats.some(c => !Number.isInteger(c) || c < 1 || c > 5678)) throw Error('cats: 1–20 JazzCat numbers');
   if (!isAddr(agent)) throw Error('agent must be a 0x wallet');
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw Error('nonce: 8–64 letters, digits, - or _');
   const exp = Date.parse(String(args?.expires || ''));
   if (!Number.isFinite(exp) || exp <= now || exp - now > GRANT_MAX_MS) throw Error('expires: an ISO time within 90 days');
-  const expires = new Date(exp).toISOString(), issued = String(args.issued || new Date(now).toISOString()), message = grantMessage({cats, agent, expires, nonce, issued});
+  const controls = await controlsOf(cats, controlOf);
+  if (!controls) throw Error('could not read the Cats\' control fingerprints; try again');
+  const expires = new Date(exp).toISOString(), issued = String(args.issued || new Date(now).toISOString()), message = grantMessage({cats, agent, expires, nonce, issued, controls});
   if (!args.signature) return {schema: BOOK_SCHEMA + '#grant', signed: false, sign: {message, by: 'the current holder of every Cat listed (personal_sign)'}, then: 'Send again with the same fields, issued and the signature.'};
   const t = Date.parse(issued);
   if (!Number.isFinite(t) || now - t > GRANT_ISSUE_WINDOW_MS || t - now > ISSUE_WINDOW_MS) throw Error('issued must be within the last 24 hours; prepare a fresh message');
@@ -43,15 +55,22 @@ export async function grantCallouts(args, {db, now = Date.now(), holderOf, signe
   if (holders.length !== 1 || !isAddr(holders[0])) throw Error('every Cat in one grant must have the same current holder');
   if (!(await signedBy(holders[0], message, String(args.signature)))) throw Error('the signature is not from the Cats\' current holder');
   await ensureBook(db);
-  const ins = await db.prepare('INSERT OR IGNORE INTO njc_callout_grants (holder, agent, cats, expires, nonce, issued, sig, created_at) VALUES (?,?,?,?,?,?,?,?)').bind(holders[0], agent, JSON.stringify(cats), exp, nonce, issued, String(args.signature), now).run();
+  const ins = await db.prepare('INSERT OR IGNORE INTO njc_callout_grants (holder, agent, cats, expires, nonce, issued, sig, created_at, epochs) VALUES (?,?,?,?,?,?,?,?,?)').bind(holders[0], agent, JSON.stringify(cats), exp, nonce, issued, String(args.signature), now, JSON.stringify(controls)).run();
   if (!ins?.meta?.changes) throw Error('that nonce was already used');
-  return {schema: BOOK_SCHEMA + '#grant', signed: true, grant: {cats, agent, expires, holder: holders[0]}, note: 'The newest grant for a Cat wins; it ends at the expiry or when the Cat changes hands.'};
+  return {schema: BOOK_SCHEMA + '#grant', signed: true, grant: {cats, agent, expires, holder: holders[0], control: controls}, note: 'The newest grant for a Cat wins; it ends at the expiry or when the Cat changes hands, even if it comes back.'};
 }
-// The agent a holder's newest unexpired grant names for this Cat, if any.
-async function grantedAgent(db, cat, holder, now) {
-  const {results = []} = await db.prepare('SELECT agent, cats FROM njc_callout_grants WHERE holder=? AND expires>? ORDER BY id DESC').bind(holder, now).all();
+// The agent a holder's newest unexpired grant names for this Cat, if that grant was signed in the Cat's current ownership
+// epoch (its control fingerprint now). A grant from an earlier epoch, or with no epoch (v1), is void: the Cat changed hands
+// since, even if it came back to the same wallet (Standard No. 1).
+// The fingerprint is read only when there is a grant to check.
+async function grantedAgent(db, cat, holder, now, controlOf) {
+  const {results = []} = await db.prepare('SELECT agent, cats, epochs FROM njc_callout_grants WHERE holder=? AND expires>? ORDER BY id DESC').bind(holder, now).all();
   const g = results.find(r => JSON.parse(r.cats).includes(cat));
-  return g ? g.agent : null;
+  const bound = g?.epochs ? String(JSON.parse(g.epochs)[cat] || '').toLowerCase() : '';
+  if (!g || !FP.test(bound)) return null;
+  const control = await controlsOf([cat], controlOf);
+  if (!control) throw Error('could not read the Cat\'s control fingerprint to check a grant; try again');
+  return bound === control[cat] ? g.agent : null;
 }
 
 async function sha256hex(s) {
@@ -71,7 +90,7 @@ function check(args) {
 }
 
 // Unsigned: what the holder signs. Signed: verify, stamp, chain and store.
-export async function postCallout(args, {db, now = Date.now(), holderOf, signedBy, head, symbolOf}) {
+export async function postCallout(args, {db, now = Date.now(), holderOf, signedBy, head, symbolOf, controlOf}) {
   const {cat, token, nonce, note} = check(args);
   const issued = String(args.issued || new Date(now).toISOString());
   const message = calloutMessage({cat, token, nonce, issued});
@@ -85,7 +104,7 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   await ensureBook(db);
   let agent = null;
   if (!(await signedBy(holder, message, String(args.signature)))) {
-    agent = await grantedAgent(db, cat, holder, now);
+    agent = await grantedAgent(db, cat, holder, now, controlOf);
     if (!agent || !(await signedBy(agent, message, String(args.signature)))) throw Error('the signature is not from the Cat\'s current holder or an agent it granted');
   }
   const same = await db.prepare('SELECT n FROM njc_callouts WHERE cat=? AND token=? AND received_at>?').bind(cat, token, now - SAME_COIN_MS).first();
