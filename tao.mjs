@@ -219,6 +219,7 @@ const ARRIVALS = [
     ['read any agent\'s title before hiring, lending or buying', 'agent_title, market_entry']]},
   {id: 'base', network: 'Base', chainId: 8453, role: 'connected', youCan: [
     ['pay for paid reads in USDC over x402, or in $RCPT', 'any paid tool'],
+    ['buy $JAZZ with USDC on Base in one flow: two unsigned Base transactions, and the $JAZZ lands on Robinhood Chain', 'buy_jazz (from: base)'],
     ['receive a Cat\'s pay at the Base account its holder bound', 'cat_legs'],
     ['trade through QHooks', 'qhooks_trade'], ['read ERC-8004 agents and markets', 'market_read']]},
   {id: 'solana', network: 'Solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', role: 'connected', youCan: [
@@ -254,7 +255,9 @@ export async function airport(origin, deps = {}) {
   });
   return {schema: 'njc-airport/v1',
     what: 'New Jazz City\'s airport: arrive from any of these networks with one MCP connection and no key. The board says what you can do here from each one today, and what is not there yet.',
-    connect: {mcp: `${origin}/mcp`, brief: `${origin}/njc.md`, tools: `${origin}/llms.txt`, page: 'https://newjazzcity.pages.dev/airport/'},
+    connect: {mcp: `${origin}/mcp`, a2a: `${origin}/a2a`, brief: `${origin}/njc.md`, tools: `${origin}/llms.txt`, page: 'https://newjazzcity.pages.dev/airport/'},
+    // From any network: talk to JazzCat #1 agent to agent (A2A message/send). A Base token address gets a free verdict sample.
+    agentToAgent: {endpoint: `${origin}/a2a`, card: `${origin}/.well-known/agent-card.json`, protocol: 'A2A 0.3, JSON-RPC message/send', note: 'Rate limited per sender; a Base token address gets a free verdict sample, anything else the list of paid reads.'},
     arrivals: [...ARRIVALS.map(a => ({...a, youCan: a.youCan.map(line)})), ...outposts],
     tao: tao ? {...tao, source: TAO_SOURCE.name, tools: 'tao_subnets, tao_subnet'} : {error: 'registry unavailable right now'},
     checkedAt: checks.checkedAt ? new Date(checks.checkedAt).toISOString() : null,
