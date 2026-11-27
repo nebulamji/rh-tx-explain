@@ -1,0 +1,58 @@
+// base-buy.mjs: buy official $JAZZ on Robinhood Chain with USDC on Base, in one flow, through Relay (relay.link).
+// KB 11-27: "can't they pay for $JAZZ in base??". Unsigned plan only: the buyer signs two Base transactions (an exact USDC
+// approval and Relay's deposit); Relay fills the order and $JAZZ lands at the recipient on chain 4663. We never sign or
+// hold funds. Every step is checked before the plan is returned:
+//   - every transaction is on Base (8453) and from the trader;
+//   - the approval is on Base USDC, for exactly the amount, to the same contract the deposit goes to;
+//   - that contract is Relay's Base depository (pinned; also labeled as Relay in the usage ledger's address book);
+//   - the quote's output is official $JAZZ on 4663, to the recipient asked for, with a minimum amount.
+import {JAZZ} from './jazz-buy.mjs';
+export const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+export const RELAY_DEPOSITORS = new Set(['0x4cd00e387622c35bddb9b4c962c136462338bc31']);
+const RELAY = 'https://api.relay.link/quote';
+const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
+const low = a => String(a || '').toLowerCase();
+export function parseUSDC(v) {
+  const s = String(v ?? '').trim();
+  if (!/^\d+(\.\d{1,6})?$/.test(s)) throw new Error('usdc must be a USDC amount like "5" or "12.5" (up to 6 decimals)');
+  const [i, f = ''] = s.split('.'), units = BigInt(i) * 1_000_000n + BigInt((f + '000000').slice(0, 6));
+  if (units < 1_000_000n) throw new Error('usdc must be at least 1');
+  if (units > 5_000_000_000n) throw new Error('usdc is capped at 5000 per plan');
+  return units;
+}
+export async function jazzBuyFromBase(args = {}, {fetcher = globalThis.fetch} = {}) {
+  const trader = low(args.trader), recipient = low(args.recipient || args.trader);
+  if (!isAddr(trader)) throw new Error('trader (the Base wallet that will sign) is required');
+  if (!isAddr(recipient)) throw new Error('recipient must be an address');
+  const amount = parseUSDC(args.usdc);
+  const slip = args.slippageBps == null ? 200 : Number(args.slippageBps);
+  if (!Number.isInteger(slip) || slip < 10 || slip > 500) throw new Error('slippageBps must be 10-500');
+  const r = await fetcher(RELAY, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({user: trader, recipient, originChainId: 8453, destinationChainId: 4663, originCurrency: BASE_USDC, destinationCurrency: JAZZ,
+      amount: amount.toString(), tradeType: 'EXACT_INPUT', slippageTolerance: String(slip)})});
+  const q = await r.json().catch(() => null);
+  if (!r.ok || !q?.steps || !q?.details) throw new Error('Relay did not quote this route right now: ' + String(q?.message || r.status).slice(0, 160));
+  const d = q.details, cin = d.currencyIn, cout = d.currencyOut;
+  if (low(cin?.currency?.address) !== BASE_USDC || Number(cin?.currency?.chainId) !== 8453 || String(cin?.amount) !== amount.toString()) throw new Error('Relay quoted a different input than asked; refused');
+  if (low(cout?.currency?.address) !== JAZZ || Number(cout?.currency?.chainId) !== 4663) throw new Error('Relay quoted a different output token than official $JAZZ on chain 4663; refused');
+  if (low(d.recipient) !== recipient) throw new Error('Relay quoted a different recipient; refused');
+  if (!cout.minimumAmount || BigInt(cout.minimumAmount) <= 0n) throw new Error('Relay gave no minimum output; refused');
+  const txs = q.steps.flatMap(s => (s.items || []).map(it => ({step: s.id, ...it.data})));
+  if (!txs.length || txs.some(t => Number(t.chainId) !== 8453 || low(t.from) !== trader || !isAddr(t.to))) throw new Error('a Relay step is not a Base transaction from the trader; refused');
+  const deposit = txs.find(t => t.step === 'deposit') || txs.at(-1);
+  if (!RELAY_DEPOSITORS.has(low(deposit.to))) throw new Error('the deposit goes to an unknown contract; refused');
+  for (const t of txs.filter(t => t !== deposit)) {
+    // Anything before the deposit must be the exact USDC approval to the depository.
+    const data = String(t.data || '');
+    if (low(t.to) !== BASE_USDC || !data.startsWith('0x095ea7b3') || data.length !== 138) throw new Error('an extra step is not a USDC approval; refused');
+    const spender = '0x' + data.slice(34, 74), approved = BigInt('0x' + data.slice(74, 138));
+    if (low(spender) !== low(deposit.to) || approved !== amount) throw new Error('the approval is not for exactly this amount to the deposit contract; refused');
+    if (BigInt(t.value || 0) !== 0n) throw new Error('the approval carries ETH; refused');
+  }
+  const fee = Object.fromEntries(Object.entries(q.fees || {}).map(([k, v]) => [k, v?.amountUsd ?? null]));
+  return {route: 'relay', from: 'base', chainId: 8453, spend: {asset: 'USDC', amount: amount.toString(), formatted: cin.amountFormatted},
+    receive: {asset: '$JAZZ', chainId: 4663, token: JAZZ, recipient, expected: cout.amount, expectedFormatted: cout.amountFormatted, minimum: cout.minimumAmount},
+    slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, feesUsd: fee,
+    transactions: txs.map(t => ({name: t.step, chainId: 8453, to: t.to, data: t.data, value: String(t.value || '0')})),
+    note: 'Unsigned. Sign each transaction on Base with the trader wallet, in order (approve, then deposit). Relay fills the order and $JAZZ arrives at the recipient on Robinhood Chain (chain 4663), usually within seconds. If it cannot fill, Relay refunds on Base. Check every step in your wallet before signing.'};
+}
