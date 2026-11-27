@@ -13,7 +13,7 @@ test('a script-breaking read, token or extra parameter never leaves its string, 
   const evil = encodeURIComponent('</script><script>alert(1)</script>'), {r, html} = await page(`?read=${evil}&token=${evil}&address=%E2%80%A8x&zzz=${evil}&from=${'a'.repeat(201)}`);
   const csp = r.headers.get('content-security-policy'), nonce = csp.match(/script-src 'nonce-([^']+)'/)[1];
   assert.equal((html.match(/<script/g) || []).length, 1); assert.ok(html.includes(`<script nonce="${nonce}">`));
-  assert.match(csp, /default-src 'none'/); assert.match(csp, /connect-src 'self'/); assert.match(csp, /frame-ancestors 'none'/); assert.doesNotMatch(csp, /unsafe-inline'[^;]*script|script-src[^;]*unsafe/);
+  assert.match(csp, /default-src 'none'/); assert.match(csp, /connect-src 'self' https:;/); assert.match(csp, /frame-ancestors 'none'/); assert.doesNotMatch(csp, /unsafe-inline'[^;]*script|script-src[^;]*unsafe/);
   const s = scriptOf(html).slice(8);
   assert.ok(!s.includes('</script') && !s.includes('<script') && !s.includes('\u2028'));
   assert.match(s, /sel\.value="money-trail";/); assert.ok(!s.includes('zzz')); assert.ok(!s.includes('a'.repeat(201)));

@@ -1773,7 +1773,7 @@ const qs = t => Object.keys(t.inputSchema.properties).map(k => `${k}={${k}}`).jo
 // characters); every value placed in the script is JSON with <, U+2028 and U+2029 escaped, and the page runs under a
 // nonce CSP with no outside sources (HEY Research review, 11-26: `read` was written into the inline script unescaped).
 const jsIn = v => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-const buyCsp = nonce => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const buyCsp = nonce => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`; // https: for wallet providers that answer eth_call with a page fetch (phone wallet browsers)
 function buyPage(url, nonce) {
   const tools = PAID_TOOLS.map(t => ({route: t.route, title: t.title, price: t.price, inputs: Object.entries(t.inputSchema.properties).map(([k, v]) => ({k, d: v.description || k, req: (t.inputSchema.required || []).includes(k)}))}));
   const asked = url.searchParams.get('read'), pick = tools.some(t => t.route === asked) ? asked : 'money-trail';
