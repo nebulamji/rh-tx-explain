@@ -529,6 +529,39 @@ test('house social: replies only, to a named X post, no link, quote, poll or thr
   assert.equal((await orbioTool('7', {name: 'social.accounts', arguments: {}}, f.deps, {runtime: true})).tool, 'social.accounts');
 });
 
+// House Cat #1 quotes (laptop/KB 11-27): only Cat #1, a quote or a reply (never both), paced 20 a day and 10 minutes apart,
+// never the same post twice; a failed Orbio call gives its slot back.
+test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes apart, never the same post twice', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await orbioCallback({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps); // the pacing, not the budget, is under test
+  const quote = (id, extra = {}) => ({text: 'Agents paying agents, live on Robinhood Chain.', platforms: ['twitter'], quote: id, ...extra});
+  for (const [args, why] of [[quote('2126116520992371005', {reply_to: '2126116520992371005'}), /reply_to is not allowed/], [quote('https://evil.example/status/1'), /quote is the id/],
+    [quote('2126116520992371005', {text: 'see newjazzcity.pages.dev'}), /never posts a link/], [quote('2126116520992371005', {poll: {options: ['a', 'b']}}), /poll is not allowed/],
+    [quote('2126116520992371005', {platforms: ['twitter', 'linkedin']}), /X only/]])
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
+  assert.equal(spent(f).length, 0);
+  const r = await orbioTool('1', {name: 'social.post', arguments: quote('https://x.com/someone/status/2126116520992371005')}, f.deps, {runtime: true});
+  assert.equal(r.tool, 'social.post'); assert.equal(spent(f).at(-1).body.quote, 'https://x.com/someone/status/2126116520992371005');
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371006')}, f.deps, {runtime: true}), e => e.status === 429 && /10 minutes apart/.test(e.message));
+  f.state.clock += 601 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371005')}, f.deps, {runtime: true}), e => e.status === 409 && /already quoted/.test(e.message));
+  // a failed Orbio call gives its slot back: the next quote may go at once
+  f.state.tool.status = 500;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true}));
+  f.state.tool.status = 200;
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992371007')}, f.deps, {runtime: true})).tool, 'social.post');
+  for (let i = 0; i < 18; i++) { f.state.clock += 601 * 1000; await orbioTool('1', {name: 'social.post', arguments: quote('21261165209923720' + String(i).padStart(2, '0'))}, f.deps, {runtime: true}); }
+  f.state.clock += 601 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true}), e => e.status === 429 && /20 quotes in 24 hours/.test(e.message));
+  f.state.clock += 86400 * 1000;
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true})).tool, 'social.post');
+  // replies stay as they were for Cat #1, and other house Cats still only reply
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true})).tool, 'social.post');
+});
+
 test('media.video: any Cat may make a video, capped at 2.60 CREDIT a call (a caller\'s max_cost caps it lower), with data URL references up to 1.5 MB', async t => {
   const f = fixture(t); await connected(f); f.state.tool.header = '1.690000';
   await setBudget(f, {daily: 10, monthly: 50, perCall: 5});

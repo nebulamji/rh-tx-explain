@@ -29,7 +29,13 @@ export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10
   // (KB 11-27: a Cat makes "videos, memes, whatever the user asks for")
   'media.video': 2_600_000});
 // House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCATSOL
-// with your Cat and get it back as art): an X reply to a named post, never a link, quote, poll or thread.
+// with your Cat and get it back as art): an X reply to a named post, never a link, poll or thread. House Cat #1 may also
+// QUOTE a post (laptop/KB 11-27: X lets API quotes reach anyone, so JazzCat #1 gets its cold reach back without a browser
+// session), paced here, where every post passes: at most QUOTE_PACE.perDay in any 24 hours, QUOTE_PACE.gapS apart, never
+// the same post twice. Its only caller (jc-jobs cat1/jc-quote.mjs on the box) runs the spam gate on the quoted account first.
+export const QUOTE_CATS = Object.freeze([1]);
+export const QUOTE_PACE = Object.freeze({perDay: 20, gapS: 600});
+export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
 // Any holder's Cat may post to the holder's OWN social accounts (the ones the holder connects at orbio.so/dashboard#tools,
@@ -67,12 +73,16 @@ const POST_ID = /^(?:\d{1,20}|https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/
 // Any host-like word counts as a link (X bills a bare domain as one): a label, a dot and a TLD-like ending of 2+ letters.
 const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\b/i;
 const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
-// What a house Cat may publish: one X reply, to the post it names, with at most 4 images or one video, and no link.
-function housePost(input) {
-  const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', 'reply_to'].includes(k));
-  if (extra.length) throw fail(`A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
-  if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat replies on X only.', 400);
-  if (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to)) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
+// What a house Cat may publish: one X reply, to the post it names, or (house Cat #1) one quote of the post it names, with
+// at most 4 images or one video, and no link.
+function housePost(input, cat) {
+  const quoting = input.quote != null && QUOTE_CATS.includes(Number(cat));
+  const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', quoting ? 'quote' : 'reply_to'].includes(k));
+  if (extra.length) throw fail(quoting ? `A house Cat's quote is text, media and the quoted post: ${extra.join(', ')} is not allowed.`
+    : `A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
+  if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat posts on X only.', 400);
+  if (quoting) { if (typeof input.quote !== 'string' || !POST_ID.test(input.quote)) throw fail('quote is the id or status URL of the X post being quoted.', 400); }
+  else if (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to)) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
   if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
@@ -80,6 +90,28 @@ function housePost(input) {
   if (input.media != null && !video && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
     throw fail('media is up to 4 images, each an https URL or a data:image URL, or one video as {url: "https://…", type: "video"}.', 400);
 }
+// A slot for one house quote, taken before Orbio is called and given back if the call fails. The limits are checked in the
+// same INSERT, so two quotes at once can't both pass.
+const postIdOf = v => String(v).match(/(\d{1,20})$/)[1];
+const isoS = s => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
+async function reserveQuote(db, cat, quoteOf, now) {
+  await db.prepare(QUOTES_SQL).run();
+  const token = random(12), c = Number(cat);
+  const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
+    WHERE (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND at > ?) < ?
+    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ?), 0) <= ?
+    AND NOT EXISTS (SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?)`)
+    .bind(token, c, quoteOf, now, c, now - 86400, QUOTE_PACE.perDay, c, now - QUOTE_PACE.gapS, c, quoteOf).run();
+  if (r?.meta?.changes) return token;
+  if (await db.prepare('SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?').bind(c, quoteOf).first())
+    throw fail(`JazzCat #${cat} already quoted that post; nothing was called.`, 409);
+  const last = await db.prepare('SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ?').bind(c).first();
+  if (last?.at && now - last.at < QUOTE_PACE.gapS)
+    throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
+  const oldest = await db.prepare('SELECT MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND at > ?').bind(c, now - 86400).first();
+  throw fail(`${QUOTE_PACE.perDay} quotes in 24 hours is the most: the next can go at ${isoS(Number(oldest?.at || now) + 86400)}. Nothing was called.`, 429);
+}
+
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never
 // sent), with a short thread at most so one post stays under its cap.
 const HOLDER_POST_KEYS = ['text', 'platforms', 'media', 'thread', 'reply_to', 'quote', 'poll'];
@@ -542,18 +574,21 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   if (social) {
     const g = await loadGrant(deps.db, cat);
     if (g && !hasSocial(g.scope)) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Its holder connects again with connectWithSocial from GET /cat/${cat}/orbio.`, 409);
-    if (name === 'social.post') house ? housePost(input) : holderPost(input);
+    if (name === 'social.post') house ? housePost(input, cat) : holderPost(input);
   }
+  const quoteSlot = house && name === 'social.post' && input.quote != null ? await reserveQuote(deps.db, cat, postIdOf(input.quote), sec(deps.clock())) : null;
   const cap = social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
-  const {res, spend} = await spendCall(cat, {kind: 'tool', name, via,
+  let called;
+  try { called = await spendCall(cat, {kind: 'tool', name, via,
     plan: room => { const maxCost = Math.min(cap, room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
     // a signed post is spent just before Orbio is called (once, even when an expired token makes the call go twice)
     send: async (token, p) => { if (post && !post.used) { await usePost(cat, post, deps); post.used = true; }
       return orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
         headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})}); },
-    done: () => true}, deps);
-  const j = res.j || {};
+    done: () => true}, deps); }
+  catch (e) { if (quoteSlot) await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {}); throw e; }
+  const {res, spend} = called, j = res.j || {};
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
     result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
 }
