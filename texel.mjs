@@ -34,13 +34,14 @@ export const CAP_DEFAULT = 1_000_000n, CAP_MAX = 2_000_000n; // micro-USDG a cal
 export const PLAN_S = 120;           // Texel's maxTimeoutSeconds: the authorization is valid this long
 export const RELAY_MARGIN_S = 8;     // a signature that arrives this close to the end is not relayed
 export const OPEN_QUOTES = 10;       // unpaid quotes a Cat may hold in 10 minutes
+export const CITY_QUOTES = 300;      // unpaid quotes all Cats together may hold in 10 minutes (quoting asks Texel each time)
 export const TIE_DAYS = 2;           // how long the cron keeps trying to tie a payment to its output
 export const FINISH_LIMIT = 3;       // works finished per cron round
 export const PROVE_WINDOW_S = 600;   // a holder's prove signature is good for 10 minutes
 export const LOG_WINDOW = 50_000;    // blocks searched for a payment by its authorization nonce when Texel named no transaction
 export const WORKS_SQL = `CREATE TABLE IF NOT EXISTS njc_texel_works(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, epoch TEXT NOT NULL,
  kind TEXT NOT NULL, model TEXT NOT NULL, body TEXT NOT NULL, terms TEXT, amount INTEGER NOT NULL, auth TEXT, status TEXT NOT NULL, via TEXT NOT NULL,
- output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER)`;
+ output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER, checked_at INTEGER)`;
 export const WORKS_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_texel_works_cat ON njc_texel_works(cat, status, at)';
 export const WORKS_OUTPUT_SQL = 'CREATE UNIQUE INDEX IF NOT EXISTS njc_texel_works_output ON njc_texel_works(output_id)';
 // quoted -> paying -> rendering -> made -> proven; or expired (never signed), failed (Texel or the payment said no).
@@ -163,6 +164,8 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
   const now = sec(deps.clock());
   const open = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE cat=? AND status='quoted' AND at>?").bind(Number(cat), now - 600).first();
   if (Number(open?.n || 0) >= OPEN_QUOTES) throw fail(`JazzCat #${cat} already has ${OPEN_QUOTES} unpaid quotes from the last 10 minutes. Sign one of them or wait.`, 429);
+  const city = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE status='quoted' AND at>?").bind(now - 600).first();
+  if (Number(city?.n || 0) >= CITY_QUOTES) throw fail('New Jazz City has too many unpaid Texel quotes open right now. Try again in a few minutes.', 429);
   const res = await deps.fetcher(OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
   if (!res) throw fail('Texel did not answer; nothing was quoted. Try again.', 503);
   if (res.status !== 402) throw fail(`Texel answered ${res.status} instead of a price; nothing was quoted.`, 502);
@@ -335,7 +338,7 @@ export async function prove(cat, {output, tx, at, signature}, deps, {runtime = f
   await deps.db.prepare('INSERT INTO njc_texel_works(id,cat,holder,epoch,kind,model,body,amount,status,via,output_id,pay_tx,payer,sha256,bytes,content_type,proof_id,paid_at,why,at,done_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, Number(cat), holder, String(facts.epoch), Object.keys(KINDS).find(x => KINDS[x] === p.output.kind) || p.output.kind, p.output.model, '{}', Number(p.paid.usdgMicros),
       p.ok ? 'proven' : 'made', runtime ? 'proved-runtime' : 'proved', output, lower(tx), holder, p.file.sha256, p.file.bytes, p.file.contentType, p.ok ? p.id : null, p.paid.paidAt,
-      p.ok ? null : p.why, now, now).run();
+      null, now, now).run(); // a pending tie keeps why empty, so the cron ties it once Texel seals the hours (Codex #230)
   return {schema: 'njc-cat-texel/v1', ...view(await load(deps.db, id)), ...(p.ok ? {says: p.says} : {})};
 }
 
@@ -350,11 +353,11 @@ export async function worksLedger(db, cat, {limit = 50} = {}) {
   for (const r of rows) {
     if (r.status === 'rendering') { pending.push(view(r)); continue; }
     if (r.status === 'failed' && !r.pay_tx) continue; // nothing was paid (or not yet found): not a piece
-    if (r.pay_tx) spent += BigInt(r.amount);
+    if (r.pay_tx && r.paid_at) spent += BigInt(r.amount); // checked on chain at exactly this amount (payment(), or jazzcat proof for prove); a rejected or unchecked one never counts (Codex #230)
     head = await sha([head, ++n, r.cat, r.output_id ?? '', r.pay_tx ?? '', r.payer ?? '', r.amount, r.sha256 ?? '', r.kind, r.model].join('|'));
     pieces.push({n, ...view(r), hash: head});
   }
-  return {made: pieces.filter(p => p.status !== 'failed').length, proven: pieces.filter(p => p.status === 'proven').length, paidUsdg: usdg(spent), head,
+  return {made: pieces.filter(p => p.status !== 'failed').length, proven: pieces.filter(p => p.status === 'proven').length, paidUsdg: usdg(spent), paidUsdgRule: 'only payments checked on Robinhood Chain at the quoted amount', head,
     pieces: pieces.slice(-limit), pending,
     rule: 'Each piece was paid by the Cat\'s holder\'s wallet to Texel (USDG on Robinhood Chain, checked on chain) and fingerprinted (sha256 of the file Texel served). proven: jazzcat proof (texel-proof/1) tied the payment to this output alone. Each piece is hashed with the one before (sha256 over its fixed fields, in order).'};
 }
@@ -363,7 +366,9 @@ export async function worksLedger(db, cat, {limit = 50} = {}) {
 export async function finishRound(deps) {
   if (!deps.db?.prepare) return {finished: 0};
   const since = sec(deps.clock()) - TIE_DAYS * 86400;
-  const t = sec(deps.clock()), pick = async (where, ...args) => (await deps.db.prepare(`SELECT id FROM njc_texel_works WHERE ${where} AND at>? ORDER BY at LIMIT ?`).bind(...args, since, FINISH_LIMIT).all()).results || [];
+  // least recently checked first, so jobs that stay unresolved never hold every slot (Codex #230)
+  const t = sec(deps.clock()), pick = async where => (await deps.db.prepare(`SELECT id FROM njc_texel_works WHERE ${where} AND at>? ORDER BY COALESCE(checked_at, 0), at LIMIT ?`).bind(since, FINISH_LIMIT).all()).results || [];
+  const stamp = id => deps.db.prepare('UPDATE njc_texel_works SET checked_at=? WHERE id=?').bind(t, id).run();
   let rendering, made, unsure;
   try {
     // a quote that was never signed is closed; a relay that never finished (the worker stopped mid-call) is failed, so the
@@ -375,10 +380,15 @@ export async function finishRound(deps) {
     unsure = await pick("status='failed' AND pay_tx IS NULL AND auth IS NOT NULL");
   } catch (e) { if (missing(e)) return {finished: 0}; throw e; }
   let finished = 0;
-  for (const {id} of [...rendering, ...made]) { await finish(id, deps).catch(() => {}); finished++; }
+  for (const {id} of [...rendering, ...made]) { await stamp(id); await finish(id, deps).catch(() => {}); finished++; }
   for (const {id} of unsure) {
+    await stamp(id);
     const r = await load(deps.db, id), found = await payTxByNonce(r.holder, JSON.parse(r.auth).nonce, deps.rpc).catch(() => null);
-    if (found) await set(deps.db, id, 'failed', {pay_tx: found, why: `${r.why}. The payment did settle; Texel keeps it as credit for ${r.holder}.`});
+    if (!found) continue;
+    const p = await payment(found, r.holder, r.amount, deps.rpc).catch(() => null);
+    const blk = p?.ok ? await deps.rpc([['eth_getBlockByNumber', ['0x' + p.block.toString(16), false]]]).then(([b]) => b).catch(() => null) : null;
+    await set(deps.db, id, 'failed', {pay_tx: found, ...(blk?.timestamp ? {paid_at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString()} : {}),
+      why: p?.ok ? `${r.why}. The payment did settle (${p.usdg} USDG); Texel keeps it as credit for ${r.holder}.` : `${r.why}. A payment under this authorization is on chain (${found})${p?.why ? `, but ${p.why}` : ''}.`});
   }
   return {finished};
 }

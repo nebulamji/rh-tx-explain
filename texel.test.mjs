@@ -54,7 +54,7 @@ function world({owner = HOLDER, key = true, outputStatus = 'ready', settleTx = '
       const v = paidValue ?? amount, logs = [];
       for (let i = 0; i < transfers; i++) logs.push({address: USDG, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', '0x' + word(HOLDER), '0x' + word(CREDITS)], data: '0x' + word(v)});
       logs.push({address: USDG, topics: ['0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5', '0x' + word(HOLDER), '0x' + 'cd'.repeat(32)], data: '0x'});
-      return p[0] === settleTx ? {status: '0x1', blockNumber: '0x10', logs} : null;
+      return p[0] && (p[0] === settleTx || p[0] === nonceTx) ? {status: '0x1', blockNumber: '0x10', logs} : null;
     }
     if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + Math.floor(now / 1000).toString(16)};
     if (m === 'eth_blockNumber') return '0x100';
@@ -222,6 +222,38 @@ test('a relay with no output: Texel refusing the payment is not on the record; n
   assert.equal((await worksLedger(lost.db, '1')).pieces.length, 0, 'nothing on the record until a payment is found');
   await finishRound(lost.deps);
   const j = await texelCall('1', {read: q2.job}, lost.deps);
-  assert.equal(j.status, 'failed'); assert.equal(j.payTx, '0x' + '9a'.repeat(32)); assert.match(j.why, /did settle; Texel keeps it as credit/);
+  assert.equal(j.status, 'failed'); assert.equal(j.payTx, '0x' + '9a'.repeat(32)); assert.match(j.why, /did settle \(0.018900 USDG\); Texel keeps it as credit/);
   assert.equal((await worksLedger(lost.db, '1')).pieces.length, 1);
+});
+
+test('Codex #230: a pending imported proof is tied later; a rejected payment never counts as paid; the cron rotates unresolved jobs', async () => {
+  // 1. prove before Texel seals the hours: made, then proven by the cron
+  const w = world(), at = Math.floor(w.now / 1000);
+  let sealed = false;
+  w.deps.proofVerify = async () => ({ok: sealed, pending: !sealed, why: sealed ? undefined : 'not sealed', id: 'd'.repeat(64), paid: {wallet: HOLDER, usdgMicros: '18900', paidAt: new Date(w.now).toISOString()},
+    file: {sha256: FILE_SHA, bytes: FILE.length, contentType: 'image/jpeg'}, output: {id: 'img_late', kind: 'image', model: 'seedream-4'}});
+  const msg = proveMessage({cat: 1, holder: HOLDER, output: 'img_late', at});
+  const r = await texelCall('1', {prove: {output: 'img_late', tx: '0x' + 'ee'.repeat(32), at, signature: 'holder-signs:' + msg.length}}, w.deps);
+  assert.equal(r.status, 'made'); assert.equal(r.why, undefined);
+  sealed = true; w.tick(3 * 3600e3);
+  await finishRound(w.deps);
+  assert.equal((await texelCall('1', {read: r.job}, w.deps)).status, 'proven');
+  // 2. a payment that did not match the quote is listed but not counted
+  const bad = world({paidValue: '99'}), q = await texelCall('1', {kind: 'image', prompt: 'x'}, bad.deps);
+  await texelCall('1', {job: q.job, signature: sign(q.sign.typedData.message)}, bad.deps);
+  const led = await worksLedger(bad.db, '1');
+  assert.equal(led.pieces.length, 1); assert.equal(led.pieces[0].status, 'failed'); assert.equal(led.paidUsdg, '0.000000');
+  // 3. four relays with no answer: the fourth is checked within two rounds, not after the first three age out
+  const many = world({relayStatus: 500, settleTx: null}), jobs = [];
+  for (let i = 0; i < 4; i++) {
+    const qi = await texelCall('1', {kind: 'image', prompt: 'x' + i}, many.deps); jobs.push(qi.job);
+    await assert.rejects(texelCall('1', {job: qi.job, signature: sign(qi.sign.typedData.message)}, many.deps));
+    many.tick(1000);
+  }
+  const looked = [];
+  const rpc0 = many.deps.rpc;
+  many.deps.rpc = async calls => { for (const [m, p] of calls) if (m === 'eth_getLogs') looked.push(p[0].topics[2]); return rpc0(calls); };
+  await finishRound(many.deps); many.tick(600e3); await finishRound(many.deps);
+  const nonces = jobs.map(j => JSON.parse(many.sqlite.prepare('SELECT auth FROM njc_texel_works WHERE id=?').get(j).auth).nonce);
+  assert.ok(looked.includes(nonces[3]), 'the fourth unresolved job was looked up');
 });
