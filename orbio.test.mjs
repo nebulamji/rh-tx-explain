@@ -781,3 +781,13 @@ test('a call that cannot carry max_cost counts a token per byte of prompt, so de
   await orbioAsk('7', {max_tokens: 100, max_cost: '0.01', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true});
   assert.ok('max_cost' in chats(f).at(-1).body);
 });
+
+test('the public status reads the Cat\'s facts and control once each, at the same time (tg-4d: 12 s for a free read)', async t => {
+  const f = fixture(t); await connected(f);
+  let facts = 0, control = 0; const deps = {...f.deps, facts: async n => { facts++; return f.deps.facts(n); }, control: async n => { control++; return f.deps.control(n); }};
+  const s = await orbioStatus('7', deps);
+  assert.equal(s.connected, true); assert.equal(facts, 1); assert.equal(control, 1);
+  // a sale still ends the connection on the next read: the reused facts are the ones read just now
+  f.state.owner = '0x' + 'e'.repeat(40); f.state.fingerprint = '0x' + '9'.repeat(64); f.state.epoch = '4';
+  assert.equal((await orbioStatus('7', f.deps)).connected, false);
+});

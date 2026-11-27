@@ -231,13 +231,15 @@ export async function playSet(cat, name, {args, model, at, signature, serve} = {
 // The public list: the sets, and which ones this Cat played (names, times, cost and a digest of each deliverable, never
 // its content), plus the holder's schedules by name.
 export async function setsStatus(cat, deps) {
-  const facts = await deps.facts(cat), holder = lower(facts.owner), at = sec(deps.clock());
-  let played = [], schedules = [], offers = [];
-  try {
-    offers = await liveOffers(cat, deps);
-    played = (await deps.db.prepare('SELECT id,name,at,via,charged,status,digest FROM njc_orbio_sets WHERE cat=? AND holder=? ORDER BY at DESC LIMIT ?').bind(Number(cat), holder, RECENT).all()).results || [];
-    schedules = (await deps.db.prepare('SELECT id,name,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all()).results || [];
-  } catch (e) { if (!missing(e)) throw e; }
+  // Facts and control once, at the same time; the offers check reuses them, and the two lists are read together.
+  const [facts, control] = await Promise.all([deps.facts(cat), deps.control(cat).catch(() => null)]);
+  const read = {...deps, facts: async () => facts, control: async () => control ?? deps.control(cat)};
+  const holder = lower(facts.owner), at = sec(deps.clock());
+  // each list on its own: a table not made yet empties only that list (they were read one after another before)
+  const rows = q => q.then(r => r.results || []).catch(e => { if (missing(e)) return []; throw e; });
+  const [offers, played, schedules] = await Promise.all([liveOffers(cat, read).catch(e => { if (missing(e)) return []; throw e; }),
+    rows(deps.db.prepare('SELECT id,name,at,via,charged,status,digest FROM njc_orbio_sets WHERE cat=? AND holder=? ORDER BY at DESC LIMIT ?').bind(Number(cat), holder, RECENT).all()),
+    rows(deps.db.prepare('SELECT id,name,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all())]);
   return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, sets: catalog(),
     played: played.map(r => ({id: r.id, set: r.name, at: new Date(r.at * 1000).toISOString(), via: r.via, charged: usd(r.charged), status: r.status, digest: r.digest})),
     autoplay: schedules.map(r => ({id: r.id, set: r.name, every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
