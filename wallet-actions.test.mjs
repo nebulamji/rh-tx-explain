@@ -45,5 +45,23 @@ test('the record lists each recorded hash, verified from the chain at read; an u
   assert.deepEqual(acts.map(a => [a.kind, a.verified]), [['approval', true], ['qhooks-trade', true], ['qhooks-trade', true], ['payment', true], ['payment', false]]);
   const rec = catRecord({cat: 1, wallet: W, rows: [], income: {payers: []}, title: null, walletActions: acts});
   assert.equal(rec.walletActions.count, 5); assert.equal(rec.walletActions.verified, 4); assert.equal(rec.walletActions.actions[3].payments[0].amount, '6.1');
-  assert.deepEqual(await walletActions({db, cat: 2, wallet: W, rpc: async () => { throw Error('no call expected'); }}), []);
+  const none = await walletActions({db, cat: 2, wallet: W, rpc: async () => { throw Error('node down'); }});
+  assert.deepEqual(none, []); assert.equal(none.discovery, 'unavailable', 'a failed trade search is said, never read as no trades');
+});
+
+// Customer zero (11-27): a trade the Cat made through the MCP lands on its record by itself, found from the router's
+// Swap(trader = the Cat's wallet) events and verified from its receipt like any recorded hash; recorded hashes aren't doubled.
+test('a qHooks trade from the Cat\'s wallet that nobody recorded is found on chain and listed, verified', async () => {
+  const db = d1(new DatabaseSync(':memory:'));
+  const H = k => '0x' + k.repeat(64).slice(0, 64);
+  await walletActions({db, cat: 3, wallet: W, rpc: async calls => calls.map(() => [])});
+  await db.prepare('INSERT INTO njc_cat_actions (tx, cat, kind, note, at) VALUES (?,?,?,?,?)').bind(H('b'), 3, 'qhooks-trade', 'recorded', 1).run();
+  const byTx = {[H('b')]: R.sell, [H('c')]: R.buy};
+  const seen = [];
+  const acts = await walletActions({db, cat: 3, wallet: W, rpc: async calls => calls.map(([m, p]) => { seen.push(m);
+    if (m === 'eth_getLogs') { assert.equal(p[0].topics[1], '0x' + W.slice(2).toLowerCase().padStart(64, '0')); return [{transactionHash: H('b')}, {transactionHash: H('c')}]; }
+    return byTx[p[0]] || null; })});
+  assert.equal(acts.discovery, 'read'); assert.equal(acts.length, 2, 'the recorded hash is not listed twice');
+  const found = acts.find(a => a.tx === H('c')); assert.ok(found.verified); assert.match(found.note, /Found on chain/); assert.equal(found.trades.length, 1);
+  assert.equal(seen[0], 'eth_getLogs');
 });

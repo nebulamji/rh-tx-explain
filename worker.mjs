@@ -1707,6 +1707,15 @@ async function cityJobTool(name, a = {}) {
   const {job, ...rest} = fields;
   return cityPost(kind === 'post' ? '' : `/${encodeURIComponent(job)}/${kind}`, keep({...rest, note: a.note, resultUrl: a.resultUrl, result: a.result, escrow: kind === 'post' ? a.escrow : undefined, expiryHours: a.expiryHours, at: a.at, signature: a.signature}));
 }
+// One plan field across tools (customer zero, 11-27): every unsigned plan names what to send `steps`, as bull_deal,
+// cat_call_plan and the site's lanes do. Plans built on qHooks' format (cat_trade, qhooks_trade, buy_jazz, the Base buy,
+// stake_kit_tx) call it `transactions`; their structured result now carries `steps` too, the same array, so callers that
+// read either name work. Text content is left as it came (qhooks_trade passes qHooks' own text through unchanged).
+export const withSteps = o => o && typeof o === 'object' && !Array.isArray(o) && Array.isArray(o.transactions) && !('steps' in o) ? {...o, steps: o.transactions} : o;
+export function plansNamed(result) {
+  if (!result || typeof result !== 'object' || result.structuredContent === undefined) return result;
+  const sc = withSteps(result.structuredContent); return sc === result.structuredContent ? result : {...result, structuredContent: sc};
+}
 // KB 11-20: the agents4663 market is retired. Buyers check out on the Cat's own x402 routes, paid straight to the Cat.
 const marketLink = () => null;
 export const PAID_TOOLS = [
@@ -2403,7 +2412,7 @@ export default {
     if (url.pathname !== '/mcp' || req.method !== 'POST') return json({error: 'POST /mcp (MCP JSON-RPC), GET /?tx=0x… (free), or GET /x402/ledger?address=0x… (0.05 USDG via x402)'}, 404);
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
-    const ok = result => json({jsonrpc: '2.0', id: m.id, result});
+    const ok = result => json({jsonrpc: '2.0', id: m.id, result: plansNamed(result)});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
     // Cat Calls names (KB 11-26: never "callouts"); the old names still work.

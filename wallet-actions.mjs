@@ -31,12 +31,29 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap} = {}) {
   if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER);
   return out;
 }
+// Customer zero (11-27): a trade a Cat makes through the MCP (cat_trade, qhooks_trade, buy_jazz) lands on its record by
+// itself. qHooks' router emits Swap(trader, …) with the trader indexed, and a Cat's trade is sent through its own wallet,
+// so every qHooks trade from the wallet since M1 is found on chain and listed beside the house-recorded hashes; each one is
+// re-verified from its receipt like any other row. If the log read fails the record says so, and lists what it has.
+export const DISCOVER_FROM = 123_900_000; // M1 (Cat trades through qHooks) began 11-27; earlier trades were recorded by hand
+const pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0');
 export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap}) {
   await db.prepare(ACTIONS_SQL).run();
   const {results} = await db.prepare('SELECT tx, kind, note, at FROM njc_cat_actions WHERE cat=? ORDER BY at').bind(Number(cat)).all();
-  const rows = results || []; if (!rows.length) return [];
+  const rows = [...(results || [])], known = new Set(rows.map(r => String(r.tx).toLowerCase()));
+  let discovery = 'read';
+  try {
+    const [logs] = await rpc([['eth_getLogs', [{address: QHOOKS_ROUTER, fromBlock: '0x' + DISCOVER_FROM.toString(16), toBlock: 'latest', topics: [swapTopic, pad(wallet)]}]]]);
+    if (!Array.isArray(logs)) throw Error('no answer');
+    for (const l of logs) { const tx = String(l.transactionHash || '').toLowerCase(); if (!/^0x[0-9a-f]{64}$/.test(tx) || known.has(tx)) continue; known.add(tx);
+      rows.push({tx, kind: 'qhooks-trade', note: 'Found on chain: a trade this Cat\'s own wallet made through qHooks', at: null}); }
+  } catch { discovery = 'unavailable'; }
+  const tag = arr => Object.defineProperty(arr, 'discovery', {value: discovery, enumerable: false});
+  if (!rows.length) return tag([]);
   const rcs = await rpc(rows.map(r => ['eth_getTransactionReceipt', [r.tx]]));
-  return rows.map((r, i) => { const rc = rcs[i], facts = decodeAction(wallet, rc, {swapTopic});
+  const out = rows.map((r, i) => { const rc = rcs[i], facts = decodeAction(wallet, rc, {swapTopic});
     const verified = !!rc && rc.status === '0x1' && (facts.trades.length + facts.approvals.length + facts.payments.length) > 0;
     return {tx: r.tx, kind: r.kind, note: r.note || null, block: rc?.blockNumber ? Number(BigInt(rc.blockNumber)) : null, verified, ...(verified ? facts : {})}; });
+  out.sort((a, b) => (a.block ?? Infinity) - (b.block ?? Infinity));
+  return tag(out);
 }
