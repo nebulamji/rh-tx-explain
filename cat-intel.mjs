@@ -8,6 +8,7 @@ import {keccak_256} from '@noble/hashes/sha3';
 export const CAT_PAYEES = '0x5a493b2555fceea537d4674b27c050bbcfbd172f', PAYEE_IMPL = '0x738032c133063da98b27982f601625712b2b7b2a';
 export const HOUSE_INTEL_MICRO = {1: 500000, 2: 500000, 3: 500000};// $0.50 (KB 11-26 17:37Z)
 const BOOK2 = '0xca249d64bc49fb33182c46939816dc4bae0f8189', BOOK3 = '0x11a2e26a2233dbddeb73854ac15c827c14aba3ca', BOOK3_FROM = 123660387;
+export const LOG_WINDOW = 90_000;// blocks per eth_getLogs (the node's cap is 100,000)
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
 const MIN_MICRO = 10000, MAX_MICRO = 1000000000;// $0.01 to $1,000
 const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -76,8 +77,16 @@ export async function catHistory(cat, {rpc}) {
       });
     }
   }
-  const [logs] = await rpc([['eth_getLogs', [{address: BOOK3, topics: [[CALLED, SCORED], null, '0x' + word(cat)], fromBlock: '0x' + BOOK3_FROM.toString(16), toBlock: 'latest'}]]]);
-  if (!Array.isArray(logs)) throw Error('The Call Book v3 read did not answer. Nothing was charged; try again.');
+  // v3 logs in windows of LOG_WINDOW blocks: the node refuses a log range over 100,000 blocks, and one range from
+  // BOOK3_FROM to the head passed that on 11-26 (every read answered 503). Ten windows per batch.
+  const [headHex] = await rpc([['eth_blockNumber', []]]);
+  if (typeof headHex !== 'string') throw Error('The Call Book v3 read did not answer. Nothing was charged; try again.');
+  const head = Number(BigInt(headHex)), windows = [], logs = [];
+  for (let from = BOOK3_FROM; from <= head; from += LOG_WINDOW) windows.push([from, Math.min(from + LOG_WINDOW - 1, head)]);
+  for (let i = 0; i < windows.length; i += 10) {
+    const out = await rpc(windows.slice(i, i + 10).map(([a, b]) => ['eth_getLogs', [{address: BOOK3, topics: [[CALLED, SCORED], null, '0x' + word(cat)], fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16)}]]));
+    for (const part of out) { if (!Array.isArray(part)) throw Error('The Call Book v3 read did not answer. Nothing was charged; try again.'); logs.push(...part); }
+  }
   const v3 = new Map();
   for (const l of logs) {
     const roundId = Number(BigInt(l.topics[1])), d = l.data, index = Number(U(d, 0)), key = `${roundId}:${index}`, row = v3.get(key) ?? {book: 'v3', roundId, index};
