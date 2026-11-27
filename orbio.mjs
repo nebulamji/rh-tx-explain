@@ -35,6 +35,12 @@ export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10
 // the conversation thread"), so cold posts are refused by X, not here. Paced here, where every post passes: at most QUOTE_PACE.perDay in any 24 hours, QUOTE_PACE.gapS apart, never
 // the same post twice. Its only caller (jc-jobs cat1/jc-quote.mjs on the box) runs the spam gate on the quoted account first.
 export const QUOTE_CATS = Object.freeze([1]);
+// Cold touches (laptop/KB 11-27, "b/a"): X refuses API quotes of cold posts, so Cat #1 may also make its own top-level
+// post in one of two shapes: (b) a MENTION post that starts with the one @handle it's for, with no link; or (a) a URL
+// post carrying exactly one x.com post link (X shows it as a quote card) and no other link, sent with allow_links at X's
+// link rate ($0.20, capped at HOUSE_URL_POST_CAP). Quotes, mention posts and URL posts share one pace (QUOTE_PACE): never
+// the same post, or the same account for a mention, twice.
+export const HOUSE_URL_POST_CAP = 300_000;
 export const QUOTE_PACE = Object.freeze({perDay: 20, gapS: 600});
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
@@ -74,26 +80,43 @@ const POST_ID = /^(?:\d{1,20}|https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/
 // Any host-like word counts as a link (X bills a bare domain as one): a label, a dot and a TLD-like ending of 2+ letters.
 const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\b/i;
 const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
-// What a house Cat may publish: one X reply, to the post it names, or (house Cat #1) one quote of the post it names, with
-// at most 4 images or one video, and no link.
+// What a house Cat may publish: one X reply, to the post it names, with at most 4 images or one video, and no link. House
+// Cat #1 may also quote a post, or make its own post as a mention or a URL post (the cold touches above). Returns what it
+// is: {kind: reply | quote | mention | url, target} (target: the post id, or @handle for a mention, for the shared pace).
+const STATUS_URL = /https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})(?:\?[^\s]*)?/gi;
 function housePost(input, cat) {
-  const quoting = input.quote != null && QUOTE_CATS.includes(Number(cat));
-  const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', quoting ? 'quote' : 'reply_to'].includes(k));
-  if (extra.length) throw fail(quoting ? `A house Cat's quote is text, media and the quoted post: ${extra.join(', ')} is not allowed.`
-    : `A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
+  const one = QUOTE_CATS.includes(Number(cat));
+  const kind = one && input.quote != null ? 'quote' : !one || input.reply_to != null ? 'reply' : 'own';
+  const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', ...(kind === 'quote' ? ['quote'] : kind === 'reply' ? ['reply_to'] : [])].includes(k));
+  if (extra.length) throw fail(kind === 'quote' ? `A house Cat's quote is text, media and the quoted post: ${extra.join(', ')} is not allowed.`
+    : kind === 'own' ? `JazzCat #1's own post is text and media: ${extra.join(', ')} is not allowed.` : `A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
   if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat posts on X only.', 400);
-  if (quoting) { if (typeof input.quote !== 'string' || !POST_ID.test(input.quote)) throw fail('quote is the id or status URL of the X post being quoted.', 400); }
-  else if (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to)) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
+  if (kind === 'quote') { if (typeof input.quote !== 'string' || !POST_ID.test(input.quote)) throw fail('quote is the id or status URL of the X post being quoted.', 400); }
+  else if (kind === 'reply' && (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to))) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
-  if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
+  let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
+  if (kind === 'own') {
+    const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.match(/@[A-Za-z0-9_]{1,15}/g) || [];
+    if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
+    if (urls.length > 1) throw fail('One x.com post link at most.', 400);
+    if (handles.length > 1) throw fail('JazzCat #1\'s own post names one account at most.', 400);
+    if (urls.length === 1) {
+      if (input.media != null) throw fail('A post with an x.com post link carries no media: X shows the linked post.', 400);
+      return {kind: 'url', target: urls[0][2]};
+    }
+    const m = input.text.match(/^@([A-Za-z0-9_]{1,15})\b/);
+    if (!m) throw fail('JazzCat #1\'s own post starts with the @handle it is for (a mention post), or carries one x.com post link (a URL post).', 400);
+    result = {kind: 'mention', target: '@' + m[1].toLowerCase()};
+  } else if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
     && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
   if (input.media != null && !video && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
     throw fail('media is up to 4 images, each an https URL or a data:image URL, or one video as {url: "https://…", type: "video"}.', 400);
+  return result;
 }
 // A slot for one house quote, taken before Orbio is called and given back if the call fails. The limits are checked in the
 // same INSERT, so two quotes at once can't both pass.
-const postIdOf = v => String(v).match(/(\d{1,20})$/)[1];
+function postIdOf(v) { return String(v).match(/(\d{1,20})$/)[1]; }
 const isoS = s => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 async function reserveQuote(db, cat, quoteOf, now) {
   await db.prepare(QUOTES_SQL).run();
@@ -105,7 +128,8 @@ async function reserveQuote(db, cat, quoteOf, now) {
     .bind(token, c, quoteOf, now, c, now - 86400, QUOTE_PACE.perDay, c, now - QUOTE_PACE.gapS, c, quoteOf).run();
   if (r?.meta?.changes) return token;
   if (await db.prepare('SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?').bind(c, quoteOf).first())
-    throw fail(`JazzCat #${cat} already quoted that post; nothing was called.`, 409);
+    throw fail(String(quoteOf).startsWith('@') ? `JazzCat #${cat} already sent its cold mention to ${quoteOf}; nothing was called.`
+      : `JazzCat #${cat} already quoted that post; nothing was called.`, 409);
   const last = await db.prepare('SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ?').bind(c).first();
   if (last?.at && now - last.at < QUOTE_PACE.gapS)
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
@@ -572,17 +596,18 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   const {max_cost: _drop, ...input} = args; // only the City sets max_cost
   const maxBytes = name === 'media.image' || name === 'media.video' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
   if (enc.encode(JSON.stringify(input)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  let touch = null; // what a house Cat's social.post is (housePost), for the cold-touch pace and the URL post's link rate
   if (social) {
     const g = await loadGrant(deps.db, cat);
     if (g && !hasSocial(g.scope)) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Its holder connects again with connectWithSocial from GET /cat/${cat}/orbio.`, 409);
-    if (name === 'social.post') house ? housePost(input, cat) : holderPost(input);
+    if (name === 'social.post') { if (house) touch = housePost(input, cat); else holderPost(input); }
   }
-  const cap = social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
+  const cap = touch?.kind === 'url' ? HOUSE_URL_POST_CAP : social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
   // never with success. A lost or timed-out answer, or a 5xx, may hide a published post, so the slot stays.
-  const quoteSlot = house && name === 'social.post' && input.quote != null ? await reserveQuote(deps.db, cat, postIdOf(input.quote), sec(deps.clock())) : null;
+  const quoteSlot = touch && touch.kind !== 'reply' ? await reserveQuote(deps.db, cat, touch.target, sec(deps.clock())) : null;
   let published = false, refused = false, sent = false;
   let called;
   try { called = await spendCall(cat, {kind: 'tool', name, via,
@@ -591,7 +616,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     send: async (token, p) => { if (post && !post.used) { await usePost(cat, post, deps); post.used = true; }
       sent = true;
       const r = await orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
-        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})});
+        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.kind === 'url' ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
       if (r?.status >= 200 && r.status < 300) published = true; else if (r?.status >= 400 && r.status < 500) refused = true;
       return r; },
     done: () => true}, deps); }
