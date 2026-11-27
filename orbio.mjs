@@ -289,11 +289,12 @@ export async function checkModel(model, deps) {
 }
 // Before a set's first paid step: who is asking, whether the Cat is connected, then whether Orbio takes the model, so a
 // model Orbio would refuse costs nothing (tg-4d, 11-27: the set's searches were paid before the model call was refused).
+// model is null for a set that never calls a chat model (portrait): it still needs the signer and the connection.
 export async function preflight(cat, {at, signature} = {}, model, deps, runtime = false) {
   configured(deps);
   await authorize(cat, {at, signature}, deps, runtime);
   const live = await liveGrant(cat, deps); if (!live.row) throw noGrant(cat, live);
-  return checkModel(model, deps);
+  return model == null ? null : checkModel(model, deps);
 }
 // The body of one chat call: for an orbio/* model, only the parameters it lists.
 export function chatRequest(model, info, {messages, maxTokens, maxCost}) {
@@ -488,7 +489,12 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
   const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
-  const promptTokens = Math.ceil(body.reduce((n, m) => n + enc.encode(m.content).length, 0) / 2) + 8 * body.length, promptCost = Math.ceil(promptTokens * price.prompt);
+  // The prompt's cost at most. With Orbio's max_cost on the call, bytes / 2 is a fair bound, since Orbio stops the call at
+  // the cap anyway. A call that cannot carry max_cost (an orbio/* model that doesn't list it) has only this bound to keep
+  // it under the cap, so it counts a token per UTF-8 byte, the most a byte-level tokenizer can make, plus framing for
+  // each message and the chat template (Codex #213).
+  const bytes = body.reduce((n, m) => n + enc.encode(m.content).length, 0), uncapped = !!(price.own && price.params && !price.params.has('max_cost'));
+  const promptTokens = uncapped ? bytes + 16 * body.length + 64 : Math.ceil(bytes / 2) + 8 * body.length, promptCost = Math.ceil(promptTokens * price.prompt);
   const {res, p, spend} = await spendCall(cat, {kind: 'model', name: want, via,
     plan: room => {
       const cap = ceiling == null ? room : Math.min(room, ceiling);

@@ -768,3 +768,16 @@ test('a reply that went all to reasoning says so', async t => {
   const r = await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 200, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
   assert.equal(r.answer, ''); assert.match(r.note, /199 of its 200 tokens reasoning/);
 });
+
+test('a call that cannot carry max_cost counts a token per byte of prompt, so dense text cannot push it past the cap (Codex #213)', async t => {
+  const f = fixture(t); await connected(f);
+  const dense = Array.from({length: 4000}, (_, i) => String.fromCharCode(33 + (i * 7919) % 94)).join(''); // high-entropy ASCII
+  // at 0.13 micro-USD a token, 4,000 bytes is up to ~0.00053 USD of prompt: a 0.0004 cap leaves no room, so nothing runs
+  await assert.rejects(orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 100, max_cost: '0.0004', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true}), e => e.status === 402);
+  assert.equal(chats(f).length, 0);
+  const r = await orbioAsk('7', {model: 'orbio/own-flash', max_tokens: 100, max_cost: '0.01', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true});
+  assert.ok(Number(r.spend.maxCost) * 1e6 >= (4000 + 16 + 64) * 0.13, 'the reservation covers a token per byte');
+  // a model that takes max_cost keeps the lighter estimate (Orbio stops it at the cap)
+  await orbioAsk('7', {max_tokens: 100, max_cost: '0.01', messages: [{role: 'user', content: dense}]}, f.deps, {runtime: true});
+  assert.ok('max_cost' in chats(f).at(-1).body);
+});
