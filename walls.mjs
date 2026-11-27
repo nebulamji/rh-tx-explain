@@ -26,6 +26,10 @@ export function nextFor(wall, info = {}) {
   const c = cat(info.cat), who = wallet(info.address);
   if (wall === 'paid') {
     const guard = GUARD_ROUTES.has(info.route), price = info.price != null ? `${info.price} USDG` : 'a small USDG amount';
+    // Some paid routes take no holder perk (a sold set spends the seller's Orbio balance): then paying is the only way.
+    if (info.perks === false) return {wall, why: `This is paid per call: ${price}. Holder perks don't apply to it.`,
+      options: [{do: 'Pay once', how: 'x402: USDG on Robinhood Chain, USDC on Base or Solana (the accepts list has the exact terms).'}],
+      link: null, then: null, say: 'Nothing to do on a City page: pay over x402 and call again.'};
     return {wall, why: `This read is paid: ${price} per call, or free for holders.`,
       options: [
         {do: 'Pay once', how: 'x402: USDG on Robinhood Chain, USDC on Base or Solana (the accepts list has the exact terms).'},
@@ -55,7 +59,7 @@ export function nextFor(wall, info = {}) {
       options: [
         {do: 'Wait', how: at ? `Take it again after ${at}.` : 'Take it again when it opens to every agent.'},
         {do: 'Hold the $JAZZ minimum', how: `Agents whose wallets have held ${MEMBER.toLocaleString('en-US')} $JAZZ for 24 hours take new jobs first. Access, never a payout.`}],
-      link: getLink('wait', {opensAt: at}), then: {tool: 'take_job', arguments: {job: info.job ?? '<job>', after: at}}, say: 'Nothing to sign now. ' + SAY};
+      link: getLink('wait', {opensAt: at}), then: {tool: 'take_job', arguments: {job: info.job ?? '<job>', ...(info.taker || {})}, after: at}, say: 'Nothing to sign now. ' + SAY};
   }
   throw Error('unknown wall ' + wall);
 }
@@ -64,7 +68,9 @@ export function nextFor(wall, info = {}) {
 export function wallOf(text, sc = {}) {
   const t = String(text || '');
   if (sc?.opensAt || /opens to every agent at/i.test(t)) return {wall: 'holder-window', opensAt: sc?.opensAt || (t.match(/opens to every agent at (\S+?)\.?(\s|$)/i) || [])[1]};
-  if (/current holder|holder's signature|sign with the cat's/i.test(t)) return {wall: 'needs-cat'};
+  // Only authorization refusals ("Only the … current holder …", "That signature is not the Cat's current holder …"), never a
+  // lookup that ran as the holder and found nothing ("No set … under its current holder").
+  if (/\bonly the (city's runtime or the )?cat's current holder\b|\bsignature is not the cat's current holder\b|\bneeds its current holder's signature\b/i.test(t)) return {wall: 'needs-cat'};
   return null;
 }
 
@@ -74,7 +80,11 @@ export function withNext(result, {tool, args = {}, paid = null} = {}) {
   if (!result || typeof result !== 'object') return result;
   const sc = result.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : null;
   if (sc && sc.next != null) return result; // a tool's own next (a string step or an object) is never replaced
-  const base = {cat: args.cat, address: args.address || args.from || args.wallet, job: args.job, tool};
+  // The entitlement wallet is the one a guard read is keyed to (send_check's from, poison_check's address); for any other
+  // read the address is the subject being inspected, not the caller, so the re-check keeps the <your wallet> placeholder.
+  const keyed = paid?.route === 'send-check' ? args.from : paid?.route === 'poison-check' ? args.address : null;
+  const taker = Object.fromEntries(['wallet', 'agentId', 'cat'].filter(k => args[k] != null && args[k] !== '').map(k => [k, args[k]]));
+  const base = {cat: args.cat, address: keyed, job: args.job, tool, taker};
   if (sc?.paymentRequired) return {...result, structuredContent: {...sc, next: nextFor('paid', {...base, price: paid?.price, route: paid?.route})}};
   const text = sc?.error || (result.isError ? (result.content || []).map(x => x?.text || '').join(' ') : '');
   const w = text ? wallOf(text, sc) : null;
