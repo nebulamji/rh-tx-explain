@@ -7,6 +7,8 @@ import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex} from '@noble/hashes/utils';
 import {canonical, fileHash, certify, recoverCert, signerOf, certSubject, CERT_DOMAIN, CERT_TYPES, CREDIT_SOURCE} from './credit-cert.mjs';
 import worker from './worker.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {d1} from './test-d1.mjs';
 
 const KEY = '0x' + bytesToHex(secp256k1.utils.randomPrivateKey());
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', TX = '0x' + '2'.repeat(64), PAYER = '0x' + '1'.repeat(40);
@@ -39,21 +41,20 @@ test('subjects: exactly one of cat, agent or wallet; an agent resolves to its Ro
 });
 
 // Worker route with synthetic facilitator, credit source and chain reads.
-let verified = 0, settled = 0, fileReads = 0, fileOk = true;
-const rows = new Map();
-const QDB = {prepare: sql => ({args: [], bind(...a) { this.args = a; return this; },
-  async run() { if (/^INSERT/.test(sql)) rows.set(this.args[0], {id: this.args[0], subject_kind: this.args[1], subject: this.args[2], file_hash: this.args[3], issued_at: this.args[4], signer: this.args[5], signature: this.args[6], file: this.args[7], network: this.args[8], pay_tx: this.args[9], payer: this.args[10]}); return {}; },
-  async first() { return rows.get(this.args[0]) || null; }, async all() { return {results: [...rows.values()]}; }})};
+let verified = 0, settled = 0, fileReads = 0, fileOk = true, lag = 0;
+const QDB = d1(new DatabaseSync(':memory:'));
 globalThis.fetch = async (input, init) => {
   const url = String(input);
-  if (url.endsWith('/verify')) { verified++; return Response.json({isValid: true}); }
+  if (url.endsWith('/verify')) { verified++; if (lag) await new Promise(r => setTimeout(r, lag)); return Response.json({isValid: true}); }
   if (url.endsWith('/settle')) { settled++; return Response.json({success: true, transaction: TX, payer: PAYER}); }
   if (url.startsWith(CREDIT_SOURCE)) { fileReads++; return fileOk ? Response.json(FILE) : new Response('down', {status: 502}); }
   const body = JSON.parse(init.body);
   return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result: x.method === 'eth_getCode' ? '0xef0100' + '63c0c19a282a1b52b07dd5a65b58948a07dae32b' : '0x'})));
 };
 const env = {CITY_WALLET: CITY, CERT_KEY: KEY, QDB};
-const pay = network => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network, payload: 'fixture'})).toString('base64')});
+// Each call carries its own payment: one payment buys one certificate (x402-claim.mjs).
+let n = 0;
+const pay = network => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network, payload: 'fixture-' + (n++)})).toString('base64')});
 
 test('unpaid: a 402 at 0.25 USD to the City on Robinhood Chain, Base (7702 EOA) and Solana, without reading the file', async () => {
   verified = settled = fileReads = 0;
@@ -67,7 +68,7 @@ test('unpaid: a 402 at 0.25 USD to the City on Robinhood Chain, Base (7702 EOA) 
 });
 
 test('paid: the certificate verifies, is stored and listed; a failed file read is never charged', async () => {
-  verified = settled = fileReads = 0; fileOk = true; rows.clear();
+  verified = settled = fileReads = 0; fileOk = true;
   const r = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: pay('base')}), env, {});
   assert.equal(r.status, 200);
   const c = await r.json();
@@ -80,11 +81,73 @@ test('paid: the certificate verifies, is stored and listed; a failed file read i
   assert.equal(recoverCert(one.typedData.message, one.signature), signerOf(KEY)); assert.deepEqual(one.file, FILE);
   verified = settled = 0; fileOk = false;
   const down = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: pay('robinhood')}), env, {});
-  assert.equal(down.status, 503); assert.equal(verified, 0); assert.equal(settled, 0);
+  // The payment verifies first (no file read for an invalid payment), then the read fails: released, never settled.
+  assert.equal(down.status, 503); assert.equal(verified, 1); assert.equal(settled, 0);
 });
 
 test('without a CERT_KEY nothing is offered or charged', async () => {
   settled = 0;
   const r = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: pay('robinhood')}), {CITY_WALLET: CITY, QDB}, {});
   assert.equal(r.status, 503); assert.equal(settled, 0);
+});
+
+// QA 2026-11-26 (D1): one 0.25 payment sent at once to ?cat=1/2/3 bought three certificates, and the same request x3 bought
+// three. The worker now claims each payment before the work and the settlement: one payment, one certificate.
+const signed = (nonce, extra = {}) => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, scheme: 'exact', network: 'robinhood', ...extra,
+  payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: PAYER, to: CITY, value: '250000', validAfter: '0', validBefore: '9999999999', nonce}}})).toString('base64')});
+// Certificates are deterministic per subject and second, so each test starts from an empty list.
+const clearCerts = () => QDB.prepare('DELETE FROM njc_certificates').run();
+const listedCount = async () => (await (await worker.fetch(new Request('https://fixture.example/certificates.json'), env, {})).json()).certificates.length;
+
+test('one payment sent at once for three subjects buys one certificate; the others are refused and never settled', async () => {
+  verified = settled = fileReads = 0; fileOk = true; lag = 15;
+  await clearCerts(); const before = await listedCount(), h = signed('0x' + 'c1'.repeat(32));
+  const rs = await Promise.all([1, 2, 3].map(cat => worker.fetch(new Request(`https://fixture.example/x402/credit-certificate?cat=${cat}`, {headers: h}), env, {})));
+  lag = 0;
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 409, 409]);
+  assert.equal(settled, 1); assert.equal(fileReads, 1); assert.equal(await listedCount(), before + 1);
+  const refused = await rs.find(r => r.status === 409).json();
+  assert.match(refused.error, /One payment buys one answer/); assert.ok(refused.accepts?.length, 'the refusal carries a fresh offer');
+});
+
+test('the same request three times at once, or the same authorization in a reworded header, buys one certificate', async () => {
+  verified = settled = fileReads = 0; fileOk = true; lag = 15;
+  await clearCerts(); const before = await listedCount(), nonce = '0x' + 'c2'.repeat(32);
+  const heads = [signed(nonce), signed(nonce), signed(nonce, {x402Version: 1, extra: 'reworded'}), signed(nonce.toUpperCase().replace('0X', '0x'), {network: 'eip155:4663'})];
+  const rs = await Promise.all(heads.map(h => worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: h}), env, {})));
+  lag = 0;
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 409, 409, 409]);
+  assert.equal(settled, 1); assert.equal(await listedCount(), before + 1);
+  // A later replay is refused by the claim before any settlement.
+  const again = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=2', {headers: signed(nonce)}), env, {});
+  assert.equal(again.status, 409); assert.equal(settled, 1);
+});
+
+test('a failed file read releases the claim: the same signed payment then buys its one certificate', async () => {
+  verified = settled = fileReads = 0; fileOk = false;
+  const h = signed('0x' + 'c3'.repeat(32));
+  const down = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: h}), env, {});
+  assert.equal(down.status, 503); assert.equal(settled, 0);
+  fileOk = true;
+  const ok = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: h}), env, {});
+  assert.equal(ok.status, 200); assert.equal(settled, 1);
+  const twice = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: h}), env, {});
+  assert.equal(twice.status, 409); assert.equal(settled, 1);
+});
+
+test('the 402 names the full URL as the resource, so a challenge is for one subject', async () => {
+  const r = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=7'), env, {});
+  assert.equal(r.status, 402); assert.equal((await r.json()).accepts[0].resource, 'https://fixture.example/x402/credit-certificate?cat=7');
+});
+
+test('a voided certificate leaves the list, stays on record with its reason, and answers 410', async () => {
+  verified = settled = fileReads = 0; fileOk = true; await clearCerts();
+  const r = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1', {headers: signed('0x' + 'c5'.repeat(32))}), env, {});
+  assert.equal(r.status, 200); const c = await r.json();
+  await listedCount(); // creates the void table, as every list does
+  await QDB.prepare('INSERT INTO njc_certificates_void (id, reason, at) VALUES (?,?,?)').bind(c.id, 'over-issued: one payment, several certificates', 1_795_800_000).run();
+  const list = await (await worker.fetch(new Request('https://fixture.example/certificates.json'), env, {})).json();
+  assert.equal(list.certificates.length, 0); assert.deepEqual(list.voided.map(v => v.id), [c.id]);
+  const one = await worker.fetch(new Request(`https://fixture.example/certificates/${c.id}`), env, {});
+  assert.equal(one.status, 410); const v = await one.json(); assert.equal(v.void, true); assert.match(v.reason, /over-issued/); assert.equal(v.payment.tx, TX);
 });

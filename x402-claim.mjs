@@ -1,0 +1,59 @@
+// One x402 payment buys one answer. The facilitator settles an EIP-3009 authorization once on chain, yet it answers every
+// concurrent /settle of the same authorization with the same transaction, so one payment sent to several URLs at once (or
+// to one URL several times) bought several answers: one 0.25 payment, three credit certificates (QA 2026-11-26, D1).
+// The worker now claims each payment itself, atomically in QDB, after the facilitator verifies it and before any work or
+// settlement. A read or a settlement that fails releases the claim, so the same signed payment can be retried and a failed
+// read is still never charged. A claim is keyed to what the payer signed, never to the header bytes:
+//   EVM (Robinhood Chain USDG, Base USDC): network family + authorization.from + authorization.nonce (EIP-3009)
+//   Solana: sha256 of the transaction message (the bytes the payer signed, without the signature slots)
+//   anything else: sha256 of the header (it cannot verify, but it is never answered twice either)
+import {sha256} from '@noble/hashes/sha2';
+import {bytesToHex} from '@noble/hashes/utils';
+
+export const X402_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS x402_claims (id TEXT PRIMARY KEY, path TEXT NOT NULL, at INTEGER NOT NULL, token TEXT NOT NULL, tx TEXT)';
+// A claim that never settled and is this old belongs to a request that died; its payment may be retried.
+export const STALE_MS = 10 * 60 * 1000;
+
+const family = net => { const n = String(net ?? '').toLowerCase();
+  return n === 'base' || n === 'eip155:8453' ? 'base' : n === 'solana' || n.startsWith('solana:') ? 'solana' : 'robinhood'; };
+const hash = bytes => bytesToHex(sha256(bytes));
+function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes per signature, then the signed message
+  const tx = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  let count = 0, i = 0, b; do { b = tx[i]; count |= (b & 0x7f) << (7 * i); i++; } while (b & 0x80 && i < 3);
+  const msg = tx.slice(i + 64 * count);
+  return msg.length ? msg : null;
+}
+
+export function paymentId(payload, header) {
+  const p = payload?.payload, a = p?.authorization, net = family(payload?.accepted?.network ?? payload?.network);
+  if (a && /^0x[0-9a-fA-F]{40}$/.test(a.from || '') && /^0x[0-9a-fA-F]{64}$/.test(a.nonce || ''))
+    return `${net}:${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`;
+  if (typeof p?.transaction === 'string' && p.transaction) { try { const m = solanaMessage(p.transaction); if (m) return `${net}:msg:${hash(m)}`; } catch {} }
+  return 'header:' + hash(new TextEncoder().encode(String(header)));
+}
+
+const made = new WeakSet();
+const table = async db => { if (!made.has(db)) { await db.prepare(X402_CLAIMS_SQL).run(); made.add(db); } };
+const newToken = () => bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+
+// Returns the claim's token, or null when another request holds (or already spent) this payment.
+export async function claimPayment(db, id, path, now = Date.now()) {
+  await table(db);
+  const token = newToken();
+  const r = await db.prepare('INSERT OR IGNORE INTO x402_claims (id, path, at, token) VALUES (?,?,?,?)').bind(id, path, now, token).run();
+  if (r?.meta?.changes) return token;
+  const t = await db.prepare('UPDATE x402_claims SET path=?, at=?, token=? WHERE id=? AND tx IS NULL AND at<?').bind(path, now, token, id, now - STALE_MS).run();
+  return t?.meta?.changes ? token : null;
+}
+export const releasePayment = (db, id, token) => db.prepare('DELETE FROM x402_claims WHERE id=? AND token=? AND tx IS NULL').bind(id, token).run().catch(() => null);
+export const settledPayment = (db, id, token, tx) => db.prepare('UPDATE x402_claims SET tx=? WHERE id=? AND token=?').bind(String(tx || 'settled'), id, token).run().catch(() => null);
+
+// The worker's one entry: {ok: true, release(), settled(tx)} or {ok: false, status, error} to answer with the route's offer.
+export async function claimFor(db, payload, header, path) {
+  if (!db?.prepare) return {ok: false, status: 503, error: 'Payments are unavailable here (no payment ledger). Nothing was charged.'};
+  const id = paymentId(payload, header);
+  let token; try { token = await claimPayment(db, id, path); }
+  catch { return {ok: false, status: 503, error: 'The payment could not be recorded. Nothing was charged; try again.'}; }
+  if (!token) return {ok: false, status: 409, error: 'This payment is already in use or was spent on another answer. One payment buys one answer; sign a new payment.'};
+  return {ok: true, id, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};
+}

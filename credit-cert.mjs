@@ -82,11 +82,21 @@ export async function saveCert(db, c, payment) {
   await db.prepare('INSERT OR IGNORE INTO njc_certificates (id, subject_kind, subject, file_hash, issued_at, signer, signature, file, network, pay_tx, payer, price_micro) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(c.id, c.subject.kind, c.subject.id, c.fileHash, c.typedData.message.issuedAt, c.signer, c.signature, canonical(c.file), payment?.network || null, payment?.tx || null, payment?.payer || null, CERT_PRICE_MICRO).run();
 }
+// A voided certificate stays on record with its reason; it is left out of the list and answered as void (410).
+// The first voids (2026-11-27): one QA payment that was over-issued as several certificates (QA D1, fixed in x402-claim.mjs).
+export const VOID_SQL = 'CREATE TABLE IF NOT EXISTS njc_certificates_void (id TEXT PRIMARY KEY, reason TEXT NOT NULL, at INTEGER NOT NULL)';
 export async function listCerts(db, limit = 200) {
-  try { const r = await db.prepare('SELECT id, subject_kind, subject, file_hash, issued_at, signer, signature, network, pay_tx, payer, price_micro FROM njc_certificates ORDER BY issued_at DESC LIMIT ?').bind(limit).all(); return r.results || []; }
+  try { await db.prepare(VOID_SQL).run();
+    const r = await db.prepare('SELECT id, subject_kind, subject, file_hash, issued_at, signer, signature, network, pay_tx, payer, price_micro FROM njc_certificates WHERE id NOT IN (SELECT id FROM njc_certificates_void) ORDER BY issued_at DESC LIMIT ?').bind(limit).all(); return r.results || []; }
+  catch (e) { if (/no such table/i.test(e.message)) return []; throw e; }
+}
+export async function listVoided(db) {
+  try { await db.prepare(VOID_SQL).run(); const r = await db.prepare('SELECT id, reason, at FROM njc_certificates_void ORDER BY at').all(); return (r.results || []).map(v => ({id: v.id, reason: v.reason, voidedAt: new Date(v.at * 1000).toISOString()})); }
   catch (e) { if (/no such table/i.test(e.message)) return []; throw e; }
 }
 export async function getCert(db, id) {
-  try { return await db.prepare('SELECT * FROM njc_certificates WHERE id=?').bind(id).first(); }
+  try { const row = await db.prepare('SELECT * FROM njc_certificates WHERE id=?').bind(id).first(); if (!row) return null;
+    const v = await db.prepare('SELECT reason, at FROM njc_certificates_void WHERE id=?').bind(id).first().catch(() => null);
+    return v ? {...row, void: {reason: v.reason, voidedAt: new Date(v.at * 1000).toISOString()}} : row; }
   catch (e) { if (/no such table/i.test(e.message)) return null; throw e; }
 }

@@ -35,7 +35,8 @@ import {projectMeows, linkMessage} from './meows.mjs';
 import {holderPass as holderPassCard} from './holder-pass.mjs';
 import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
-import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, getCert, signerOf} from './credit-cert.mjs';
+import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
+import {claimFor} from './x402-claim.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
@@ -1023,17 +1024,21 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   let pick = !onBase && !onSol && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
   if (!pick?.v.isValid) pick = await via(facilitator);
   if (!pick.v.isValid) return offer(pick.v.invalidReason || 'Payment not valid');
-  let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); } // a failed read is never charged
+  // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
+  const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
+  if (!claim.ok) return offer(claim.error, claim.status);
+  let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
   // Work may outlive an NFT transfer. Re-resolve the signed receiver before
   // settlement; never charge an old owner/treasury route or silently reroute it.
   let current;
-  try { current=await paidTerms(url,reqOf); } catch { return offer('Seller ownership unavailable; request a fresh challenge.',503); }
+  try { current=await paidTerms(url,reqOf); } catch { await claim.release(); return offer('Seller ownership unavailable; request a fresh challenge.',503); }
   const currentChosen=current&&(onSol?current.solReq:onBase?current.baseReq:current.requirement);
   if(!currentChosen||currentChosen.payTo!==chosen.payTo||currentChosen.asset!==chosen.asset||
     currentChosen.maxAmountRequired!==chosen.maxAmountRequired)
-    return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.',409);
+    { await claim.release(); return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.',409); }
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
-  if (!st.success) return offer(st.errorReason || 'Settlement failed');
+  if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed'); }
+  await claim.settled(st.transaction);
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
 }
 
@@ -1087,8 +1092,9 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
 const USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', SITE_JOBS = 'https://newjazzcity.pages.dev/api/jobs';
 // One x402 charge for the city's job routes: the price, the payee on each network it accepts, verify, settle. Returns a Response
 // (402 offer or error) or {st, network} once settled. fac (tests) swaps the facilitator and the code read.
-async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false}, fac = {}) {
-  const resource = url.origin + url.pathname, sol = !!solPayTo && !payTo;
+// work (optional) runs after the payment verifies and is claimed, before it settles; its result comes back as .result.
+async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false}, fac = {}, work = null) {
+  const resource = url.origin + url.pathname + url.search, sol = !!solPayTo && !payTo;
   const base = payTo ? {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo, maxTimeoutSeconds: 300, asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1', ...(erc8004 ? {erc8004} : {})}} : null;
   // A plain or EIP-7702-delegated EOA holds the same key on Base, so it can be paid USDC there too.
@@ -1114,10 +1120,16 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const f = fac.url || (onSol || onBase ? BASE_FACILITATOR : FACILITATOR), headers = {'content-type': 'application/json'};
   const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
   if (!v.isValid) return offer(v.invalidReason || 'Payment not valid');
+  // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
+  const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
+  if (!claim.ok) return offer(claim.error, claim.status);
+  let result = null;
+  if (work) { try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
   const st = await fetch(f + '/settle', {method: 'POST', headers, body}).then(x => x.json()).catch(e => ({success: false, errorReason: e.message}));
-  if (!st.success) return offer(st.errorReason || 'Settlement failed');
+  if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed'); }
+  await claim.settled(st.transaction);
   const network = onSol ? 'solana' : onBase ? 'base' : 'robinhood';
-  return {st, network, paidTo: chosen.payTo, tx: st.transaction ? (network === 'robinhood' ? '' : network + ':') + st.transaction : null};
+  return {st, network, paidTo: chosen.payTo, result, tx: st.transaction ? (network === 'robinhood' ? '' : network + ':') + st.transaction : null};
 }
 const NJC_8004 = () => ({registry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', agentId: String(NJC_ID || 26221), delegation: null});
 
@@ -1179,8 +1191,8 @@ async function paidAward(req, url, env, id, fac = {}) {
 export {paidJob, paidAward};
 
 // Certified credit file (KB 11-23): the file from site-v2, its canonical sha256 and New Jazz City's EIP-712 signature,
-// 0.25 USD to the City over x402 on Robinhood Chain, Base or Solana. The file is read before any settlement, so a failed
-// read is never charged. Each certificate is stored and listed at /certificates.json, where the Book writer records it.
+// 0.25 USD to the City over x402 on Robinhood Chain, Base or Solana. The file is read after the payment verifies and is
+// claimed (one payment, one certificate) and before it settles, so a failed read is never charged. Each certificate is stored and listed at /certificates.json, where the Book writer records it.
 const certAgentWallet = async id => { const [w] = await rpcBatch([['eth_call', [{to: REGISTRY_8004, data: '0x00339509' + BigInt(id).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
   return w && w.length >= 66 ? '0x' + w.slice(26, 66) : null; };
 const certInfo = origin => ({endpoint: origin + '/x402/credit-certificate?cat={n} | ?agent={id} | ?wallet={0x}', priceUsd: CERT_PRICE_MICRO / 1e6,
@@ -1191,9 +1203,10 @@ async function paidCertificate(req, url, env, fac = {}) {
   const terms = {micro: CERT_PRICE_MICRO, payTo: CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
     description: `Certified credit file for ${subject.kind} ${subject.id}: the file, its sha256 and New Jazz City's EIP-712 signature. 0.25 USD.`};
   if (!(req.headers.get('x-payment') || req.headers.get('payment-signature'))) return x402Charge(req, url, terms, fac);
-  let file; try { file = await (fac.creditFile || fetchCreditFile)(subject); } catch (e) { return json({error: e.message}, 503); }
-  const paid = await x402Charge(req, url, terms, fac);
+  // The file is read once the payment verifies and is claimed, and before it settles: a failed read is never charged.
+  const paid = await x402Charge(req, url, terms, {db: env?.QDB, ...fac}, () => (fac.creditFile || fetchCreditFile)(subject));
   if (paid instanceof Response) return paid;
+  const file = paid.result;
   const cert = certify({file, subject, key: CERT_KEY, issuer: {name: 'New Jazz City', agentId: NJC_ID || 26221, registry: 'eip155:4663:' + REGISTRY_8004}, now: fac.now ? fac.now() : Date.now()});
   const payment = {tx: paid.st.transaction || null, payer: paid.st.payer || null, paidTo: paid.paidTo, network: paid.network};
   let stored = false; if (env?.QDB) stored = await saveCert(env.QDB, cert, payment).then(() => true).catch(() => false);
@@ -2009,9 +2022,10 @@ export default {
     if ((url.pathname === '/desks' || url.pathname === '/desks.json') && req.method === 'GET') { count(env, ctx, 'desks'); const live = await desksLive(env, ctx).catch(() => ({}));
       return url.pathname === '/desks.json' ? json(desksJson(url.origin, live)) : new Response(desksPage(url.origin, live), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60'}}); }
     if (url.pathname === '/x402/credit-certificate' && req.method === 'GET') return paidCertificate(req, url, env);
-    if (url.pathname === '/certificates.json' && req.method === 'GET') { try { return json({schema: 'njc-credit-certificates/v1', certificate: certInfo(url.origin), certificates: env.QDB ? await listCerts(env.QDB) : []}); } catch (e) { return json({error: e.message}, 503); } }
+    if (url.pathname === '/certificates.json' && req.method === 'GET') { try { return json({schema: 'njc-credit-certificates/v1', certificate: certInfo(url.origin), certificates: env.QDB ? await listCerts(env.QDB) : [], voided: env.QDB ? await listVoided(env.QDB) : []}); } catch (e) { return json({error: e.message}, 503); } }
     { const c = url.pathname.match(/^\/certificates\/([0-9a-f]{16})$/); if (c && req.method === 'GET') { const row = env.QDB ? await getCert(env.QDB, c[1]).catch(() => null) : null;
       if (!row) return json({error: 'No certificate with that id.'}, 404);
+      if (row.void) return json({schema: 'njc-credit-certificate/v1', id: row.id, void: true, reason: row.void.reason, voidedAt: row.void.voidedAt, issuedAt: new Date(row.issued_at * 1000).toISOString(), subject: {kind: row.subject_kind, id: row.subject}, payment: {tx: row.pay_tx, network: row.network}}, 410);
       return json({schema: 'njc-credit-certificate/v1', id: row.id, file: JSON.parse(row.file), fileHash: row.file_hash, issuedAt: new Date(row.issued_at * 1000).toISOString(), subject: {kind: row.subject_kind, id: row.subject},
         signer: row.signer, signature: row.signature, typedData: {domain: CERT_DOMAIN, types: CERT_TYPES, primaryType: 'CreditCertificate', message: {fileHash: row.file_hash, issuedAt: row.issued_at, subjectKind: row.subject_kind, subject: row.subject}},
         payment: {network: row.network, tx: row.pay_tx, payer: row.payer}}); } }
