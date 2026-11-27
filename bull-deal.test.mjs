@@ -19,7 +19,7 @@ const bull = (over = {}) => { const calls = [];
 test('a two-party deal goes to Bull\'s agreements with our ref (query and body), USDG, and a payer attest', async () => {
   const b = bull(), r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2.5', terms: 'Audit my vault'}, {fetch: b.f});
   assert.equal(b.calls.length, 1);
-  assert.match(b.calls[0].url, /\/api\/v1\/agreements\?ref=0x0c0b48beba6c89ce591b0092b1f5ea83481d2906$/);
+  assert.match(b.calls[0].url, /\/api\/v1\/agreements\?ref=0x338363c90595b8a35539c5f232108cb4090f0d8e$/);
   assert.equal(b.calls[0].body.ref, BULL_REF_DEFAULT); assert.equal(b.calls[0].body.asset, 'usdg'); assert.equal(b.calls[0].body.amount, '2.5');
   assert.deepEqual(b.calls[0].body.conditions, [{type: 'attest', by: PAYER}]); assert.equal(b.calls[0].body.expiryHours, 72);
   assert.equal(r.kind, 'payer_release'); assert.equal(r.ref, BULL_REF_DEFAULT); assert.equal(r.steps.length, 2);

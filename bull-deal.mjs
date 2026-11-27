@@ -9,9 +9,11 @@ import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {listed} from './blocklist.mjs';
 
 export const BULL_API = 'https://www.bull.family/api/v1';
-// The City wallet, the same default ref as City Jobs (newjazzcity-site functions/api/jobs/[[path]].js); env BULL_REF overrides.
-export const BULL_REF_DEFAULT = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
+// The partner ref is JazzFeeFlow itself, the same default as City Jobs (newjazzcity-site functions/api/jobs/[[path]].js).
+// Bull pays the partner share as a push, with nothing to claim (TM 11-27), so it lands in the ownerless burn contract with
+// no wallet in between. Env BULL_REF overrides.
+export const BULL_REF_DEFAULT = JAZZ_FEE_FLOW;
 export const BULL_LANE = 'https://newjazzcity.pages.dev/bull/';
 export const BURN_LINE = 'Fees on deals through New Jazz City burn $JAZZ.';
 export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, maxHours: 720, defaultHours: 72};
@@ -88,6 +90,8 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
       note: 'send_check is free when the paying wallet holds a JazzCat or $JAZZ (or is a Cat\'s own wallet), otherwise 0.9 USDG. Always compare all 42 characters.'},
     cats: 'A JazzCat\'s own wallet (ERC-6551) can be payer, payee or arbiter. As payer or arbiter, its holder sends each transaction through the Cat\'s wallet: execute(to, value, data, 0), with the same value.',
     record: 'A Cat\'s /cat/{N}/record shows Bull escrow from New Jazz City jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
-    burn: {line: BURN_LINE, how: `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to buyback & burn (the ownerless contract ${JAZZ_FEE_FLOW}), where fees buy back and burn $JAZZ.`},
+    burn: {line: BURN_LINE, how: ref === JAZZ_FEE_FLOW
+      ? `New Jazz City's Bull partner ref is ${ref}, JazzFeeFlow: Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) straight to that ownerless buyback & burn contract. Anyone can buy the fees it holds by burning $JAZZ at a falling price, so fees buy back and burn $JAZZ. No wallet in between.`
+      : `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to buyback & burn (the ownerless contract ${JAZZ_FEE_FLOW}), where fees buy back and burn $JAZZ.`},
     lane: BULL_LANE, custody: false, execution: false};
 }
