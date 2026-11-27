@@ -278,3 +278,26 @@ test('Codex #230 round 2: Texel not answering during the proof is retried; a fai
   assert.equal(j.paymentChecked, true); assert.match(j.why, /did settle \(0.018900 USDG\)/);
   assert.equal((await worksLedger(f.db, '1')).paidUsdg, '0.018900');
 });
+
+test('Codex #230 round 3: a chain error inside the tie is retried, a computed tie verdict is kept, and retries are bounded', async () => {
+  const mk = async () => { const w = world(), q = await texelCall('1', {kind: 'image', prompt: 'x'}, w.deps);
+    await texelCall('1', {job: q.job, signature: sign(q.sign.typedData.message)}, w.deps); w.tick(3 * 3600e3); return {w, job: q.job}; };
+  // the tie's own catch turns an RPC failure into {step: 'tie', why: 'Robinhood Chain: …'} with no hours
+  const a = await mk();
+  a.w.deps.proofVerify = async () => ({ok: false, step: 'tie', why: 'Robinhood Chain: no endpoint answered', tie: {tied: false, why: 'Robinhood Chain: no endpoint answered'}});
+  await finishRound(a.w.deps);
+  assert.equal((await texelCall('1', {read: a.job}, a.w.deps)).why, undefined);
+  a.w.deps.proofVerify = async () => ({ok: true, id: 'b'.repeat(64), paid: {wallet: HOLDER}, file: {sha256: FILE_SHA}});
+  a.w.tick(600e3); await finishRound(a.w.deps);
+  assert.equal((await texelCall('1', {read: a.job}, a.w.deps)).status, 'proven');
+  // a tie computed from the sealed hours is a verdict
+  const b = await mk();
+  b.w.deps.proofVerify = async () => ({ok: false, step: 'tie', why: '2 paid outputs of this kind, model, length and price were made around this payment', tie: {tied: false, hours: [{hour: 'x', sealed: true, fits: 2}]}});
+  await finishRound(b.w.deps);
+  assert.match((await texelCall('1', {read: b.job}, b.w.deps)).why, /2 paid outputs/);
+  // an answer that never becomes a verdict stops after TIE_TRIES
+  const c = await mk();
+  c.w.deps.proofVerify = async () => ({ok: false, step: 'output', why: 'Texel did not answer; try again.'});
+  for (let i = 0; i < 12; i++) { await finishRound(c.w.deps); c.w.tick(600e3); }
+  assert.match((await texelCall('1', {read: c.job}, c.w.deps)).why, /after 12 tries/);
+});

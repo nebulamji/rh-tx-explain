@@ -37,11 +37,12 @@ export const OPEN_QUOTES = 10;       // unpaid quotes a Cat may hold in 10 minut
 export const CITY_QUOTES = 300;      // unpaid quotes all Cats together may hold in 10 minutes (quoting asks Texel each time)
 export const TIE_DAYS = 2;           // how long the cron keeps trying to tie a payment to its output
 export const FINISH_LIMIT = 3;       // works finished per cron round
+export const TIE_TRIES = 12;         // proof attempts that fail without a verdict (Texel or the chain not answering) before the last answer is kept
 export const PROVE_WINDOW_S = 600;   // a holder's prove signature is good for 10 minutes
 export const LOG_WINDOW = 50_000;    // blocks searched for a payment by its authorization nonce when Texel named no transaction
 export const WORKS_SQL = `CREATE TABLE IF NOT EXISTS njc_texel_works(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, epoch TEXT NOT NULL,
  kind TEXT NOT NULL, model TEXT NOT NULL, body TEXT NOT NULL, terms TEXT, amount INTEGER NOT NULL, auth TEXT, status TEXT NOT NULL, via TEXT NOT NULL,
- output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER, checked_at INTEGER, pay_checked INTEGER)`;
+ output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER, checked_at INTEGER, pay_checked INTEGER, tie_tries INTEGER)`;
 export const WORKS_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_texel_works_cat ON njc_texel_works(cat, status, at)';
 export const WORKS_OUTPUT_SQL = 'CREATE UNIQUE INDEX IF NOT EXISTS njc_texel_works_output ON njc_texel_works(output_id)';
 // quoted -> paying -> rendering -> made -> proven; or expired (never signed), failed (Texel or the payment said no).
@@ -291,9 +292,15 @@ export async function finish(job, deps, {waitMs = 0} = {}) {
   if (cur.status === 'made' && cur.paid_at && deps.clock() >= tieReadyAt(Date.parse(cur.paid_at))) {
     const p = await (deps.proofVerify ?? proofVerify)(cur.output_id, cur.pay_tx).catch(e => ({ok: false, why: String(e.message || e), pending: true}));
     if (p.ok && lower(p.paid?.wallet) === lower(cur.payer) && p.file?.sha256 === cur.sha256) await set(deps.db, job, 'made', {status: 'proven', proof_id: p.id, why: null});
-    // Only a definitive answer stops the retries: a tie computed from sealed hours, a payment the chain rejects, or a proof
-    // naming another wallet or file. Texel not answering (step output) is retried while the file is served (Codex #230).
-    else if (p.ok || (!p.pending && p.step !== 'output')) await set(deps.db, job, 'made', {why: p.ok ? 'The proof names another wallet or file.' : p.why});
+    // A verdict stops the retries: a tie computed from the sealed hours (tie.hours read; or a free output), or a proof naming
+    // another wallet or file. Anything else (Texel or the chain not answering, which jazzcat proof's verify turns into an
+    // ordinary answer) is retried, and after TIE_TRIES such answers the last one is kept (Codex #230).
+    else if (!p.pending) {
+      const verdict = p.ok || (p.step === 'tie' && (Array.isArray(p.tie?.hours) || /made this output free/.test(p.why || '')));
+      const tries = Number(cur.tie_tries || 0) + 1;
+      await set(deps.db, job, 'made', verdict ? {why: p.ok ? 'The proof names another wallet or file.' : p.why}
+        : {tie_tries: tries, ...(tries >= TIE_TRIES ? {why: `${p.why || 'The proof did not check'} (after ${tries} tries)`} : {})});
+    }
   }
   return read(cur.cat, {job}, deps, {fresh: false});
 }
