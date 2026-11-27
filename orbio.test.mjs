@@ -595,7 +595,9 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
     [own(`A store would want both answers. ${U}`), /mentions the linked post's author \(@HorizonPulseAPI\)/],
     [own(`@someone_else look ${U}`), /mentions the linked post's author/], [own(`@HorizonPulseAPI and @another ${U}`), /and no one else/],
     [own(`@HorizonPulseAPI see newjazzcity.pages.dev ${U}`), /no link but one x.com post link/], [own(`@a look https://x.com/a/status/1 and https://x.com/a/status/2`), /exactly one x.com/],
-    [own(`@HorizonPulseAPI ${U}`, {media: ['https://v3.fal.media/files/cat.png']}), /carries no media/], [own(`@HorizonPulseAPI ${U}`, {poll: {options: ['a', 'b']}}), /own post is text and media/]])
+    [own(`@HorizonPulseAPI ${U}`, {media: ['https://v3.fal.media/files/cat.png']}), /carries no media/],
+    [own('Look https://x.com/alice/status/123?ref=@alice'), /no link but one x.com post link|is a URL post/], [own('Look https://x.com/alice/status/123#@alice'), /no link but one x.com post link|is a URL post/],
+    [own(`look ${U}?s=20 @HorizonPulseAPI`), /no link but one x.com post link|is a URL post/], [own(`@HorizonPulseAPI ${U}`, {poll: {options: ['a', 'b']}}), /own post is text and media/]])
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).filter(c => /status\/2124564152534372835/.test(c.body?.text || '')).length, 0, 'nothing refused reached Orbio');
   const urlPost = await orbioTool('1', {name: 'social.post', arguments: own(`@horizonpulseapi a store would want both answers. ${U}`)}, f.deps, {runtime: true});

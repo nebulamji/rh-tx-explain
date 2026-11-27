@@ -83,7 +83,8 @@ const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-
 // What a house Cat may publish: one X reply, to the post it names, with at most 4 images or one video, and no link. House
 // Cat #1 may also quote a post, or make its own post as a mention or a URL post (the cold touches above). Returns what it
 // is: {kind: reply | quote | mention | url, target} (target: the post id, or @handle for a mention, for the shared pace).
-const STATUS_URL = /https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})(?:\?[^\s]*)?/gi;
+// The link ends cleanly (no query string or fragment), so nothing can hide inside it (Codex, #223).
+const STATUS_URL = /https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})(?=\s|$)/gi;
 function housePost(input, cat) {
   const one = QUOTE_CATS.includes(Number(cat));
   const kind = one && input.quote != null ? 'quote' : !one || input.reply_to != null ? 'reply' : 'own';
@@ -96,7 +97,8 @@ function housePost(input, cat) {
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
   let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
   if (kind === 'own') {
-    const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.match(/@[A-Za-z0-9_]{1,15}/g) || [];
+    // Mentions are read from the text outside the link, never from inside it (Codex, #223).
+    const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.replace(STATUS_URL, ' ').match(/@[A-Za-z0-9_]{1,15}/g) || [];
     if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
     if (urls.length !== 1) throw fail('JazzCat #1\'s own post is a URL post: exactly one x.com/<handle>/status/<id> link of the post it answers, and an @mention of that handle.', 400);
     const author = urls[0][1];
