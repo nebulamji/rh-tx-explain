@@ -142,14 +142,15 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
   const left = () => set.cap - Math.ceil(charged * BPS / (BPS + fee));
   const note = spend => { receipts.push(spend.receipt); charged += parseUsd(spend.charged, 'charged'); fee = spend.appFeeBps ?? fee; };
   const room = () => { const l = left(); if (l < 1) throw fail(`The ${name} set reached its cap ($${usd(set.cap)}), so it stopped; what it spent is on the Cat's record.`, 402, {degraded: true}); return usd(l); };
+  const as = runtime && via === 'holder-service' ? 'holder-service' : runtime; // each step's receipt says what the run was for
   const run = {
     async tool(tool, a, {soft = false} = {}) {
-      try { const r = await orbioTool(cat, {name: tool, arguments: a, max_cost: room(), ...auth}, deps, {runtime}); note(r.spend); return r.result ?? r; }
+      try { const r = await orbioTool(cat, {name: tool, arguments: a, max_cost: room(), ...auth}, deps, {runtime: as}); note(r.spend); return r.result ?? r; }
       catch (e) { if (soft && e.status === 400 && e.degraded) return null; throw e; }
     },
     async ask(system, user, maxTokens) {
       const r = await orbioAsk(cat, {model: input?.model || SET_MODEL, max_tokens: maxTokens, max_cost: room(), ...auth,
-        messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime});
+        messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime: as});
       note(r.spend); return r.answer;
     },
   };
@@ -164,8 +165,11 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
     paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }
 
-export async function playSet(cat, name, {args, model, at, signature} = {}, deps, {runtime = false} = {}) {
-  return perform(cat, name, {...(args || {}), ...(model ? {model} : {})}, runtime ? {} : {at, signature}, deps, {runtime, via: runtime ? 'runtime' : 'holder'});
+// serve: the City runtime playing a set for a $JAZZ holder (the Mini App's "Ask JazzCat #1"). Only the runtime can mark it;
+// from anyone else it is ignored and the holder's signature is still required.
+export async function playSet(cat, name, {args, model, at, signature, serve} = {}, deps, {runtime = false} = {}) {
+  const via = !runtime ? 'holder' : serve === true ? 'holder-service' : 'runtime';
+  return perform(cat, name, {...(args || {}), ...(model ? {model} : {})}, runtime ? {} : {at, signature}, deps, {runtime, via});
 }
 
 // The public list: the sets, and which ones this Cat played (names, times, cost and a digest of each deliverable, never

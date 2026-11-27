@@ -211,8 +211,11 @@ async function modelPrice(model, deps) {
 
 // Only the City's runtime (its own secret) or the Cat's current holder (a signed askMessage under 10 minutes old) can
 // spend a Cat's Orbio balance, since it is the holder's money.
+// The City runtime may name what a run is for, so the Cat's record says it: 'holder-service' is JazzCat #1 doing a check for
+// a $JAZZ holder (the Mini App verifies the holder; the run stays inside the Cat's own budget). Any other truthy value is 'runtime'.
+export const RUNTIME_VIAS = Object.freeze(['holder-service']);
 async function authorize(cat, {at, signature}, deps, runtime) {
-  if (runtime) return 'runtime';
+  if (runtime) return RUNTIME_VIAS.includes(runtime) ? runtime : 'runtime';
   const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
   if (!Number.isSafeInteger(t) || t > now + 60 || now - t > ASK_WINDOW_S || typeof signature !== 'string'
     || !(await deps.signedBy(facts.owner, askMessage({cat, holder: facts.owner, at: t}), signature)))
