@@ -656,8 +656,8 @@ async function catFacts(n) {
   const id = BigInt(n).toString(16).padStart(64, '0');
   const [owner, epoch] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
   if (!owner || owner.length < 66 || BigInt(owner) === 0n || !epoch || epoch.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain right now.');
-  const holderEOA = await catHolderEOA(n).catch(() => null);
-  return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: (await catWallet(n)).toLowerCase(),
+  const [holderEOA, wallet] = await Promise.all([catHolderEOA(n).catch(() => null), catWallet(n)]); // independent reads, at once
+  return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: wallet.toLowerCase(),
     projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: catAgentNow(n)};
 }
 // A holder Cat's bound payee on base or solana, only while the binding matches the current holder and ownership epoch.

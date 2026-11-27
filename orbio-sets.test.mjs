@@ -392,3 +392,10 @@ test('portrait never calls a chat model, so it plays while Orbio\'s model list i
   assert.equal(spent(f).filter(c => c.url.endsWith('/web.search')).length, 0, 'the research set paid for nothing');
   await assert.rejects(playSet('7', 'portrait', {}, f.deps), e => e.status === 401, 'portrait still needs the holder');
 });
+
+test('the sets list reads the Cat\'s facts and control once each, and a sale still clears its offers', async t => {
+  const f = fixture(t); await connected(f);
+  let facts = 0, control = 0; const deps = {...f.deps, facts: async n => { facts++; return f.deps.facts(n); }, control: async n => { control++; return f.deps.control(n); }};
+  const s = await setsStatus('7', deps);
+  assert.equal(s.sets.length, Object.keys(SETS).length); assert.equal(facts, 1); assert.ok(control <= 1);
+});

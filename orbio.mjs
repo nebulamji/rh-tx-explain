@@ -385,8 +385,11 @@ async function spendCall(cat, {kind, name, via, plan, send, done}, deps) {
 const tooMuch = (cat, what) => fail(`${what} would cost more than this call may spend under JazzCat #${cat}'s budget, so nothing was called. Ask for less, or its holder raises the cap at /cat/${cat}/orbio/budget.`, 402, {degraded: true});
 
 export async function orbioStatus(cat, deps) {
-  const facts = await deps.facts(cat), control = await deps.control(cat).catch(() => null);
-  let live = {row: null}; try { if (deps.db?.prepare) live = await liveGrant(cat, deps); } catch (e) { live = {row: null, note: e.message}; }
+  // The Cat's facts and control are read once, at the same time, and the connection check reuses them (the public
+  // read took 6-12 s reading each twice, one after the other; tg-4d's customer-zero round, 11-27).
+  const [facts, control] = await Promise.all([deps.facts(cat), deps.control(cat).catch(() => null)]);
+  const read = {...deps, facts: async () => facts, control: async () => control ?? deps.control(cat)};
+  let live = {row: null}; try { if (deps.db?.prepare) live = await liveGrant(cat, read); } catch (e) { live = {row: null, note: e.message}; }
   const at = sec(deps.clock()), fingerprint = control?.fingerprint ?? null;
   let budget = null, balance = null;
   if (deps.db?.prepare && fingerprint) try { budget = budgetView(await budgetNow(deps.db, cat, {holder: facts.owner, fingerprint, epoch: facts.epoch}, at), cat); } catch {}
