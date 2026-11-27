@@ -52,6 +52,31 @@ async function rpc(env, method, params) {
   throw new Error('the chain did not answer');
 }
 const call = (env, to, data) => rpc(env, 'eth_call', [{to, data}, 'latest']);
+// Logs since a block, in windows the node accepts (one value per topic position: up to 10M blocks per query). Any
+// window that fails throws; a window answered with a revert-type error makes the whole read null (unknown), never [].
+const LOG_WINDOW = 9_000_000;
+export async function logsSince(env, address, topics, fromBlock, rpcFn = rpc) {
+  const head = Number(BigInt(await rpcFn(env, 'eth_blockNumber', [])));
+  const out = [];
+  for (let from = Math.max(0, Number(fromBlock) || 0); from <= head; from += LOG_WINDOW) {
+    const to = Math.min(head, from + LOG_WINDOW - 1);
+    const logs = await rpcFn(env, 'eth_getLogs', [{address, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), topics}]);
+    if (!Array.isArray(logs)) return null;
+    out.push(...logs);
+  }
+  return out;
+}
+// A locked job's escrow state from the chain: 0 unknown (no answer, or a log read that didn't come back), 1 still held,
+// 2 released, 3 refunded. Bull: agreements(id) word 5 is the status. QHooks: getAgreement(id) word 5 is the pay still
+// held; released once a TrancheReleased log exists, refunded only when nothing is held AND the log read came back empty.
+export function settleStatus({qhooks, raw, releaseLogs}) {
+  const word5 = typeof raw === 'string' && raw.length >= 2 + 64 * 6 ? BigInt('0x' + raw.slice(2 + 64 * 5, 2 + 64 * 6)) : null;
+  if (word5 === null) return 0;
+  if (!qhooks) return Number(word5);
+  if (word5 > 0n) return 1;
+  if (!Array.isArray(releaseLogs)) return 0;
+  return releaseLogs.length ? 2 : 3;
+}
 
 // controlOf(genesis, cat) on the control resolver: (root, fingerprint, depth, guarded); grantRevoked(digest) on the
 // CallBook, with the grant's EIP-712 digest that the site stored at enrollment.
@@ -159,20 +184,22 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     } catch (e) { report.errors.push({job: j.id, error: String(e.message).slice(0, 160)}); }
   }
 
-  // 4. Settle from the chain: Bull's agreements(id) status 2 released, 3 refunded; a QHooks agreement is released once its
-  //    TrancheReleased event is on chain and refunded when nothing is held and no release happened.
+  // 4. Settle from the chain (settleStatus): Bull's agreements(id) status 2 released, 3 refunded; a QHooks agreement is
+  //    released once its TrancheReleased event is on chain, refunded only when nothing is held and the log read came back
+  //    empty. Anything the chain didn't answer stays as it is and is named in report.errors.
   for (const j of (await db.prepare("SELECT * FROM city_jobs WHERE status IN ('funded','delivered') AND agreement IS NOT NULL AND agreement_contract IS NOT NULL").all()).results) {
     try {
-      const qhooks = j.escrow === 'qhooks', from = '0x' + Number(j.funded_block || 0).toString(16);
+      const qhooks = j.escrow === 'qhooks';
       const raw = await call(env, j.agreement_contract, (qhooks ? '0x4f9f6fe6' : '0xd5a7420d') + word(j.agreement));
-      const word5 = raw && raw.length >= 2 + 64 * 6 ? BigInt('0x' + raw.slice(2 + 64 * 5, 2 + 64 * 6)) : null;
-      const qlogs = qhooks && word5 === 0n ? await rpc(env, 'eth_getLogs', [{address: j.agreement_contract, fromBlock: from, toBlock: 'latest', topics: [Q_RELEASED, '0x' + word(j.agreement)]}]) : null;
-      const status = word5 === null ? 0 : qhooks ? (word5 > 0n ? 1 : qlogs?.length ? 2 : 3) : Number(word5);
+      const emptied = qhooks && typeof raw === 'string' && raw.length >= 2 + 64 * 6 && BigInt('0x' + raw.slice(2 + 64 * 5, 2 + 64 * 6)) === 0n;
+      const qlogs = emptied ? await logsSince(env, j.agreement_contract, [Q_RELEASED, '0x' + word(j.agreement)], j.funded_block) : undefined;
+      const status = settleStatus({qhooks, raw, releaseLogs: qlogs});
+      if (status === 0) { report.errors.push({job: j.id, error: 'settlement unknown: the chain did not give a full answer; left as ' + j.status}); continue; }
       if (status === 3) {
         await db.prepare("UPDATE city_jobs SET status='refunded', updated=? WHERE id=?").bind(Date.now(), j.id).run();
         report.refunded.push({job: j.id});
       } else if (status === 2) {
-        const logs = qlogs || await rpc(env, 'eth_getLogs', [{address: j.agreement_contract, fromBlock: from, toBlock: 'latest', topics: [RELEASED, '0x' + word(j.agreement)]}]);
+        const logs = qlogs || await logsSince(env, j.agreement_contract, [RELEASED, '0x' + word(j.agreement)], j.funded_block);
         const tx = Array.isArray(logs) && logs[0]?.transactionHash || null;
         await db.prepare("UPDATE city_jobs SET status='released', release_tx=?, updated=? WHERE id=?").bind(tx, Date.now(), j.id).run();
         report.released.push({job: j.id, cat: j.taker_cat, agentId: j.taker_agent, pay: j.amount, tx});
