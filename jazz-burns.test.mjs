@@ -24,12 +24,15 @@ test('time weight: 1.5 at season start, 1.0 at the end; tier multipliers', () =>
   assert.equal(tierMultiplier(0, false), 1); assert.equal(tierMultiplier(1, false), 1.1); assert.equal(tierMultiplier(4, true), 2.1);
 });
 
-test('burned counts toward tier: the higher of holding and lifetime burned', () => {
+test('burned counts toward tier: holding plus lifetime burned, so burning never lowers a tier', () => {
   const W = 10n ** 18n;
   assert.equal(effectiveTier(0n, 100_000n * W).name, 'Member');
   assert.equal(effectiveTier(0n, 100_000n * W).by, 'burned');
   assert.equal(effectiveTier(2_000_000n * W, 100_000n * W).name, 'Player');
   assert.equal(effectiveTier(0n, 99_999n * W).level, 0);
+  assert.equal(effectiveTier(60_000n * W, 50_000n * W).name, 'Member'); assert.equal(effectiveTier(60_000n * W, 50_000n * W).by, 'holding + burned');
+  // Burning part of a holding keeps the tier: 150K held, then 60K of it burned, is still 150K.
+  assert.equal(effectiveTier(90_000n * W, 60_000n * W).name, effectiveTier(150_000n * W, 0n).name);
 });
 
 test('rows: auction burns name the bidder, burnHeld is city-fees, the rest direct', () => {

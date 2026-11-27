@@ -14,5 +14,12 @@ test('holder pass: a wallet that burned 100K is a Member for good', () => {
   const p = holderPass({address: '0xa1', balance: 0, staked: 0, daysAboveMinimum: null}, {burned: 100_000});
   assert.equal(p.tier.name, 'Member'); assert.equal(p.tier.by, 'burned'); assert.equal(p.standing, 100_000);
   const q = holderPass({address: '0xa1', balance: 2_000_000, staked: 0, daysAboveMinimum: null}, {burned: 100_000});
-  assert.equal(q.tier.name, 'Player'); assert.equal(q.tier.by, 'holding');
+  assert.equal(q.tier.name, 'Player'); assert.equal(q.tier.by, 'holding + burned'); assert.equal(q.standing, 2_100_000);
+  // KB 11-27: added, not compared. 60K held + 50K burned is a Member (the higher of the two never was); staked counts too.
+  const r = holderPass({address: '0xa1', balance: 60_000, staked: 0, daysAboveMinimum: null}, {burned: 50_000});
+  assert.equal(r.tier.name, 'Member'); assert.equal(r.standing, 110_000);
+  const s = holderPass({address: '0xa1', balance: 40_000, staked: 30_000, daysAboveMinimum: null}, {burned: 30_000});
+  assert.equal(s.tier.name, 'Member'); assert.equal(s.standing, 100_000); assert.equal(s.next.toNext, 900_000);
+  const t = holderPass({address: '0xa1', balance: 150_000, staked: 0, daysAboveMinimum: null}, {burned: 0});
+  assert.equal(t.tier.by, 'holding'); assert.equal(t.tier.name, 'Member');
 });

@@ -693,7 +693,7 @@ async function replayed(env, name, run) {
 function burnsForWallet(r, address) {
   const a = String(address).toLowerCase(), rows = r.rows.filter(x => x.from === a), lifetime = rows.reduce((s, x) => s + BigInt(x.amount), 0n);
   const rank = r.leaders.find(l => l.wallet === a) || null;
-  return {schema: 'njc-jazz-burns-wallet/v1', observedAt: r.observedAt, block: r.block, address: a, lifetimeBurned: (Number(lifetime / 10n ** 12n) / 1e6).toString(), burns: rows, season: {n: r.season.n, rank}, tierRule: 'A wallet\'s tier is the higher of its $JAZZ holding and its lifetime burned $JAZZ (tiers at 100K, 1M, 10M and 30M $JAZZ). Burn 100K once and you keep the 100K tier for good.'};
+  return {schema: 'njc-jazz-burns-wallet/v1', observedAt: r.observedAt, block: r.block, address: a, lifetimeBurned: (Number(lifetime / 10n ** 12n) / 1e6).toString(), burns: rows, season: {n: r.season.n, rank}, tierRule: 'A wallet\'s tier is its $JAZZ holding plus its lifetime burned $JAZZ (tiers at 100K, 1M, 10M and 30M $JAZZ). Burn 100K once and you keep the 100K tier for good.'};
 }
 const W0 = a => `<code>${esc(a)}</code>`;
 // Public copy leads with the amount, not the tier's internal name (KB 20:15Z); the JSON keeps the name.
