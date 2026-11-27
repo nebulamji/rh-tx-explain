@@ -1272,6 +1272,7 @@ async function calloutCached(a, ctx) {
 }
 // The Cat Calls log's chain reads, all through the official RPC.
 const callBook = env => ({db: env.QDB, holderOf: n => catHolderEOA(String(n)), walletOf: n => catWallet(String(n)),
+  controlOf: n => controlOfCat(Number(n), calls => rpcBatch(calls, OFFICIAL)), // grants are bound to the Cat's control fingerprint (bug #9)
   signedBy: (holder, message, signature) => signedBy('rh', holder, message, signature),
   head: async () => Number(BigInt((await rpcBatch([['eth_blockNumber', []]], OFFICIAL))[0])),
   symbolOf: async token => { const [r] = await rpcBatch([['eth_call', [{to: token, data: '0x95d89b41'}, 'latest']]], OFFICIAL); try { const d = r.slice(2), off = parseInt(d.slice(0, 64), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2; return utf8(d.slice(off + 64, off + 64 + len)); } catch { return null; } },

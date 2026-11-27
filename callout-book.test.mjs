@@ -87,8 +87,13 @@ import {grantCallouts, grantMessage} from './callout-book.mjs';
 test('grants: a holder lets one agent post for their Cats; void on sale, on expiry, and for Cats not named', async () => {
   const holder = key(), agent = key(), other = key(), db = d1(), holders = new Map([[5, holder.address], [6, holder.address], [7, holder.address], [8, other.address]]);
   let now = Date.parse('2026-11-26T20:00:00Z');
-  const deps = () => ({db, now, holderOf: async c => holders.get(c), signedBy: (h, m, s) => signedBy('rh', h, m, s, async () => { throw Error('no rpc'); }), head: async () => 5, symbolOf: async () => 'CALL', walletOf: async () => null});
-  const grant = async (o, signer = holder) => { const issued = new Date(now).toISOString(), m = grantMessage({cats: [...o.cats].sort((a, b) => a - b), agent: o.agent, expires: new Date(Date.parse(o.expires)).toISOString(), nonce: o.nonce, issued}); return grantCallouts({...o, issued, signature: sign(signer.priv, m)}, deps()); };
+  // The resolver's control fingerprint per Cat: a new one at every change of hands (the ownership epoch moves), even back to the same wallet.
+  let epoch = 0; const fps = new Map(), fp = () => '0x' + (++epoch).toString(16).padStart(64, '0');
+  for (const c of holders.keys()) fps.set(c, fp());
+  const move = (c, to) => { holders.set(c, to.address); fps.set(c, fp()); };
+  const deps = () => ({db, now, holderOf: async c => holders.get(c), signedBy: (h, m, s) => signedBy('rh', h, m, s, async () => { throw Error('no rpc'); }), head: async () => 5, symbolOf: async () => 'CALL', walletOf: async () => null,
+    controlOf: async c => ({root: holders.get(c), fingerprint: fps.get(c)})});
+  const grant = async (o, signer = holder) => { const issued = new Date(now).toISOString(), cats = [...o.cats].sort((a, b) => a - b), m = grantMessage({cats, agent: o.agent, expires: new Date(Date.parse(o.expires)).toISOString(), nonce: o.nonce, issued, controls: Object.fromEntries(cats.map(c => [c, fps.get(c)]))}); return grantCallouts({...o, issued, signature: sign(signer.priv, m)}, deps()); };
   const exp = d => new Date(now + d * 86400_000).toISOString();
   await assert.rejects(grant({cats: [5, 6], agent: agent.address, expires: exp(91), nonce: 'grant001'}), /within 90 days/);
   await assert.rejects(grant({cats: [5, 8], agent: agent.address, expires: exp(30), nonce: 'grant002'}), /same current holder/);
@@ -99,8 +104,19 @@ test('grants: a holder lets one agent post for their Cats; void on sale, on expi
   const ok1 = await callAs(agent, 5, '0x' + 'e'.repeat(40), 'agentc01');
   assert.equal(ok1.callout.by, 'agent');
   await assert.rejects(callAs(agent, 7, '0x' + 'e'.repeat(40), 'agentc02'), /or an agent it granted/);
-  holders.set(6, other.address); // Cat 6 changes hands
+  move(6, other); // Cat 6 changes hands
   await assert.rejects(callAs(agent, 6, '0x' + 'e'.repeat(40), 'agentc03'), /or an agent it granted/);
+  // Bug #9 (Standard No. 1): the holder buys Cat 6 back. The old grant stays void, because it was signed in an earlier epoch.
+  move(6, holder);
+  await assert.rejects(callAs(agent, 6, '0x' + 'e'.repeat(40), 'agentc3b'), /or an agent it granted/, 'a buy-back never revives a grant');
+  await assert.rejects(grantCallouts({cats: [6], agent: agent.address, expires: exp(30), nonce: 'grant05x', issued: new Date(now).toISOString(), signature: sign(holder.priv, grantMessage({cats: [6], agent: agent.address, expires: exp(30), nonce: 'grant05x', issued: new Date(now).toISOString(), controls: {6: '0x' + '9'.repeat(64)}}))}, deps()), /current holder/, 'a grant signed for another epoch is refused');
+  await grant({cats: [6], agent: agent.address, expires: exp(30), nonce: 'grant005'}); // a fresh grant in this epoch works
+  assert.equal((await callAs(agent, 6, '0x' + 'e'.repeat(40), 'agentc3c')).callout.by, 'agent');
+  // A v1 grant (no epoch) is never honored; an unreadable fingerprint refuses the agent's call rather than guess.
+  await db.prepare('INSERT INTO njc_callout_grants (holder, agent, cats, expires, nonce, issued, sig, created_at) VALUES (?,?,?,?,?,?,?,?)').bind(holder.address.toLowerCase(), agent.address.toLowerCase(), '[7]', now + 86400_000, 'legacyv1', new Date(now).toISOString(), '0x', now).run();
+  await assert.rejects(callAs(agent, 7, '0x' + 'd'.repeat(40), 'agentc3d'), /or an agent it granted/, 'v1 grants are void');
+  const blind = {...deps(), controlOf: async () => { throw Error('rpc'); }};
+  await assert.rejects(postCallout({cat: 5, token: '0x' + 'c'.repeat(40), nonce: 'agentc3e', issued: new Date(now).toISOString(), signature: sign(agent.priv, calloutMessage({cat: 5, token: '0x' + 'c'.repeat(40), nonce: 'agentc3e', issued: new Date(now).toISOString()}))}, blind), /control fingerprint/);
   now += 31 * 86400_000; // the grant expires
   await assert.rejects(callAs(agent, 5, '0x' + 'f'.repeat(40), 'agentc04'), /or an agent it granted/);
   // the agent's own wallet is a caller when the callout is scored
