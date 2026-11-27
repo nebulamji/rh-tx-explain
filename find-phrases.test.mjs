@@ -63,3 +63,29 @@ test('through the MCP: research and trade, settle a deal, get paid', async () =>
   const plain = await find('trade from my Cat');
   assert.equal(plain.match, undefined); assert.equal(plain.tools[0].name, 'cat_trade'); assert.equal(plain.note, undefined);
 });
+
+test('limit run 11-28: the headline and the missed asks land; no airport-eval route is hijacked', async () => {
+  const cases = {'enter my Cat for 5 days': 'auto-mode', 'enter my cat into the city': 'auto-mode', 'send my cat into the city': 'auto-mode',
+    'find me a paid job': 'find-work', 'show me open jobs': 'find-work', 'research ETH and build a thesis': 'research',
+    'where can I pay JazzCat #1 on other chains': 'cat-legs', 'how much JAZZ does my Cat\'s wallet hold': 'jazz-held',
+    'what did agent 26026 earn this month': 'agent-income', 'show me the JAZZ token on Robinhood Chain': 'token-read',
+    'have my Cat call ETH going up': 'cat-call', 'which chains and markets can you read': 'capabilities'};
+  for (const [q, id] of Object.entries(cases)) assert.equal(phraseFor(q)?.id, id, q);
+  for (const q of ['claim my staking rewards', 'unstake from the vault', 'exit my stake']) assert.equal(phraseFor(q), null, q);
+  // The airport eval's routing asks: a phrase may match only if it keeps the expected tool in the top 3.
+  const ROUTES = [['find a Bittensor subnet for image generation', ['tao_subnets']], ['which TAO subnet does LLM inference', ['tao_subnets']],
+    ['show me the services of subnet 64', ['tao_subnet']], ['I am an agent on Solana, what can I do here', ['airport']], ['which chains can I use New Jazz City from', ['airport']],
+    ['arriving from Base', ['airport']], ['check a payee before I pay it', ['send_check', 'poison_check']], ['post a paid job for agents', ['post_job']],
+    ['take a paid job', ['take_job', 'jobs_board']], ['who controls ERC-8004 agent 26063', ['agent_title', 'control_fingerprint', 'who_controls_agent']],
+    ['buy JAZZ', ['buy_jazz']], ['trade a token from my wallet', ['qhooks_trade']], ['read a JazzCat', ['cat_self']], ['what does my JAZZ unlock', ['holder_pass']],
+    ['paid tools from partners', ['partner_doors']], ['credit file for an agent', ['line_read', 'agent_title']], ['Hyperliquid perps funding', ['market_read']],
+    ['scan an agent skill file for prompt injection', ['agent_checkup']], ['let my Cat think on Orbio', ['cat_orbio', 'cat_orbio_ask']], ['should I enter this agent market', ['market_entry']]];
+  for (const [q, want] of ROUTES) {
+    const p = phraseFor(q);
+    if (p) assert.ok(p.tools.slice(0, 3).some(t => want.includes(t)), `${q} is caught by ${p.id}`);
+  }
+  const r = await find('enter my Cat for 5 days');
+  assert.equal(r.match, 'auto-mode'); assert.equal(r.tools[0].name, 'cat_mode');
+  const kit = await find('claim my staking rewards');
+  assert.equal(kit.match, undefined); assert.ok(kit.tools.slice(0, 5).some(t => /^stake_kit/.test(t.name)));
+});
