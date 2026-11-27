@@ -1227,10 +1227,17 @@ async function bandstandLive(env, ctx) {
 function jazzHoldersCached(env, ctx) {
   return lastGood({kv: env?.USAGE, name: 'holders', compute: () => replayed(env, 'holders', rpc => jazzHolders({rpc})), waitUntil: p => ctx?.waitUntil?.(p)});
 }
-// The cron's :50 slot: refresh all three in order, so the :00 seal reads a top-holders copy about ten minutes old.
+// The warm before the :00 seal, on its own cron (WARM_CRON) so it has a whole invocation to itself. Top holders go first:
+// they are what the seal reads, and they refresh burns on the way (read no older than FRESH_S); all holders go last.
+// (11-27 00:50Z: run inside the */10 invocation with the city round, burns and holders refreshed and top holders never
+// did, so the :00 seal read a stale copy and held its early access until the runner's retry.)
+export const WARM_CRON = '52 * * * *';
 async function warmHolderReads(env, ctx) {
-  for (const [name, compute] of [['burns', () => readBurnsLive(env)], ['holders', () => replayed(env, 'holders', rpc => jazzHolders({rpc}))], ['bandstand', () => bandstandLive(env, ctx)]])
-    await refreshLastGood({kv: env?.USAGE, name, compute}).catch(() => {});
+  for (const [name, compute] of [['bandstand', () => bandstandLive(env, ctx)], ['holders', () => replayed(env, 'holders', rpc => jazzHolders({rpc}))]]) {
+    const t0 = Date.now();
+    const error = await refreshLastGood({kv: env?.USAGE, name, compute}).then(() => null, e => String(e?.message || e).slice(0, 200));
+    console.log(JSON.stringify({warm: name, ok: !error, ms: Date.now() - t0, ...(error ? {error} : {})}));   // shows in the worker's logs
+  }
 }
 const CALLOUT_TOOL = {name: 'call_lookup', title: 'Call lookup: how any coin call on Robinhood Chain did', description: 'Free. Someone called a coin: pass the token (its 0x address, or its ticker like $BULL when HEY Research lists it), when (at, an ISO time, or block) and optionally the caller wallets (and revealAt if the call was sealed first). Read from Robinhood Chain logs only (Uniswap v4 pool swaps, Pons curve trades): the price at the call and the market cap, the result 1 hour, 24 hours and 7 days later (a rug counts as 0), the high and low in between, and whether a caller wallet held the coin at the call, bought after it or sold within 24 hours. Says when New Jazz City\'s own wallets hold the coin. Was callout_score (still works). A public record, not advice.',
   inputSchema: {type: 'object', properties: {token: {type: 'string', pattern: '^(0x[0-9a-fA-F]{40}|\\$?[A-Za-z0-9]{2,15})$', description: '0x address, or a verified ticker like $BULL'}, at: {type: 'string', description: 'ISO time of the call'}, block: {type: 'integer', minimum: 1}, callers: {type: 'array', items: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, maxItems: 5}, revealAt: {type: 'string', description: 'ISO time the call was revealed, if it was sealed first'}}, required: ['token'], additionalProperties: false}};
@@ -2496,6 +2503,7 @@ export default {
   },
   // New Jazz City's round for every enrolled Cat (city.mjs), on the worker's cron.
   async scheduled(event, env, ctx) {
+    if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
     ctx.waitUntil(refreshWork(env).catch(() => {}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly
@@ -2506,7 +2514,6 @@ export default {
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
-    if (new Date(event.scheduledTime).getUTCMinutes() >= 50) ctx.waitUntil(warmHolderReads(env, ctx)); // holders, burns, top holders before the :00 seal
   },
 };
 export {PAID_RUN, catWallet};
