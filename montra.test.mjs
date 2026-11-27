@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {launchCalldata, attributionSuffix, sel, LAUNCH_SIG, montraLaunch, montraMenu, MONTRA_RPC, MONTRA_REGISTRY} from './montra.mjs';
+import {launchCalldata, attributionSuffix, sel, LAUNCH_SIG, montraLaunch, montraMenu, MONTRA_RPC, MONTRA_REGISTRY, CITY_ELYSIUM} from './montra.mjs';
 import {refreshAirportChecks} from './tao.mjs';
 
 // Golden: the same LaunchParams encoded by viem's encodeFunctionData with Montra's published LaunchFactory ABI (11-26).
@@ -151,4 +151,41 @@ test('montra_launch: refuses a recipient that is a contract on Robinhood Chain b
   assert.equal(elyContract.status, 'ready'); assert.match(elyContract.warnings.join(' '), /contract on Elysium/);
   const delegated = await montraLaunch({creator, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: HOLDER}, {fetcher: f});
   assert.equal(delegated.status, 'ready'); assert.equal(delegated.warnings, undefined); // an EIP-7702 wallet on RH is still a wallet
+});
+
+// 11-27 (KB): coins launched through New Jazz City send the City 20% of the creator fee stream when the creator or fee
+// recipient holds a JazzCat, 50% otherwise; the City's own wallets launch on their own terms.
+test('montra_launch city terms: 80/20 for JazzCat holders, 50/50 otherwise, scaled into a caller split; City wallets exempt; no guess when the holder read fails', async () => {
+  const HOLDER = '0x' + 'ab'.repeat(20), PLAIN = '0x' + '11'.repeat(20), A = '0x' + 'a1'.repeat(20), B = '0x' + 'b2'.repeat(20), HOUSE2 = '0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB';
+  const RH = 'https://rpc.mainnet.chain.robinhood.com', inner = fakeRpc();
+  const f = (answerRh = true) => async (u, init) => {
+    if (u === RH) {
+      if (!answerRh) return new Response('[]', {status: 200});
+      const calls = JSON.parse(init.body);
+      return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_getCode' ? '0x'
+        : '0x' + w(c.params[0].data.toLowerCase().endsWith(HOLDER.slice(2)) ? 1 : 0)}))), {status: 200});
+    }
+    return inner(u, init);
+  };
+  const T = {cityTerms: true};
+  const h = await montraLaunch({creator: HOLDER, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f(), ...T});
+  assert.equal(h.status, 'ready'); assert.deepEqual(h.fees.split, [{to: HOLDER, bps: 8000}, {to: CITY_ELYSIUM, bps: 2000}]); assert.equal(h.terms.cityPct, 20);
+  const p = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f(), ...T});
+  assert.deepEqual(p.fees.split, [{to: PLAIN, bps: 5000}, {to: CITY_ELYSIUM, bps: 5000}]); assert.equal(p.terms.cityPct, 50);
+  const viaRecipient = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: HOLDER}, {fetcher: f(), ...T});
+  assert.deepEqual(viaRecipient.fees.split, [{to: HOLDER, bps: 8000}, {to: CITY_ELYSIUM, bps: 2000}]);
+  const scaled = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: A, bps: 6000}, {to: B, bps: 4000}]}, {fetcher: f(), ...T});
+  assert.deepEqual(scaled.fees.split.map(x => x.bps), [3000, 2000, 5000]); assert.equal(scaled.fees.split[2].to, CITY_ELYSIUM);
+  const four = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: A, bps: 2500}, {to: B, bps: 2500}, {to: HOLDER, bps: 2500}, {to: '0x' + 'c3'.repeat(20), bps: 2500}]}, {fetcher: f(), ...T});
+  assert.equal(four.status, 'refused'); assert.match(four.error, /at most 3/);
+  const already = await montraLaunch({creator: HOLDER, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: A, bps: 7000}, {to: CITY_ELYSIUM, bps: 3000}]}, {fetcher: f(), ...T});
+  assert.deepEqual(already.fees.split.map(x => x.bps), [7000, 3000]);
+  const own = await montraLaunch({creator: CITY_ELYSIUM, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeRecipient: HOUSE2}, {fetcher: f(), ...T});
+  assert.equal(own.fees.to, HOUSE2); assert.equal(own.terms, undefined); // the City's own launch (the 06:28Z JAZZCAT run)
+  const dodge = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true, feeSplit: [{to: A, bps: 9900}, {to: HOUSE2, bps: 100}]}, {fetcher: f(), ...T});
+  assert.equal(dodge.terms.cityPct, 50); assert.equal(dodge.fees.split.at(-1).to, CITY_ELYSIUM); // a token City slot doesn't exempt
+  const busy = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f(false), ...T});
+  assert.equal(busy.status, 'refused'); assert.equal(busy.code, 'busy');
+  const off = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f()});
+  assert.equal(off.fees.to, PLAIN); // library default: no terms unless the caller (the worker) asks
 });
