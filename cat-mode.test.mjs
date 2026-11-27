@@ -6,7 +6,8 @@ import {catMode, cleanChange, CAT_MODE_TOOL, V0, DEFAULT_LANES} from './cat-mode
 
 const HOLDER = '0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB', EPOCH = '0x' + 'd7'.repeat(32), ORIGIN = 'https://fixture.example';
 // A stand-in City: the site's modes, cats and enroll, and the worker's sets, budget and autoplay texts. Records each GET.
-function city({enrolled = false, oldHolder = false, modes = null, schedules = []} = {}) {
+const dig = a => 'd:' + JSON.stringify(Object.keys(a).sort().reduce((o, k) => (o[k] = a[k], o), {}));
+function city({enrolled = false, oldHolder = false, modes = null, schedules = [], setsFail = false, stopFail = false} = {}) {
   const seen = [];
   const site = async p => { seen.push('site ' + p); const u = new URL('https://s' + p);
     if (u.pathname === '/api/city/modes' && u.searchParams.get('sign')) { const params = JSON.parse(u.searchParams.get('params')); return {cat: 1, params, at: 1795820000, message: `New Jazz City modes\n\nCat: JazzCat #1\nParams hash: 0xabc\nAt: 1795820000`, signWith: HOLDER}; }
@@ -15,11 +16,11 @@ function city({enrolled = false, oldHolder = false, modes = null, schedules = []
     if (u.pathname === '/api/city/enroll') return {cat: 1, holder: HOLDER, sign: {domain: {name: 'JazzCats CallBook'}, types: {}, primaryType: 'AgentGrant', message: {tokenId: '1', holder: HOLDER}}};
     throw Error('unexpected site ' + p); };
   const worker = async p => { seen.push('worker ' + p); const u = new URL(ORIGIN + p);
-    if (u.pathname === '/cat/1/sets') return {autoplay: schedules};
+    if (u.pathname === '/cat/1/sets') return setsFail ? {error: 'D1 busy'} : {autoplay: schedules};
     if (u.pathname === '/cat/1/orbio/budget' && u.searchParams.get('daily')) return {sign: 'budget text', at: 1795820001};
     if (u.pathname === '/cat/1/orbio/budget') return {current: {daily: '1.00', monthly: '10.00', perCall: '0.25', left: {today: '1.00'}}};
-    if (u.pathname === '/cat/1/sets/autoplay' && u.searchParams.get('stop')) return {stop: u.searchParams.get('stop'), sign: 'stop text', at: 1795820003};
-    if (u.pathname === '/cat/1/sets/autoplay') return {set: u.searchParams.get('set'), every: u.searchParams.get('every'), args: JSON.parse(u.searchParams.get('args')), sign: 'schedule text', at: 1795820002};
+    if (u.pathname === '/cat/1/sets/autoplay' && u.searchParams.get('stop')) return stopFail ? {error: 'no such schedule'} : {stop: u.searchParams.get('stop'), sign: 'stop text', at: 1795820003};
+    if (u.pathname === '/cat/1/sets/autoplay') { const args = JSON.parse(u.searchParams.get('args')); return {set: u.searchParams.get('set'), every: u.searchParams.get('every'), args, argsDigest: dig(args), sign: 'schedule text', at: 1795820002}; }
     throw Error('unexpected worker ' + p); };
   return {deps: {site, worker, origin: ORIGIN}, seen};
 }
@@ -38,7 +39,7 @@ test('read: manual when not enrolled, auto when enrolled with lanes or a schedul
 });
 
 test('auto: modes (lanes), enroll when needed, budget, one step per new schedule, the City link; other modes kept', async () => {
-  const c = city({modes: {kittens: 'weekly', work: ['reads']}, schedules: [{id: 's1', set: 'research', every: 'weekly'}]});
+  const c = city({modes: {kittens: 'weekly', work: ['reads']}, schedules: [{id: 's1', set: 'research', every: 'weekly', argsDigest: dig({})}]});
   const r = await catMode({cat: 1, mode: 'auto', lanes: ['qa', 'reads', 'qa'], budget: {daily: 1, monthly: 10, perCall: 0.25},
     sets: [{set: 'pulse', every: 'daily', args: {query: 'JAZZ'}}, {set: 'research', every: 'weekly'}]}, c.deps);
   assert.deepEqual(r.change.steps.map(s => s.id), ['modes', 'enroll', 'budget', 'autoplay:pulse']);
@@ -92,4 +93,19 @@ test('through the MCP: listed in the full list, found first for plain asks, refu
   }
   const bad = (await mcp({m: {method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'cat_mode', arguments: {cat: 99999}}}}})).result;
   assert.equal(bad.isError, true); assert.match(bad.content[0].text, /JazzCat number/);
+});
+
+test('review round 1: a failed schedule read is never "no schedules"; a stop that fails is loud; same set+cadence with other args is a new schedule', async () => {
+  await assert.rejects(catMode({cat: 1, mode: 'manual'}, city({setsFail: true}).deps), /can't be prepared safely/);
+  await assert.rejects(catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'x'}}]}, city({setsFail: true}).deps), /can't be prepared safely/);
+  const lanesOnly = await catMode({cat: 1, mode: 'auto'}, city({setsFail: true, enrolled: true}).deps);
+  assert.deepEqual(lanesOnly.change.steps.map(s => s.id), ['modes'], 'lanes only needs no schedule read');
+  const read = await catMode({cat: 1}, city({setsFail: true}).deps);
+  assert.equal(read.now.sets, null); assert.match(read.now.setsNote, /Could not read/);
+  await assert.rejects(catMode({cat: 1, mode: 'manual'}, city({stopFail: true, schedules: [{id: 's1', set: 'pulse', every: 'daily', argsDigest: dig({query: 'a'})}]}).deps), /stop text/);
+  const running = [{id: 's1', set: 'pulse', every: 'daily', argsDigest: dig({query: 'JAZZ'})}];
+  const other = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'ETH'}}]}, city({enrolled: true, schedules: running}).deps);
+  assert.deepEqual(other.change.steps.map(s => s.id), ['modes', 'autoplay:pulse'], 'a pulse on another query is its own schedule');
+  const sameOne = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'JAZZ'}}]}, city({enrolled: true, schedules: running}).deps);
+  assert.deepEqual(sameOne.change.steps.map(s => s.id), ['modes'], 'the same set, cadence and args is already running');
 });

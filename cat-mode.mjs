@@ -68,15 +68,19 @@ export async function catMode(args = {}, deps) {
   const holder = modesNow.holder, row = (cats?.cats || []).find(c => Number(c.cat) === cat);
   const enrolled = !!(row && row.active && shortOf(row.holder) === shortOf(holder) && Date.parse(row.until) > Date.now());
   const lanes = Array.isArray(modesNow.modes?.work) ? modesNow.modes.work : null;   // null: every lane
-  const schedules = (sets?.autoplay || []).map(s => ({id: s.id, set: s.set, every: s.every}));
+  // The schedule list must be read to know what runs; a failed read is never taken as "no schedules".
+  const setsKnown = !!sets && !sets.error && Array.isArray(sets.autoplay);
+  const schedules = setsKnown ? sets.autoplay.map(s => ({id: s.id, set: s.set, every: s.every, argsDigest: s.argsDigest ?? null})) : [];
   const jobsOn = enrolled && (lanes == null || lanes.length > 0);
   const now = {mode: jobsOn || schedules.length ? 'auto' : 'manual', holder, epoch: modesNow.epoch,
     jobs: {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})},
-    sets: schedules, orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null};
+    sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null};
   const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
   if (!change) return {...out, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
 
   const o = deps.origin || 'https://njc-tx-explain.departmentofjazz.workers.dev';
+  if (!setsKnown && (change.mode === 'manual' || change.sets.length))
+    throw fail(`Could not read JazzCat #${cat}'s set schedules, so this change can't be prepared safely (a running schedule could be missed). Try again in a minute.`, 503);
   const steps = [], keep = modesNow.modes && typeof modesNow.modes === 'object' ? modesNow.modes : {};
   const params = {...keep, work: change.mode === 'manual' ? [] : change.lanes};
   const m = await deps.site(`/api/city/modes?cat=${cat}&sign=1&params=${encodeURIComponent(JSON.stringify(params))}`);
@@ -97,17 +101,18 @@ export async function catMode(args = {}, deps) {
         sign: 'personal_sign', message: b.sign, post: {url: `${o}/cat/${cat}/orbio/budget`, body: {...change.budget, at: b.at, signature: '<signature>'}}});
     }
     for (const s of change.sets) {
-      if (schedules.some(x => x.set === s.set && x.every === s.every)) continue;
       const q = new URLSearchParams({set: s.set, every: s.every, args: JSON.stringify(s.args)});
       const t = await deps.worker(`/cat/${cat}/sets/autoplay?${q}`);
       if (!t?.sign) throw fail(`The ${s.set} schedule text did not come back: ` + (t?.error || 'no answer'), 400);
+      // Already running only if the same set, cadence and arguments (by digest) are scheduled.
+      if (t.argsDigest && schedules.some(x => x.set === s.set && x.every === s.every && x.argsDigest === t.argsDigest)) continue;
       steps.push({id: 'autoplay:' + s.set, what: `Play the ${s.set} set ${s.every === 'daily' || s.every === 'weekly' ? s.every : 'every ' + s.every}, inside the Orbio budget.`,
         sign: 'personal_sign', message: t.sign, post: {url: `${o}/cat/${cat}/sets/autoplay`, body: {set: t.set, every: t.every, args: t.args, at: t.at, signature: '<signature>'}}});
     }
   } else {
     for (const s of schedules) {
       const t = await deps.worker(`/cat/${cat}/sets/autoplay?stop=${encodeURIComponent(s.id)}`);
-      if (!t?.sign) continue;
+      if (!t?.sign) throw fail(`The stop text for the ${s.set} schedule did not come back, so manual mode can't be prepared in full: ` + (t?.error || 'no answer'), 503);
       steps.push({id: 'stop:' + s.id, what: `Stop the ${s.set} schedule.`, sign: 'personal_sign', message: t.sign,
         post: {url: `${o}/cat/${cat}/sets/autoplay`, body: {stop: s.id, at: t.at, signature: '<signature>'}}});
     }

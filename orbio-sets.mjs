@@ -241,10 +241,12 @@ export async function setsStatus(cat, deps) {
   const rows = q => q.then(r => r.results || []).catch(e => { if (missing(e)) return []; throw e; });
   const [offers, played, schedules] = await Promise.all([liveOffers(cat, read).catch(e => { if (missing(e)) return []; throw e; }),
     rows(deps.db.prepare('SELECT id,name,at,via,charged,status,digest FROM njc_orbio_sets WHERE cat=? AND holder=? ORDER BY at DESC LIMIT ?').bind(Number(cat), holder, RECENT).all()),
-    rows(deps.db.prepare('SELECT id,name,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all())]);
+    rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all())]);
+  // A schedule's arguments stay private; their digest (the same one its signed text carries) tells two schedules apart.
+  const digests = await Promise.all(schedules.map(r => sha(r.args)));
   return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, sets: catalog(),
     played: played.map(r => ({id: r.id, set: r.name, at: new Date(r.at * 1000).toISOString(), via: r.via, charged: usd(r.charged), status: r.status, digest: r.digest})),
-    autoplay: schedules.map(r => ({id: r.id, set: r.name, every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
+    autoplay: schedules.map((r, i) => ({id: r.id, set: r.name, argsDigest: digests[i], every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
       next: new Date(r.next_at * 1000).toISOString(), ...(r.last_at ? {last: new Date(r.last_at * 1000).toISOString(), lastResult: r.last} : {})})),
     forSale: offers.map(o => ({set: o.name, price: usd(o.price), buy: `/x402/set?cat=${cat}&set=${o.name}&<args>`})),
     sign: playMessage({cat, holder, at}), at,
@@ -287,7 +289,7 @@ export async function autoplayText(cat, q = {}, deps) {
   if (q.stop) return {schema: 'njc-cat-autoplay/v1', cat: Number(cat), stop: String(q.stop), sign: autoplayStopMessage({cat, holder: ctl.holder, id: String(q.stop), at}), at,
     how: `The holder personal_signs this exact text and POSTs {stop, at, signature} to /cat/${cat}/sets/autoplay within 15 minutes.`};
   const s = scheduleArgs(cat, q, ctl.holder), argsDigest = await sha(argsKey(s.args));
-  return {schema: 'njc-cat-autoplay/v1', cat: Number(cat), set: s.name, every: s.every, args: s.args, cap: usd(SETS[s.name].cap),
+  return {schema: 'njc-cat-autoplay/v1', cat: Number(cat), set: s.name, every: s.every, args: s.args, argsDigest, cap: usd(SETS[s.name].cap),
     sign: autoplayMessage({cat, ...ctl, name: s.name, argsDigest, every: s.every, at}), at,
     how: `The holder personal_signs this exact text and POSTs {set, every, args, at, signature} to /cat/${cat}/sets/autoplay within 15 minutes.`};
 }
