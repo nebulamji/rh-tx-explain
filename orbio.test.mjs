@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
+import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioDisconnectText, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
   disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
@@ -822,4 +822,12 @@ test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.d
   // the same fields always make the same text (the City rebuilds it to check a signature); a different post, a different one
   assert.equal(postMessage({cat: '7', holder, at, digest: 'f'.repeat(64)}), texts.post);
   assert.notEqual(postMessage({cat: '7', holder, at, digest: 'e'.repeat(64)}).split('\n')[8], texts.post.split('\n')[8]);
+});
+
+test('GET disconnect hands the holder the exact text to sign; signing it ends the connection', async t => {
+  const f = fixture(t); await connected(f);
+  const d = await orbioDisconnectText('7', f.deps);
+  assert.equal(d.sign, disconnectMessage({cat: '7', holder: HOLDER, at: f.now})); assert.match(d.sign, /stop running JazzCat #7 on my Orbio balance/);
+  const r = await orbioDisconnect('7', {at: d.at, signature: f.sign(HOLDER, d.sign)}, f.deps);
+  assert.equal(r.connected, false); assert.equal((await orbioStatus('7', f.deps)).connected, false);
 });

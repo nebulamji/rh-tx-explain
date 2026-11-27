@@ -473,6 +473,12 @@ export async function orbioCallback({code, state, error} = {}, deps) {
     note: 'JazzCat #' + s.cat + ' now runs on your Orbio balance, within its budget ($1 a day and $10 a month until you set your own). It ends when control of the Cat changes, or when you disconnect.'};
 }
 
+// The text a holder signs to disconnect (GET), so a page or an agent never builds it by hand.
+export async function orbioDisconnectText(cat, deps) {
+  const facts = await deps.facts(cat), at = sec(deps.clock());
+  return {schema: 'njc-cat-orbio-disconnect/v1', cat: Number(cat), holder: lower(facts.owner), sign: disconnectMessage({cat, holder: facts.owner, at}), at,
+    how: `The Cat's holder (${lower(facts.owner)}) personal_signs this exact text, then POSTs {at, signature} to /cat/${cat}/orbio/disconnect within 15 minutes.`};
+}
 export async function orbioDisconnect(cat, {at, signature} = {}, deps) {
   configured(deps);
   const now = sec(deps.clock()), t = Number(at), facts = await deps.facts(cat);
