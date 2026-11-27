@@ -4,7 +4,7 @@ const CITY='https://newjazzcity.pages.dev';
 export const OFFICIAL_JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 import {tierOf} from './tiers.mjs';
 const uint=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,77})$/.test(x);
-// Burned $JAZZ counts toward tier for good (11-26): the site's proof carries `standing` = max(holding, lifetime burned).
+// Burned $JAZZ counts toward tier for good (11-26): the site's proof carries `standing` = holding + lifetime burned (KB 11-27).
 // Older proofs without it fall back to the holding; a malformed standing is ignored, never trusted.
 export const standingOf=proof=>uint(proof?.standing)&&BigInt(proof.standing)>=BigInt(proof.balance)?proof.standing:proof.balance;
 // The holder key (slime #8, 11-24): "<address>.<at>.<signature>", the wallet's personal_sign of "Jazz holder <address> <at>",

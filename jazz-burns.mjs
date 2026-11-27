@@ -9,7 +9,7 @@
 //   score = Σ burned × time weight × tier multiplier, over the season's burns;
 //   time weight = 1 + 0.5 × (seasonEnd − t) / seasonLength  (early burns count up to 1.5×);
 //   tier multiplier = Member 1.1, Player 1.25, Bandleader 1.5, Headliner 2.0, else 1.0; plus 0.1 if the wallet holds a JazzCat.
-//   A wallet's tier = the higher of what its $JAZZ holding and its lifetime burned $JAZZ reach (same thresholds).
+//   A wallet's tier = its $JAZZ holding plus its lifetime burned $JAZZ (same thresholds; KB 11-27: added, not compared).
 //   A JazzCat's own wallet (ERC-6551) rolls up to the Cat's current holder. Project and infrastructure wallets are excluded.
 //   Ranking only: prizes are rewards for using the City, never a payout for holding.
 import {TIERS, tierOf} from './tiers.mjs';
@@ -56,10 +56,10 @@ export function seasonAt(ms) {
 export const timeWeight = (t, s) => 1 + 0.5 * Math.min(1, Math.max(0, (s.end - t) / (s.end - s.start)));
 export const TIER_MULT = {0: 1, 1: 1.1, 2: 1.25, 3: 1.5, 4: 2.0};
 export const tierMultiplier = (level, holdsCat) => Math.round(((TIER_MULT[level] ?? 1) + (holdsCat ? 0.1 : 0)) * 100) / 100;
-/** A wallet's tier: the higher of what its holding and its lifetime burned $JAZZ reach (base units, 18 decimals). */
+/** A wallet's tier: its holding plus its lifetime burned $JAZZ (base units, 18 decimals). Burning never lowers it. */
 export function effectiveTier(balance, burned) {
-  const a = tierOf(balance), b = tierOf(burned);
-  return b.level > a.level ? {...b, by: 'burned'} : {...a, by: 'holding'};
+  const h = BigInt(balance || 0), b = BigInt(burned || 0), t = tierOf(h + b);
+  return {...t, by: !b ? 'holding' : !h ? 'burned' : 'holding + burned'};
 }
 export const EXCLUDED = new Set([...PROJECT_WALLETS, ...INFRA_WALLETS, FEE_FLOW, SEASON_POOL, JOBS_POOL, CITY, OLD_SPLITTER, DEAD, ZERO]);
 const addr = t => '0x' + t.slice(26).toLowerCase();
