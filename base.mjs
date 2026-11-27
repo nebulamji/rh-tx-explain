@@ -3,7 +3,9 @@
 // buyers, top holders with pools and burns labelled, flags. Reads the chain only. Coins up to ~7 days old.
 // publicnode and mainnet.base.org serve 10K-block log windows; tenderly and blastapi serve calls only (their log refusals
 // fail over to the next node). llamarpc no longer answers (11-27).
-const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://gateway.tenderly.co/public/base', 'https://base-mainnet.public.blastapi.io'];
+// From Cloudflare egress, publicnode and base.org rate-limit eth_getLogs, and tenderly/thirdweb cap it at 1,000 blocks
+// (probed 11-27), so the Worker goes through our read proxy's Base route first (Vercel egress, publicnode/base.org upstream).
+const BASE_RPCS = [...(globalThis.NJC_LOCAL ? [] : ['https://njc-read-proxy.vercel.app/api/base']), 'https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://gateway.tenderly.co/public/base', 'https://base-mainnet.public.blastapi.io'];
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const ZERO = '0x0000000000000000000000000000000000000000', DEAD = '0x000000000000000000000000000000000000dead';
 const KNOWN_BASE = {'0x498581ff718922c3f8e6a244956af099b2652b2b': 'Uniswap v4 PoolManager: pool liquidity, not a holder'};
@@ -31,13 +33,14 @@ export async function baseTrail(token) {
   if (!supply || supply === '0x') throw new Error('Not an ERC-20 on Base (no totalSupply).');
   const d = dec && dec !== '0x' ? Number(BigInt(dec)) : 18, total = BigInt(supply), latest = BigInt(head);
   const f = v => (Number(v) / 10 ** d).toLocaleString('en-US', {maximumFractionDigits: 0}), pct = v => total ? Number(v * 10000n / total) / 100 : 0;
-  // walk back in 10k-block windows until the mint shows up (Base public RPCs cap log ranges)
+  // Walk back in 10k-block windows until the mint shows up (Base public RPCs cap log ranges), ten windows per batch.
+  // Base makes a block every 0.2 s now, so ~7 days is ~3M blocks: 32 windows used to cover only ~18 hours.
   const logs = []; let to = latest, minted = false, windows = 0;
-  while (!minted && windows < 32) {
-    const from = to > 9999n ? to - 9999n : 0n; windows++;
-    const [w] = await rpc([['eth_getLogs', [{address: token, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), topics: [TRANSFER]}]]]);
-    if (w) { logs.unshift(...w); if (w.some(l => l.topics[1] && addr(l.topics[1]) === ZERO)) minted = true; }
-    if (from === 0n) break; to = from - 1n;
+  while (!minted && windows < 310 && to >= 0n) {
+    const span = []; for (let k = 0; k < 10 && to >= 0n; k++) { const from = to > 9999n ? to - 9999n : 0n; span.push([from, to]); windows++; if (from === 0n) { to = -1n; break; } to = from - 1n; }
+    const got = await rpc(span.map(([from, t]) => ['eth_getLogs', [{address: token, fromBlock: '0x' + from.toString(16), toBlock: '0x' + t.toString(16), topics: [TRANSFER]}]]));
+    if (got.some(w => !Array.isArray(w))) throw new Error('Base RPC unavailable right now; nothing was charged.');
+    for (const w of got) { logs.unshift(...w); if (w.some(l => l.topics[1] && addr(l.topics[1]) === ZERO)) minted = true; }
   }
   if (!minted) throw new Error('Older than this read covers (about 7 days of Base history); nothing was charged.');
   const rows = logs.filter(l => l.topics.length === 3).map(l => ({block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, from: addr(l.topics[1]), to: addr(l.topics[2]), v: BigInt(l.data === '0x' ? 0 : l.data)}))
