@@ -6,7 +6,7 @@ import {catRecord} from './cat-record.mjs';
 const CAT = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', CREW = '0xf4251d5d1668c082053aaed0abf39b96e32f470e', OTHER = '0x00000000000000000000000000000000000000aa';
 const w = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).padStart(64, '0');
 // a fake chain: v2 has CREW and OTHER, v1 none; the Cat is in CREW only, with one live trade pitch and one executed one
-function chain({member = true, proposals = 2, now = 1795800000} = {}) {
+function chain({member = true, proposals = 2, now = 1795800000, liveId = 0} = {}) {
   return async calls => calls.map(([m, [{to, data}]]) => {
     const t = to.toLowerCase(), sel = data.slice(0, 10);
     if (t === RHEILON.factories.v2.toLowerCase() && sel === '0xe4af29fc') return '0x' + w(2);
@@ -21,7 +21,7 @@ function chain({member = true, proposals = 2, now = 1795800000} = {}) {
     if (sel === '0x70a08231') return '0x' + w(14990000);
     if (sel === '0xda35c664') return '0x' + w(proposals);
     if (sel === '0xc7f758a8') { const id = Number(BigInt('0x' + data.slice(10)));
-      return '0x' + w(32) + w(0) + a(OTHER) + w(now - 100) + w(now + 3 * 86400) + w(id === 0 ? now - 50 : 0) + w(id === 1 ? 1 : 0) + w(0) + w(288) + w(320) + w(0) + w(0); }
+      return '0x' + w(32) + w(0) + a(OTHER) + w(now - 100) + w(now + 3 * 86400) + w(id === liveId ? now - 50 : 0) + w(id !== liveId ? 1 : 0) + w(0) + w(288) + w(320) + w(0) + w(0); }
     return null;
   });
 }
@@ -53,4 +53,16 @@ test('record: the section is there when read, says not read on error, and is abs
   assert.deepEqual(catRecord({...base, rheilon: {error: 'RPC unavailable'}}).rheilon, {error: 'RPC unavailable'});
   assert.equal('rheilon' in catRecord(base), false);
   assert.deepEqual(rheilonSection(null), {error: 'not read'});
+});
+
+test('a crew with more than 50 pitches: the newest 50 are read, and the count is the real one', async () => {
+  const {crews} = await rheilonCrewsOf(CAT, {rpc: chain({proposals: 80, liveId: 75}), now: 1795800000});
+  assert.equal(crews[0].pitches, 80);
+  assert.deepEqual(crews[0].live.map(p => p.id), [75]);
+});
+
+test('a node that leaves an answer out of a batch fails the read', async () => {
+  const full = chain();
+  const rpc = async calls => { const got = await full(calls); return calls.some(([, [{data}]]) => data.startsWith('0xa230c524')) ? got.slice(0, 1) : got; };
+  await assert.rejects(rheilonCrewsOf(CAT, {rpc}), /Rheilon read failed \(isMember\)/);
 });

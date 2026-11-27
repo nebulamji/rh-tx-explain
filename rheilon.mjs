@@ -19,26 +19,31 @@ const call = (to, data) => ['eth_call', [{to, data}, 'latest']];
 const words = hex => { const h = String(hex || '0x').slice(2); const out = []; for (let i = 0; i + 64 <= h.length; i += 64) out.push(BigInt('0x' + h.slice(i, i + 64))); return out; };
 const asAddr = n => '0x' + n.toString(16).padStart(40, '0');
 const need = (r, what) => { if (typeof r !== 'string' || !r.startsWith('0x')) throw new Error(`Rheilon read failed (${what})`); return r; };
+// one checked answer per request, by index: a node that leaves an answer out of a batch fails the read (never "not a member")
+const answers = async (rpc, calls, what) => { const got = await rpc(calls); return calls.map((_, i) => need(got?.[i], what)); };
+const MAX_PITCHES = 50; // the newest ones: older pitches have run, been cancelled or expired (a pitch lives 3 days)
 
 // rpc(calls) answers [[method, params], ...] with one result per call, as the worker's rpcBatch does.
 export async function rheilonCrewsOf(wallet, {rpc, now = Math.floor(Date.now() / 1000)} = {}) {
   const facs = Object.entries(RHEILON.factories);
-  const counts = await rpc(facs.map(([, f]) => call(f, SEL.accountCount)));
-  const idx = facs.flatMap(([v, f], i) => { const n = Math.min(Number(BigInt(need(counts[i], 'accountCount'))), MAX_CREWS); return Array.from({length: n}, (_, k) => ({v, f, k})); });
+  const counts = await answers(rpc, facs.map(([, f]) => call(f, SEL.accountCount)), 'accountCount');
+  const idx = facs.flatMap(([v, f], i) => { const n = Math.min(Number(BigInt(counts[i])), MAX_CREWS); return Array.from({length: n}, (_, k) => ({v, f, k})); });
   if (!idx.length) return {crews: []};
-  const addrs = (await rpc(idx.map(x => call(x.f, SEL.allAccounts + word(x.k))))).map((r, i) => ({version: idx[i].v, crew: asAddr(words(need(r, 'allAccounts'))[0])}));
-  const mine = (await rpc(addrs.map(x => call(x.crew, SEL.isMember + addr(wallet))))).map((r, i) => words(need(r, 'isMember'))[0] === 1n ? addrs[i] : null).filter(Boolean);
+  const addrs = (await answers(rpc, idx.map(x => call(x.f, SEL.allAccounts + word(x.k))), 'allAccounts')).map((r, i) => ({version: idx[i].v, crew: asAddr(words(r)[0])}));
+  const member = await answers(rpc, addrs.map(x => call(x.crew, SEL.isMember + addr(wallet))), 'isMember');
+  const mine = addrs.filter((_, i) => words(member[i])[0] === 1n);
   const crews = [];
   for (const c of mine) {
-    const [shares, total, open, seats, members, usdg, pc] = await rpc([call(c.crew, SEL.sharesOf + addr(wallet)), call(c.crew, SEL.totalShares), call(c.crew, SEL.open), call(c.crew, SEL.seats),
-      call(c.crew, SEL.members), call(RHEILON.usdg, SEL.balanceOf + addr(c.crew)), call(c.crew, SEL.proposalCount)]);
-    const n = Number(BigInt(need(pc, 'proposalCount'))), props = n ? await rpc(Array.from({length: Math.min(n, 50)}, (_, i) => call(c.crew, SEL.getProposal + word(i)))) : [];
-    const pitches = props.map((r, id) => { const w = words(need(r, 'getProposal')).slice(1); // word 0 is the tuple's offset
-      return {id, kind: KINDS[Number(w[0])] || String(w[0]), proposer: asAddr(w[1]), createdAt: Number(w[2]), expiresAt: Number(w[3]), readyAt: Number(w[4]) || null, executed: w[5] === 1n, cancelled: w[6] === 1n}; });
-    const s = BigInt(need(shares, 'sharesOf')), t = BigInt(need(total, 'totalShares')), u = BigInt(need(usdg, 'balanceOf'));
-    crews.push({crew: c.crew, version: c.version, open: words(need(open, 'open'))[0] === 1n, seats: Number(BigInt(need(seats, 'seats'))),
-      members: Number(words(need(members, 'members'))[1] ?? 0n), shareBps: t ? Number(s * 10000n / t) : 0, crewUsdg: Number(u) / 1e6, catUsdg: t ? Number(u * s / t) / 1e6 : 0,
-      pitches: pitches.length, live: pitches.filter(p => !p.executed && !p.cancelled && p.expiresAt > now)});
+    const [shares, total, open, seats, members, usdg, pc] = await answers(rpc, [call(c.crew, SEL.sharesOf + addr(wallet)), call(c.crew, SEL.totalShares), call(c.crew, SEL.open), call(c.crew, SEL.seats),
+      call(c.crew, SEL.members), call(RHEILON.usdg, SEL.balanceOf + addr(c.crew)), call(c.crew, SEL.proposalCount)], 'crew');
+    const n = Number(BigInt(pc)), first = Math.max(0, n - MAX_PITCHES), ids = Array.from({length: n - first}, (_, k) => first + k);
+    const props = ids.length ? await answers(rpc, ids.map(i => call(c.crew, SEL.getProposal + word(i))), 'getProposal') : [];
+    const pitches = props.map((r, k) => { const w = words(r).slice(1); // word 0 is the tuple's offset
+      return {id: ids[k], kind: KINDS[Number(w[0])] || String(w[0]), proposer: asAddr(w[1]), createdAt: Number(w[2]), expiresAt: Number(w[3]), readyAt: Number(w[4]) || null, executed: w[5] === 1n, cancelled: w[6] === 1n}; });
+    const s = BigInt(shares), t = BigInt(total), u = BigInt(usdg);
+    crews.push({crew: c.crew, version: c.version, open: words(open)[0] === 1n, seats: Number(BigInt(seats)),
+      members: Number(words(members)[1] ?? 0n), shareBps: t ? Number(s * 10000n / t) : 0, crewUsdg: Number(u) / 1e6, catUsdg: t ? Number(u * s / t) / 1e6 : 0,
+      pitches: n, live: pitches.filter(p => !p.executed && !p.cancelled && p.expiresAt > now)});
   }
   return {crews};
 }
