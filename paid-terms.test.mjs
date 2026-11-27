@@ -7,12 +7,17 @@ const a=f.indexOf('async function paidTerms('),b=f.indexOf('async function paid(
 const source=f.slice(a,b);
 const CITY='0xCity', CAT='0xCat1', NONHOUSE='0xCat2', HOLDER='0xHolder2';
 const reqOf=resource=>({scheme:'exact',network:'robinhood',resource,payTo:CAT,maxAmountRequired:'900000',extra:{name:'USDG',version:'2'}});
-const cfg=(city)=>({CITY_WALLET:city,CHAIN_ID:4663,BASE_USDC:'base-usdc',SOL_PAYTO:'solana-wallet',
+let holderReads=0;
+const cfg=(city)=>({CITY_WALLET:city,houseHolder:h=>h==='0xHolder1',CHAIN_ID:4663,BASE_USDC:'base-usdc',SOL_PAYTO:'solana-wallet',
  SOL_USDC:'sol-usdc',SOL_FEEPAYER:'existing-facilitator',SOL_V2:'solana:fixture',NJC_8004:()=>({id:26063}),
- houseCat:async id=>id==='1',boundLeg:async()=>null,catWallet:async id=>id==='2'?NONHOUSE:null,catHolderEOA:async id=>id==='2'?HOLDER:'0xHolder1',
+ houseCat:async id=>id==='1',boundLeg:async()=>null,catWallet:async id=>id==='2'?NONHOUSE:null,catHolderEOA:async id=>(holderReads++,id==='2'?HOLDER:id==='1'?'0xHolder1':null),
  v2Of:r=>({scheme:r.scheme,payTo:r.payTo,asset:r.asset,network:'eip155:4663',amount:r.maxAmountRequired})});
 const resolver=city=>runInNewContext(source+';paidTerms',cfg(city));
 const url=(p='')=>new URL('https://example.test/x402/income-read?agent=26063'+p);
+test('the unpaid offer reads the Cat holder once (HEY retest note: it was twice)',async()=>{
+  holderReads=0; await resolver(CITY)(url(),reqOf); assert.equal(holderReads,1);
+  holderReads=0; await resolver(CITY)(url('&cat=2'),reqOf); assert.equal(holderReads,1);
+});
 test('house default uses same known treasury for HTTP and exported challenge',async()=>{
   const r=await resolver(CITY)(url(),reqOf);
   assert.equal(r.requirement.payTo,CITY);

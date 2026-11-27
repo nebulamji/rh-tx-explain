@@ -27,7 +27,7 @@ globalThis.fetch=async(input,init)=>{
 // Each request carries its own payment: one payment buys one answer (x402-claim.mjs).
 let n=0;const ENV={CITY_WALLET:CITY,QDB:d1(new DatabaseSync(':memory:'))};
 const request=(network,address=A)=>new Request('https://fixture.example/x402/poison-check?address='+address,
- {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:'fixture-no-signature-'+(n++)})).toString('base64')}});
+ {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:network==='solana'?'fixture-no-signature-'+(n++):{signature:'0x'+'ab'.repeat(65),authorization:{from:A,validBefore:'9999999999',nonce:'0x'+(n++).toString(16).padStart(64,'e')}}})).toString('base64')}});
 for(const network of ['robinhood','eip155:8453','solana'])test('successful '+network+' paid handler returns its receipt after one synthetic settlement',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;
  const response=await worker.fetch(request(network),ENV,{});
@@ -71,7 +71,7 @@ test('an outside holder is never charged into the project Solana receiver',async
 // QA 2026-11-26 (D3): the same paid read sent four times at once with one payment got four answers. Now one.
 test('one payment sent four times at once gets one answer; the other three are refused before any work',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;lag=15;
- const h={'x-payment':Buffer.from(JSON.stringify({x402Version:1,network:'robinhood',payload:{signature:'0x'+'ab'.repeat(65),authorization:{from:A,nonce:'0x'+'d4'.repeat(32)}}})).toString('base64')};
+ const h={'x-payment':Buffer.from(JSON.stringify({x402Version:1,network:'robinhood',payload:{signature:'0x'+'ab'.repeat(65),authorization:{from:A,validBefore:'9999999999',nonce:'0x'+'d4'.repeat(32)}}})).toString('base64')};
  const rs=await Promise.all([0,1,2,3].map(()=>worker.fetch(new Request('https://fixture.example/x402/poison-check?address='+A,{headers:h}),ENV,{})));
  lag=0;
  assert.deepEqual(rs.map(r=>r.status).sort(),[200,409,409,409]);assert.equal(settled,1);

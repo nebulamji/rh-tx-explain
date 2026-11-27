@@ -30,7 +30,7 @@ globalThis.fetch = async (input, init) => {
   return Response.json(Array.isArray(JSON.parse(init.body)) ? out : out[0]);
 };
 const ENV = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
-const hdr = {'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, nonce: '0x' + 'e5'.repeat(32)}}})).toString('base64')};
+const hdr = {'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, validBefore: '9999999999', nonce: '0x' + 'e5'.repeat(32)}}})).toString('base64')};
 const buy = () => worker.fetch(new Request('https://fixture.example/x402/full-check?address=' + A, {headers: hdr}), ENV, {waitUntil: () => {}});
 
 test('an incomplete full_check is never settled, says which part failed, and the same payment works once it is whole', async () => {

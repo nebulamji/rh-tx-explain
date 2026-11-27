@@ -54,7 +54,8 @@ globalThis.fetch = async (input, init) => {
 const env = {CITY_WALLET: CITY, CERT_KEY: KEY, QDB};
 // Each call carries its own payment: one payment buys one certificate (x402-claim.mjs).
 let n = 0;
-const pay = network => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network, payload: 'fixture-' + (n++)})).toString('base64')});
+// A well-formed EIP-3009 authorization (HEY retest note: malformed payments are refused before verify), a fresh nonce each time.
+const pay = network => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network, payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: PAYER, to: CITY, value: '250000', validAfter: '0', validBefore: '9999999999', nonce: '0x' + (n++).toString(16).padStart(64, 'f')}}})).toString('base64')});
 
 test('unpaid: a 402 at 0.25 USD to the City on Robinhood Chain, Base (7702 EOA) and Solana, without reading the file', async () => {
   verified = settled = fileReads = 0;

@@ -10,8 +10,11 @@
 import {sha256} from '@noble/hashes/sha2';
 import {bytesToHex} from '@noble/hashes/utils';
 
-export const X402_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS x402_claims (id TEXT PRIMARY KEY, path TEXT NOT NULL, at INTEGER NOT NULL, token TEXT NOT NULL, tx TEXT)';
-// A claim that never settled and is this old belongs to a request that died; its payment may be retried.
+export const X402_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS x402_claims (id TEXT PRIMARY KEY, path TEXT NOT NULL, at INTEGER NOT NULL, token TEXT NOT NULL, tx TEXT, valid_before INTEGER)';
+// Takeover of an unsettled claim (HEY retest note): an EVM authorization is taken over only after its validBefore has passed,
+// so a read that runs long can never be answered twice while the payment could still settle. A claim with no validBefore
+// (Solana, whose signed transaction expires with its blockhash within minutes, or a claim from before this column) is taken
+// over when it is this old.
 export const STALE_MS = 10 * 60 * 1000;
 
 const family = net => { const n = String(net ?? '').toLowerCase();
@@ -24,6 +27,19 @@ function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes
   return msg.length ? msg : null;
 }
 
+// HEY retest note: an EVM payment must carry exactly what EIP-3009 signs, checked before any facilitator sees it, so one
+// authorization can never be claimed under two spellings (a short nonce used to fall back to a hash of the header).
+export function payloadShapeError(payload) {
+  if (family(payload?.accepted?.network ?? payload?.network) === 'solana') return null;
+  const a = payload?.payload?.authorization;
+  if (!a || typeof a !== 'object') return 'Bad payment: no EIP-3009 authorization.';
+  if (!/^0x[0-9a-fA-F]{40}$/.test(a.from || '')) return 'Bad payment: authorization.from must be a full 0x address.';
+  if (!/^0x[0-9a-fA-F]{64}$/.test(a.nonce || '')) return 'Bad payment: authorization.nonce must be exactly 32 bytes (0x and 64 hex characters).';
+  if (!/^\d{1,15}$/.test(String(a.validBefore ?? ''))) return 'Bad payment: authorization.validBefore must be whole seconds.';
+  return null;
+}
+const validBeforeOf = payload => { const v = payload?.payload?.authorization?.validBefore; return /^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null; };
+
 export function paymentId(payload, header) {
   const p = payload?.payload, a = p?.authorization, net = family(payload?.accepted?.network ?? payload?.network);
   if (a && /^0x[0-9a-fA-F]{40}$/.test(a.from || '') && /^0x[0-9a-fA-F]{64}$/.test(a.nonce || ''))
@@ -33,16 +49,19 @@ export function paymentId(payload, header) {
 }
 
 const made = new WeakSet();
-const table = async db => { if (!made.has(db)) { await db.prepare(X402_CLAIMS_SQL).run(); made.add(db); } };
+const table = async db => { if (!made.has(db)) { await db.prepare(X402_CLAIMS_SQL).run();
+  try { await db.prepare('ALTER TABLE x402_claims ADD COLUMN valid_before INTEGER').run(); } catch {} // older ledgers; fails harmlessly once it exists
+  made.add(db); } };
 const newToken = () => bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
 
 // Returns the claim's token, or null when another request holds (or already spent) this payment.
-export async function claimPayment(db, id, path, now = Date.now()) {
+export async function claimPayment(db, id, path, now = Date.now(), validBefore = null) {
   await table(db);
   const token = newToken();
-  const r = await db.prepare('INSERT OR IGNORE INTO x402_claims (id, path, at, token) VALUES (?,?,?,?)').bind(id, path, now, token).run();
+  const r = await db.prepare('INSERT OR IGNORE INTO x402_claims (id, path, at, token, valid_before) VALUES (?,?,?,?,?)').bind(id, path, now, token, validBefore).run();
   if (r?.meta?.changes) return token;
-  const t = await db.prepare('UPDATE x402_claims SET path=?, at=?, token=? WHERE id=? AND tx IS NULL AND at<?').bind(path, now, token, id, now - STALE_MS).run();
+  const t = await db.prepare('UPDATE x402_claims SET path=?, at=?, token=? WHERE id=? AND tx IS NULL AND ((valid_before IS NOT NULL AND valid_before * 1000 < ?) OR (valid_before IS NULL AND at < ?))')
+    .bind(path, now, token, id, now, now - STALE_MS).run();
   return t?.meta?.changes ? token : null;
 }
 export const releasePayment = (db, id, token) => db.prepare('DELETE FROM x402_claims WHERE id=? AND token=? AND tx IS NULL').bind(id, token).run().catch(() => null);
@@ -51,8 +70,9 @@ export const settledPayment = (db, id, token, tx) => db.prepare('UPDATE x402_cla
 // The worker's one entry: {ok: true, release(), settled(tx)} or {ok: false, status, error} to answer with the route's offer.
 export async function claimFor(db, payload, header, path) {
   if (!db?.prepare) return {ok: false, status: 503, error: 'Payments are unavailable here (no payment ledger). Nothing was charged.'};
+  const shape = payloadShapeError(payload); if (shape) return {ok: false, status: 402, error: shape};
   const id = paymentId(payload, header);
-  let token; try { token = await claimPayment(db, id, path); }
+  let token; try { token = await claimPayment(db, id, path, Date.now(), validBeforeOf(payload)); }
   catch { return {ok: false, status: 503, error: 'The payment could not be recorded. Nothing was charged; try again.'}; }
   if (!token) return {ok: false, status: 409, error: 'This payment is already in use or was spent on another answer. One payment buys one answer; sign a new payment.'};
   return {ok: true, id, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};

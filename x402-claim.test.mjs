@@ -7,7 +7,7 @@ import {d1} from './test-d1.mjs';
 import {paymentId, claimPayment, releasePayment, settledPayment, claimFor, STALE_MS} from './x402-claim.mjs';
 
 const FROM = '0x' + 'aB'.repeat(20), NONCE = '0x' + '5e'.repeat(32);
-const evm = (extra = {}, auth = {}) => ({x402Version: 1, network: 'robinhood', ...extra, payload: {signature: '0x' + '11'.repeat(65), authorization: {from: FROM, nonce: NONCE, ...auth}}});
+const evm = (extra = {}, auth = {}) => ({x402Version: 1, network: 'robinhood', ...extra, payload: {signature: '0x' + '11'.repeat(65), authorization: {from: FROM, nonce: NONCE, validBefore: '9999999999', ...auth}}});
 
 test('EVM: keyed to network family, from and nonce; rewording the header or the signature does not make a new payment', () => {
   const id = paymentId(evm(), 'h1');
@@ -45,7 +45,7 @@ test('claim is insert-or-fail; release frees it; a settled claim is never taken 
 test('claimFor fails closed without a ledger or when the ledger errors, and says nothing was charged', async () => {
   assert.deepEqual(await claimFor(null, {}, 'h', '/p').then(r => [r.ok, r.status]), [false, 503]);
   const broken = {prepare: () => ({run: async () => { throw Error('D1 down'); }, bind() { return this; }})};
-  const r = await claimFor(broken, {}, 'h', '/p'); assert.equal(r.ok, false); assert.equal(r.status, 503); assert.match(r.error, /Nothing was charged/);
+  const r = await claimFor(broken, evm(), 'h', '/p'); assert.equal(r.ok, false); assert.equal(r.status, 503); assert.match(r.error, /Nothing was charged/);
   const db = d1(new DatabaseSync(':memory:'));
   const a = await claimFor(db, evm(), 'h', '/p'), b = await claimFor(db, evm({note: 1}), 'h2', '/q');
   assert.equal(a.ok, true); assert.equal(b.ok, false); assert.equal(b.status, 409);

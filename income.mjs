@@ -13,15 +13,25 @@ const KNOWN = {'0x281210097f0de7a8fb6f87310af0f089c9c8de21': 'loan', '0x8366a39c
   '0xbdbae060cbab0e9cfe802a7513dd5ecb36cda6c3': 'swap', '0xe8852602f84e04e284286d8db01a41edd0ccefb0': 'swap', '0x8876789976decbfcbbbe364623c63652db8c0904': 'swap'};
 const BLOCKS_PER_DAY = 820000n;
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = w => '0x' + w.slice(-40).toLowerCase();
-async function rpc(calls) {
+// HEY R-1 (11-27): the rpcBatch / poison.mjs rule. Only an execution revert is a call's answer (null). Any other per-call
+// error, a reply that is not the whole batch, or a missing id fails the attempt; after the retries the read fails and
+// nothing is charged. It used to turn any per-call error into null, so a failed getAgentWallet read the owner's income
+// and a failed sender lookup counted the agent's own withdrawal as outside pay, both charged.
+export const reverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
+export async function rpc(calls) {
   if (!calls.length) return [];
+  let last = 'no answer';
   for (let i = 0; i < 9; i++) {
     try {
       const r = await fetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}); // a hung proxy call (~10.7 s under load) retries instead of waiting
-      const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad'); const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
-    } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
+      const j = await r.json(); if (!Array.isArray(j) || j.length !== calls.length) throw new Error('the node did not answer the whole batch');
+      const bad = j.find(x => x?.error && !reverted(x.error)); if (bad) throw new Error(String(bad.error.message || 'call error').slice(0, 120));
+      const out = new Array(calls.length); const got = new Set();
+      for (const x of j) { if (!Number.isInteger(x?.id) || x.id < 0 || x.id >= calls.length || got.has(x.id)) throw new Error('the node answered with unknown ids'); got.add(x.id); out[x.id] = x.error ? null : x.result; }
+      return out;
+    } catch (e) { last = String(e?.message || 'error').slice(0, 120); await new Promise(res => setTimeout(res, (globalThis.NJC_RPC_BACKOFF_MS ?? 300) * (i + 1))); }
   }
-  throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
+  throw new Error('Robinhood Chain RPC unavailable right now (' + last + '); nothing was charged.');
 }
 // Loan loops: each USDG loan in the window, every USDG the wallet sent while that loan was open, and the repayment that
 // closed it. Two lenders: the Priors pool (loans are plain USDG transfers; the repay is the first transfer back to the pool,
@@ -57,10 +67,11 @@ export function loanLoops({received, sent, own = new Set(), latestBlock = null, 
 // Morpho Blue events for the agent: Borrow(id, caller, onBehalf, receiver, assets, shares) and Repay(id, caller, onBehalf,
 // assets, shares), kept only for markets that lend USDG; the collateral's symbol names the loan.
 const BORROW = '0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43', REPAY = '0x52acb05cebbd3cd39715469f22afbf5a17496295ef3bc9bb5944056c63ccaa09';
-async function morphoMarkets(borrowLogs, repayLogs) {
+async function morphoMarkets(borrowLogs, repayLogs, partial = new Set()) {
   const ids = [...new Set([...borrowLogs, ...repayLogs].map(l => l.topics[1]))]; if (!ids.length) return [];
   const params = await rpc(ids.map(i => ['eth_call', [{to: MORPHO, data: '0x2c3c9157' + i.slice(2)}, 'latest']]));
   const market = new Map(ids.map((i, k) => [i, params[k] && params[k].length >= 130 ? {loan: addr(params[k].slice(0, 66)), collateral: addr('0x' + params[k].slice(66, 130))} : null]));
+  if (ids.some(i => !market.get(i))) partial.add('Longbow market details'); // HEY R-1: a market that can't be read is named, never silently dropped
   const usdgIds = ids.filter(i => market.get(i)?.loan === USDG), cols = [...new Set(usdgIds.map(i => market.get(i).collateral))];
   const syms = cols.length ? await rpc(cols.map(c => ['eth_call', [{to: c, data: '0x95d89b41'}, 'latest']])) : [];
   const symbol = new Map(cols.map((c, k) => { const r = syms[k]; try { const h = r.slice(2), n = parseInt(h.slice(64, 128), 16); return [c, new TextDecoder().decode(Uint8Array.from(h.slice(128, 128 + 2 * n).match(/../g) || [], x => parseInt(x, 16)))]; } catch { return [c, null]; } }));
@@ -93,7 +104,7 @@ export async function incomeRead(target, days = 30) {
     }
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
-  const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
+  const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set();
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
@@ -113,7 +124,10 @@ export async function incomeRead(target, days = 30) {
 // token's sender, and never count it as outside pay.
   const hashes = [...new Set(logs.map(l => l.transactionHash))], starter = new Map();
   // The read proxy answers at most 40 calls per batch (a batch of 50 came back as an error and the read failed for any busy agent).
-  for (let i = 0; i < hashes.length; i += 40) { const txs = await rpc(hashes.slice(i, i + 40).map(h => ['eth_getTransactionByHash', [h]])); txs.forEach((t, j) => t && starter.set(hashes[i + j], t.from.toLowerCase())); }
+  // HEY R-1: a sender that can't be read is named in partial (a partial read is never charged), never guessed as outside pay.
+  let unread = 0;
+  for (let i = 0; i < hashes.length; i += 40) { const txs = await rpc(hashes.slice(i, i + 40).map(h => ['eth_getTransactionByHash', [h]])); txs.forEach((t, j) => { if (t && /^0x[0-9a-fA-F]{40}$/.test(t.from || '')) starter.set(hashes[i + j], t.from.toLowerCase()); else unread++; }); }
+  if (unread) partial.add(`the senders of ${unread} incoming transaction${unread === 1 ? '' : 's'}`);
   const by = new Map();
   for (const l of logs) {
     const from = addr(l.topics[1]), selfStarted = own.has(starter.get(l.transactionHash)) && !own.has(from) && !KNOWN[from];
@@ -131,11 +145,12 @@ export async function incomeRead(target, days = 30) {
   if (sum('withdrawal')) flags.push(`${sum('withdrawal')} USDG arrived in transactions the agent's own wallet sent (withdrawals, refunds, claims or sales through contracts): not outside pay. Earned fees or escrow it claimed are income; its own deposits coming back are not. A funder trace tells which`);
   if (topShare >= 50) flags.push(`one outside payer is ${topShare}% of outside income`);
   const row = l => ({block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, from: addr(l.topics[1]), to: addr(l.topics[2]), usdg: Number(BigInt(l.data)) / 1e6});
-  const loans = loanLoops({received: logs.map(row), sent: sent.map(row), own, latestBlock: Number(latest), markets: await morphoMarkets(mBorrow, mRepay)});
+  const loans = loanLoops({received: logs.map(row), sent: sent.map(row), own, latestBlock: Number(latest), markets: await morphoMarkets(mBorrow, mRepay, partial)});
   if (loans) {
     const blocks = [...new Set(loans.loops.flatMap(x => [x.borrow.block, x.repay?.block]).filter(Boolean))];
     const got = blocks.length ? await rpc(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]])) : [];
     const at = new Map(blocks.map((b, i) => [b, got[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
+    if (blocks.some(b => !at.get(b))) partial.add('loan timestamps');
     for (const x of loans.loops) { x.borrow.at = at.get(x.borrow.block) || null; if (x.repay) { x.repay.at = at.get(x.repay.block) || null; if (x.borrow.at && x.repay.at) x.daysOpen = Math.round((Date.parse(x.repay.at) - Date.parse(x.borrow.at)) / 864e5 * 10) / 10; } }
     flags.push(loans.summary);
   }
