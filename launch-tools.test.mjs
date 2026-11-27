@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pumpLaunch, parseTx, b58decode, b58encode, PUMP_PROGRAM, PUMPPORTAL} from './pump.mjs';
 import {ponsLaunch, PONS_FACTORY, RH_RPC, PAIRS} from './pons.mjs';
-import {coinRoute} from './coins.mjs';
+import {coinRoute, JAZZCAT_RESULT, JAZZCAT_RESULT_HASH, JAZZCAT_LAUNCHES} from './coins.mjs';
+import {keccak_256} from '@noble/hashes/sha3.js';
 import {sel} from './montra.mjs';
 
 const CREATOR = 'DURr6wSAiKTTNWNevt3DjxyczSm8WtaVzAtVmWroyFkw', MINT = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
@@ -73,6 +74,19 @@ test('coins: metadata document and picture for the City\'s own coins', async () 
   assert.equal(j.symbol, 'JAZZCAT'); assert.equal(j.image, 'https://w.example/coins/jazzcat.jpg'); assert.match(j.description, /separate from \$JAZZ/);
   const img = coinRoute('/coins/jazzcat.jpg', 'https://w.example'); assert.equal(img.headers.get('content-type'), 'image/jpeg');
   assert.equal(coinRoute('/coins/nope.json', 'x').status, 404); assert.equal(coinRoute('/cat/1', 'x'), null);
+});
+
+test('coins: HEAD answers like GET with no body; the delivered job document hashes to the job\'s resultHash', async () => {
+  const head = coinRoute('/coins/jazzcat.jpg', 'https://w.example', 'HEAD');
+  assert.equal(head.status, 200); assert.equal(head.headers.get('content-type'), 'image/jpeg'); assert.equal(head.body, null);
+  assert.equal(coinRoute('/coins/nope.jpg', 'x', 'HEAD').status, 404);
+  const r = coinRoute('/coins/jazzcat/result.json', 'https://w.example'), body = await r.text();
+  assert.equal(body, JAZZCAT_RESULT);
+  const hex = '0x' + Array.from(keccak_256(new TextEncoder().encode(body)), b => b.toString(16).padStart(2, '0')).join('');
+  assert.equal(hex, JAZZCAT_RESULT_HASH); assert.equal(hex, '0x97ffe96bcd017a42a2ed860744c82c2b922b3aa119c6443ef75f437e9486c3db');
+  assert.equal(r.headers.get('x-result-hash'), JAZZCAT_RESULT_HASH);
+  const doc = JSON.parse(body); assert.equal(doc.job, '56f7e3ad02f8'); assert.ok(doc.flaws.length >= 8);
+  for (const l of JAZZCAT_LAUNCHES) assert.ok(doc.launches.some(d => (d.token || d.mint) === (l.token || l.mint)), `${l.chain} launch matches the delivered document`);
 });
 
 test('pons_launch: when the official node refuses the batch, the next node answers', async () => {
