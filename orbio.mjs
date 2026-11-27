@@ -330,7 +330,11 @@ export async function orbioCallback({code, state, error} = {}, deps) {
   if (!r.ok || !r.refresh_token) throw Error('Orbio did not complete the connection (' + r.status + ').');
   let wallet = null;
   try { const u = await deps.fetcher(ORBIO.userinfo, {headers: {authorization: 'Bearer ' + r.access_token}, signal: AbortSignal.timeout(10000)}); const j = await u.json(); wallet = typeof j.wallet_address === 'string' ? lower(j.wallet_address) : typeof j.wallet === 'string' ? lower(j.wallet) : null; } catch {}
-  const old = await loadGrant(deps.db, s.cat); if (old) await endGrant(s.cat, deps, old);
+  // A reconnect on the same Orbio account (to add a scope) replaces the stored session: Orbio's revoke ends the whole
+  // connection for this app and account, the new session included (seen live 11-27 02:12:56Z). A different account's
+  // old session is revoked.
+  const old = await loadGrant(deps.db, s.cat);
+  if (old && old.wallet && wallet && lower(old.wallet) !== wallet) await endGrant(s.cat, deps, old);
   const sealed = await seal({access: r.access_token, refresh: r.refresh_token}, c.tokenKey);
   await deps.db.prepare(GRANTS_SQL).run();
   await deps.db.prepare(`INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at) VALUES (?,?,?,?,?,?,?,?,0,?)

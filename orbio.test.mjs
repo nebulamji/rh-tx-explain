@@ -526,3 +526,13 @@ test('media.image takes reference images as data URLs up to 1.5 MB; other tools 
   await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'x', images: ['data:image/png;base64,' + 'A'.repeat(1600000)]}}, f.deps, {runtime: true}), /bytes/);
   await assert.rejects(orbioTool('7', {name: 'web.scrape', arguments: {url: png}}, f.deps, {runtime: true}), /bytes/);
 });
+
+test('reconnect: the same Orbio account replaces the session without revoking it (Orbio would end the new one too); another account\'s is revoked', async t => {
+  const f = fixture(t); await connected(f);
+  const revokes = () => f.state.calls.filter(x => x.url === ORBIO.revoke).length;
+  await connected(f); assert.equal(revokes(), 0);
+  assert.deepEqual(await unseal(f.db.prepare('SELECT sealed FROM njc_orbio_grants WHERE cat=7').get().sealed, KEY), {access: 'orbio_at_2', refresh: 'orbio_rt_2'});
+  assert.equal((await orbioTool('7', {name: 'chain.read', arguments: {}}, f.deps, {runtime: true})).tool, 'chain.read');
+  f.state.wallet = '0x' + 'D'.repeat(40); await connected(f); assert.equal(revokes(), 1);
+  assert.equal(f.state.calls.find(x => x.url === ORBIO.revoke).body.token, 'orbio_rt_2');
+});
