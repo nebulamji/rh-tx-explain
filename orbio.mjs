@@ -34,7 +34,9 @@ export const scopeFor = holder => isHouse(holder) ? SCOPE + ' social' : SCOPE;
 // media.image takes its reference images as data: URLs, so its arguments may be larger than any other tool's.
 export const MAX_IMAGE_ARGS_BYTES = 1_500_000;
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
- epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`;
+ epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, sub TEXT)`;
+// sub (Orbio's account id) came later: added to an older table at the next sign-in, read only on its own (never in loadGrant).
+const SUB_COLUMN_SQL = 'ALTER TABLE njc_orbio_grants ADD COLUMN sub TEXT';
 export const STATES_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_states(state TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
  fingerprint TEXT NOT NULL, epoch TEXT NOT NULL, verifier TEXT NOT NULL, exp INTEGER NOT NULL)`;
 
@@ -328,18 +330,22 @@ export async function orbioCallback({code, state, error} = {}, deps) {
   if (!control?.fingerprint || lower(control.fingerprint) !== s.fingerprint || String(facts?.epoch) !== s.epoch || lower(facts?.owner) !== s.holder) throw Error('Control of JazzCat #' + s.cat + ' changed during sign-in, so nothing was connected.');
   const r = await tokenCall({grant_type: 'authorization_code', code, redirect_uri: c.redirectUri, code_verifier: s.verifier}, deps);
   if (!r.ok || !r.refresh_token) throw Error('Orbio did not complete the connection (' + r.status + ').');
-  let wallet = null;
-  try { const u = await deps.fetcher(ORBIO.userinfo, {headers: {authorization: 'Bearer ' + r.access_token}, signal: AbortSignal.timeout(10000)}); const j = await u.json(); wallet = typeof j.wallet_address === 'string' ? lower(j.wallet_address) : typeof j.wallet === 'string' ? lower(j.wallet) : null; } catch {}
-  // A reconnect on the same Orbio account (to add a scope) replaces the stored session: Orbio's revoke ends the whole
-  // connection for this app and account, the new session included (seen live 11-27 02:12:56Z). A different account's
-  // old session is revoked.
+  let wallet = null, sub = null;
+  try { const u = await deps.fetcher(ORBIO.userinfo, {headers: {authorization: 'Bearer ' + r.access_token}, signal: AbortSignal.timeout(10000)}); const j = await u.json();
+    wallet = typeof j.wallet_address === 'string' ? lower(j.wallet_address) : typeof j.wallet === 'string' ? lower(j.wallet) : null; sub = typeof j.sub === 'string' && j.sub ? j.sub : null; } catch {}
+  // A reconnect on the same Orbio account (to add a scope) replaces the stored session without revoking it: Orbio's revoke
+  // ends the whole connection for this app and account, the new session included (seen live 11-27 02:12:56Z). The old
+  // session is revoked unless the account is confirmed the same, by Orbio's account id (sub) or the same wallet.
   const old = await loadGrant(deps.db, s.cat);
-  if (old && old.wallet && wallet && lower(old.wallet) !== wallet) await endGrant(s.cat, deps, old);
+  let oldSub = null; if (old) try { oldSub = (await deps.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=?').bind(s.cat).first())?.sub ?? null; } catch {}
+  const sameAccount = !!old && ((!!oldSub && !!sub && oldSub === sub) || (!!old.wallet && !!wallet && lower(old.wallet) === wallet));
+  if (old && !sameAccount) await endGrant(s.cat, deps, old);
   const sealed = await seal({access: r.access_token, refresh: r.refresh_token}, c.tokenKey);
   await deps.db.prepare(GRANTS_SQL).run();
-  await deps.db.prepare(`INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at) VALUES (?,?,?,?,?,?,?,?,0,?)
-   ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,epoch=excluded.epoch,wallet=excluded.wallet,scope=excluded.scope,sealed=excluded.sealed,expires=excluded.expires,lease=0,at=excluded.at`)
-    .bind(s.cat, s.holder, s.fingerprint, s.epoch, wallet, String(r.scope || scopeFor(s.holder)), sealed, now + Number(r.expires_in || 3600), now).run();
+  try { await deps.db.prepare(SUB_COLUMN_SQL).run(); } catch {} // already there
+  await deps.db.prepare(`INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at,sub) VALUES (?,?,?,?,?,?,?,?,0,?,?)
+   ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,epoch=excluded.epoch,wallet=excluded.wallet,scope=excluded.scope,sealed=excluded.sealed,expires=excluded.expires,lease=0,at=excluded.at,sub=excluded.sub`)
+    .bind(s.cat, s.holder, s.fingerprint, s.epoch, wallet, String(r.scope || scopeFor(s.holder)), sealed, now + Number(r.expires_in || 3600), now, sub).run();
   await keyRead(s.cat, s.holder, r.access_token, deps).catch(() => null); // the first balance, for the Cat's page
   return {schema: 'njc-cat-orbio-connected/v1', cat: s.cat, connected: true, holder: s.holder, controlFingerprint: s.fingerprint, orbioWallet: wallet,
     note: 'JazzCat #' + s.cat + ' now runs on your Orbio balance, within its budget ($1 a day and $10 a month until you set your own). It ends when control of the Cat changes, or when you disconnect.'};
