@@ -973,11 +973,13 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
   const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
   // The receipts come first so the income read can tell the City's own (customer-zero) job payouts from outside pay.
-  const jobsP = jobsOf(), czTx = jobsP.then(js => new Set((js || []).filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())));
+  // A failed receipts read is unknown, not "none" (Codex #226): the income read then carries a flag saying so.
+  const jobsP = jobsOf(), czTx = jobsP.then(js => js ? new Set(js.filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())) : null);
   const [rows, income, title, tokenPaid, cityJobs, compute, walletActions, rheilon] = await Promise.all([catRows(n), czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsP, computeOf(), actionsOf(), rheilonOf()]);
-  const value = catRecord({cat: n, wallet, rows, income, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon});
+  const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
+  const value = catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon});
   if (recordCache.size > 200) recordCache.clear();
-  recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error ? 300000 : 60000}); // a read with a failed source is retried sooner
+  recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
   return value;
 }
 async function coinPage(url, env, ctx) {

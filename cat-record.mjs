@@ -56,7 +56,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.'},
     anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
-      differsFromBook: differ} : {error: income?.error || 'not read'},
+      differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.'} : {})} : {error: income?.error || 'not read'},
     inKind: inKind.map(x => ({...x})),
     tokenPaid: {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: tokenPaid.length, payments: tokenPaid.slice(0, 50)},
     cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: outsideJobs.length,

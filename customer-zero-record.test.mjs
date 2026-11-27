@@ -42,3 +42,16 @@ test('creditFile: counts outside jobs only and passes the customer-zero txs to t
   assert.ok(seenTx?.has(TX_CZ) && !seenTx.has(TX_OUT), 'the income read gets exactly the customer-zero txs');
   assert.equal(f.cityJobs.released, 1); assert.equal(f.cityJobs.earned, 5); assert.equal(f.cityJobs.customerZero.released, 1);
 });
+
+test('a failed receipts read is unknown, never "no customer zero" (Codex #226)', async t => {
+  const real = globalThis.fetch; t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async u => String(u).includes('/api/jobs/receipts') ? new Response('busy', {status: 503}) : Response.json({});
+  let seenTx;
+  const BULL = '0x7ab58faae65efcf0037635382caa546eac233da6';
+  const f = await creditFile('77', {incomeRead: async (id, d, o) => { seenTx = o?.relatedTx; return {wallet: null, income: {outsideUsdg: 7, outsidePayers: 2}, payers: [{payer: BULL, usdg: 5, kind: 'outside'}, {payer: '0x' + '5a'.repeat(20), usdg: 2, kind: 'outside'}]}; }});
+  assert.equal(seenTx, null, 'the income read is told the receipts are unknown');
+  assert.match(f.cityJobs.error, /did not answer/); assert.match(f.cityJobs.error, /5 USDG released by escrow is held out of the limit/);
+  assert.equal(f.outsideIncome30d.usd, 2, 'the escrow USDG is held out of outside income and the limit until the receipts answer');
+  const r = catRecord({cat: 1, wallet: '0x' + '1'.repeat(40), rows: [], income: {payers: [], customerZeroChecked: false}, title: null, cityJobs: null});
+  assert.equal(r.chain.customerZeroChecked, false); assert.equal(r.cityJobs.error, "not read");
+});
