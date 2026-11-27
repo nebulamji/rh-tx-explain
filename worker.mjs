@@ -1463,8 +1463,12 @@ async function catSelf(cat, env, origin, ctx = null) {
   const record = recordPending ? {error: 'pending: still reading the record (a first read of a Cat takes longer); ask again in about 30 seconds'} : record0;
   if (recordPending) pend.push('record');
   const rep = record.reputation;
+  // The Cat's own wallet never waits on the record (tg-4d 11-27: it read null while a first record read was pending): the
+  // record's, else the Robinhood Chain payout leg's account (the same ERC-6551 wallet), else the computed wallet.
+  const catWalletOf = record.wallet ?? (legs.legs || []).find(l => l.network === 'rh' && /^0x[0-9a-fA-F]{40}$/.test(l.account || ''))?.account
+    ?? await within(catWallet(n).catch(() => null), 3000, 'wallet', []).then(v => v === PENDING ? null : v);
   return {schema: 'njc-cat-self/v1', cat: Number(n),
-    identity: {collection: GENESIS, wallet: record.wallet ?? null, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
+    identity: {collection: GENESIS, wallet: catWalletOf, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
