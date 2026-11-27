@@ -7,8 +7,15 @@
 //     amountIn of the token to the router;
 //   - the router call is decoded: it trades the requested pair and amount, its minimum output is not below the quote less
 //     slippage, and its deadline has not passed; a wallet_sendCalls batch must repeat the steps exactly.
-// Anything else refuses the plan. The router call head was read from live plans on 4663, 8453, 1, 42161 and 56 (2026-11-27):
-// a1dfd5d8(bytes32, offset, tokenIn, tokenOut, amountIn, minOut, nativeIn, feeBps, deadline, ...); native is the zero address.
+// Anything else refuses the plan. Two router calls are known (QFeeRouterV2, verified source on Sourcify, read 2026-11-27):
+//   - swapVia(target, data, tokenIn, tokenOut, amountIn, minOut, feeOnInput, feeBps, deadline, referrer) = a1dfd5d8, the 0x
+//     route, read from live plans on 4663, 8453, 1, 42161 and 56; native is the zero address.
+//   - swap(manager, hops[], amountIn, minOut, wrapNative, feeOnInput, feeBps, deadline, referrer) = f5ec7c4b, the direct V4
+//     route qHooks uses for its own WETH-quoted launches on Robinhood Chain (QHOOKS, QCAT, QWERTY): one hop, WETH in on a buy
+//     (an exact WETH approval, or native value with wrapNative = WETH), WETH or native out on a sell. The hop must be the
+//     pool qHooks quoted (its pool id is keccak256 of the hop's pool key).
+// Both routers send the output only to the caller, so no calldata field can redirect it.
+import {keccak_256} from '@noble/hashes/sha3';
 import {listed} from './blocklist.mjs';
 
 const ROUTER_EVM = '0x79d211f5137d22b0fe3bfda81fbb8b7f53248bff';
@@ -16,7 +23,9 @@ export const QHOOKS_ROUTERS = {4663: '0x352a4a1d927ed21bddf5e22b1eed728714438bcd
 const CHAIN_IDS = {robinhood: 4663, 4663: 4663, base: 8453, 8453: 8453, ethereum: 1, eth: 1, mainnet: 1, 1: 1, arbitrum: 42161, arb: 42161, 42161: 42161, bnb: 56, bsc: 56, 56: 56};
 export const chainIdOf = c => CHAIN_IDS[String(c ?? '4663').trim().toLowerCase()] ?? null;
 export const isSolana = c => String(c ?? '').trim().toLowerCase() === 'solana';
-const ZERO = '0x' + '0'.repeat(40), SELECTOR = '0xa1dfd5d8', MAX_SLIP = 1000;
+const ZERO = '0x' + '0'.repeat(40), SWAP_VIA = '0xa1dfd5d8', SWAP = '0xf5ec7c4b', MAX_SLIP = 1000;
+/// The wrapped native coin that quotes qHooks' own V4 launch pools, per chain where the direct swap route is checked.
+export const WRAPPED = {4663: '0x0bd7d308f8e1639fab988df18a8011f41eacad73'};
 const addr = a => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) ? a.toLowerCase() : null;
 const big = v => { try { return v == null || v === '' ? 0n : BigInt(v); } catch { return null; } };
 export const REAL_USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
@@ -54,34 +63,75 @@ export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) 
   }
   const last = txs.at(-1), approve = txs.length === 2 ? txs[0] : null, value = big(last.value);
   if (addr(last.to) !== router) fail(`the trade is not sent to QHooks' router ${router}`);
+  const r = routerCall(last.data, chainId, fail), weth = WRAPPED[chainId] ?? null;
+  // Direction: a buy takes native (or, on the direct route, WETH) in and the token out; a sell the reverse.
+  const quoteIn = side === 'buy' ? r.tokenIn : r.tokenOut, other = side === 'buy' ? r.tokenOut : r.tokenIn;
+  if (other !== token || !(quoteIn === ZERO || (r.route === 'swap' && quoteIn === weth))) fail('the router call trades other tokens');
+  if (r.amountIn !== amountIn) fail('the router call spends another amount');
+  let pays;
   if (side === 'buy') {
-    if (approve) fail('a buy has no approval step');
-    if (value !== amountIn) fail(`a buy sends exactly ${amountIn} wei, not ${value}`);
+    if (r.tokenIn === ZERO || r.wrapNative) {
+      if (approve) fail('a buy paid in native coin has no approval step');
+      if (value !== amountIn) fail(`a buy sends exactly ${amountIn} wei, not ${value}`);
+      if (r.wrapNative && r.wrapNative !== r.tokenIn) fail('the router call wraps into another token');
+      pays = {currency: ZERO, amount: amountIn};
+    } else {
+      if (value !== 0n) fail('a buy paid in WETH sends no native value');
+      if (!approve) fail('a buy paid in WETH needs its exact approval');
+      checkApproval(approve, r.tokenIn, router, amountIn, fail);
+      pays = {currency: r.tokenIn, amount: amountIn};
+    }
   } else {
     if (value !== 0n) fail('a sell sends no native value');
-    if (approve) {
-      const d = approve.data.toLowerCase();
-      if (addr(approve.to) !== token || big(approve.value) !== 0n || d.length !== 138 || !d.startsWith('0x095ea7b3') || '0x' + d.slice(34, 74) !== router || BigInt('0x' + d.slice(74)) !== amountIn)
-        fail('the approval is not exactly amountIn of this token to the router');
-    }
+    if (r.wrapNative) fail('a sell wraps nothing');
+    if (approve) checkApproval(approve, token, router, amountIn, fail);
+    pays = {currency: token, amount: amountIn};
   }
-  const d = last.data.toLowerCase();
-  if (!d.startsWith(SELECTOR) || !/^0x[0-9a-f]*$/.test(d) || d.length < 10 + 64 * 9 || (d.length - 10) % 64) fail('the router call is not a QHooks trade');
-  const w = i => BigInt('0x' + d.slice(10 + i * 64, 74 + i * 64)), wa = i => '0x' + d.slice(34 + i * 64, 74 + i * 64);
-  const [tokenIn, tokenOut] = side === 'buy' ? [ZERO, token] : [token, ZERO];
-  if (wa(2) !== tokenIn || wa(3) !== tokenOut) fail('the router call trades other tokens');
-  if (w(4) !== amountIn) fail('the router call spends another amount');
-  const minOut = w(5), net = big(plan.quote?.netAmountOut), slip = BigInt(plan.slippageBps ?? req.slippageBps ?? 100);
+  const minOut = r.minOut, net = big(plan.quote?.netAmountOut), slip = BigInt(plan.slippageBps ?? req.slippageBps ?? 100);
   if (!minOut) fail('it has no minimum output');
   if (net && minOut * 10000n < net * (10000n - slip - 10n)) fail('its minimum output is below the quote less slippage');
-  const deadline = Number(w(8));
+  const deadline = Number(r.deadline);
   if (!(deadline > now)) fail('its deadline has passed');
+  if (r.poolId && plan.quote?.poolId != null && String(plan.quote.poolId).toLowerCase() !== r.poolId) fail('its pool is not the pool qHooks quoted');
   if (plan.batch != null) {
     const p = plan.batch?.params;
     if (plan.batch?.method !== 'wallet_sendCalls' || addr(p?.from) !== trader || Number(p?.chainId) !== chainId || !Array.isArray(p?.calls) || p.calls.length !== txs.length
       || p.calls.some((c, i) => addr(c?.to) !== addr(txs[i].to) || String(c?.data).toLowerCase() !== txs[i].data.toLowerCase() || big(c?.value) !== big(txs[i].value)))
       fail('its batch differs from its steps');
   }
-  return {checked: true, chainId, router, side, token, trader, valueWei: value.toString(), minOut: minOut.toString(), deadline, steps: txs.length,
-    by: 'New Jazz City', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata) and the deadline. Still simulate before you sign.'};
+  const inWeth = pays.currency === weth;
+  return {checked: true, chainId, router, side, token, trader, route: r.route, currencyIn: r.tokenIn, currencyOut: r.tokenOut, pays: {currency: pays.currency, amount: pays.amount.toString()},
+    valueWei: value.toString(), minOut: minOut.toString(), deadline, steps: txs.length, referrer: r.referrer, ...(r.poolId ? {poolId: r.poolId} : {}),
+    by: 'New Jazz City', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata), the deadline' + (r.poolId ? ' and the pool' : '') + '. Still simulate before you sign.' +
+      (inWeth ? ` This coin trades against WETH: the wallet pays ${pays.amount} wei of WETH (${weth}), not ETH; wrap ETH first (WETH deposit()) if it holds only ETH.` : '')};
+}
+
+// approve(router, amountIn) on `token`, exactly.
+function checkApproval(t, token, router, amountIn, fail) {
+  const d = t.data.toLowerCase();
+  if (addr(t.to) !== token || big(t.value) !== 0n || d.length !== 138 || !d.startsWith('0x095ea7b3') || '0x' + d.slice(10, 34) !== '0x' + '0'.repeat(24) || '0x' + d.slice(34, 74) !== router || BigInt('0x' + d.slice(74)) !== amountIn)
+    fail('the approval is not exactly amountIn of this token to the router');
+}
+
+// The router call, decoded strictly: {route, tokenIn, tokenOut, amountIn, minOut, deadline, referrer, wrapNative, poolId}.
+function routerCall(data, chainId, fail) {
+  const d = String(data).toLowerCase();
+  if (!/^0x[0-9a-f]*$/.test(d) || (d.length - 10) % 64) fail('the router call is not a QHooks trade');
+  const n = (d.length - 10) / 64, w = i => BigInt('0x' + d.slice(10 + i * 64, 74 + i * 64)), wa = i => '0x' + d.slice(34 + i * 64, 74 + i * 64);
+  const isAddr = i => d.slice(10 + i * 64, 34 + i * 64) === '0'.repeat(24), bool = i => { const v = w(i); if (v > 1n) fail('the router call is not a QHooks trade'); return v === 1n; };
+  if (d.startsWith(SWAP_VIA)) {
+    if (n < 9 || ![2, 3].every(isAddr)) fail('the router call is not a QHooks trade');
+    return {route: 'swapVia', tokenIn: wa(2), tokenOut: wa(3), amountIn: w(4), minOut: w(5), deadline: w(8), referrer: n >= 10 && isAddr(9) ? wa(9) : null, wrapNative: null, poolId: null};
+  }
+  if (!d.startsWith(SWAP) || !WRAPPED[chainId]) fail('the router call is not a QHooks trade');
+  // Head (9 words), then hops: length 1, offset 0x20, the hop (pool key 5 words, zeroForOne, hookData offset 0xe0), hookData.
+  if (n < 19 || w(1) !== 0x120n || w(9) !== 1n || w(10) !== 0x20n || w(17) !== 0xe0n || ![0, 4, 8, 11, 12, 15].every(isAddr))
+    fail('the router call is not a one-pool QHooks trade');
+  const hookLen = w(18);
+  if (hookLen > 4096n || n !== 19 + Number((hookLen + 31n) / 32n)) fail('the router call is not a one-pool QHooks trade');
+  bool(5); const zeroForOne = bool(16), c0 = wa(11), c1 = wa(12);
+  const key = d.slice(10 + 11 * 64, 10 + 16 * 64), bytes = Uint8Array.from(key.match(/../g), h => parseInt(h, 16));
+  const poolId = '0x' + Array.from(keccak_256(bytes), b => b.toString(16).padStart(2, '0')).join('');
+  return {route: 'swap', tokenIn: zeroForOne ? c0 : c1, tokenOut: zeroForOne ? c1 : c0, amountIn: w(2), minOut: w(3), deadline: w(7), referrer: wa(8),
+    wrapNative: wa(4) === ZERO ? null : wa(4), poolId};
 }
