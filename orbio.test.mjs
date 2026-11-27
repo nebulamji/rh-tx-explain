@@ -314,8 +314,8 @@ test('budget: after a sale the buyer starts at the defaults and from zero, never
 
 test('tools: only the allowlist runs, by Orbio\'s exact names; nothing else reaches Orbio or the ledger', async t => {
   const f = fixture(t); await connected(f);
-  assert.deepEqual(Object.keys(ORBIO_TOOLS), ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status']);
-  for (const name of ['social.post.delete', 'media.video', 'web_search', 'workspace.create', 'toString', undefined])
+  assert.deepEqual(Object.keys(ORBIO_TOOLS), ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status', 'media.video']);
+  for (const name of ['social.post.delete', 'media.motion', 'media.character', 'web_search', 'workspace.create', 'toString', undefined])
     await assert.rejects(orbioTool('7', {name, arguments: {}}, f.deps, {runtime: true}), /not one of the Orbio tools a Cat may run/);
   await assert.rejects(orbioTool('7', {name: 'web.search', arguments: ['q']}, f.deps, {runtime: true}), /arguments is an object/);
   await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'x'.repeat(40000)}}, f.deps, {runtime: true}), /bytes/);
@@ -507,16 +507,35 @@ test('house social: replies only, to a named X post, no link, quote, poll or thr
     [reply({allow_links: true}), /allow_links is not allowed/], [reply({text: 'mint at newjazzcity.pages.dev'}), /never posts a link/],
     [reply({text: 'see https://x.com/a'}), /never posts a link/],
     [reply({text: 'art at example.uk'}), /never posts a link/], [reply({text: 'gm example.art'}), /never posts a link/], [reply({text: 'sub.domain.co.jp yo'}), /never posts a link/], [reply({text: 'x'.repeat(281)}), /1-280/], [reply({text: ' '}), /1-280/],
-    [reply({media: ['javascript:alert(1)']}), /media is up to 4/], [reply({media: Array(5).fill('https://a.b/c.png')}), /media is up to 4/]];
+    [reply({media: ['javascript:alert(1)']}), /media is up to 4/], [reply({media: Array(5).fill('https://a.b/c.png')}), /media is up to 4/],
+    [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}, {url: 'https://v3.fal.media/files/b.mp4', type: 'video'}]}), /one video/],
+    [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}, 'https://v3.fal.media/files/cat.png']}), /one video/],
+    [reply({media: [{url: 'http://v3.fal.media/files/a.mp4', type: 'video'}]}), /one video/], [reply({media: [{url: 'data:video/mp4;base64,AAAA', type: 'video'}]}), /one video/],
+    [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video', extra: 1}]}), /one video/], [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'gif'}]}), /one video/]];
   for (const [args, why] of bad) await assert.rejects(orbioTool('7', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
   for (const text of ['Your JazzCat #7, drawn back by JazzCat #1. 0.05 of a vibe, e.g. this.', 'gm @catfan: $JAZZ city art'])
     assert.equal((await orbioTool('7', {name: 'social.post', arguments: reply({text})}, f.deps, {runtime: true})).tool, 'social.post');
+  const v = await orbioTool('7', {name: 'social.post', arguments: reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}]})}, f.deps, {runtime: true});
+  assert.equal(v.tool, 'social.post'); assert.deepEqual(spent(f).at(-1).body.media, [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}]);
   const r = await orbioTool('7', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true});
   assert.equal(r.tool, 'social.post');
   const sent = spent(f).at(-1); assert.equal(sent.url, ORBIO.gateway + '/tools/social.post');
   assert.equal(sent.body.reply_to, '2126116520992371005'); assert.deepEqual(sent.body.platforms, ['twitter']); assert.ok(Number(sent.body.max_cost) <= 0.05);
   assert.equal((await orbioTool('7', {name: 'social.accounts', arguments: {}}, f.deps, {runtime: true})).tool, 'social.accounts');
+});
+
+test('media.video: any Cat may make a video, capped at 2.60 CREDIT a call (a caller\'s max_cost caps it lower), with data URL references up to 1.5 MB', async t => {
+  const f = fixture(t); await connected(f); f.state.tool.header = '1.690000';
+  await setBudget(f, {daily: 10, monthly: 50, perCall: 5});
+  const png = 'data:image/jpeg;base64,' + 'A'.repeat(40000);
+  const r = await orbioTool('7', {name: 'media.video', arguments: {prompt: 'the cat from @Image1 plays a slow blues', duration: 5, resolution: '720p', quality: 'fast', images: [png]}, max_cost: '1.75'}, f.deps, {runtime: true});
+  assert.equal(r.tool, 'media.video'); const sent = spent(f).at(-1);
+  assert.equal(sent.url, ORBIO.gateway + '/tools/media.video'); assert.equal(Number(sent.body.max_cost), 1.75); assert.equal(sent.body.images[0], png);
+  await orbioTool('7', {name: 'media.video', arguments: {prompt: 'x'}}, f.deps, {runtime: true});
+  assert.equal(Number(spent(f).at(-1).body.max_cost), 2.6);
+  assert.equal(ORBIO_TOOLS['media.video'], 2_600_000);
+  await assert.rejects(orbioTool('7', {name: 'media.video', arguments: {prompt: 'x', images: ['data:image/png;base64,' + 'A'.repeat(1600000)]}}, f.deps, {runtime: true}), /bytes/);
 });
 
 test('media.image takes reference images as data URLs up to 1.5 MB; other tools stay at 32 KB', async t => {

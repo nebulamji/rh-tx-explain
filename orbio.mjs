@@ -23,7 +23,10 @@ export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, M
 // cap in micro-USD: web search and scrape, X reads, chain reads, text.decide, image generation and collecting a slow
 // image. Publishing is the social tools below, never video or infrastructure.
 export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10_000, 'social.x.posts': 250_000, 'social.x.profile': 120_000,
-  'social.x.lookup': 170_000, 'chain.read': 10_000, 'text.decide': 10_000, 'media.image': 250_000, 'media.status': 1_000});
+  'social.x.lookup': 170_000, 'chain.read': 10_000, 'text.decide': 10_000, 'media.image': 250_000, 'media.status': 1_000,
+  // a 5-second 720p video quotes at most 2.59 CREDIT (1.69 at fast); longer or sharper asks are refused before they run
+  // (KB 11-27: a Cat makes "videos, memes, whatever the user asks for")
+  'media.video': 2_600_000});
 // House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCATSOL
 // with your Cat and get it back as art): an X reply to a named post, never a link, quote, poll or thread.
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
@@ -39,7 +42,7 @@ const hasSocial = scope => String(scope || '').split(/\s+/).includes('social');
 // What Orbio granted, never more than the sign-in asked for (a state from before the scope column asks scopeFor(holder)).
 const savedScope = (granted, asked) => { const ok = new Set(String(asked).split(/\s+/).filter(Boolean));
   return String(granted || asked).split(/\s+/).filter(x => ok.has(x)).join(' '); };
-// media.image takes its reference images as data: URLs, so its arguments may be larger than any other tool's.
+// media.image and media.video take their reference images as data: URLs, so their arguments may be larger than any other tool's.
 export const MAX_IMAGE_ARGS_BYTES = 1_500_000;
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
  epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, sub TEXT)`;
@@ -63,7 +66,7 @@ const POST_ID = /^(?:\d{1,20}|https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/
 // Any host-like word counts as a link (X bills a bare domain as one): a label, a dot and a TLD-like ending of 2+ letters.
 const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\b/i;
 const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
-// What a house Cat may publish: one X reply, to the post it names, with at most 4 images and no link.
+// What a house Cat may publish: one X reply, to the post it names, with at most 4 images or one video, and no link.
 function housePost(input) {
   const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', 'reply_to'].includes(k));
   if (extra.length) throw fail(`A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
@@ -71,8 +74,10 @@ function housePost(input) {
   if (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to)) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
   if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
-  if (input.media != null && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
-    throw fail('media is up to 4 images, each an https URL or a data:image URL.', 400);
+  const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
+    && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
+  if (input.media != null && !video && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
+    throw fail('media is up to 4 images, each an https URL or a data:image URL, or one video as {url: "https://…", type: "video"}.', 400);
 }
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never
 // sent), with a short thread at most so one post stays under its cap.
@@ -481,7 +486,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   if (!Object.hasOwn(ORBIO_TOOLS, name) && !social) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('arguments is an object, as the tool\'s schema at https://www.orbio.so/api/v1/tools describes.', 400);
   const {max_cost: _drop, ...input} = args; // only the City sets max_cost
-  const maxBytes = name === 'media.image' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
+  const maxBytes = name === 'media.image' || name === 'media.video' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
   if (enc.encode(JSON.stringify(input)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
   if (social) {
     const g = await loadGrant(deps.db, cat);
