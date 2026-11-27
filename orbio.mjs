@@ -30,8 +30,9 @@ export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10
   'media.video': 2_600_000});
 // House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCATSOL
 // with your Cat and get it back as art): an X reply to a named post, never a link, poll or thread. House Cat #1 may also
-// QUOTE a post (laptop/KB 11-27: X lets API quotes reach anyone, so JazzCat #1 gets its cold reach back without a browser
-// session), paced here, where every post passes: at most QUOTE_PACE.perDay in any 24 hours, QUOTE_PACE.gapS apart, never
+// QUOTE a post (laptop/KB 11-27). X takes an API quote only of the account's own posts, posts that mention it, or a thread
+// it's in (X's refusal, read live 11-27: "X only allows quoting your own posts or posts where you are mentioned or part of
+// the conversation thread"), so cold posts are refused by X, not here. Paced here, where every post passes: at most QUOTE_PACE.perDay in any 24 hours, QUOTE_PACE.gapS apart, never
 // the same post twice. Its only caller (jc-jobs cat1/jc-quote.mjs on the box) runs the spam gate on the quoted account first.
 export const QUOTE_CATS = Object.freeze([1]);
 export const QUOTE_PACE = Object.freeze({perDay: 20, gapS: 600});
@@ -596,6 +597,13 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     done: () => true}, deps); }
   catch (e) { if (quoteSlot && !published && (!sent || refused)) await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {}); throw e; }
   const {res, spend} = called, j = res.j || {};
+  // A quote X refused comes back from Orbio as 200 with status "failed" and no platform post id: nothing went out, so its
+  // pace slot is given back (laptop 11-27: two cold quotes left false "already quoted" marks).
+  if (quoteSlot) {
+    const pls = Array.isArray(j.result?.platforms) ? j.result.platforms : [];
+    if ((j.result?.status === 'failed' || (pls.length && pls.every(p => p?.status === 'failed'))) && !pls.some(p => p?.platformPostId))
+      await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {});
+  }
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
     result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
 }

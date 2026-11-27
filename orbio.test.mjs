@@ -578,6 +578,15 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
     f.state.tool.throws = false; f.state.tool.status = 200; f.state.clock += 601 * 1000;
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote(qid)}, f.deps, {runtime: true}), /already quoted/, `${k}: uncertain, so the slot stays`);
   }
+  // a quote X refused (Orbio: 200, status failed, no post id) gives its slot back, so the post isn't marked as quoted
+  f.state.clock += 601 * 1000;
+  f.state.tool.body = {id: 'call_q', tool: 'social.post', status: 'completed', result: {post_id: 'p1', status: 'failed', platforms: [{platform: 'twitter', status: 'failed',
+    errorCategory: 'platform_rejected', errorMessage: 'X (Twitter) blocked this quote-repost. X only allows quoting your own posts or posts where you are mentioned or part of the conversation thread.'}]}};
+  const refused = await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374100')}, f.deps, {runtime: true});
+  assert.equal(refused.result.status, 'failed'); assert.match(refused.result.platforms[0].errorMessage, /only allows quoting/);
+  f.state.tool.body = null;
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374100')}, f.deps, {runtime: true})).tool, 'social.post',
+    'not marked as quoted, and no 10-minute wait: nothing went out');
   // replies stay as they were for Cat #1, and other house Cats still only reply
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true})).tool, 'social.post');
 });
