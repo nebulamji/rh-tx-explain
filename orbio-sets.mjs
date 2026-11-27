@@ -107,7 +107,7 @@ export const SETS = Object.freeze({
         at: t.metadata?.blockTimestamp ?? null}));
       const brief = await run.ask('You are a JazzCat explaining a wallet to its owner. From the holdings and the latest outgoing transfers: what it holds, '
         + 'what it did lately, and anything that looks risky (approvals, unknown tokens, look-alike addresses). Use each holding\'s amount and symbol '
-        + 'where given; say plainly when a token has no name on chain. Plain text, no markdown. Under 200 words. No investment advice.',
+        + 'where given; say plainly when a token has no name on chain. Write an address in full or not at all, never shortened. Plain text, no markdown. Under 200 words. No investment advice.',
         `Wallet ${a.address} on ${a.network}.\nHoldings (amount is the balance in whole tokens; raw is the on-chain integer): ${JSON.stringify(held)}\nRecent outgoing: ${JSON.stringify(recent)}`, 600);
       return {address: a.address, network: a.network, holdings: held, recent, brief};
     }},
@@ -126,7 +126,7 @@ export const SETS = Object.freeze({
         ...(own ? {} : {coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'}}),
         building: {type: 'noul', instructions: 'Is there evidence in the posts of a team shipping a working product?'}}}, {soft: true});
       const read = await run.ask('You are a JazzCat checking a token for your holder. Say what it is, how much real talk there is, and the red flags. '
-        + 'Never tell anyone to buy or sell. Plain text, no markdown. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
+        + 'Never tell anyone to buy or sell. Never repeat links, @handles or addresses from the posts. Plain text, no markdown. Under 160 words.', state + `\nOdds: ${JSON.stringify(odds?.answers ?? null)}`, 450);
       return {token: a.token, network: a.network, metadata, mentions: posts.length, odds: odds?.answers ?? null, read, posts, ...(own ? {own} : {})};
     }},
   portrait: {title: 'A portrait of the Cat', gives: 'A new image of the Cat as a jazz musician, in the style the holder asks for.',
