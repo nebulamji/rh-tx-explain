@@ -663,3 +663,33 @@ test('holder social: a signed post is spent once even when an expired token make
   assert.equal(r.tool, 'social.post'); assert.equal(spent(f).length, 2);
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM njc_orbio_posts').get().n, 1);
 });
+
+test('holder social: a plain connect never saves social, even if the sign-in URL was changed to ask for it (Codex #195)', async t => {
+  const f = fixture(t); f.state.scope = SCOPE + ' social'; // Orbio grants what the edited URL asked for
+  await connected(f);
+  const g = f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get();
+  assert.equal(g.scope, SCOPE);
+  await assert.rejects(orbioTool('7', {name: 'social.accounts', arguments: {}, ...asHolder(f)}, f.deps), e => e.status === 409);
+  await assert.rejects(orbioTool('7', await signedPost(f, post()), f.deps), e => e.status === 409);
+  assert.deepEqual((await orbioStatus('7', f.deps)).tools, Object.keys(ORBIO_TOOLS));
+  assert.equal(spent(f).length, 0);
+  // and the social opt-in keeps exactly what Orbio granted of what it asked
+  const h = fixture(t), at = h.now - 10;
+  const c = await orbioConnect('7', {at, social: true, signature: h.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at, social: true}))}, h.deps);
+  h.state.scope = SCOPE; // Orbio granted less than was asked
+  await orbioCallback({code: 'c', state: new URL(c.authorizeUrl).searchParams.get('state')}, h.deps);
+  assert.equal(h.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE);
+});
+
+test('holder social: a sign-in started before the scope column existed still completes, asking only scopeFor(holder)', async t => {
+  const f = fixture(t);
+  f.db.exec(`CREATE TABLE njc_orbio_states(state TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, epoch TEXT NOT NULL, verifier TEXT NOT NULL, exp INTEGER NOT NULL)`);
+  f.db.prepare('INSERT INTO njc_orbio_states VALUES (?,?,?,?,?,?,?)').run('old-state', 7, HOLDER, FP1, '3', 'v'.repeat(64), f.now + 300);
+  f.state.scope = SCOPE + ' social';
+  await orbioCallback({code: 'c', state: 'old-state'}, f.deps);
+  assert.equal(f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE);
+  // the next connect adds the column, and a social opt-in then saves social
+  const c = await connectedSocial(f);
+  assert.equal(f.db.prepare('SELECT scope FROM njc_orbio_grants WHERE cat=7').get().scope, SCOPE + ' social');
+  assert.ok(c.authorizeUrl);
+});
