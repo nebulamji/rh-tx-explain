@@ -576,18 +576,23 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     if (g && !hasSocial(g.scope)) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Its holder connects again with connectWithSocial from GET /cat/${cat}/orbio.`, 409);
     if (name === 'social.post') house ? housePost(input, cat) : holderPost(input);
   }
-  const quoteSlot = house && name === 'social.post' && input.quote != null ? await reserveQuote(deps.db, cat, postIdOf(input.quote), sec(deps.clock())) : null;
   const cap = social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
+  // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
+  // only if Orbio never published it: once Orbio says the post is up, the slot stays even if our own bookkeeping fails.
+  const quoteSlot = house && name === 'social.post' && input.quote != null ? await reserveQuote(deps.db, cat, postIdOf(input.quote), sec(deps.clock())) : null;
+  let published = false;
   let called;
   try { called = await spendCall(cat, {kind: 'tool', name, via,
     plan: room => { const maxCost = Math.min(cap, room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
     // a signed post is spent just before Orbio is called (once, even when an expired token makes the call go twice)
     send: async (token, p) => { if (post && !post.used) { await usePost(cat, post, deps); post.used = true; }
-      return orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
-        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})}); },
+      const r = await orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
+        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})});
+      if (r?.status >= 200 && r.status < 300) published = true;
+      return r; },
     done: () => true}, deps); }
-  catch (e) { if (quoteSlot) await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {}); throw e; }
+  catch (e) { if (quoteSlot && !published) await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {}); throw e; }
   const {res, spend} = called, j = res.j || {};
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
     result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};

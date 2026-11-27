@@ -558,6 +558,18 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true}), e => e.status === 429 && /20 quotes in 24 hours/.test(e.message));
   f.state.clock += 86400 * 1000;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992373000')}, f.deps, {runtime: true})).tool, 'social.post');
+  // Codex #220: a bad max_cost refuses before any slot is taken; a post Orbio published keeps its slot even if our bookkeeping fails
+  f.state.clock += 86400 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374000'), max_cost: 'abc'}, f.deps, {runtime: true}), /max_cost/);
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374000')}, f.deps, {runtime: true})).tool, 'social.post');
+  f.state.clock += 601 * 1000;
+  const db = f.deps.db, realPrepare = db.prepare.bind(db);
+  db.prepare = q => /^UPDATE njc_orbio_spend SET ok/.test(q) ? {bind: () => ({run: async () => { throw Error('d1 down'); }})} : realPrepare(q);
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374001')}, f.deps, {runtime: true}), /d1 down/);
+  db.prepare = realPrepare;
+  assert.equal(spent(f).at(-1).body.quote, '2126116520992374001', 'Orbio published it');
+  f.state.clock += 601 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374001')}, f.deps, {runtime: true}), /already quoted/, 'published, so never again');
   // replies stay as they were for Cat #1, and other house Cats still only reply
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true})).tool, 'social.post');
 });
