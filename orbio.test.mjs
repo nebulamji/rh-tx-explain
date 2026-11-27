@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioStatus, orbioConnect, orbioCallback, orbioDisconnect, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
-  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, DEFAULT_MODEL, MAX_TOKENS} from './orbio.mjs';
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
@@ -23,14 +23,14 @@ const MODELS = {data: [
 function fixture(t, {now = 1795600000, wallet = '0x' + 'C'.repeat(40)} = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const state = {fingerprint: FP1, owner: HOLDER, epoch: '3', guarded: true, clock: now * 1000, calls: [], issued: 0, wallet,
-    refresh: null, models: true, key: {available: '5000000', used: '1000', fee: 1000, status: 200},
+    refresh: null, models: true, scope: 'openid wallet balance inference tools', key: {available: '5000000', used: '1000', fee: 1000, status: 200},
     chat: {status: 200, echo: true, cost: undefined, header: undefined, error: null}, tool: {status: 200, body: null, header: undefined, throws: false}};
   const fetcher = async (url, init = {}) => {
     const u = String(url), body = init.body ? (/json/.test(init.headers?.['content-type'] || '') ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : null;
     state.calls.push({url: u, auth: init.headers?.authorization, body});
     if (u === ORBIO.token) {
       if (body.grant_type === 'refresh_token' && state.refresh) return Response.json(state.refresh.error ? {error: state.refresh.error} : {}, {status: state.refresh.status});
-      state.issued++; return Response.json({access_token: 'orbio_at_' + state.issued, refresh_token: 'orbio_rt_' + state.issued, expires_in: 3600, scope: 'openid wallet balance inference tools'}); }
+      state.issued++; return Response.json({access_token: 'orbio_at_' + state.issued, refresh_token: 'orbio_rt_' + state.issued, expires_in: 3600, scope: state.scope}); }
     if (u === ORBIO.revoke) return new Response(null, {status: 200});
     if (u === ORBIO.userinfo) return Response.json({sub: 'u1', ...(state.wallet ? {wallet_address: state.wallet} : {email: 'cat@example.com'})});
     if (u === ORBIO.models) return state.models ? Response.json(MODELS) : new Response('down', {status: 502});
@@ -62,8 +62,8 @@ async function setBudget(f, q) {
   const text = await orbioBudgetText('7', q, f.deps);
   return orbioBudget('7', {...q, at: text.at, signature: f.sign(f.state.owner, text.sign)}, f.deps);
 }
-async function connected(f) {
-  const at = f.now - 10, c = await orbioConnect('7', {at, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at}))}, f.deps);
+async function connected(f, who = HOLDER) {
+  const at = f.now - 10, c = await orbioConnect('7', {at, signature: f.sign(who, connectMessage({cat: '7', fingerprint: FP1, holder: who, at}))}, f.deps);
   const state = new URL(c.authorizeUrl).searchParams.get('state');
   return {c, done: await orbioCallback({code: 'code-1', state}, f.deps)};
 }
@@ -315,7 +315,7 @@ test('budget: after a sale the buyer starts at the defaults and from zero, never
 test('tools: only the allowlist runs, by Orbio\'s exact names; nothing else reaches Orbio or the ledger', async t => {
   const f = fixture(t); await connected(f);
   assert.deepEqual(Object.keys(ORBIO_TOOLS), ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status']);
-  for (const name of ['social.post', 'media.video', 'web_search', 'workspace.create', 'toString', undefined])
+  for (const name of ['social.post.delete', 'media.video', 'web_search', 'workspace.create', 'toString', undefined])
     await assert.rejects(orbioTool('7', {name, arguments: {}}, f.deps, {runtime: true}), /not one of the Orbio tools a Cat may run/);
   await assert.rejects(orbioTool('7', {name: 'web.search', arguments: ['q']}, f.deps, {runtime: true}), /arguments is an object/);
   await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'x'.repeat(40000)}}, f.deps, {runtime: true}), /bytes/);
@@ -474,4 +474,55 @@ test('the public status shows the budget, the tools and the last balance, and ne
   assert.ok(!JSON.stringify(s).includes('0x' + 'c'.repeat(40))); // the holder's Orbio wallet stays private
   f.state.clock += 3700 * 1000; f.state.calls.length = 0; await orbioStatus('7', f.deps);
   assert.equal(f.state.calls.length, 0); // an expired session is not renewed by a public read
+});
+
+const HOUSE = HOUSE_HOLDERS[0];
+const reply = (extra = {}) => ({text: 'Your JazzCat #7, drawn back by JazzCat #1.', platforms: ['twitter'], reply_to: '2126116520992371005', media: ['https://v3.fal.media/files/cat.png'], ...extra});
+
+test('house social: a holder\'s Cat never asks for the social scope and never publishes; nothing reaches Orbio', async t => {
+  const f = fixture(t), c = await orbioConnect('7', {at: f.now - 10, signature: f.sign(HOLDER, connectMessage({cat: '7', fingerprint: FP1, holder: HOLDER, at: f.now - 10}))}, f.deps);
+  assert.equal(new URL(c.authorizeUrl).searchParams.get('scope'), SCOPE); assert.ok(!SCOPE.includes('social'));
+  await orbioCallback({code: 'c', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  for (const name of Object.keys(HOUSE_SOCIAL_TOOLS))
+    await assert.rejects(orbioTool('7', {name, arguments: name === 'social.post' ? reply() : {}}, f.deps, {runtime: true}), e => e.status === 403 && /only for a house Cat/.test(e.message));
+  assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+  assert.deepEqual((await orbioStatus('7', f.deps)).tools, Object.keys(ORBIO_TOOLS));
+});
+
+test('house social: a house Cat asks for social too; a connection made without it refuses before Orbio is called', async t => {
+  const f = fixture(t); f.state.owner = HOUSE;
+  const {c} = await connected(f, HOUSE);
+  assert.equal(new URL(c.authorizeUrl).searchParams.get('scope'), SCOPE + ' social');
+  await assert.rejects(orbioTool('7', {name: 'social.accounts', arguments: {}}, f.deps, {runtime: true}), e => e.status === 409 && /without the social scope/.test(e.message));
+  assert.equal(spent(f).length, 0);
+  assert.deepEqual((await orbioStatus('7', f.deps)).tools, [...Object.keys(ORBIO_TOOLS), 'social.accounts', 'social.post']);
+});
+
+test('house social: replies only, to a named X post, no link, quote, poll or thread; capped at 0.05 CREDIT', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social'; await connected(f, HOUSE);
+  const bad = [
+    [reply({reply_to: undefined}), /only replies/], [reply({reply_to: 'https://evil.example/status/1'}), /only replies/],
+    [reply({platforms: ['twitter', 'instagram']}), /X only/], [reply({platforms: ['linkedin']}), /X only/],
+    [reply({quote: '1'}), /quote is not allowed/], [reply({poll: {options: ['a', 'b']}}), /poll is not allowed/], [reply({thread: ['more']}), /thread is not allowed/],
+    [reply({allow_links: true}), /allow_links is not allowed/], [reply({text: 'mint at newjazzcity.pages.dev'}), /never posts a link/],
+    [reply({text: 'see https://x.com/a'}), /never posts a link/],
+    [reply({text: 'art at example.uk'}), /never posts a link/], [reply({text: 'gm example.art'}), /never posts a link/], [reply({text: 'sub.domain.co.jp yo'}), /never posts a link/], [reply({text: 'x'.repeat(281)}), /1-280/], [reply({text: ' '}), /1-280/],
+    [reply({media: ['javascript:alert(1)']}), /media is up to 4/], [reply({media: Array(5).fill('https://a.b/c.png')}), /media is up to 4/]];
+  for (const [args, why] of bad) await assert.rejects(orbioTool('7', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
+  assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+  for (const text of ['Your JazzCat #7, drawn back by JazzCat #1. 0.05 of a vibe, e.g. this.', 'gm @catfan: $JAZZ city art'])
+    assert.equal((await orbioTool('7', {name: 'social.post', arguments: reply({text})}, f.deps, {runtime: true})).tool, 'social.post');
+  const r = await orbioTool('7', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true});
+  assert.equal(r.tool, 'social.post');
+  const sent = spent(f).at(-1); assert.equal(sent.url, ORBIO.gateway + '/tools/social.post');
+  assert.equal(sent.body.reply_to, '2126116520992371005'); assert.deepEqual(sent.body.platforms, ['twitter']); assert.ok(Number(sent.body.max_cost) <= 0.05);
+  assert.equal((await orbioTool('7', {name: 'social.accounts', arguments: {}}, f.deps, {runtime: true})).tool, 'social.accounts');
+});
+
+test('media.image takes reference images as data URLs up to 1.5 MB; other tools stay at 32 KB', async t => {
+  const f = fixture(t); await connected(f);
+  const png = 'data:image/png;base64,' + 'A'.repeat(200000);
+  assert.equal((await orbioTool('7', {name: 'media.image', arguments: {prompt: 'the cat, as a poster', images: [png]}}, f.deps, {runtime: true})).tool, 'media.image');
+  await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'x', images: ['data:image/png;base64,' + 'A'.repeat(1600000)]}}, f.deps, {runtime: true}), /bytes/);
+  await assert.rejects(orbioTool('7', {name: 'web.scrape', arguments: {url: png}}, f.deps, {runtime: true}), /bytes/);
 });

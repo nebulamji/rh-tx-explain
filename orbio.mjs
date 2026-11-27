@@ -24,6 +24,15 @@ export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, M
 // image. Never publishing (social.post), video or infrastructure.
 export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10_000, 'social.x.posts': 250_000, 'social.x.profile': 120_000,
   'social.x.lookup': 170_000, 'chain.read': 10_000, 'text.decide': 10_000, 'media.image': 250_000, 'media.status': 1_000});
+// House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCATSOL
+// with your Cat and get it back as art): an X reply to a named post, never a link, quote, poll or thread. Only their
+// sign-in asks Orbio for the social scope, so no holder is ever asked to let the City publish as them.
+export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
+export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
+export const isHouse = a => HOUSE_HOLDERS.includes(String(a || '').toLowerCase());
+export const scopeFor = holder => isHouse(holder) ? SCOPE + ' social' : SCOPE;
+// media.image takes its reference images as data: URLs, so its arguments may be larger than any other tool's.
+export const MAX_IMAGE_ARGS_BYTES = 1_500_000;
 export const GRANTS_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_grants(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
  epoch TEXT NOT NULL, wallet TEXT, scope TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`;
 export const STATES_SQL = `CREATE TABLE IF NOT EXISTS njc_orbio_states(state TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
@@ -37,6 +46,21 @@ const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/'))
 const random = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const challengeOf = async verifier => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
 const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
+const POST_ID = /^(?:\d{1,20}|https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/\d{1,20})$/;
+// Any host-like word counts as a link (X bills a bare domain as one): a label, a dot and a TLD-like ending of 2+ letters.
+const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\b/i;
+const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
+// What a house Cat may publish: one X reply, to the post it names, with at most 4 images and no link.
+function housePost(input) {
+  const extra = Object.keys(input).filter(k => !['text', 'platforms', 'media', 'reply_to'].includes(k));
+  if (extra.length) throw fail(`A house Cat only replies on X: ${extra.join(', ')} is not allowed.`, 400);
+  if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat replies on X only.', 400);
+  if (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to)) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
+  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
+  if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
+  if (input.media != null && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
+    throw fail('media is up to 4 images, each an https URL or a data:image URL.', 400);
+}
 
 export const connectMessage = ({cat, fingerprint, holder, at}) => ['New Jazz City: run my JazzCat on my Orbio balance', `Cat: #${cat}`,
   `Control fingerprint: ${fingerprint}`, `Holder: ${lower(holder)}`, 'It ends when control of the Cat changes.', `At: ${at}`].join('\n');
@@ -263,7 +287,7 @@ export async function orbioStatus(cat, deps) {
       how: `The Cat's holder (${facts.owner}) personal_signs this exact text, then POSTs {at, signature} to /cat/${cat}/orbio/connect within 15 minutes and opens the authorizeUrl it returns to sign in with Orbio.`}} : {}),
     ...(live.row ? {balance, ask: {sign: askMessage({cat, holder: facts.owner, at}), at,
       how: `The holder personal_signs this text and sends {at, signature} with POST /cat/${cat}/orbio/ask or /tool for the next 10 minutes. The City runtime calls under the same budget.`}} : {}),
-    budget, tools: Object.keys(ORBIO_TOOLS),
+    budget, tools: [...Object.keys(ORBIO_TOOLS), ...(isHouse(facts.owner) ? Object.keys(HOUSE_SOCIAL_TOOLS) : [])],
     calls: {ask: `POST /cat/${cat}/orbio/ask {messages, model?, max_tokens?, max_cost?, at, signature}`, tool: `POST /cat/${cat}/orbio/tool {name, arguments, max_cost?, at, signature}`,
       budget: `GET /cat/${cat}/orbio/budget?daily=&monthly=&perCall= then POST it signed`, credit: `GET /cat/${cat}/orbio/credit?usd=10 (unsigned, for the holder's own wallet)`,
       record: `/cat/${cat}/record (compute)`, disconnect: `POST /cat/${cat}/orbio/disconnect {at, signature}`},
@@ -284,7 +308,7 @@ export async function orbioConnect(cat, {at, signature} = {}, deps) {
   await deps.db.prepare('DELETE FROM njc_orbio_states WHERE exp<?').bind(now).run();
   await deps.db.prepare('INSERT INTO njc_orbio_states(state,cat,holder,fingerprint,epoch,verifier,exp) VALUES (?,?,?,?,?,?,?)')
     .bind(state, Number(cat), lower(facts.owner), lower(control.fingerprint), String(facts.epoch), verifier, now + STATE_TTL_S).run();
-  const q = new URLSearchParams({response_type: 'code', client_id: c.clientId, redirect_uri: c.redirectUri, scope: SCOPE, state,
+  const q = new URLSearchParams({response_type: 'code', client_id: c.clientId, redirect_uri: c.redirectUri, scope: scopeFor(facts.owner), state,
     code_challenge: await challengeOf(verifier), code_challenge_method: 'S256'});
   return {schema: 'njc-cat-orbio-connect/v1', cat: Number(cat), authorizeUrl: ORBIO.authorize + '?' + q, expiresIn: STATE_TTL_S,
     next: 'Open authorizeUrl and sign in with Orbio. Orbio sends you back to New Jazz City, and the Cat runs on your balance from then on.'};
@@ -310,7 +334,7 @@ export async function orbioCallback({code, state, error} = {}, deps) {
   await deps.db.prepare(GRANTS_SQL).run();
   await deps.db.prepare(`INSERT INTO njc_orbio_grants(cat,holder,fingerprint,epoch,wallet,scope,sealed,expires,lease,at) VALUES (?,?,?,?,?,?,?,?,0,?)
    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,epoch=excluded.epoch,wallet=excluded.wallet,scope=excluded.scope,sealed=excluded.sealed,expires=excluded.expires,lease=0,at=excluded.at`)
-    .bind(s.cat, s.holder, s.fingerprint, s.epoch, wallet, String(r.scope || SCOPE), sealed, now + Number(r.expires_in || 3600), now).run();
+    .bind(s.cat, s.holder, s.fingerprint, s.epoch, wallet, String(r.scope || scopeFor(s.holder)), sealed, now + Number(r.expires_in || 3600), now).run();
   await keyRead(s.cat, s.holder, r.access_token, deps).catch(() => null); // the first balance, for the Cat's page
   return {schema: 'njc-cat-orbio-connected/v1', cat: s.cat, connected: true, holder: s.holder, controlFingerprint: s.fingerprint, orbioWallet: wallet,
     note: 'JazzCat #' + s.cat + ' now runs on your Orbio balance, within its budget ($1 a day and $10 a month until you set your own). It ends when control of the Cat changes, or when you disconnect.'};
@@ -360,13 +384,22 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
 export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, signature} = {}, deps, {runtime = false} = {}) {
   configured(deps);
   const via = await authorize(cat, {at, signature}, deps, runtime);
-  if (!Object.hasOwn(ORBIO_TOOLS, name)) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
+  const social = typeof name === 'string' && Object.hasOwn(HOUSE_SOCIAL_TOOLS, name);
+  if (!Object.hasOwn(ORBIO_TOOLS, name) && !social) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('arguments is an object, as the tool\'s schema at https://www.orbio.so/api/v1/tools describes.', 400);
   const {max_cost: _drop, ...input} = args; // only the City sets max_cost
-  if (enc.encode(JSON.stringify(input)).length > MAX_ARGS_BYTES) throw fail('arguments are over ' + MAX_ARGS_BYTES + ' bytes.', 400);
+  const maxBytes = name === 'media.image' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
+  if (enc.encode(JSON.stringify(input)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  if (social) {
+    if (!isHouse((await deps.facts(cat)).owner)) throw fail(`${name} runs only for a house Cat, on the City's own Orbio account. A holder's Cat never publishes.`, 403);
+    const g = await loadGrant(deps.db, cat);
+    if (g && !String(g.scope || '').split(/\s+/).includes('social')) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Connect again from /cat/${cat}/orbio.`, 409);
+    if (name === 'social.post') housePost(input);
+  }
+  const cap = social ? HOUSE_SOCIAL_TOOLS[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   const {res, spend} = await spendCall(cat, {kind: 'tool', name, via,
-    plan: room => { const maxCost = Math.min(ORBIO_TOOLS[name], room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
+    plan: room => { const maxCost = Math.min(cap, room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
     send: (token, p) => orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, max_cost: credit(p.maxCost)})}),
     done: () => true}, deps);
