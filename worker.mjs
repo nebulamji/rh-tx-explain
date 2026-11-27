@@ -1,5 +1,6 @@
 import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
 import {withNext, nextFor} from './walls.mjs';
+import {withPhrase} from './find-phrases.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
@@ -1451,8 +1452,10 @@ function findTool(query) {
   // search.mjs: stopwords out, prefixes match, rare words weigh more (evals/airport-eval.mjs measures it).
   const tools = mcpTools(), byName = new Map(tools.map(t => [t.name, t]));
   // A tool's name and its own title count as its name (the bonus); its description is the rest of the text.
-  return rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: t.description || ''}))).slice(0, 8)
-    .map(({id}) => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; });
+  // find-phrases.mjs: plain asks ("auto mode", "staking", "research and trade") put their tools first, with one note.
+  const {ids, phrase} = withPhrase(query, rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: t.description || ''}))), new Set(byName.keys()));
+  return {tools: ids.map(id => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; }),
+    ...(phrase ? {match: phrase.id, note: phrase.note} : {})};
 }
 async function catSelf(cat, env, origin, ctx = null) {
   const n = String(cat ?? '');
@@ -2451,7 +2454,7 @@ async function routeRequest(req, env, ctx) {
       m.params = {...m.params, name: CAT_CALLS_ALIASES[inner] || inner, arguments: m.params.arguments?.arguments || {}};
     }
     if (m.method === 'tools/call' && m.params?.name === FIND_TOOL.name) {
-      try { const r = {tools: findTool(m.params.arguments?.query), next: 'run_tool({name, arguments})'}; return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = {...findTool(m.params.arguments?.query), next: 'run_tool({name, arguments})'}; return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
