@@ -47,7 +47,8 @@ const random = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const challengeOf = async verifier => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
 const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
 const POST_ID = /^(?:\d{1,20}|https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/\d{1,20})$/;
-const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|xyz|so|run|dev|app|ai|fun|gg|co|me|site|link|ly|to|sh|finance|money|exchange)\b/i;
+// Any host-like word counts as a link (X bills a bare domain as one): a label, a dot and a TLD-like ending of 2+ letters.
+const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\b/i;
 const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
 // What a house Cat may publish: one X reply, to the post it names, with at most 4 images and no link.
 function housePost(input) {

@@ -505,10 +505,13 @@ test('house social: replies only, to a named X post, no link, quote, poll or thr
     [reply({platforms: ['twitter', 'instagram']}), /X only/], [reply({platforms: ['linkedin']}), /X only/],
     [reply({quote: '1'}), /quote is not allowed/], [reply({poll: {options: ['a', 'b']}}), /poll is not allowed/], [reply({thread: ['more']}), /thread is not allowed/],
     [reply({allow_links: true}), /allow_links is not allowed/], [reply({text: 'mint at newjazzcity.pages.dev'}), /never posts a link/],
-    [reply({text: 'see https://x.com/a'}), /never posts a link/], [reply({text: 'x'.repeat(281)}), /1-280/], [reply({text: ' '}), /1-280/],
+    [reply({text: 'see https://x.com/a'}), /never posts a link/],
+    [reply({text: 'art at example.uk'}), /never posts a link/], [reply({text: 'gm example.art'}), /never posts a link/], [reply({text: 'sub.domain.co.jp yo'}), /never posts a link/], [reply({text: 'x'.repeat(281)}), /1-280/], [reply({text: ' '}), /1-280/],
     [reply({media: ['javascript:alert(1)']}), /media is up to 4/], [reply({media: Array(5).fill('https://a.b/c.png')}), /media is up to 4/]];
   for (const [args, why] of bad) await assert.rejects(orbioTool('7', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
+  for (const text of ['Your JazzCat #7, drawn back by JazzCat #1. 0.05 of a vibe, e.g. this.', 'gm @catfan: $JAZZ city art'])
+    assert.equal((await orbioTool('7', {name: 'social.post', arguments: reply({text})}, f.deps, {runtime: true})).tool, 'social.post');
   const r = await orbioTool('7', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true});
   assert.equal(r.tool, 'social.post');
   const sent = spent(f).at(-1); assert.equal(sent.url, ORBIO.gateway + '/tools/social.post');
