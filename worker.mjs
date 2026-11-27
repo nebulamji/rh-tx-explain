@@ -44,7 +44,7 @@ import {holderPass as holderPassCard} from './holder-pass.mjs';
 import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
-import {claimFor} from './x402-claim.mjs';
+import {claimFor, payloadShapeError} from './x402-claim.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
@@ -119,7 +119,10 @@ async function rpcBatch(calls, list = RPCS) {
   if (plan.every(p => p.length === 1)) return rpcBatchRaw(calls, list);
   const got = await rpcBatchRaw(plan.flat(), list); let k = 0;
   return plan.map(p => { const parts = got.slice(k, k += p.length); if (p.length === 1) return parts[0];
-    return parts.every(Array.isArray) ? parts.flat().sort(chainOrder) : null; });
+    // HEY retest note: a part with no answer (null, no error) must not merge to null, or transfer-read reports no events
+    // and settles. Throw, as tba.mjs does: the read fails and nothing is charged.
+    if (!parts.every(Array.isArray)) throw new Error('RPC call failed (part of a split log query had no answer); nothing was charged.');
+    return parts.flat().sort(chainOrder); });
 }
 async function rpcBatchRaw(calls, list = RPCS) {
   for (let i = 0; ; i++) {
@@ -238,7 +241,8 @@ const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = 
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
 let CITY_WALLET = null, CERT_KEY = null;
 const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
-async function houseCat(n) { return HOUSE.has(((await catHolderEOA(n)) || '').toLowerCase()); }
+const houseHolder = h => HOUSE.has(String(h || '').toLowerCase());
+async function houseCat(n) { return houseHolder(await catHolderEOA(n)); }
 const LEDGER_PRICE = '50000'; // 0.05 USDG (6 decimals)
 const ledgerReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: LEDGER_PRICE, resource,
   description: "USDG ledger for any Robinhood Chain address: every USDG in and out over the last N days (max 14), with counterparties, tx links and a reconciliation against the on-chain balance. JazzCat #1's audit method, automated.",
@@ -1002,13 +1006,16 @@ async function holderPass(req) {
   return consumeHolderRead(req,HOLDER_ENV);
 }
 async function paidTerms(url, reqOf) {
-  const cat = url.searchParams.get('cat'), projectOwned = await houseCat(cat || '1'), toCity = CITY_WALLET && projectOwned;
+  // One fresh holder read per offer (HEY retest: it was read twice, about six node requests per unpaid 402). A failed read
+  // throws here, so paid() answers 503 and no payment is attempted; the paid path re-reads the receiver before settling.
+  const cat = url.searchParams.get('cat'), holderNow = await catHolderEOA(cat || '1');
+  const projectOwned = houseHolder(holderNow), toCity = CITY_WALLET && projectOwned;
   const seller = toCity ? CITY_WALLET : cat && cat !== '1' ? await catWallet(cat).catch(() => null) : null;
   if (cat && cat !== '1' && !seller) return null;
   const base = reqOf(url.origin + url.pathname + url.search), requirement = seller ? {...base, payTo: seller, extra: {name: base.extra.name, version: base.extra.version, ...(toCity ? {erc8004: NJC_8004()} : {})}} : base;
   // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder's
   // bound Base account if they set one, else the holder.
-  const holder = toCity ? CITY_WALLET : (await boundLeg(cat, 'base').catch(() => null)) || await catHolderEOA(cat || '1').catch(() => null);
+  const holder = toCity ? CITY_WALLET : (await boundLeg(cat, 'base').catch(() => null)) || holderNow;
   const baseReq = holder ? {...requirement, network: 'base', payTo: holder, asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null, base2 = baseReq && {...v2Of(baseReq), network: 'eip155:8453'};
   // Solana: the house receiver for house Cats; for holder Cats, only an account their current holder bound (cat_bind_leg).
   const solTo = projectOwned ? SOL_PAYTO : await boundLeg(cat, 'solana').catch(() => null);
@@ -1053,6 +1060,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (onSol && !solReq) return offer('No holder-authorized Solana receiver is bound for this Cat; use an advertised payment alternative');
   // HEY I-3: a payment on a network this read never offered is refused here, never forwarded to a facilitator.
   if (![...accepts.map(a => a.network), req2?.network, base2?.network, sol2?.network].includes(net)) return offer('Network ' + String(net).slice(0, 40) + ' was not offered for this read');
+  const shape = payloadShapeError(payload); if (shape) return offer(shape); // HEY retest note: before verify, one spelling per authorization
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net), chosen = onSol ? solReq : onBase ? baseReq : requirement, facilitator = onSol || onBase ? BASE_FACILITATOR : FACILITATOR;
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: onSol ? sol2 : onBase ? base2 : req2} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
@@ -1157,6 +1165,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   const chosen = onSol ? solReq : onBase ? baseReq : base;
   if (!chosen) return offer(`Pay on ${reqs.map(r => r.network).join(' or ')}.`);
+  const shape = payloadShapeError(payload); if (shape) return offer(shape); // HEY retest note: before verify
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net);
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: v2(chosen)} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   const f = fac.url || (onSol || onBase ? BASE_FACILITATOR : FACILITATOR), headers = {'content-type': 'application/json'};

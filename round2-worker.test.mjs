@@ -3,14 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 const EOA = 'e0a'.padEnd(40, '1'), w = n => BigInt(n).toString(16).padStart(64, '0');
-let failIncoming = true, failOutgoing = false;
+let failIncoming = true, failOutgoing = false, failOnce = 0;
+globalThis.NJC_RPC_BACKOFF_MS = 1; // income.mjs retries fast in tests
 globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body), calls = Array.isArray(body) ? body : [body];
   const out = calls.map(c => {
     const d = c.params?.[0]?.data || '';
     if (c.method === 'eth_getLogs') {
       const t = c.params[0].topics || [], incoming = t.length === 3 && t[1] === null && t[2], outgoing = t.length === 2 && t[1];
-      if ((incoming && failIncoming) || (outgoing && failOutgoing)) return {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'boom'}};
+      if ((incoming && failIncoming) || (outgoing && failOutgoing) || (outgoing && failOnce > 0 && failOnce--)) return {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'boom'}};
       return {jsonrpc: '2.0', id: c.id, result: []};
     }
     if (c.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: c.id, result: '0x' + (1e8).toString(16)};
@@ -25,11 +26,16 @@ globalThis.fetch = async (url, init) => {
 };
 test('income: a window whose incoming transfers fail is an error (nothing charged), not a quiet gap', async () => {
   const {incomeRead} = await import('./income.mjs');
+  // HEY R-1 (11-27): only an execution revert is an answer. Any other node error fails the attempt and, after the
+  // retries, the whole read (nothing charged), for incoming and outgoing windows alike.
   failIncoming = true; failOutgoing = false;
-  await assert.rejects(incomeRead('7622', 7), /could not be read/);
+  await assert.rejects(incomeRead('7622', 7), /nothing was charged/);
   failIncoming = false; failOutgoing = true;
+  await assert.rejects(incomeRead('7622', 7), /nothing was charged/);
+  // A one-off node error is retried and the read comes back whole, with nothing in partial.
+  failOutgoing = false; failOnce = 1;
   const r = await incomeRead('7622', 7);
-  assert.deepEqual(r.partial, ['outgoing transfers']); assert.ok(r.flags.some(f => /partial read/.test(f)));
+  assert.equal(r.partial, undefined); assert.equal(failOnce, 0);
 });
 test('city round: an unreadable grant skips the Cat this round and never deactivates it', async () => {
   const {cityRound} = await import('./city.mjs');

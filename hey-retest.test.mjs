@@ -46,7 +46,7 @@ test('F-3 end to end: poison-check and transfer-read on an erroring node are ref
   mode = 'error';
   for (const [i, path] of ['poison-check?address=' + A, 'transfer-read?contract=' + A].entries()) {
     verified = settled = 0;
-    const r = await paidGet(path, b64(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, nonce: '0x' + (i + 7).toString(16).padStart(64, '0')}}})));
+    const r = await paidGet(path, b64(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, validBefore: '9999999999', nonce: '0x' + (i + 7).toString(16).padStart(64, '0')}}})));
     assert.equal(r.status, 400, path); assert.match((await r.json()).error, /nothing was charged/); assert.equal(settled, 0, path);
   }
 });
