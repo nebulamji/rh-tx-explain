@@ -37,7 +37,7 @@ function world({owner = HOLDER, key = true, outputStatus = 'ready', settleTx = '
       if (!pay) { amount = PRICE[body.model]; return new Response(JSON.stringify({error: {message: 'Pay'}}), {status: quoteStatus, headers: {'payment-required': required(amount)}}); }
       relayed.push({body, payment: JSON.parse(atob(pay))});
       if (relayStatus === 402) return new Response('{"error":{"message":"authorization invalid"}}', {status: 402, headers: {'payment-required': required(amount)}});
-      if (relayStatus !== 201) return new Response('{}', {status: relayStatus});
+      if (relayStatus !== 201) return new Response('{}', {status: relayStatus, headers: settleTx ? {'payment-response': btoa(JSON.stringify({success: true, transaction: settleTx}))} : {}});
       return Response.json({id: out.id, status: 'queued'}, {status: 201, headers: settleTx ? {'payment-response': btoa(JSON.stringify({success: true, transaction: settleTx, network: 'eip155:4663'}))} : {}});
     }
     return new Response('no', {status: 404});
@@ -256,4 +256,25 @@ test('Codex #230: a pending imported proof is tied later; a rejected payment nev
   await finishRound(many.deps); many.tick(600e3); await finishRound(many.deps);
   const nonces = jobs.map(j => JSON.parse(many.sqlite.prepare('SELECT auth FROM njc_texel_works WHERE id=?').get(j).auth).nonce);
   assert.ok(looked.includes(nonces[3]), 'the fourth unresolved job was looked up');
+});
+
+test('Codex #230 round 2: Texel not answering during the proof is retried; a failed relay that named its tx is checked and counted', async () => {
+  const w = world();
+  const q = await texelCall('1', {kind: 'image', prompt: 'x'}, w.deps);
+  await texelCall('1', {job: q.job, signature: sign(q.sign.typedData.message)}, w.deps);
+  w.tick(3 * 3600e3);
+  w.deps.proofVerify = async () => ({ok: false, step: 'output', why: 'Texel did not answer; try again.'});
+  await finishRound(w.deps);
+  assert.equal((await texelCall('1', {read: q.job}, w.deps)).why, undefined, 'a transient answer is not stored as the verdict');
+  w.deps.proofVerify = async () => ({ok: true, id: 'c'.repeat(64), paid: {wallet: HOLDER}, file: {sha256: FILE_SHA}});
+  w.tick(600e3); await finishRound(w.deps);
+  assert.equal((await texelCall('1', {read: q.job}, w.deps)).status, 'proven');
+  // a paid relay that answered 500 but named its transaction
+  const f = world({relayStatus: 500}), q2 = await texelCall('1', {kind: 'image', prompt: 'x'}, f.deps);
+  await assert.rejects(texelCall('1', {job: q2.job, signature: sign(q2.sign.typedData.message)}, f.deps), /A payment did settle/);
+  assert.equal((await worksLedger(f.db, '1')).paidUsdg, '0.000000', 'not counted before it is checked');
+  await finishRound(f.deps);
+  const j = await texelCall('1', {read: q2.job}, f.deps);
+  assert.equal(j.paymentChecked, true); assert.match(j.why, /did settle \(0.018900 USDG\)/);
+  assert.equal((await worksLedger(f.db, '1')).paidUsdg, '0.018900');
 });

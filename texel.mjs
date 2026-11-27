@@ -41,7 +41,7 @@ export const PROVE_WINDOW_S = 600;   // a holder's prove signature is good for 1
 export const LOG_WINDOW = 50_000;    // blocks searched for a payment by its authorization nonce when Texel named no transaction
 export const WORKS_SQL = `CREATE TABLE IF NOT EXISTS njc_texel_works(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, epoch TEXT NOT NULL,
  kind TEXT NOT NULL, model TEXT NOT NULL, body TEXT NOT NULL, terms TEXT, amount INTEGER NOT NULL, auth TEXT, status TEXT NOT NULL, via TEXT NOT NULL,
- output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER, checked_at INTEGER)`;
+ output_id TEXT, pay_tx TEXT, payer TEXT, sha256 TEXT, bytes INTEGER, content_type TEXT, proof_id TEXT, paid_at TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER, checked_at INTEGER, pay_checked INTEGER)`;
 export const WORKS_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_texel_works_cat ON njc_texel_works(cat, status, at)';
 export const WORKS_OUTPUT_SQL = 'CREATE UNIQUE INDEX IF NOT EXISTS njc_texel_works_output ON njc_texel_works(output_id)';
 // quoted -> paying -> rendering -> made -> proven; or expired (never signed), failed (Texel or the payment said no).
@@ -267,9 +267,9 @@ export async function finish(job, deps, {waitMs = 0} = {}) {
   }
   if (['rendering', 'made'].includes(row.status) && row.pay_tx && !row.paid_at) {
     const p = await payment(row.pay_tx, row.payer || row.holder, row.amount, deps.rpc).catch(() => null);
-    if (p && !p.ok) { await set(deps.db, job, row.status, {status: 'failed', why: p.why, done_at: now()}); return read(row.cat, {job}, deps, {fresh: false}); }
+    if (p && !p.ok) { await set(deps.db, job, row.status, {status: 'failed', why: p.why, pay_checked: 1, done_at: now()}); return read(row.cat, {job}, deps, {fresh: false}); }
     if (p?.ok) { const blk = await deps.rpc([['eth_getBlockByNumber', ['0x' + p.block.toString(16), false]]]).then(([b]) => b).catch(() => null);
-      if (blk?.timestamp) await set(deps.db, job, row.status, {paid_at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString()}); }
+      if (blk?.timestamp) await set(deps.db, job, row.status, {paid_at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString(), pay_checked: 1}); }
   }
   // the output: ready -> fingerprint the file; failed -> say where the USDG went
   if (row.status === 'rendering') {
@@ -291,7 +291,9 @@ export async function finish(job, deps, {waitMs = 0} = {}) {
   if (cur.status === 'made' && cur.paid_at && deps.clock() >= tieReadyAt(Date.parse(cur.paid_at))) {
     const p = await (deps.proofVerify ?? proofVerify)(cur.output_id, cur.pay_tx).catch(e => ({ok: false, why: String(e.message || e), pending: true}));
     if (p.ok && lower(p.paid?.wallet) === lower(cur.payer) && p.file?.sha256 === cur.sha256) await set(deps.db, job, 'made', {status: 'proven', proof_id: p.id, why: null});
-    else if (!p.pending) await set(deps.db, job, 'made', {why: p.ok ? 'The proof names another wallet or file.' : p.why});
+    // Only a definitive answer stops the retries: a tie computed from sealed hours, a payment the chain rejects, or a proof
+    // naming another wallet or file. Texel not answering (step output) is retried while the file is served (Codex #230).
+    else if (p.ok || (!p.pending && p.step !== 'output')) await set(deps.db, job, 'made', {why: p.ok ? 'The proof names another wallet or file.' : p.why});
   }
   return read(cur.cat, {job}, deps, {fresh: false});
 }
@@ -377,18 +379,19 @@ export async function finishRound(deps) {
     await deps.db.prepare("UPDATE njc_texel_works SET status='failed', why='The relay to Texel did not finish', done_at=? WHERE status='paying' AND at<?").bind(t, t - PLAN_S - 300).run();
     rendering = await pick("status='rendering'");
     made = await pick("status='made' AND proof_id IS NULL AND why IS NULL");
-    unsure = await pick("status='failed' AND pay_tx IS NULL AND auth IS NOT NULL");
+    unsure = await pick("status='failed' AND auth IS NOT NULL AND paid_at IS NULL AND COALESCE(pay_checked, 0)=0"); // a lost relay, or a tx Texel named but not yet checked (Codex #230)
   } catch (e) { if (missing(e)) return {finished: 0}; throw e; }
   let finished = 0;
   for (const {id} of [...rendering, ...made]) { await stamp(id); await finish(id, deps).catch(() => {}); finished++; }
   for (const {id} of unsure) {
     await stamp(id);
-    const r = await load(deps.db, id), found = await payTxByNonce(r.holder, JSON.parse(r.auth).nonce, deps.rpc).catch(() => null);
+    const r = await load(deps.db, id), found = r.pay_tx || await payTxByNonce(r.holder, JSON.parse(r.auth).nonce, deps.rpc).catch(() => null);
     if (!found) continue;
     const p = await payment(found, r.holder, r.amount, deps.rpc).catch(() => null);
     const blk = p?.ok ? await deps.rpc([['eth_getBlockByNumber', ['0x' + p.block.toString(16), false]]]).then(([b]) => b).catch(() => null) : null;
-    await set(deps.db, id, 'failed', {pay_tx: found, ...(blk?.timestamp ? {paid_at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString()} : {}),
-      why: p?.ok ? `${r.why}. The payment did settle (${p.usdg} USDG); Texel keeps it as credit for ${r.holder}.` : `${r.why}. A payment under this authorization is on chain (${found})${p?.why ? `, but ${p.why}` : ''}.`});
+    if (!p || (p.ok && !blk?.timestamp)) { if (!r.pay_tx) await set(deps.db, id, 'failed', {pay_tx: found}); continue; } // not readable yet: next round
+    await set(deps.db, id, 'failed', {pay_tx: found, pay_checked: 1, ...(p.ok ? {paid_at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString()} : {}),
+      why: p.ok ? `${r.why}. The payment did settle (${p.usdg} USDG); Texel keeps it as credit for ${r.holder}.` : `${r.why}. A payment under this authorization is on chain (${found}), but ${p.why}`});
   }
   return {finished};
 }
