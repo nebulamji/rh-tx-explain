@@ -255,3 +255,15 @@ test('live Orbio shapes and the older ones both fill the deliverable: sources, h
   const ow = await playSet('7', 'wallet', asHolder(f, {args: {}}), f.deps);
   assert.equal(ow.deliverable.holdings[0].raw, '0x02');
 });
+
+test('the City runtime can play a set as a holder service: the set and every step say so; from anyone else serve is ignored', async t => {
+  const f = fixture(t); await connected(f);
+  const r = await playSet('7', 'wallet', {args: {address: TOKEN}, serve: true}, f.deps, {runtime: true});
+  assert.equal(r.deliverable.address, TOKEN.toLowerCase());
+  assert.equal(f.db.prepare('SELECT via FROM njc_orbio_sets').get().via, 'holder-service');
+  assert.ok(ledger(f).length > 0 && ledger(f).every(x => x.via === 'holder-service'), 'each step is a holder-service receipt on the Cat\'s record');
+  await assert.rejects(playSet('7', 'wallet', {args: {}, serve: true}, f.deps), e => e.status === 401, 'serve without the runtime still needs the holder');
+  const plain = await playSet('7', 'pulse', {args: {query: 'jazz'}}, f.deps, {runtime: true});
+  assert.equal(plain.set, 'pulse');
+  assert.equal(ledger(f).at(-1).via, 'runtime', 'a runtime play without serve stays runtime');
+});
