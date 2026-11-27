@@ -681,7 +681,7 @@ async function jazzBurnsCached(env, ctx, {maxAgeS} = {}) {
   return lastGood({kv: env?.USAGE, name: 'burns', compute: () => readBurnsLive(env), waitUntil: p => ctx?.waitUntil?.(p), maxAgeS});
 }
 function readBurnsLive(env) {
-  return replayed(env, 'burns', rpc => readBurns({rpc, logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: (env.BULL_REF || CITY_WALLET).toLowerCase()}));
+  return replayed(env, 'burns', rpc => readBurns({rpc, logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: String(env.BULL_REF || CITY_WALLET || env.CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906').toLowerCase()}));
 }
 // A replay's rpc: block times from the replay's memo, then the public nodes, then the official node; everything else
 // (head, log windows, reads at the head) through the official node as before. Saves the block times it used.
@@ -1235,11 +1235,15 @@ function jazzHoldersCached(env, ctx) {
 // did, so the :00 seal read a stale copy and held its early access until the runner's retry.)
 export const WARM_CRON = '52 * * * *';
 async function warmHolderReads(env, ctx) {
+  const steps = [];
   for (const [name, compute] of [['bandstand', () => bandstandLive(env, ctx)], ['holders', () => replayed(env, 'holders', rpc => jazzHolders({rpc}))]]) {
     const t0 = Date.now();
     const error = await refreshLastGood({kv: env?.USAGE, name, compute}).then(() => null, e => String(e?.message || e).slice(0, 200));
-    console.log(JSON.stringify({warm: name, ok: !error, ms: Date.now() - t0, ...(error ? {error} : {})}));   // shows in the worker's logs
+    const step = {warm: name, ok: !error, ms: Date.now() - t0, ...(error ? {error} : {})};
+    console.log(JSON.stringify(step)); steps.push(step);
   }
+  // The last warm's outcome, kept in KV (lastgood:warm; /stats skips the prefix), since the worker keeps no logs.
+  await env?.USAGE?.put(LAST_GOOD_PREFIX + 'warm', JSON.stringify({at: new Date().toISOString(), steps})).catch(() => {});
 }
 const CALLOUT_TOOL = {name: 'call_lookup', title: 'Call lookup: how any coin call on Robinhood Chain did', description: 'Free. Someone called a coin: pass the token (its 0x address, or its ticker like $BULL when HEY Research lists it), when (at, an ISO time, or block) and optionally the caller wallets (and revealAt if the call was sealed first). Read from Robinhood Chain logs only (Uniswap v4 pool swaps, Pons curve trades): the price at the call and the market cap, the result 1 hour, 24 hours and 7 days later (a rug counts as 0), the high and low in between, and whether a caller wallet held the coin at the call, bought after it or sold within 24 hours. Says when New Jazz City\'s own wallets hold the coin. Was callout_score (still works). A public record, not advice.',
   inputSchema: {type: 'object', properties: {token: {type: 'string', pattern: '^(0x[0-9a-fA-F]{40}|\\$?[A-Za-z0-9]{2,15})$', description: '0x address, or a verified ticker like $BULL'}, at: {type: 'string', description: 'ISO time of the call'}, block: {type: 'integer', minimum: 1}, callers: {type: 'array', items: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, maxItems: 5}, revealAt: {type: 'string', description: 'ISO time the call was revealed, if it was sealed first'}}, required: ['token'], additionalProperties: false}};
@@ -1960,9 +1964,15 @@ async function catGuard(req, env) {
   return json({reply, pay: r?.pay === true ? {to: payTo, reason: String(r?.reason || '').slice(0, 300)} : null});
 }
 
+// The module's settings from env. Every entry point sets them first: a cron run in an isolate that never served a request
+// used to see CITY_WALLET null, and the burns replay threw on it (11-27: the top-holders copy never refreshed on the cron).
+export function setGlobals(env) {
+  PRIORS_KEY = env.PRIORS_KEY || null; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
+}
+
 export default {
   async fetch(req, env, ctx) {
-    PRIORS_KEY = env.PRIORS_KEY || null; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
+    setGlobals(env);
     const url = new URL(req.url);
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
@@ -2525,6 +2535,7 @@ export default {
   },
   // New Jazz City's round for every enrolled Cat (city.mjs), on the worker's cron.
   async scheduled(event, env, ctx) {
+    setGlobals(env);
     if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
     ctx.waitUntil(refreshWork(env).catch(() => {}));
