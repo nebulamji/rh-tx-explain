@@ -4,6 +4,11 @@
 // wallet's execute(to, value, data, 0) for the Cat's holder to send. The holder sends no value: the wallet spends its
 // own ETH or tokens. Unsigned plans only; the City signs and holds nothing. Robinhood Chain only (the wallet lives there).
 const EXECUTE = '0x51945447'; // execute(address,uint256,bytes,uint8), Tokenbound AccountV3
+// Most minted Cats' wallets are counterfactual until someone creates them (ERC-6551 registry createAccount, permissionless):
+// a call to an address with no code succeeds and does nothing, so a plan for an undeployed wallet creates it first.
+export const REGISTRY = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';
+export const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
+const CREATE_ACCOUNT = '0x8a54c52f'; // createAccount(address,bytes32,uint256,address,uint256)
 const word = v => BigInt(v).toString(16).padStart(64, '0');
 const addrWord = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
 
@@ -14,6 +19,9 @@ export function executeCalldata(to, value, data) {
   const len = body.length / 2, padded = body.padEnd(Math.ceil(len / 32) * 64, '0');
   return EXECUTE + addrWord(to) + word(value) + word(0x80) + word(0) + word(len) + padded;
 }
+
+/// createAccount(AccountV3, 0, 4663, JazzCats, cat) calldata: deploys exactly the Cat's wallet address.
+export const createAccountCalldata = cat => CREATE_ACCOUNT + addrWord(ACCOUNT_V3) + word(0) + word(4663) + addrWord(JAZZCATS) + word(cat);
 
 /// The QHooks steps, sent by the holder through the Cat's wallet.
 export function wrapForCat(steps, {wallet, holder}) {
@@ -39,12 +47,16 @@ export async function catTrade(a = {}, deps) {
   const has = bal ? (a.side === 'buy' ? bal.eth : bal.token) : null;
   if (has != null && has < need) return {...fail(`JazzCat #${cat}'s wallet ${wallet} holds ${has} and this ${a.side} needs ${need} (${a.side === 'buy' ? 'wei of ETH' : 'raw units of the token'}). Fund the Cat's wallet first; nothing to sign yet.`),
     structuredContent: {fundFirst: {wallet, asset: a.side === 'buy' ? 'ETH' : a.token, need: String(need), has: String(has)}}};
-  const holderIsContract = !!(await deps.codeAt(holder).catch(() => null));
-  const transactions = wrapForCat(plan.transactions, {wallet, holder});
+  const [holderCode, walletCode] = await Promise.all([deps.codeAt(holder).catch(() => null), deps.codeAt(wallet).catch(() => undefined)]);
+  if (walletCode === undefined) return fail('The Cat\'s wallet could not be read; nothing to sign. Try again.');
+  const holderIsContract = !!holderCode, createWallet = !walletCode;
+  const transactions = [...(createWallet ? [{chainId: 4663, from: holder, to: REGISTRY, value: '0', data: createAccountCalldata(cat), purpose: 'create the Cat\'s wallet (it has never been used)'}] : []),
+    ...wrapForCat(plan.transactions, {wallet, holder})];
   const out = {cat: Number(cat), wallet, holder, side: a.side, token: a.token, amountIn: String(a.amountIn), referrer: deps.referrer ?? plan.referrer ?? null,
     transactions, batch: {method: 'wallet_sendCalls', params: {version: '2.0', from: holder, chainId: '0x1237', atomicRequired: true, calls: transactions.map(({to, value, data}) => ({to, value: '0x0', data}))}},
     cityCheck: plan.cityCheck, ...(plan.qproof ? {qproof: plan.qproof} : {}), quote: plan.quote ?? null,
-    note: `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'buy' ? 'ETH' : 'tokens'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
+    walletCreatedHere: createWallet,
+    note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'buy' ? 'ETH' : 'tokens'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
       (holderIsContract ? ' The holder is a contract (a Safe, or another Cat\'s wallet): send them from it.' : '')};
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
