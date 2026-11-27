@@ -1,4 +1,5 @@
 // Existing merchant rail: never return paid bytes before capture is acknowledged.
+import {incompleteRead} from './paid-complete.mjs';
 const BASE='https://api.raeto.cc';
 const response=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'private, no-store',vary:'X-Raeto-Receipt, Authorization','access-control-allow-origin':'*'}});
 async function bodyJSON(r){if(!r.headers.get('content-type')?.includes('application/json'))throw Error('Invalid payment response');const t=await r.text();if(t.length>32768)throw Error('Oversized payment response');const j=JSON.parse(t);if(!j||typeof j!=='object'||Array.isArray(j))throw Error('Invalid payment response');return j;}
@@ -17,7 +18,7 @@ export async function raetoGateway(req,{key,payTo,price,resource,run,validate=()
  // The seller's key binds the payee; independently reject conflicting mirrors.
  if(v.j.payTo&&v.j.payTo.toLowerCase()!==payTo.toLowerCase()||v.j.resource&&v.j.resource!==resource)return response({error:'Conflicting payment identity',paymentStatus:'held'},503);
  let out;
- try{out=await run(args);if(!out||typeof out!=='object'||out.error||out.ok===false||out.charged===false)throw Error('Service unavailable');}
+ try{out=await run(args);if(!out||typeof out!=='object'||out.error||out.ok===false||out.charged===false||incompleteRead(out))throw Error('Service unavailable');}
  catch{let released=false;try{released=(await call('/v1/pay/release',{receipt,reason:'call failed'})).ok;}catch{}
   return response({error:'Service failed; no result delivered',paymentStatus:released?'released':'release_unknown',...(released?{charged:false}:{retry:'Reconcile the original receipt before paying again'})},502);}
  let c;try{c=await call('/v1/pay/capture',{receipt});}catch{}

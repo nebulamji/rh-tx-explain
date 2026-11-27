@@ -1,4 +1,5 @@
 import {raetoGateway} from './raeto-gateway.mjs';
+import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
@@ -1036,6 +1037,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
   let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
+  if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   // Work may outlive an NFT transfer. Re-resolve the signed receiver before
   // settlement; never charge an old owner/treasury route or silently reroute it.
   let current;
@@ -1090,6 +1092,8 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   let result; try { result = await work(); } catch (e) {
     await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
     return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 400); }
+  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+    return json({error: incompleteText(result), missing: missingParts(result), paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 503); }
   return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }
 
@@ -1765,19 +1769,26 @@ const PAID_RUN = {
 const qs = t => Object.keys(t.inputSchema.properties).map(k => `${k}={${k}}`).join('&');
 // Buy on the spot: any wallet (an agent's browser or a person's) picks a read, signs one USDG authorization, and gets the
 // read back in the same click. Same x402 endpoint, same price; nothing settles unless the read succeeds.
-function buyPage(url) {
+// The page takes `read` only when it names a paid route, and prefills only the tools' own input names (each up to 200
+// characters); every value placed in the script is JSON with <, U+2028 and U+2029 escaped, and the page runs under a
+// nonce CSP with no outside sources (HEY Research review, 11-26: `read` was written into the inline script unescaped).
+const jsIn = v => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+const buyCsp = nonce => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+function buyPage(url, nonce) {
   const tools = PAID_TOOLS.map(t => ({route: t.route, title: t.title, price: t.price, inputs: Object.entries(t.inputSchema.properties).map(([k, v]) => ({k, d: v.description || k, req: (t.inputSchema.required || []).includes(k)}))}));
-  const pick = url.searchParams.get('read') || 'money-trail', pre = Object.fromEntries(url.searchParams);
+  const asked = url.searchParams.get('read'), pick = tools.some(t => t.route === asked) ? asked : 'money-trail';
+  const names = new Set(tools.flatMap(t => t.inputs.map(f => f.k)));
+  const pre = Object.fromEntries([...url.searchParams].filter(([k, v]) => names.has(k) && typeof v === 'string' && v.length <= 200));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Buy a read · JazzCat #1</title>
 <style>:root{--bg:#0d0d10;--fg:#f2efe6;--mut:#a7a29a;--acc:#f5c542;--card:#17171c}body{background:var(--bg);color:var(--fg);font:16px/1.5 ui-monospace,Menlo,monospace;margin:0}main{max-width:720px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}p{color:var(--mut)}label{display:block;margin:12px 0 4px;color:var(--mut)}select,input{width:100%;box-sizing:border-box;background:var(--card);color:var(--fg);border:1px solid #333;border-radius:8px;padding:10px;font:inherit}button{margin-top:16px;width:100%;padding:14px;border:0;border-radius:10px;background:var(--acc);color:#111;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5}pre{background:var(--card);padding:12px;border-radius:8px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px}#st{color:var(--acc);min-height:1.5em}a{color:var(--acc)}</style></head>
 <body><main><h1>Buy a read from JazzCat #1</h1><p>Pick a read, connect a wallet on Robinhood Chain with USDG, sign one authorization. The read comes back here. Nothing is charged if the read fails.</p>
 <label for="read">Read</label><select id="read"></select><div id="fields"></div><button id="go">Pay and read</button><div id="st"></div><pre id="out" hidden></pre>
 <p>Pays ${esc(CAT1_WALLET.toLowerCase())} in USDG ${esc(USDG)}. Agents: call the same URL over x402, menu at <a href="/llms.txt">/llms.txt</a>.</p></main>
-<script>
-const TOOLS=${JSON.stringify(tools).replace(/</g, '\\u003c')}, PRE=${JSON.stringify(pre).replace(/</g, '\\u003c')}, USDG='${USDG}', CHAIN='0x1237';
+<script nonce="${nonce}">
+const TOOLS=${jsIn(tools)}, PRE=${jsIn(pre)}, USDG=${jsIn(USDG)}, CHAIN='0x1237';
 const $=i=>document.getElementById(i), sel=$('read');
 TOOLS.forEach(t=>{const o=document.createElement('option');o.value=t.route;o.textContent=t.title+' · '+t.price+' USDG';sel.appendChild(o)});
-sel.value=TOOLS.some(t=>t.route===PRE.read)?PRE.read:${JSON.stringify(pick)};
+sel.value=${jsIn(pick)};
 function fields(){const t=TOOLS.find(x=>x.route===sel.value);$('fields').innerHTML='';t.inputs.forEach(f=>{const l=document.createElement('label');l.textContent=f.d+(f.req?'':' (optional)');const i=document.createElement('input');i.id='f_'+f.k;i.value=PRE[f.k]||'';i.placeholder=f.k;$('fields').append(l,i)});$('go').textContent='Pay '+t.price+' USDG and read'}
 sel.onchange=fields;fields();
 const st=m=>$('st').textContent=m, b64=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o))));
@@ -2271,7 +2282,8 @@ export default {
       catch (e) { return json({error: e.message}, e.status || 502); }
     }
     if (url.pathname.startsWith('/jobs/') && req.method === 'GET') { const h = jobPage(url.pathname.slice(6)); return h || json({error: 'No such job.'}, 404); }
-    if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); return new Response(buyPage(url), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'}}); }
+    if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+      return new Response(buyPage(url, nonce), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': buyCsp(nonce), 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}}); }
     if (url.pathname === '/portfolio-watch' && req.method === 'GET') { count(env, ctx, 'portfolio-watch'); try { return json(await portfolioWatch(url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/contract-changes' && req.method === 'GET') { count(env, ctx, 'contract-changes'); try { return json(await contractChanges(url.searchParams.get('contract'))); } catch (e) { return json({error: e.message}, 400); } }
     const economyRead = ECON_TOOLS.find(t => t.path === url.pathname);
