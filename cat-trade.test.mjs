@@ -107,3 +107,14 @@ test('a never-used wallet buying a WETH-quoted coin: create, then wrap, then qHo
   const r = await catTrade({cat: 300, token: QH, side: 'buy', amountIn: '1000'}, d), t = r.structuredContent.transactions;
   assert.deepEqual(t.map(x => x.to), [REGISTRY, WALLET, WALLET, WALLET]); assert.equal(t[1].inner.value, '1000');
 });
+
+// qHooks binds a wallet's first referrer for good: a first trade whose calldata names anyone but the City is refused.
+test('a first referred trade must name the City in its calldata; an existing binding is reported', async () => {
+  const other = '0x' + '77'.repeat(20), mk = (referral, referrer) => deps({trade: async () => ({structuredContent: {...plan, referral, cityCheck: {checked: true, referrer}}, content: []})});
+  const bad = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: '0x' + '0'.repeat(40)}, other));
+  assert.ok(bad.isError); assert.match(bad.content[0].text, /first referred trade.*names 0x7777/);
+  const first = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: '0x' + '0'.repeat(40)}, CITY));
+  assert.ok(!first.isError); assert.equal(first.structuredContent.referrerBinding, 'this trade binds New Jazz City');
+  const kept = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: CITY}, other));
+  assert.ok(!kept.isError, 'an existing binding is kept by the router whatever the calldata names'); assert.equal(kept.structuredContent.referrerBinding, CITY);
+});
