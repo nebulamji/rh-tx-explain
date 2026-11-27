@@ -13,8 +13,8 @@
 // the app fee, so a sale never costs the holder more than it pays. Offers end when the Cat sells.
 import {orbioAsk, orbioTool, seal, unseal, askMessage, preflight} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
-import {listed, BLOCKLIST} from './blocklist.mjs';
-import {skeleton} from './lookalike.mjs';
+import {fakeToken, warningLine} from './fake-tokens.mjs';
+export {fakeToken} from './fake-tokens.mjs';
 
 export const SET_MODEL = 'anthropic/claude-haiku-5.5';
 export const AUTOPLAY_EVERY = Object.freeze({'6h': 21600, '12h': 43200, daily: 86400, weekly: 604800});
@@ -49,22 +49,6 @@ const WALLET_NAMED = 12; // holdings the wallet brief names from the chain (one 
 // Models that reason spend part of max_tokens thinking before they write (Haiku 5.5 used 378 of 450 on 11-27, and the
 // wallet and token sets came back with no text, charged). Every set's model call gets this much on top of its answer.
 export const REASONING_ROOM = 1536;
-// Fake tokens in a wallet (tg-4d's customer-zero round, 11-27: the wallet brief listed two fake "USDG" in JazzCat #1's
-// wallet as USDG). On Robinhood Chain a token is fake when the City's blocklist names it, or when its symbol or name reads
-// as a real token's (once invisible and look-alike characters are dropped) and it is not that token's contract.
-const REAL = Object.freeze({robinhood: {USDG: BLOCKLIST.realUSDG}});
-export function fakeToken(token, network, meta) {
-  if (network !== 'robinhood') return null;
-  const t = lower(token), hit = listed(t), real = REAL.robinhood;
-  if (hit && hit.kind === 'fake-token') return {fake: true, why: `Not ${hit.symbolShown?.split(' ')[0] || 'a real token'}: New Jazz City's blocklist names this contract as a fake sent to wallets. The real USDG is ${real.USDG}.`};
-  if (hit) return {fake: true, why: `New Jazz City's blocklist names this address (${hit.kind}).`};
-  for (const [symbol, contract] of Object.entries(real)) {
-    const shows = [meta?.symbol, meta?.name].some(v => v != null && skeleton(v) === symbol);
-    if (shows && t !== contract) return {fake: true, why: `Calls itself ${symbol} but is not the ${symbol} contract (${contract}): a look-alike token, likely sent to make a fake payment show up in the wallet's history.`};
-  }
-  return null;
-}
-const warningLine = (h, network) => `Warning: ${h.token} on ${network} is a fake${h.symbolShown ? ` "${h.symbolShown}"` : ''} token. ${h.why} Never send it, swap it or approve it.`;
 // A raw on-chain integer (hex or decimal string) as a decimal amount in whole tokens, exact, trimmed to 6 places.
 const units = (raw, decimals) => {
   let v; try { v = BigInt(raw); } catch { return null; }
