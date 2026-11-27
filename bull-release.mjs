@@ -10,6 +10,7 @@
 // execute() for its holder to send. After expiry with the pay still held, the refund step (anyone can send it; the payer gets
 // the money back). $JAZZ City Jobs are in qHooks escrow instead: their release is qHooks' own agreement_release.
 import {BULL_API} from './bull-deal.mjs';
+import {REGISTRY, createAccountCalldata} from './cat-trade.mjs';
 
 export const BULL_AGREEMENTS_RH = '0x7ab58faae65efcf0037635382caa546eac233da6'; // GET bull.family/api/v1/agreements/contract, read 11-27
 export const SEL = {release: '0x37bdc99b', refund: '0x278ecde1', attest: '0xa3bb24cc', status: '0xd5a7420d', execute: '0x51945447'};
@@ -63,7 +64,8 @@ export async function bullRelease(args = {}, {fetch: f = globalThis.fetch, rpc, 
   const [sim] = await rpc([['eth_call', [{to: rel.to, data: rel.data}, 'latest']]]);
   if (sim !== null && sim !== undefined) return {...base, next: 'release', ready: true, transaction: rel, sendFrom: 'any wallet (release is permissionless); the pay goes to the payee',
     line: `Ready: send release(${id}) to ${BULL_AGREEMENTS_RH}. It pays ${base.amount ?? 'the amount'} ${base.asset ?? ''} to ${base.payee ?? 'the payee'}.`.replace(/\s+\./, '.')};
-  if (expired) { const ref = refundTx(id); const [rs] = await rpc([['eth_call', [{to: ref.to, data: ref.data}, 'latest']]]);
+  // Codex #236: without Bull's expiry (its API down) the refund is still tried on chain; refund(id) reverts until it's allowed.
+  if (expired || !bull?.expiresAt) { const ref = refundTx(id); const [rs] = await rpc([['eth_call', [{to: ref.to, data: ref.data}, 'latest']]]);
     if (rs !== null && rs !== undefined) return {...base, next: 'refund', ready: false, refund: ref, sendFrom: 'any wallet; the payer gets the money back',
       line: `Agreement #${id} expired with its conditions unmet: the refund step returns the pay to the payer.`}; }
   // Waiting: the attests still owed, built here; a Cat attester's step goes through its wallet's execute(), sent by its holder.
@@ -72,9 +74,15 @@ export async function bullRelease(args = {}, {fetch: f = globalThis.fetch, rpc, 
   for (const c of base.conditions || []) {
     if (c.met || c.type !== 'attest' || !c.by) continue;
     const data = attestData(id, c.index), mine = catW && c.by === catW;
-    attests.push(mine
-      ? {index: c.index, by: c.by, cat, sendFrom: holder || 'the Cat\'s holder', transaction: {chainId: 4663, from: holder || undefined, to: catW, value: '0', data: executeData(BULL_AGREEMENTS_RH, data)}, note: `JazzCat #${cat}'s wallet attests through execute(); its holder sends it.`}
-      : {index: c.index, by: c.by, sendFrom: c.by, transaction: {chainId: 4663, from: c.by, to: BULL_AGREEMENTS_RH, value: '0', data}});
+    if (mine) {
+      // Codex #236: a Cat wallet that was never used has no code, and execute() to it would do nothing; create it first (the
+      // registry's permissionless createAccount, as cat_trade does), in the same ordered steps.
+      const [code] = await rpc([['eth_getCode', [catW, 'latest']]]), deploy = !code || code === '0x';
+      const steps = [...(deploy ? [{chainId: 4663, from: holder || undefined, to: REGISTRY, value: '0', data: createAccountCalldata(cat), purpose: 'create the Cat\'s wallet (it has never been used)'}] : []),
+        {chainId: 4663, from: holder || undefined, to: catW, value: '0', data: executeData(BULL_AGREEMENTS_RH, data), purpose: 'the Cat\'s wallet attests'}];
+      attests.push({index: c.index, by: c.by, cat, sendFrom: holder || 'the Cat\'s holder', transaction: steps.at(-1), steps, walletCreatedHere: deploy,
+        note: `JazzCat #${cat}'s wallet attests through execute(); its holder sends ${deploy ? 'both steps, in order' : 'it'}.`});
+    } else attests.push({index: c.index, by: c.by, sendFrom: c.by, transaction: {chainId: 4663, from: c.by, to: BULL_AGREEMENTS_RH, value: '0', data}});
   }
   const open = (base.conditions || []).filter(c => !c.met);
   return {...base, next: attests.length ? 'attest' : 'wait', ready: false, attests,

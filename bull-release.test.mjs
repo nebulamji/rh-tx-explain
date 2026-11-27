@@ -7,9 +7,9 @@ import {bullRelease, BULL_AGREEMENTS_RH, SEL, executeData, attestData, releaseTx
 const word = v => BigInt(v).toString(16).padStart(64, '0');
 const statusRaw = st => '0x' + [1, 2, 3, 4, 5].map(() => word(0)).join('').slice(0, 64 * 5) + word(st) + word(0);
 const CATW = '0x' + 'c4'.repeat(20), HOLDER = '0x' + 'ff'.repeat(20), PAYER = '0x' + '11'.repeat(20), PAYEE = CATW;
-function setup({status = 1, releaseOk = false, refundOk = false, bull = {}} = {}) {
+function setup({status = 1, releaseOk = false, refundOk = false, bull = {}, walletCode = '0x6080'} = {}) {
   const calls = [];
-  const rpc = async cs => cs.map(([m, [p]]) => { calls.push(p.data.slice(0, 10));
+  const rpc = async cs => cs.map(([m, [p]]) => { if (m === 'eth_getCode') { calls.push('getCode'); return walletCode; } calls.push(p.data.slice(0, 10));
     if (p.to !== BULL_AGREEMENTS_RH) throw Error('wrong contract ' + p.to);
     if (p.data.startsWith(SEL.status)) return statusRaw(status);
     if (p.data.startsWith(SEL.release)) return releaseOk ? '0x' : null;
@@ -54,4 +54,18 @@ test('statusOf reads word 5; the tool is read-only, needs only id, and names qHo
   assert.equal(statusOf(statusRaw(2)), 2); assert.equal(statusOf('0x'), null);
   assert.deepEqual(BULL_RELEASE_TOOL.inputSchema.required, ['id']); assert.equal(BULL_RELEASE_TOOL.annotations.readOnlyHint, true);
   assert.match(BULL_RELEASE_TOOL.description, /agreement_release/);
+});
+
+test('Codex #236: Bull down and the deal expired: the refund is still tried on chain and offered', async () => {
+  const s = setup({refundOk: true}); s.deps.fetch = async () => { throw Error('Bull down'); };
+  const r = await bullRelease({id: 12}, s.deps);
+  assert.equal(r.next, 'refund'); assert.equal(r.refund.data, '0x278ecde1' + word(12)); assert.deepEqual(s.calls, [SEL.status, SEL.release, SEL.refund]);
+});
+test('Codex #236: a never-used Cat wallet as attester: create it first (registry createAccount), then the attest through it', async () => {
+  const s = setup({walletCode: '0x', bull: {conditions: [{index: 0, type: 'attest', met: false, target: CATW}]}});
+  const r = await bullRelease({id: 12, cat: 42}, s.deps), a = r.attests[0];
+  assert.equal(a.walletCreatedHere, true); assert.equal(a.steps.length, 2);
+  assert.equal(a.steps[0].to, '0x000000006551c19487814612e58fe06813775758'); assert.equal(a.steps[1].to, CATW); assert.equal(a.transaction, a.steps[1]);
+  const used = await bullRelease({id: 12, cat: 42}, setup({bull: {conditions: [{index: 0, type: 'attest', met: false, target: CATW}]}}).deps);
+  assert.equal(used.attests[0].steps.length, 1); assert.equal(used.attests[0].walletCreatedHere, false);
 });
