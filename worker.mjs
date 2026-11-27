@@ -710,7 +710,7 @@ async function jazzBurnsCached(env, ctx, {maxAgeS} = {}) {
   return lastGood({kv: env?.USAGE, name: 'burns', compute: () => readBurnsLive(env), waitUntil: p => ctx?.waitUntil?.(p), maxAgeS});
 }
 function readBurnsLive(env) {
-  return replayed(env, 'burns', rpc => readBurns({rpc, logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: String(env.BULL_REF || CITY_WALLET || env.CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906').toLowerCase()}));
+  return replayed(env, 'burns', rpc => readBurns({rpc, logRpc: calls => rpcBatch(calls, OFFICIAL), flywheel: env.FLYWHEEL_SPLITTER || null, lock: env.LIQUIDITY_LOCK || null, bullRef: bullRef(env)}));
 }
 // A replay's rpc: block times from the replay's memo, then the public nodes, then the official node; everything else
 // (head, log windows, reads at the head) through the official node as before. Saves the block times it used.
