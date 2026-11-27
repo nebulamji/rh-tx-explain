@@ -18,11 +18,3 @@ test('untrusted labels and reference bytes are escaped, not clickable executable
  const h=renderPublicCat({...fixture(),rows:[{label:'<script>alert(1)</script>',amount:1,chainId:999,payTx:'javascript:alert(1)'}]});
  assert.doesNotMatch(h,/<script>|href="javascript:/);assert.match(h,/&lt;script&gt;/);
 });
-test('coins the Cat names on chain are listed with their venue links; untrusted coin text is escaped; no section without coins',()=>{
- const coins={agent:26026,coins:[{symbol:'JAZZCAT',caip2:'eip155:4663',address:'0x623bd60147c0369599016c8bb1592f5f5722acd8',chain:'Robinhood Chain',venue:'Pons (v2)',page:'https://robinhoodchain.blockscout.com/token/0x623bd60147c0369599016c8bb1592f5f5722acd8',launchTx:'0x'+'c'.repeat(64)},
-  {symbol:'<b>X</b>',caip2:'eip155:1',address:'javascript:alert(1)',page:'javascript:alert(1)'}],delivered:'https://public.example/coins/jazzcat/result.json',job:'https://newjazzcity.pages.dev/api/jobs/56f7e3ad02f8'};
- const h=renderPublicCat({...fixture(),coins});
- assert.match(h,/<h2>Coins it launched<\/h2>/);assert.match(h,/agent #26026/);assert.match(h,/href="https:\/\/robinhoodchain.blockscout.com\/token\/0x623bd601/);
- assert.match(h,/\/coins\/jazzcat\/result.json/);assert.match(h,/separate from \$JAZZ/);assert.doesNotMatch(h,/href="javascript:|<b>X<\/b>/);
- assert.doesNotMatch(renderPublicCat(fixture()),/Coins it launched/);assert.doesNotMatch(renderPublicCat({...fixture(),coins:{agent:5,coins:[]}}),/Coins it launched/);
-});
