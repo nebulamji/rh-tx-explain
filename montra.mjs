@@ -264,7 +264,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
       : feeTo === 'address' ? {to: feeRecipients[0], how: 'this address, not the signer; it can lower the fee or hand the stream on'}
       : {split: feeRecipients.map((a, i) => ({to: a, bps: feeShares[i]})), how: 'a Montra splitter on fixed shares; the fee is fixed for good'},
     youGet: (feeTo === 'creator' ? 'The signing wallet is the coin\'s creator and receives the creator share of the fee on every trade, paid in HYPE.' : 'The signing wallet is the coin\'s creator; the creator share of the fee on every trade, paid in HYPE, goes where fees says.') + ' The whole supply goes into a locked Uniswap v4 pool; there is no owner, no minting and no tax.',
-    attribution: suffix ? `Montra builder code "${builderCode}" is on the transaction: Montra pays New Jazz City a share of Montra's own fee on this coin's trades. Your fees are unchanged.` : 'none',
+    attribution: suffix ? `Montra builder code "${builderCode}" is on the transaction: it credits New Jazz City under Montra's builder terms, from Montra's own fee. Your fees are unchanged.` : 'none',
     notes: ['Add Elysium to your wallet with RPC ' + MONTRA_RPC + ' (chain 99901, HYPE) and send there: it forwards Montra transactions into Elysium within about 30 seconds.',
       'You pay Elysium gas in HYPE. No first buy is included; buy after launch if you want to.',
       'New Jazz City never signs, holds funds or sends this transaction. Not advice.'],
