@@ -24,6 +24,7 @@ import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy} from './legs.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
+import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL, withTimeout} from './relay-check.mjs';
@@ -522,12 +523,15 @@ async function portfolioWatch(address) {
   tokens.forEach((t, i) => { const bal = BigInt(res[i * 3] && res[i * 3] !== '0x' ? res[i * 3] : '0x0'); if (bal === 0n) return;
     const dec = Number(BigInt(res[i * 3 + 2] && res[i * 3 + 2] !== '0x' ? res[i * 3 + 2] : '0x12')); holdings.push({token: t, symbol: decodeString(res[i * 3 + 1]) || '?', balance: fmt(bal, dec)}); });
   const eth = fmt(BigInt(res[res.length - 1] || '0x0'), 18);
-  const alerts = [];
+  // Fakes are flagged row by row and never named as the token they imitate, here or in the alerts below (audit F8).
+  const flagged = holdings.map(h => flagHolding(h, 'robinhood', {symbol: h.symbol}));
+  const alerts = flagged.filter(h => h.fake).map(h => ({level: 'high', what: `Fake${h.symbolShown ? ` "${h.symbolShown}"` : ''} token in this wallet: ${h.token}`, why: h.why,
+    action: 'Never send, swap or approve it, and never pay an address its transfers show. Leave it alone.'}));
   if (poison.lookalikes?.length) alerts.push({level: 'high', what: `${poison.lookalikes.length} lookalike address(es) in this wallet's history`, why: 'Someone sent tiny transfers from addresses that copy the start and end of addresses you really pay, hoping you copy the wrong one next time.', action: 'Pay only full addresses you have saved; never copy a payee from recent history.'});
   if (poison.poisoned?.length) alerts.push({level: 'high', what: `${poison.poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`, why: 'Fake tokens with real-looking names are there to trick you into interacting with a scam contract.', action: 'Ignore and hide them; do not approve or swap them.'});
   // contract risk on the largest holdings (owner/proxy changes on the code you hold)
   const checked = [];
-  for (const h of holdings.filter(h => h.token !== USDG).slice(0, 5)) {
+  for (const h of flagged.filter(h => h.token !== USDG && !h.fake).slice(0, 5)) {
     const c = await contractChanges(h.token).catch(() => null); if (!c) continue; checked.push(h.symbol);
     const up = c.changes.filter(x => x.change === 'Upgraded' || x.change === 'BeaconUpgraded' || x.change === 'AdminChanged');
     if (up.length) alerts.push({level: 'high', what: `${h.symbol}: its contract code changed (${up[0].change}, block ${up[0].block})`, why: 'An upgradeable token can change its rules after you buy: fees, transfers or balances.', action: 'Read the new implementation before adding more; consider reducing exposure.', tx: up[0].tx});
@@ -536,7 +540,7 @@ async function portfolioWatch(address) {
     if (own.length && !up.length) alerts.push({level: 'medium', what: `${h.symbol}: owner changed recently (block ${own[0].block})`, why: 'Control moved to a new address.', action: 'Check whether the new owner is a known team wallet or a multisig.', tx: own[0].tx});
   }
   if (!flow.error && Number(flow.usdgOut) > Number(flow.usdgIn) * 2 && Number(flow.usdgOut) > 10) alerts.push({level: 'medium', what: `USDG out (${flow.usdgOut}) is more than twice USDG in (${flow.usdgIn}) this week`, why: 'Spending is outrunning income; at this pace the balance runs down.', action: 'Check the largest outgoing counterparties below.'});
-  return {address: a, chainId: CHAIN_ID, generatedAt: new Date().toISOString(), eth, holdings, usdg7d: flow.error ? {error: flow.error} : {in: flow.usdgIn, out: flow.usdgOut, balance: flow.balanceNow, topCounterparties: (flow.counterparties || []).slice(0, 5)},
+  return {address: a, chainId: CHAIN_ID, generatedAt: new Date().toISOString(), eth, holdings: flagged, usdg7d: flow.error ? {error: flow.error} : {in: flow.usdgIn, out: flow.usdgOut, balance: flow.balanceNow, topCounterparties: (flow.counterparties || []).slice(0, 5)},
     alerts, checkedContracts: checked, tokensSeen: tokens.length, windowsRead, summary: alerts.length ? `${alerts.length} alert(s): ` + alerts.map(x => x.what).join('; ') : 'No risk alerts for this wallet in the window.',
     note: 'Read only: suggests actions, never executes trades. Poll it hourly; a new alert is the notification.', by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
 }

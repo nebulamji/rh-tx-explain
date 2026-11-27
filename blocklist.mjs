@@ -14,7 +14,8 @@ export const BLOCKLIST = {
     {address: '0x6d98229aff84765b96ef21fbee38e3e716080cc8', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', firstSeen: '2026-11-24'},
     {address: '0x0d850e5b6983cb457b7b440c7e621a8572c7b2bf', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', firstSeen: '2026-11-24'},
     {address: '0x0bf77184e3b23b3bdb3bb8e30e121cf88ebf47ab', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Globall Dollars Gold"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'},
-    {address: '0xa1e87f506118ad30d6a35102c6c1226a4830dd52', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Globall Dollars"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'}],
+    {address: '0xa1e87f506118ad30d6a35102c6c1226a4830dd52', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Globall Dollars"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'},
+    {address: '0xd0f19ce3fa482e26130127491a6815994f22c84c', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Global Dollar"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'}],
   realUSDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168'};
 const BY = new Map(BLOCKLIST.entries.map(e => [e.address, e]));
 export const listed = a => BY.get(String(a || '').toLowerCase()) || null;
