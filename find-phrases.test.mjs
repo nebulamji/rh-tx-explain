@@ -40,7 +40,7 @@ test('through the MCP: auto mode, put my cat to work and next N days lead with t
   for (const q of ['auto mode', 'put my cat to work', 'work for the next 5 days']) {
     const r = await find(q), names = r.tools.map(t => t.name);
     assert.equal(r.match, 'auto-mode', q);
-    assert.deepEqual(names.slice(0, 2), ['cat_sets', 'cat_orbio'], q);
+    assert.deepEqual(names.slice(0, 3), ['cat_mode', 'cat_sets', 'cat_orbio'], q); // cat_mode leads once it is listed
     assert.ok(names.includes('jobs_board') && names.includes('take_job'), q);
     assert.match(r.note, /stops when the Cat sells/);
     assert.ok(names.length <= 8 && new Set(names).size === names.length);
@@ -50,7 +50,7 @@ test('through the MCP: auto mode, put my cat to work and next N days lead with t
 test('through the MCP: staking leads with auto mode and says it pays nothing; StakeKit asks still find StakeKit', async () => {
   const r = await find('staking');
   assert.equal(r.match, 'staking'); assert.ok(r.note.startsWith(NO_YIELD));
-  assert.equal(r.tools[0].name, 'cat_sets'); assert.ok(r.tools.some(t => t.name === 'holder_pass'));
+  assert.equal(r.tools[0].name, 'cat_mode'); assert.ok(r.tools.some(t => t.name === 'holder_pass'));
   const kit = await find('staking status for a coin');
   assert.equal(kit.match, undefined); assert.ok(kit.tools.some(t => t.name === 'stake_kit_status'));
 });

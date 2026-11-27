@@ -44,7 +44,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await worker.fetch(new Request('https://fixture.example/mcp?full=1',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),{JAZZ_TOKEN:w},{})).json()).result.tools;
- assert.equal(listing.length,86); // +cat_trade (11-27), +pump_launch, +pons_launch (11-27), +montra_launch (11-26), +market_entry, +cat_calls_method (11-26), +airport, +tao_subnets, +tao_subnet, +burn_leaders, +jazz_flywheel, +bull_deal, +callout_score, +relay_check, +cat_intel (11-26), +callout_post, +callouts, +band_action, +bands, +paper_portfolio, +callout_grant, +bandstand (11-26), +sealed_calls (11-26)
+ assert.equal(listing.length,87); // +cat_mode (11-27), +cat_trade (11-27), +pump_launch, +pons_launch (11-27), +montra_launch (11-26), +market_entry, +cat_calls_method (11-26), +airport, +tao_subnets, +tao_subnet, +burn_leaders, +jazz_flywheel, +bull_deal, +callout_score, +relay_check, +cat_intel (11-26), +callout_post, +callouts, +band_action, +bands, +paper_portfolio, +callout_grant, +bandstand (11-26), +sealed_calls (11-26)
  assert(['call_lookup','cat_call_post','cat_calls_log','cat_calls_grant','call_group','call_groups'].every(n=>listing.some(t=>t.name===n)) && !listing.some(t=>t.name==='callout_score'));
  assert(listing.some(t=>t.name==='bandstand'));
  assert(listing.some(t=>t.name==='bull_deal'));

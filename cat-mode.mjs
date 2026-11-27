@@ -1,0 +1,131 @@
+// cat_mode: a JazzCat's mode in one call (KB 11-27: "can't I just send my cat into the city to work on its own… an API for
+// that mode and non auto mode?").
+//   manual: the holder's own agent drives the Cat through the MCP; nothing runs unless it calls.
+//   auto:   the City runs the Cat inside limits its holder signs. City Jobs in the lanes allowed (the City's 10-minute round,
+//           newjazzcity.pages.dev/api/city), and sets on a schedule (cat_sets autoplay) on the holder's own Orbio balance
+//           under a signed Orbio budget. Every action is a receipt on the Cat's record.
+// The City holds no key: auto mode never spends from the Cat's wallet and never trades. The only spend is the holder's own
+// Orbio credit, capped by the budget they sign. Everything is bound to the Cat's control and ends when it changes hands.
+// Read: cat_mode({cat}). Change: cat_mode({cat, mode, lanes?, sets?, budget?}) returns the holder's signing steps, each
+// the exact text an existing endpoint already verifies (site modes and enroll, worker Orbio budget and set autoplay; no new
+// trust between services), plus ONE City link where the holder signs them in their own wallet. Nothing is signed here.
+import {getLink} from './walls.mjs';
+
+export const SITE = 'https://newjazzcity.pages.dev';
+export const LANES = ['reads', 'city_jobs', 'subcontracts', 'grading', 'verify', 'security', 'qa', 'monitor'];
+export const DEFAULT_LANES = ['reads', 'qa'];
+export const SET_NAMES = ['research', 'pulse', 'wallet', 'token', 'portrait'];
+export const EVERY = ['6h', '12h', 'daily', 'weekly'];
+// v0 caps for a budget set through cat_mode (lower than the endpoint's own limits on purpose).
+export const V0 = {daily: 5, monthly: 50, perCall: 0.25, sets: 3};
+export const LIMITS = 'Auto mode never spends from the Cat\'s wallet and never trades: the City holds no key. Its only spend is your own ' +
+  'Orbio credit, inside the budget you sign. City Jobs pay into the Cat\'s own wallet. It all ends when the Cat changes hands; ' +
+  'manual mode stops it at the next round (10 minutes). Auto mode is not staking: a Cat is paid only for work it does.';
+
+const fail = (m, code = 400) => Object.assign(Error(m), {code});
+const catNum = c => { const n = Number(c); if (!Number.isInteger(n) || n < 1 || n > 5678) throw fail('cat is a JazzCat number, 1 to 5,678.'); return n; };
+const shortOf = a => a ? `${String(a).slice(0, 6)}…${String(a).slice(-4)}`.toLowerCase() : '';
+
+// The change asked for, checked. Unknown or out-of-range values are refused, never trimmed silently.
+export function cleanChange(a = {}) {
+  const mode = String(a.mode || '');
+  if (!['auto', 'manual'].includes(mode)) throw fail('mode is auto or manual.');
+  if (mode === 'manual') return {mode};
+  let lanes = a.lanes == null ? DEFAULT_LANES : a.lanes;
+  if (!Array.isArray(lanes) || lanes.some(l => !LANES.includes(l))) throw fail(`lanes is a list of ${LANES.join(', ')}.`);
+  lanes = [...new Set(lanes)].sort();
+  const sets = a.sets == null ? [] : a.sets;
+  if (!Array.isArray(sets) || sets.length > V0.sets) throw fail(`sets is a list of at most ${V0.sets} {set, every, args}.`);
+  const cleanSets = sets.map(s => {
+    if (!SET_NAMES.includes(s?.set)) throw fail(`set is one of ${SET_NAMES.join(', ')}.`);
+    if (!EVERY.includes(s.every)) throw fail(`every is one of ${EVERY.join(', ')}.`);
+    const args = s.args == null ? {} : s.args;
+    if (typeof args !== 'object' || Array.isArray(args) || JSON.stringify(args).length > 500) throw fail('args is an object (at most 500 characters as JSON).');
+    return {set: s.set, every: s.every, args};
+  });
+  let budget = null;
+  if (a.budget != null) {
+    const b = a.budget, out = {};
+    for (const k of ['daily', 'monthly', 'perCall']) {
+      const v = Number(b[k]);
+      if (!(v > 0 && v <= V0[k])) throw fail(`budget.${k} is more than 0 and at most $${V0[k]} through cat_mode.`);
+      out[k] = v;
+    }
+    if (out.perCall > out.daily || out.daily > out.monthly) throw fail('budget: perCall ≤ daily ≤ monthly.');
+    budget = out;
+  }
+  return {mode, lanes, sets: cleanSets, budget};
+}
+
+// deps: {site(path) → JSON (newjazzcity.pages.dev), worker(path) → JSON (this worker's own routes), origin}. GET only.
+export async function catMode(args = {}, deps) {
+  const cat = catNum(args.cat);
+  const change = args.mode == null ? null : cleanChange(args);
+  const [modesNow, cats, sets, budget] = await Promise.all([
+    deps.site(`/api/city/modes?cat=${cat}`), deps.site('/api/city/cats').catch(() => null),
+    deps.worker(`/cat/${cat}/sets`).catch(() => null), deps.worker(`/cat/${cat}/orbio/budget`).catch(() => null)]);
+  if (!modesNow?.holder) throw fail(modesNow?.error || 'Could not read who controls this Cat right now.', 503);
+  const holder = modesNow.holder, row = (cats?.cats || []).find(c => Number(c.cat) === cat);
+  const enrolled = !!(row && row.active && shortOf(row.holder) === shortOf(holder) && Date.parse(row.until) > Date.now());
+  const lanes = Array.isArray(modesNow.modes?.work) ? modesNow.modes.work : null;   // null: every lane
+  const schedules = (sets?.autoplay || []).map(s => ({id: s.id, set: s.set, every: s.every}));
+  const jobsOn = enrolled && (lanes == null || lanes.length > 0);
+  const now = {mode: jobsOn || schedules.length ? 'auto' : 'manual', holder, epoch: modesNow.epoch,
+    jobs: {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})},
+    sets: schedules, orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null};
+  const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
+  if (!change) return {...out, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
+
+  const o = deps.origin || 'https://njc-tx-explain.departmentofjazz.workers.dev';
+  const steps = [], keep = modesNow.modes && typeof modesNow.modes === 'object' ? modesNow.modes : {};
+  const params = {...keep, work: change.mode === 'manual' ? [] : change.lanes};
+  const m = await deps.site(`/api/city/modes?cat=${cat}&sign=1&params=${encodeURIComponent(JSON.stringify(params))}`);
+  if (!m?.message) throw fail('The City did not return the modes text: ' + (m?.error || 'no answer'), 503);
+  steps.push({id: 'modes', what: change.mode === 'manual' ? 'The City takes no City Jobs for this Cat (every lane off).' : `City Jobs in these lanes only: ${change.lanes.join(', ')}.`,
+    sign: 'personal_sign', message: m.message, post: {url: `${SITE}/api/city/modes`, body: {cat, params: m.params, at: m.at, signature: '<signature>'}}});
+  if (change.mode === 'auto') {
+    if (!enrolled) {
+      const e = await deps.site(`/api/city/enroll?cat=${cat}`);
+      if (!e?.sign?.message) throw fail('The City did not return the enrollment grant: ' + (e?.error || 'no answer'), 503);
+      steps.push({id: 'enroll', what: 'Let the City take City Jobs for this Cat each round (up to 90 days; it ends at a sale). No key, no right to move funds.',
+        sign: 'eth_signTypedData_v4', typedData: e.sign, post: {url: `${SITE}/api/city/enroll`, body: {message: e.sign.message, signature: '<signature>'}}});
+    }
+    if (change.budget) {
+      const b = await deps.worker(`/cat/${cat}/orbio/budget?daily=${change.budget.daily}&monthly=${change.budget.monthly}&perCall=${change.budget.perCall}`);
+      if (!b?.sign) throw fail('The Orbio budget text did not come back: ' + (b?.error || 'no answer'), 503);
+      steps.push({id: 'budget', what: `Orbio budget: $${change.budget.daily} a day, $${change.budget.monthly} a month, $${change.budget.perCall} a call, from your own Orbio balance.`,
+        sign: 'personal_sign', message: b.sign, post: {url: `${o}/cat/${cat}/orbio/budget`, body: {...change.budget, at: b.at, signature: '<signature>'}}});
+    }
+    for (const s of change.sets) {
+      if (schedules.some(x => x.set === s.set && x.every === s.every)) continue;
+      const q = new URLSearchParams({set: s.set, every: s.every, args: JSON.stringify(s.args)});
+      const t = await deps.worker(`/cat/${cat}/sets/autoplay?${q}`);
+      if (!t?.sign) throw fail(`The ${s.set} schedule text did not come back: ` + (t?.error || 'no answer'), 400);
+      steps.push({id: 'autoplay:' + s.set, what: `Play the ${s.set} set ${s.every === 'daily' || s.every === 'weekly' ? s.every : 'every ' + s.every}, inside the Orbio budget.`,
+        sign: 'personal_sign', message: t.sign, post: {url: `${o}/cat/${cat}/sets/autoplay`, body: {set: t.set, every: t.every, args: t.args, at: t.at, signature: '<signature>'}}});
+    }
+  } else {
+    for (const s of schedules) {
+      const t = await deps.worker(`/cat/${cat}/sets/autoplay?stop=${encodeURIComponent(s.id)}`);
+      if (!t?.sign) continue;
+      steps.push({id: 'stop:' + s.id, what: `Stop the ${s.set} schedule.`, sign: 'personal_sign', message: t.sign,
+        post: {url: `${o}/cat/${cat}/sets/autoplay`, body: {stop: s.id, at: t.at, signature: '<signature>'}}});
+    }
+  }
+  return {...out, change: {mode: change.mode, signer: holder, steps, window: 'Each text is valid for about 15 minutes after it was made: sign them together.',
+    how: `The holder ${holder} signs each step's text (personal_sign, or eth_signTypedData_v4 for the enrollment) and POSTs its body with the signature to its url. Or open the City link and sign them there in their own wallet.`},
+    next: {wall: 'no-grant', why: `Turning JazzCat #${cat} ${change.mode === 'auto' ? 'to auto' : 'to manual'} needs its holder's signatures.`,
+      options: [{do: 'Sign on the City page', how: 'Open the link in a browser with the holder wallet; the page prepares the same steps and your wallet signs each one.'},
+        {do: 'Sign from your own agent', how: 'If your agent holds the holder wallet, sign each step and POST it to its url.'}],
+      link: getLink('grant', {cat, mode: change.mode}), then: {tool: 'cat_mode', arguments: {cat}}, say: 'Sign on New Jazz City\'s page in your own wallet, then tell me and I\'ll check the mode again.'}};
+}
+
+export const CAT_MODE_TOOL = {name: 'cat_mode', title: 'Put your JazzCat in auto mode or manual mode (and read which it is in)',
+  description: 'Free. Read a JazzCat\'s mode, or change it. Manual: your own agent drives the Cat and nothing runs unless you call. Auto: the City runs it inside limits you sign once: City Jobs in the lanes you allow (every 10 minutes), sets on a schedule (research, pulse, wallet, token, portrait) on your own Orbio balance under a signed budget. ' +
+    LIMITS + ' It gives the exact texts the holder signs and one City link to sign them in their own wallet; nothing is signed here.',
+  inputSchema: {type: 'object', required: ['cat'], additionalProperties: false, properties: {
+    cat: {type: 'integer', minimum: 1, maximum: 5678},
+    mode: {type: 'string', enum: ['auto', 'manual'], description: 'leave out to read the mode'},
+    lanes: {type: 'array', items: {type: 'string', enum: LANES}, description: `auto: City Job lanes (default ${DEFAULT_LANES.join(', ')})`},
+    sets: {type: 'array', maxItems: V0.sets, items: {type: 'object', required: ['set', 'every'], properties: {set: {type: 'string', enum: SET_NAMES}, every: {type: 'string', enum: EVERY}, args: {type: 'object'}}}, description: 'auto: sets to play on a schedule'},
+    budget: {type: 'object', properties: {daily: {type: 'number'}, monthly: {type: 'number'}, perCall: {type: 'number'}}, description: `auto: Orbio budget in USD (at most $${V0.daily}/day, $${V0.monthly}/month, $${V0.perCall}/call here)`}}}};
