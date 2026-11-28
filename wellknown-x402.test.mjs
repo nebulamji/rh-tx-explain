@@ -5,7 +5,7 @@
 // every listed route must answer 402: none is skipped (Codex review 11-28).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {PAID_TOOLS, wellKnownX402} from './worker.mjs';
+import worker, {PAID_TOOLS, wellKnownX402, WK_OWNER_MS} from './worker.mjs';
 
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', O = 'https://njc.example';
 const EVM = /^0x[0-9a-fA-F]{40}$/, SOL = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -100,3 +100,13 @@ for (const [who, holder] of [['the City', CITY], ['an outside wallet', '0x000000
     } finally { globalThis.fetch = realFetch; }
   });
 }
+
+test('a stalled RPC never stalls discovery: the unknown-owner catalog comes back within the deadline (Codex review round 2)', async () => {
+  const realFetch = globalThis.fetch; globalThis.fetch = (u, init = {}) => typeof init.body === 'string' && init.body.includes('jsonrpc') ? new Promise(() => {}) : realFetch(u, init);
+  try {
+    const t0 = Date.now(), res = await worker.fetch(new Request(O + '/.well-known/x402'), {CITY_WALLET: CITY}, {waitUntil() {}}), ms = Date.now() - t0;
+    assert.equal(res.status, 200); const wk = await res.json();
+    assert.ok(ms < WK_OWNER_MS + 1500, `answered in ${ms} ms`);
+    assert.match(wk.receivers, /^unknown/); for (const a of wk.resources[0].accepts) assert.equal(a.payToFrom, '402', a.network);
+  } finally { globalThis.fetch = realFetch; }
+});

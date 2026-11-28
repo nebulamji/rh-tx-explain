@@ -2203,6 +2203,10 @@ const qs = t => Object.keys(t.inputSchema.properties).map(k => `${k}={${k}}`).jo
 //   house = null (the read failed): every receiver is "from the 402", as the 402 itself would answer 503.
 // The credit certificate has its own payee (certPayee) and is listed only when it can be bought (CERT_KEY set); its Base
 // entry holds only while that payee is a plain wallet, which the 402 checks. A Cat's own reads (?cat=N) name theirs.
+// Discovery waits at most WK_OWNER_MS for that holder read (Codex review round 2): a slow or rate-limited RPC gets the
+// unknown-owner catalog (every receiver from the 402) instead of stalling crawlers. The payment path keeps its own fresh read.
+export const WK_OWNER_MS = 2500;
+const discoveryOwner = (ms = WK_OWNER_MS) => { let t; return Promise.race([houseCat('1').catch(() => null).finally(() => clearTimeout(t)), new Promise(r => { t = setTimeout(() => r(null), ms); })]); };
 export function wellKnownX402(origin, {cityWallet = CITY_WALLET, house = null, certificate = !!CERT_KEY} = {}) {
   const micro = usd => String(Math.round(Number(usd) * 1e6)), from402 = {payTo: null, payToFrom: '402'};
   const toCity = house === true && !!cityWallet, optional = {onlyIf: 'the 402 lists it (the holder bound an account on this network)'};
@@ -2868,7 +2872,7 @@ async function routeRequest(req, env, ctx) {
       }
     }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
-    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json(wellKnownX402(url.origin, {house: await houseCat('1').catch(() => null)}));
+    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json(wellKnownX402(url.origin, {house: await discoveryOwner()}));
     if (url.pathname === '/quote' && req.method === 'GET') { count(env, ctx, 'quote'); try { return json(await coinQuote(url.searchParams.get('token'), Number(url.searchParams.get('usd')), url.searchParams.get('chain') || 'robinhood')); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/base-verdict' && req.method === 'GET') return paid(req, url, () => baseVerdict(url.searchParams.get('token'), url.origin), baseVerdictReq);
     if (url.pathname === '/x402/base-trail' && req.method === 'GET') return paid(req, url, () => baseTrail(url.searchParams.get('token')), baseTrailReq);
