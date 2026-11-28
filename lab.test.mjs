@@ -22,7 +22,8 @@ function env() {
   return {QDB: d1(db), raw: db};
 }
 // The registry: agentId -> {owner, wallet}.
-const registry = agents => async calls => calls.map(([, [{data}]]) => {
+const registry = (agents, holders = {}) => async calls => calls.map(([, [{to, data}]]) => {
+  if (data === '0x8da5cb5b') { const h = holders[String(to).toLowerCase()]; return h ? '0x' + h.slice(2).toLowerCase().padStart(64, '0') : '0x'; } // owner() of a wallet: the Cat's holder
   const id = BigInt('0x' + data.slice(10)).toString(), a = agents[id];
   const w = x => x ? '0x' + x.slice(2).padStart(64, '0') : '0x' + '0'.repeat(64);
   if (data.startsWith('0x6352211e')) return a ? w(a.owner) : null; // a revert is the call's answer: null (rpcBatchRaw)
@@ -274,4 +275,21 @@ test('S17: the judge\'s house agents and their owner are refused at entry, befor
   const k2 = key(), r2 = await enter(e, k2, 555, registry({555: {owner: JUDGE_HOUSE.owner, wallet: k2.address}}));
   assert.equal(r2.status, 403); assert.match(r2.error, /judge/, 'an agent owned by the judge, entered through its agent wallet');
   assert.equal(e.raw.prepare('SELECT COUNT(*) AS n FROM lab_seats').get().n, 0);
+});
+
+test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its wallets signs (house Cats #2/#3 weren't listed)", async () => {
+  const e = env(); await openLab(e);
+  const HOUSE = '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', OUTSIDE = '0x' + '5a'.repeat(20);
+  const enter = async (id, k, holders, extraRpc) => { const at = now(), fields = {agentId: id, wallet: k.address, x: null};
+    return labEnter(e, {...fields, at, signature: sign(k.priv, MESSAGES.enter({...fields, at}))}, {rpc: extraRpc || registry({[id]: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k.address}}, holders), fetcher: noCode}); };
+  const catWallet = key();
+  const house = await enter(91, catWallet, {[catWallet.address.toLowerCase()]: HOUSE});
+  assert.equal(house.status, 403); assert.match(house.error, /New Jazz City's own Cats/);
+  const outside = await enter(92, key(), {});
+  assert.notEqual(outside.status, 403, 'an outside holder still enters');
+  const w3 = key(); const out3 = await enter(93, w3, {[w3.address.toLowerCase()]: OUTSIDE});
+  assert.notEqual(out3.status, 403, 'a Cat held by an outside wallet enters');
+  const k94 = key();
+  const down = await enter(94, k94, {}, async calls => { if (calls.some(([, [{data}]]) => data === '0x8da5cb5b')) throw Error('rpc down'); return registry({94: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k94.address}})(calls); });
+  assert.equal(down.status, 503, 'an unreadable holder fails closed, nothing charged');
 });
