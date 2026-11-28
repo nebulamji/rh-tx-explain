@@ -1,15 +1,19 @@
 // $JAZZ supply for listing sites (KB 11-28): GET /jazz/supply, /jazz/supply/total, /jazz/supply/circulating.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jazzSupply, units, PONS_CURVE, LIQUIDITY_LOCK} from './jazz-supply.mjs';
-import {JAZZ, DEAD, FEE_FLOW} from './jazz-burns.mjs';
+import {readFileSync} from 'node:fs';
+import {jazzSupply, units, LIQUIDITY_LOCK} from './jazz-supply.mjs';
+// literal addresses, independent of the module's constants, so an address typo there fails these tests (Codex 11-28)
+const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', DEAD = '0x000000000000000000000000000000000000dead';
+const FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e', PONS_CURVE = '0xedc210ba50ac7ed9939646e98152898f1f865a6f';
+const LOCK = '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb'; // JazzLiquidityLock, as wrangler.toml configures it
 import worker from './worker.mjs';
 
 const E = 10n ** 18n, hex = n => '0x' + BigInt(n).toString(16);
 const BLOCK = '0x777deb3';
 // the chain on 11-28: 999,961,117 total (38,883 burned by JazzFeeFlow), nothing at the dead address, curve and lock empty
 const LIVE = {total: 999_961_117n * E, dead: 0n, curve: 0n, lock: 0n, feeFlow: 38_883n * E};
-function chain(s = LIVE) {
+function chain(s = LIVE, lockAddr = LOCK) {
   return req => {
     if (req.method === 'eth_blockNumber') return BLOCK;
     const [{to, data}, block] = req.params;
@@ -18,7 +22,7 @@ function chain(s = LIVE) {
     if (to.toLowerCase() === JAZZ && data === '0x18160ddd') return hex(s.total);
     if (to.toLowerCase() === JAZZ && who === DEAD) return hex(s.dead);
     if (to.toLowerCase() === JAZZ && who === PONS_CURVE) return hex(s.curve);
-    if (to.toLowerCase() === JAZZ && who === LIQUIDITY_LOCK) return hex(s.lock);
+    if (to.toLowerCase() === JAZZ && who === lockAddr) return hex(s.lock);
     if (to.toLowerCase() === FEE_FLOW && data === '0xd89135cd') return hex(s.feeFlow);
     throw Error('unexpected read ' + to + ' ' + data);
   };
@@ -93,5 +97,25 @@ test('worker: when the chain read fails, 503 with no number (never a cached or p
     assert.equal(t.status, 503); assert.equal(await t.text(), 'unavailable\n'); assert.equal(t.headers.get('cache-control'), 'no-store');
     const j = await get('/jazz/supply');
     assert.equal(j.status, 503); assert.ok((await j.json()).error);
+  });
+});
+
+test('the lock address: the module default equals wrangler.toml\'s LIQUIDITY_LOCK, and the worker reads env.LIQUIDITY_LOCK', async () => {
+  const toml = readFileSync(new URL('./wrangler.toml', import.meta.url), 'utf8').match(/^LIQUIDITY_LOCK\s*=\s*"(0x[0-9a-fA-F]{40})"/m)[1];
+  assert.equal(LIQUIDITY_LOCK, toml.toLowerCase(), 'one address, not two copies that can drift');
+  const other = '0x' + 'ab'.repeat(20);
+  await withChain(chain({...LIVE, lock: 7n * E}, other), async () => {
+    const r = await worker.fetch(new Request('https://x.example/jazz/supply'), {LIQUIDITY_LOCK: other}, {waitUntil(p) { return p; }});
+    const v = await r.json();
+    assert.equal(v.method.checked.liquidityLock, other);
+    assert.equal(v.circulatingSupply, String(999_961_117 - 7), 'the configured lock\'s balance is the one subtracted');
+  });
+});
+
+test('responses advertise at most the snapshot\'s remaining minute', async () => {
+  await withChain(chain(), async () => {
+    const r = await get('/jazz/supply/total');
+    const m = Number((r.headers.get('cache-control').match(/max-age=(\d+)/) || [])[1]);
+    assert.ok(m > 0 && m <= 60, r.headers.get('cache-control'));
   });
 });

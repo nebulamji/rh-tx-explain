@@ -14,7 +14,7 @@
 import {JAZZ, DEAD, FEE_FLOW, INITIAL_SUPPLY, JAZZ_MINT_BLOCK} from './jazz-burns.mjs';
 
 export const PONS_CURVE = '0xedc210ba50ac7ed9939646e98152898f1f865a6f'; // $JAZZ's Pons launch curve (received the only mint)
-export const LIQUIDITY_LOCK = '0x63f78d8609bab6b1d1584407684dd7ac8554dddb'; // JazzLiquidityLock (11-26)
+export const LIQUIDITY_LOCK = '0x63f78d8609bab6b1d1584407684dd7ac8554ddbb'; // JazzLiquidityLock (11-26); the worker passes env.LIQUIDITY_LOCK
 const SEL = {totalSupply: '0x18160ddd', balanceOf: '0x70a08231', totalBurned: '0xd89135cd'};
 const pad = a => a.toLowerCase().slice(2).padStart(64, '0');
 const at = (to, data, block) => ['eth_call', [{to, data}, block]];
@@ -30,13 +30,15 @@ export function units(raw) {
  * Read the supply. `rpc(calls)` is the worker's batch reader: an array of JSON-RPC [method, params] in, results out (null
  * for a failed read). Any failed read throws: listing sites must never get a wrong number.
  */
-export async function jazzSupply({rpc, clock = () => Date.now()}) {
+export async function jazzSupply({rpc, lock: lockAddr = LIQUIDITY_LOCK, clock = () => Date.now()}) {
+  const LOCK = String(lockAddr || LIQUIDITY_LOCK).toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(LOCK)) throw Error('The liquidity lock address is not an address, so no supply was reported.');
   const [head] = await rpc([['eth_blockNumber', []]]);
   if (!head) throw Error('Robinhood Chain did not answer, so no supply was read. Try again.');
   const block = head;
   const reads = await rpc([
     at(JAZZ, SEL.totalSupply, block), at(JAZZ, SEL.balanceOf + pad(DEAD), block),
-    at(JAZZ, SEL.balanceOf + pad(PONS_CURVE), block), at(JAZZ, SEL.balanceOf + pad(LIQUIDITY_LOCK), block),
+    at(JAZZ, SEL.balanceOf + pad(PONS_CURVE), block), at(JAZZ, SEL.balanceOf + pad(LOCK), block),
     at(FEE_FLOW, SEL.totalBurned, block)]);
   if (reads.some(r => typeof r !== 'string' || !/^0x[0-9a-fA-F]*$/.test(r) || r === '0x')) throw Error('A supply read failed, so no supply was reported. Try again.');
   const [total, dead, curve, lock, viaFeeFlow] = reads.map(r => BigInt(r));
@@ -45,7 +47,7 @@ export async function jazzSupply({rpc, clock = () => Date.now()}) {
   const burned = burnedToZero + dead;
   const excluded = [];
   if (curve > 0n) excluded.push({address: PONS_CURVE, what: 'unsold supply held by the Pons launch curve', amount: units(curve)});
-  if (lock > 0n) excluded.push({address: LIQUIDITY_LOCK, what: 'held by the JazzLiquidityLock', amount: units(lock)});
+  if (lock > 0n) excluded.push({address: LOCK, what: 'held by the JazzLiquidityLock', amount: units(lock)});
   const circulating = total - dead - curve - lock;
   return {
     schema: 'njc-jazz-supply/v1', token: JAZZ, chain: 'Robinhood Chain', chainId: 4663, decimals: 18,
@@ -57,6 +59,7 @@ export async function jazzSupply({rpc, clock = () => Date.now()}) {
       circulatingSupply: 'totalSupply minus the dead address\'s balance minus balances provably out of circulation on chain. Checked live at asOfBlock: the Pons launch curve (unsold supply) and the JazzLiquidityLock.'
         + (excluded.length ? ' Subtracted: ' + excluded.map(x => `${x.amount} ${x.what}`).join('; ') + '.' : ' Both hold none, so nothing else is subtracted.')
         + ' No vesting contract holds $JAZZ. Staked $JAZZ is withdrawable at any time and wallet balances are spendable, so both count as circulating.',
+      checked: {ponsCurve: PONS_CURVE, liquidityLock: LOCK},
       maxSupply: `Fixed: the contract has no mint function and no owner; its only mint was 1,000,000,000 $JAZZ at block ${JAZZ_MINT_BLOCK}.`,
       excluded,
     },

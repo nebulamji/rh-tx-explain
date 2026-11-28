@@ -797,10 +797,11 @@ const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'Where $JAZZ creator fees go',
 // Cached five minutes at the edge: the fee history is a log scan.
 // One live supply read shared by /jazz/supply, /total and /circulating; cached 60 s at the edge. A failed read is never
 // cached (it throws), so a listing site never sees a stale or partial number as current.
-async function jazzSupplyCached(ctx) {
+async function jazzSupplyCached(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://jazz-supply.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
-  const v = await jazzSupply({rpc: calls => rpcBatch(calls, OFFICIAL)});
+  // the same configured lock the flywheel route reads (wrangler.toml LIQUIDITY_LOCK), never a second copy of the address
+  const v = await jazzSupply({rpc: calls => rpcBatch(calls, OFFICIAL), lock: env.LIQUIDITY_LOCK || undefined});
   if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=60'}})).catch(() => {}));
   return v;
 }
@@ -2713,11 +2714,13 @@ async function routeRequest(req, env, ctx) {
     if ((url.pathname === '/jazz/supply' || url.pathname === '/jazz/supply/total' || url.pathname === '/jazz/supply/circulating') && req.method === 'GET') {
       count(env, ctx, 'jazz-supply');
       let v;
-      try { v = await jazzSupplyCached(ctx); }
+      try { v = await jazzSupplyCached(env, ctx); }
       catch (e) { return url.pathname === '/jazz/supply' ? json({error: String(e?.message || e).slice(0, 200)}, 503)
         : new Response('unavailable\n', {status: 503, headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store'}}); }
-      if (url.pathname === '/jazz/supply') return new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'}});
-      return new Response(url.pathname.endsWith('/total') ? v.totalSupply : v.circulatingSupply, {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'}});
+      // downstream caches get only what's left of the snapshot's minute (Codex 11-28), never a fresh 60 s on an old figure
+      const left = Math.max(0, 60 - Math.floor((Date.now() - Date.parse(v.observedAt)) / 1000)), cc = left ? `public, max-age=${left}` : 'no-cache';
+      if (url.pathname === '/jazz/supply') return new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': cc}});
+      return new Response(url.pathname.endsWith('/total') ? v.totalSupply : v.circulatingSupply, {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': cc}});
     }
     if (url.pathname === '/agent-flow' && req.method === 'GET') { count(env, ctx, 'agent-flow'); try { return json(await agentFlowSummary({}, {kv: env.USAGE})); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/agent-flow' && req.method === 'GET') return paid(req, url, () => agentFlowFull(flowArgs(url.searchParams), {kv: env.USAGE}), agentFlowReq);
