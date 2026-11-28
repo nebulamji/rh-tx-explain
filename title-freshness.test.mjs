@@ -24,3 +24,14 @@ test('an old title whose live read fails comes back marked stale, loudly', async
   assert.ok(Object.keys(t).indexOf('stale') < Object.keys(t).indexOf('schema'), 'the warning comes first');
 });
 test('the threshold is 6 hours', () => assert.equal(TITLE_MAX_AGE_MIN, 360));
+
+test('market_entry: a title refreshed during the call is fresh, not stale (Codex #239)', async () => {
+  const {titleView} = await import('./market-entry.mjs');
+  const now = Date.parse('2026-11-28T00:10:00Z');
+  const v = titleView({schema: 'njc-agent-title/v1', agentId: 26026, observedAt: '2026-11-28T00:10:16Z', freshness: {refreshed: true}}, now);
+  assert.equal(v.ageMinutes, 0); assert.equal(v.fresh, true);
+  const replay = titleView({schema: 'njc-agent-title/v1', agentId: 26026, observedAt: '2026-11-28T00:10:16Z'}, now);
+  assert.equal(replay.ageMinutes, null, 'a future time without a live refresh is still not trusted');
+  const far = titleView({schema: 'njc-agent-title/v1', agentId: 26026, observedAt: '2026-11-28T01:00:00Z', freshness: {refreshed: true}}, now);
+  assert.equal(far.ageMinutes, null, 'more than 10 minutes ahead is not trusted');
+});
