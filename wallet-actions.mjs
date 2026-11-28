@@ -18,11 +18,28 @@ export const ESCROWS = {'0x7ab58faae65efcf0037635382caa546eac233da6': 'Bull agre
 //    contract itself emitted Released(id, payee = the wallet). Those emitters can't be faked, and release is permissionless, so
 //    who sent the transaction doesn't matter (Codex #235 r4: a payer or arbiter may release through a Safe or a Cat wallet).
 export const EXECUTORS = new Set(['0x6b08703b278fd9b0151fe9a49d867865c72a35bd']); // CatGuardedAutoportfolioPolicy (Robinhood Chain)
+// Enter your Cat (KB 11-28; laptop: bridge-executed txs from the Cat wallet count as the Cat's own actions via the grant).
+// CatWalletGuard.act(grant, holderSig, target, value, data) checks the holder-signed grant, then calls the Cat wallet's execute and
+// emits Acted(grantHash, target, selector, value). A receipt with that log from the guard, for a grant stored in city_guard_grants
+// (claude-6's enter flow, shared D1) whose wallet is this Cat's wallet, is the Cat's own act, whoever sent the transaction (the
+// City runner, or a bridge contract in between). The emitter can't be faked; the stored grant ties the hash to this wallet.
+export const GUARD = '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9';
+export const JOB_BOARD = '0x6010fe114f49a542fcd754ca7411220b2953d130';
+// Grant hashes on this Cat's wallet. Every stored grant counts for its own past acts: the guard checked it live at that block,
+// so a later revoke, sale or expiry doesn't unwrite what it did. No table yet (before the enter flow ships): none, never a throw.
+export async function grantsOf(db, cat, wallet) {
+  const w = String(wallet || '').toLowerCase(), out = new Set();
+  try { const {results} = await db.prepare('SELECT hash, grant_json FROM city_guard_grants WHERE cat=?').bind(Number(cat)).all();
+    for (const r of results || []) { let g = null; try { g = JSON.parse(r.grant_json); } catch {} if (g && String(g.wallet || '').toLowerCase() === w && /^0x[0-9a-fA-F]{64}$/.test(String(r.hash))) out.add(String(r.hash).toLowerCase()); }
+  } catch {}
+  return out;
+}
 export const PAY_TOKENS = new Set(['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc']); // USDG, $JAZZ
 export const BULL_RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392'; // Released(uint256 id, address payee) on Bull agreements
 const BULL_AGREEMENTS = '0x7ab58faae65efcf0037635382caa546eac233da6';
 export const QHOOKS_ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd';
 export const TOPICS = {
+  acted: '0x5104d996573e1eabe5f982b036468f6c0d481195080bd24fb8c20291f9284fe1', // CatWalletGuard Acted(bytes32 indexed grantHash, address indexed target, bytes4 selector, uint256 value)
   swap: '0x245fac6408e23570093e5026dd349414cea3ea645cc618c1d7c70d234be90c21', referral: '0xae582a2741eed619b85ec546f81095661588f3106b666990c55e7e574bfb662e',
   transfer: '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', approval: '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925'};
 export const TOKENS = {'0x0000000000000000000000000000000000000000': {symbol: 'ETH', decimals: 18}, '0x5fc5360d0400a0fd4f2af552add042d716f1d168': {symbol: 'USDG', decimals: 6},
@@ -47,11 +64,15 @@ export async function holdersAt(rpc, wallet, blockHex) {
   }
   return out;
 }
+const actedVia = (rc, grants) => !!grants?.size && (rc?.logs || []).some(l => String(l.address).toLowerCase() === GUARD && grants.has(String(l.topics?.[1] || '').toLowerCase()));
 const needsHolders = (wallet, rc) => rc && rc.status === '0x1' && rc.to && String(rc.to).toLowerCase() !== String(wallet).toLowerCase() && !EXECUTORS.has(String(rc.to).toLowerCase());
-export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = null} = {}) {
+export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = null, grants = null} = {}) {
   const w = String(wallet).toLowerCase(), out = {trades: [], referrals: [], approvals: [], payments: [], received: []};
   if (!rc || rc.status !== '0x1') return out;
-  const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo) || !!senders?.has(sentTo);
+  for (const l of rc.logs || []) { const t = (l.topics || []).map(x => String(x).toLowerCase());
+    if (String(l.address).toLowerCase() === GUARD && t[0] === TOPICS.acted && t.length >= 3 && grants?.has(t[1])) { const d = String(l.data || '0x').slice(2);
+      (out.acted ||= []).push({grant: t[1], target: addr(t[2]), targetIs: addr(t[2]) === JOB_BOARD ? 'City job board' : (LABELS[addr(t[2])] || null), selector: '0x' + d.slice(0, 8), value: d.length >= 128 ? BigInt('0x' + d.slice(64, 128)).toString() : '0'}); } }
+  const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo) || !!senders?.has(sentTo) || !!out.acted?.length;
   for (const l of rc.logs || []) {
     const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
     if (viaWallet && a === QHOOKS_ROUTER && t[0] === swapTopic && addr(t[1]) === w) { const [i, o, , fee] = words(l.data), tin = addr(t[2]), tout = addr(t[3]);
@@ -73,13 +94,13 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
 // re-verified from its receipt like any other row. If the log read fails the record says so, and lists what it has.
 export const DISCOVER_FROM = 123_900_000; // M1 (Cat trades through qHooks) began 11-27; earlier trades were recorded by hand
 const pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0');
-const proves = f => f.trades.length + f.approvals.length + f.payments.length + (f.received?.length || 0) > 0;
+const proves = f => f.trades.length + f.approvals.length + f.payments.length + (f.received?.length || 0) + (f.acted?.length || 0) > 0;
 export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap}) {
   await db.prepare(ACTIONS_SQL).run();
   // place/block/facts exist once migration 0010 is applied; before that the old columns are read (deploy order can't break reads)
   const {results} = await db.prepare('SELECT tx, kind, note, at, place, block, facts, via FROM njc_cat_actions WHERE cat=? ORDER BY at').bind(Number(cat)).all()
     .catch(() => db.prepare('SELECT tx, kind, note, at FROM njc_cat_actions WHERE cat=? ORDER BY at').bind(Number(cat)).all());
-  const rows = [...(results || [])], known = new Set(rows.map(r => String(r.tx).toLowerCase()));
+  const rows = [...(results || [])], known = new Set(rows.map(r => String(r.tx).toLowerCase())), grants = await grantsOf(db, cat, wallet);
   let discovery = 'read';
   try {
     const [logs] = await rpc([['eth_getLogs', [{address: QHOOKS_ROUTER, fromBlock: '0x' + DISCOVER_FROM.toString(16), toBlock: 'latest', topics: [swapTopic, pad(wallet)]}]]]);
@@ -94,10 +115,10 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
   const stored = r => { if (!r.facts) return null; try { return JSON.parse(r.facts); } catch { return null; } };
   const need = rows.filter(r => !stored(r)), rcs = need.length ? await rpc(need.map(r => ['eth_getTransactionReceipt', [r.tx]])) : [];
   const rcOf = new Map(need.map((r, i) => [r, rcs[i]]));
-  const sendersOf = new Map(); for (const r of need) { const rc = rcOf.get(r); if (needsHolders(wallet, rc)) sendersOf.set(r, await holdersAt(rpc, wallet, rc.blockNumber)); }
+  const sendersOf = new Map(); for (const r of need) { const rc = rcOf.get(r); if (needsHolders(wallet, rc) && !actedVia(rc, grants)) sendersOf.set(r, await holdersAt(rpc, wallet, rc.blockNumber)); }
   const out = rows.map(r => { const f = stored(r);
     if (f) return {tx: r.tx, kind: r.kind, note: r.note || null, place: r.place || placeFor(f), block: r.block ?? null, verified: true, verifiedWhen: 'written', ...f};
-    const rc = rcOf.get(r), facts = decodeAction(wallet, rc, {swapTopic, senders: sendersOf.get(r)}), verified = !!rc && rc.status === '0x1' && proves(facts);
+    const rc = rcOf.get(r), facts = decodeAction(wallet, rc, {swapTopic, senders: sendersOf.get(r), grants}), verified = !!rc && rc.status === '0x1' && proves(facts);
     return {tx: r.tx, kind: r.kind, note: r.note || null, place: r.place || (verified ? placeFor(facts) : null), block: rc?.blockNumber ? Number(BigInt(rc.blockNumber)) : null, verified, ...(verified ? facts : {})}; });
   out.sort((a, b) => (a.block ?? Infinity) - (b.block ?? Infinity));
   // Enter your Cat (KB 11-28): each action's time is its block's timestamp (newest 80 distinct blocks, one batch). A block that
@@ -119,7 +140,7 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
 // from the receipt, never from the caller, and there is no free text: what's written is what the chain shows. place is
 // optional and checked against places.mjs; without one it comes from the receipt too.
 const fail = (message, status) => Object.assign(new Error(message), {status});
-export const kindFor = f => f.trades.length ? 'qhooks-trade' : f.received?.length ? 'escrow-release' : f.payments.length ? 'payment' : 'approval';
+export const kindFor = f => f.trades.length ? 'qhooks-trade' : f.received?.length ? 'escrow-release' : f.payments.length ? 'payment' : f.approvals.length ? 'approval' : f.acted?.length ? 'grant-act' : 'approval';
 export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   const n = Number(cat), h = String(tx || '').trim().toLowerCase();
   if (!Number.isInteger(n) || n < 1 || n > 5678) throw fail('cat is a JazzCat number, 1 to 5678.', 400);
@@ -131,7 +152,8 @@ export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   if (had) return {recorded: false, already: true, cat: n, tx: h, kind: had.kind, place: had.place || null, block: had.block ?? null};
   const [rc] = await rpc([['eth_getTransactionReceipt', [h]]]);
   if (!rc) throw fail('Robinhood Chain has no receipt for this transaction yet (or the node did not answer). Nothing was written; try again in a minute.', 404);
-  const facts = decodeAction(wallet, rc, {senders: needsHolders(wallet, rc) ? await holdersAt(rpc, wallet, rc.blockNumber) : null});
+  const grants = await grantsOf(db, n, wallet);
+  const facts = decodeAction(wallet, rc, {grants, senders: needsHolders(wallet, rc) && !actedVia(rc, grants) ? await holdersAt(rpc, wallet, rc.blockNumber) : null});
   if (rc.status !== '0x1' || !proves(facts)) throw fail(`This transaction doesn't show JazzCat #${n}'s own wallet ${wallet} acting (a qHooks trade, an approval or a payment it sent) or being paid by a known escrow (${Object.values(ESCROWS).join('; ')}). Nothing was written.`, 422);
   const block = Number(BigInt(rc.blockNumber)), [blk] = await rpc([['eth_getBlockByNumber', [rc.blockNumber, false]]]);
   const at = blk?.timestamp ? Number(BigInt(blk.timestamp)) : Math.floor(Date.now() / 1000), kind = kindFor(facts), where = p || placeFor(facts);

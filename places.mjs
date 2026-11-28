@@ -34,6 +34,7 @@ export function placeFor(facts = {}) {
   if (facts.trades?.length) return 'market-desk';
   if (facts.received?.some(r => /bull/i.test(r.fromIs || ''))) return 'bull-square';
   if (facts.received?.some(r => /qhooks/i.test(r.fromIs || ''))) return 'city-jobs';
+  if (facts.acted?.some(a => a.targetIs === 'City job board')) return 'city-jobs'; // an entered Cat's job work through its grant
   return 'bank-of-music'; // approvals and payments from the Cat's own wallet
 }
 export function checkPlace(place) {
