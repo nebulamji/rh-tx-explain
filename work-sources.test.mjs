@@ -75,3 +75,17 @@ test('a source deadline preserves responsive boards and aborts the stalled sourc
   assert.match(stalled.error, /timed out/);
   assert.ok(work.jobs.some(job => job.board === 'Tokyo Futuro'));
 });
+
+test('slow optional Tokyo payout data does not hide the listings', async () => {
+  let payoutSignal;
+  const work = await gatherWork({sourceBudgetMs: 100, fetcher: async (url, options) => {
+    if (options?.body && JSON.parse(options.body).params?.name === 'payout_center') {
+      payoutSignal = options.signal;
+      return new Promise(() => {});
+    }
+    return fetcher(url, options);
+  }});
+  assert.equal(payoutSignal.aborted, true);
+  assert.equal(work.sources.find(source => source.name.startsWith('Tokyo Futuro')).ok, true);
+  assert.ok(work.jobs.some(job => job.board === 'Tokyo Futuro'));
+});

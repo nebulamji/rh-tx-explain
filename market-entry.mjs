@@ -100,6 +100,9 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId, ...filters}}} : {})};
   if (title?.pending) return {why: 'full title pending', do: 'Call agent_title for the full title, then rerun market_entry before relying on the wallet or control.',
     call: {tool: 'agent_title', arguments: subject}};
+  if (!title && subject.address) return {why: 'wallet lookup unavailable',
+    do: 'Call agent_title with the wallet address for a longer lookup. Then use the returned agent ID in market_entry.',
+    call: {tool: 'agent_title', arguments: subject}};
   if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry market_entry before relying on control, matching a payee, or taking work.',
     call: {tool: 'market_entry', arguments: {...subject, ...filters}}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
