@@ -25,7 +25,7 @@ test('an any-coin quote redeems only for the coin, payee and read it was sealed 
   const seal = async s => Buffer.from(s).toString('hex').slice(0, 64).padEnd(64, '0');
   const id = 'ANY:robinhood:' + T, raw = '1800000000000000000', expires = Math.floor(Date.now() / 1000) + 600, to = '0x' + 'c'.repeat(40), path = '/x402/ledger?address=0x1';
   const q = `ANY.${raw}.${expires}.${await seal(quoteText({symbol: id, raw, to, path, expires}))}`;
-  assert.deepEqual(await readQuote(q, {symbol: id, payTo: to, path, seal}), {raw: BigInt(raw), expires, mac: q.split('.')[3]});
+  assert.deepEqual(await readQuote(q, {symbol: id, payTo: to, path, seal}), {raw: BigInt(raw), expires, mac: q.split('.')[3], nonce: ''}, 'a quote from before nonces still redeems');
   assert.equal(await readQuote(q, {symbol: 'ANY:robinhood:0x' + 'cd'.repeat(20), payTo: to, path, seal}), null);
   assert.equal(await readQuote(q, {symbol: 'FLOW', payTo: to, path, seal}), null);
 });
@@ -35,7 +35,7 @@ test('an any-coin quote redeems only for the coin, payee and read it was sealed 
 // and the record never counts any-coin reads as partner-token income.
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {claimQuote, releaseQuote, anyCoinPaidToday, ANY_DAILY_READS, TOKEN_PAYMENTS} from './token-pay.mjs';
+import {claimQuote, releaseQuote, anyCoinPaidToday, reserveAnyCoinRead, releaseAnyCoinRead, ANY_DAILY_READS, quoteNonce, quoteHeader} from './token-pay.mjs';
 import {catRecord} from './cat-record.mjs';
 test('one sealed quote pays one transfer; the same transfer may retry it; a released claim frees it', async () => {
   const db = d1(new DatabaseSync(':memory:')), mac = 'ab'.repeat(32);
@@ -45,13 +45,27 @@ test('one sealed quote pays one transfer; the same transfer may retry it; a rele
   await releaseQuote(db, mac, 'robinhood:0x' + '1'.repeat(64));
   assert.equal(await claimQuote(db, mac, 'robinhood:0x' + '2'.repeat(64)), true, 'free again after the read failed and released it');
 });
-test('an any-coin token pays at most ANY_DAILY_READS reads a UTC day', async () => {
+test('an any-coin token pays at most ANY_DAILY_READS reads a UTC day, reserved atomically, given back on a failed read (Codex #255)', async () => {
   const db = d1(new DatabaseSync(':memory:')), sym = 'ANY:robinhood:0x' + 'ab'.repeat(20), now = Date.parse('2026-11-28T12:00:00Z');
-  await db.prepare(TOKEN_PAYMENTS).run();
-  for (let i = 0; i < ANY_DAILY_READS; i++) await db.prepare('INSERT INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind('robinhood:0x' + i.toString(16).padStart(64, '0'), sym, '0x1', '1', '/x', now - 1000).run();
-  await db.prepare('INSERT INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind('robinhood:0x' + 'f'.repeat(64), sym, '0x1', '1', '/x', Date.parse('2026-11-27T23:00:00Z')).run();
-  assert.equal(await anyCoinPaidToday(db, sym, now), ANY_DAILY_READS, 'yesterday does not count');
-  assert.equal(await anyCoinPaidToday(db, 'FLOW', now), 0);
+  const tries = await Promise.all(Array.from({length: ANY_DAILY_READS + 10}, () => reserveAnyCoinRead(db, sym, now)));
+  assert.equal(tries.filter(Boolean).length, ANY_DAILY_READS, 'concurrent payments can never pass the cap');
+  assert.equal(await anyCoinPaidToday(db, sym, now), ANY_DAILY_READS);
+  await releaseAnyCoinRead(db, sym, now);
+  assert.equal(await reserveAnyCoinRead(db, sym, now), true, 'a failed read gave its reservation back');
+  assert.equal(await reserveAnyCoinRead(db, 'ANY:base:0x' + 'cd'.repeat(20), now), true, 'another coin has its own allowance');
+  assert.equal(await reserveAnyCoinRead(db, sym, now + 86400000), true, 'a new UTC day');
+});
+test('two customers quoted the same terms in the same second get two quotes, each redeemable once (Codex #255)', async () => {
+  const seal = async s => Buffer.from(s).toString('hex').slice(-64).padStart(64, '0');
+  const id = 'ANY:robinhood:' + T, raw = '1800000000000000000', expires = Math.floor(Date.now() / 1000) + 600, to = '0x' + 'c'.repeat(40), path = '/x402/ledger?address=0x1';
+  const mk = async () => { const nonce = quoteNonce(); return quoteHeader({prefix: 'ANY', raw, expires, nonce, seal, text: quoteText({symbol: id, raw, to, path, expires, nonce})}); };
+  const [a, b] = [await mk(), await mk()];
+  assert.notEqual(a, b);
+  const qa = await readQuote(a, {symbol: id, payTo: to, path, seal}), qb = await readQuote(b, {symbol: id, payTo: to, path, seal});
+  assert.ok(qa && qb); assert.notEqual(qa.mac, qb.mac);
+  const db = d1(new DatabaseSync(':memory:'));
+  assert.equal(await claimQuote(db, qa.mac, 'robinhood:0x' + '1'.repeat(64)), true);
+  assert.equal(await claimQuote(db, qb.mac, 'robinhood:0x' + '2'.repeat(64)), true, 'the second customer is not refused');
 });
 test('the record counts partner-token reads apart from any-coin reads (value unverified)', () => {
   const r = catRecord({cat: '4', wallet: '0x' + '1'.repeat(40), rows: [], income: {}, title: null,

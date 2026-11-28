@@ -42,14 +42,18 @@ export function quoteRaw(usd, priceUsd, decimals = 18) {
 // retry sends it back as X-PAYMENT-QUOTE, so a transfer made to the quote is checked against that quote, not re-priced at
 // verification (a price move between the 402 and the check no longer fails a payment already sent).
 // seal(text) -> hex MAC; the worker passes one keyed from its own secret.
-export const quoteText = ({symbol, raw, to, path, expires}) => `token-quote/v1 ${symbol} ${raw} ${String(to).toLowerCase()} ${path} ${expires}`;
+// Codex #255: each quote carries a random sealed nonce, so two customers quoted the same terms in the same second get two
+// quotes, and single-use redemption never treats them as one purchase. (A quote without one still redeems until it expires.)
+export const quoteText = ({symbol, raw, to, path, expires, nonce = ''}) => `token-quote/v1 ${symbol} ${raw} ${String(to).toLowerCase()} ${path} ${expires}${nonce ? ' ' + nonce : ''}`;
+export const quoteNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+export const quoteHeader = async ({prefix, raw, expires, nonce, seal, text}) => `${prefix}.${raw}.${expires}.${nonce}.${await seal(text)}`;
 export async function readQuote(header, {symbol, payTo, path, seal, now = Date.now()}) {
-  const m = /^([A-Z]{2,10})\.(\d{1,40})\.(\d{9,11})\.([0-9a-f]{64})$/.exec(String(header || '').trim());
+  const m = /^([A-Z]{2,10})\.(\d{1,40})\.(\d{9,11})(?:\.([0-9a-f]{16}))?\.([0-9a-f]{64})$/.exec(String(header || '').trim());
   // an any-coin quote's header starts ANY; its MAC covers the full token id (chain:address), so it can't pay in another coin
   if (!m || !seal || (m[1] !== symbol && !(m[1] === 'ANY' && symbol.startsWith('ANY:')))) return null;
-  const [, , raw, expires, mac] = m;
+  const [, , raw, expires, nonce = '', mac] = m;
   if (Number(expires) * 1000 < now - QUOTE_SECONDS * 1000) return null; // a transfer may land up to one more window late
-  return mac === await seal(quoteText({symbol, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires), mac} : null;
+  return mac === await seal(quoteText({symbol, raw, to: payTo, path, expires, nonce})) ? {raw: BigInt(raw), expires: Number(expires), mac, nonce} : null;
 }
 
 // tg-4d deep review §9.5: one sealed quote pays one transfer. The first transfer to redeem a quote binds it; the same
@@ -64,14 +68,24 @@ export async function claimQuote(db, mac, tx, now = Date.now()) {
 }
 export const releaseQuote = (db, mac, tx) => db.prepare('DELETE FROM token_quotes WHERE mac=? AND tx=?').bind(mac, tx).run().catch(() => null);
 // An any-coin token pays at most this many reads a UTC day, across every payer: a coin someone made and pooled can buy a
-// few reads, never an unbounded number.
+// few reads, never an unbounded number. Codex #255: the allowance is reserved atomically (one conditional UPDATE), so
+// concurrent payments can't all pass a count; a read that fails gives its reservation back.
 export const ANY_DAILY_READS = 25;
+export const ANY_DAILY = 'CREATE TABLE IF NOT EXISTS anycoin_daily (token TEXT NOT NULL, day INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (token, day))';
+const dayOf = now => Math.floor(now / 86400000);
 export async function anyCoinPaidToday(db, symbol, now = Date.now()) {
-  await db.prepare(TOKEN_PAYMENTS).run();
-  const day = Math.floor(now / 86400000) * 86400000;
-  const row = await db.prepare('SELECT COUNT(*) AS n FROM token_payments WHERE token=? AND at>=?').bind(symbol, day).first();
+  await db.prepare(ANY_DAILY).run();
+  const row = await db.prepare('SELECT n FROM anycoin_daily WHERE token=? AND day=?').bind(symbol, dayOf(now)).first();
   return Number(row?.n || 0);
 }
+export async function reserveAnyCoinRead(db, symbol, now = Date.now()) {
+  await db.prepare(ANY_DAILY).run();
+  await db.prepare('INSERT OR IGNORE INTO anycoin_daily (token, day, n) VALUES (?,?,0)').bind(symbol, dayOf(now)).run();
+  const r = await db.prepare('UPDATE anycoin_daily SET n=n+1 WHERE token=? AND day=? AND n<?').bind(symbol, dayOf(now), ANY_DAILY_READS).run();
+  return !!r?.meta?.changes;
+}
+export const releaseAnyCoinRead = (db, symbol, now = Date.now()) =>
+  db.prepare('UPDATE anycoin_daily SET n=n-1 WHERE token=? AND day=? AND n>0').bind(symbol, dayOf(now)).run().catch(() => null);
 
 // Any coin (KB 11-25: "cats should be able to take ANY coin"): an ERC-20 on Robinhood Chain or Base pays a read when
 // its own deepest DexScreener pair holds at least ANY_MIN_LIQ_USD and ten times the price of the read, so a thin or
@@ -105,7 +119,7 @@ export async function tokenOffers({usd, payTo, basePayTo, path, seal}, fetcher =
     try {
       const priceUsd = await tokenPriceUsd(symbol, fetcher), raw = quoteRaw(usd, priceUsd, t.decimals);
       const expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS;
-      const quote = seal && path ? `${symbol}.${raw}.${expires}.${await seal(quoteText({symbol, raw: raw.toString(), to, path, expires}))}` : undefined;
+      const nonce = quoteNonce(), quote = seal && path ? await quoteHeader({prefix: symbol, raw, expires, nonce, seal, text: quoteText({symbol, raw: raw.toString(), to, path, expires, nonce})}) : undefined;
       out.push({token: symbol, chain: t.chain, chainId: t.chainId, contract: t.address, payTo: to, amountRaw: raw.toString(), priceUsd, usd,
         quotedAt: new Date().toISOString(), validSeconds: QUOTE_SECONDS, ...(quote ? {quote, pinned: 'send quote back as X-PAYMENT-QUOTE and the transfer is checked against this exact amount'} : {}),
         how: `Transfer at least amountRaw of ${symbol} to payTo on ${t.chain} from your wallet, then call this URL again with X-PAYMENT-TX: ${t.chain}:<tx hash> and X-PAYMENT-SIG: that wallet's personal_sign of "New Jazz City read ${t.chain}:<tx hash> <path and query of this URL>".${quote ? ' Add X-PAYMENT-QUOTE: quote to hold this price.' : ''}`});
