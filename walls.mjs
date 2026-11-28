@@ -14,7 +14,7 @@ const SAY = 'Finish it on New Jazz City\'s page in your own wallet (nothing is s
 export function getLink(need, extra = {}) {
   if (!NEEDS.includes(need)) throw Error('unknown need ' + need);
   const q = new URLSearchParams({need});
-  for (const [k, v] of Object.entries(extra)) if (v != null && v !== '' && /^[\w.:-]{1,80}$/.test(String(v))) q.set(k, String(v));
+  for (const [k, v] of Object.entries(extra)) if (v != null && v !== '' && /^[\w.:,-]{1,80}$/.test(String(v))) q.set(k, String(v));
   q.set('return', 'agent');
   return `${GET_PAGE}?${q}`;
 }

@@ -125,10 +125,19 @@ export async function catMode(args = {}, deps) {
   }
   return {...out, change: {mode: change.mode, signer: holder, steps, window: 'Each text is valid for about 15 minutes after it was made: sign them together.',
     how: `The holder ${holder} signs each step's text (personal_sign, or eth_signTypedData_v4 for the enrollment) and POSTs its body with the signature to its url. Or open the City link and sign them there in their own wallet.`},
-    next: {wall: 'no-grant', why: `Turning JazzCat #${cat} ${change.mode === 'auto' ? 'to auto' : 'to manual'} needs its holder's signatures.`,
-      options: [{do: 'Sign on the City page', how: 'Open the link in a browser with the holder wallet; the page prepares the same steps and your wallet signs each one.'},
-        {do: 'Sign from your own agent', how: 'If your agent holds the holder wallet, sign each step and POST it to its url.'}],
-      link: getLink('grant', {cat, mode: change.mode}), then: {tool: 'cat_mode', arguments: {cat}}, say: 'Sign on New Jazz City\'s page in your own wallet, then tell me and I\'ll check the mode again.'}};
+    next: modeNext(cat, change)};
+}
+// The City page prepares exactly what the link says: the mode, the lanes and the daily cap. Schedules and an Orbio budget
+// it cannot sign faithfully, so a change that asks for them gets no page link: the holder's own agent signs the steps.
+function modeNext(cat, change) {
+  const page = change.mode === 'manual' || (!change.sets?.length && !change.budget);
+  const extra = {cat, mode: change.mode, ...(change.mode === 'auto' ? {lanes: change.lanes.join(',')} : {}), ...(change.cap != null ? {cap: String(change.cap)} : {})};
+  return {wall: 'no-grant', why: `Turning JazzCat #${cat} ${change.mode === 'auto' ? 'to auto' : 'to manual'} needs its holder's signatures.`,
+    options: [...(page ? [{do: 'Sign on the City page', how: 'Open the link in a browser with the holder wallet; the page prepares the same steps (mode, lanes, daily cap) and your wallet signs each one.'}] : []),
+      {do: 'Sign from your own agent', how: page ? 'If your agent holds the holder wallet, sign each step and POST it to its url.'
+        : 'This change includes set schedules or an Orbio budget, which only the steps above carry: sign each with the holder wallet and POST it to its url.'}],
+    link: page ? getLink('grant', extra) : null, then: {tool: 'cat_mode', arguments: {cat}},
+    say: page ? 'Sign on New Jazz City\'s page in your own wallet, then tell me and I\'ll check the mode again.' : 'Sign the steps with the holder wallet, then tell me and I\'ll check the mode again.'};
 }
 
 export const CAT_MODE_TOOL = {name: 'cat_mode', title: 'Put your JazzCat in auto mode or manual mode (and read which it is in)',
