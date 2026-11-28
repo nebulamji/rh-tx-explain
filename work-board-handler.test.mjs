@@ -33,7 +33,7 @@ test('outside journey: the MCP board says it read New Jazz City and how many Cit
  assert.equal(res.structuredContent.sources.find(s=>s.name==='New Jazz City').ok,true);
  const tools=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),env,ctx);
  const board=(await tools.json()).result.tools.find(t=>t.name==='jobs_board');
- assert.match(board.inputSchema.properties.holder.description,/6 hours first/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
+ assert.match(board.inputSchema.properties.holder.description,/6 hours first \(the open board lists it after that, if it is still open\)/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
  await Promise.all(effects);
 });
 test('outside journey: City Job #3 shape (1 open, inside the first look): the MCP text says it is held and until when',async()=>{
@@ -43,7 +43,7 @@ test('outside journey: City Job #3 shape (1 open, inside the first look): the MC
   QDB:{prepare:()=>({all:async()=>({results:[row]})})}};
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env3,ctx);
  const text=(await mcp.json()).result.content[0].text;
- assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders \\(the next one is listed for everyone at ${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}\\)\\.`));
+ assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders \\(the next one is listed for everyone at [A-Z][a-z]{2} \\d{1,2}, \\d{1,2}:\\d{2} [AP]M ET \\(${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}\\)\\)\\.`));
  await Promise.all(effects);
 });
 
