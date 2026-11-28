@@ -50,7 +50,7 @@ test('auto: modes (lanes), enroll when needed, budget, one step per new schedule
   assert.equal(budget.post.url, ORIGIN + '/cat/1/orbio/budget'); assert.deepEqual({...budget.post.body, at: 0}, {daily: 1, monthly: 10, perCall: 0.25, at: 0, signature: '<signature>'});
   assert.equal(play.post.url, ORIGIN + '/cat/1/sets/autoplay'); assert.deepEqual(play.post.body.args, {query: 'JAZZ'});
   assert.equal(r.change.signer, HOLDER); assert.equal(r.next.wall, 'no-grant');
-  assert.equal(r.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=auto&return=agent');
+  assert.equal(r.next.link, null, 'schedules and a budget are not signed on the page');
   assert.equal(r.execution, false); assert.equal(r.custody, false);
   // Already enrolled: no enroll step. Defaults: reads + qa, no budget, no sets.
   const d = await catMode({cat: 1, mode: 'auto'}, city({enrolled: true}).deps);
@@ -108,4 +108,15 @@ test('review round 1: a failed schedule read is never "no schedules"; a stop tha
   assert.deepEqual(other.change.steps.map(s => s.id), ['modes', 'autoplay:pulse'], 'a pulse on another query is its own schedule');
   const sameOne = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'JAZZ'}}]}, city({enrolled: true, schedules: running}).deps);
   assert.deepEqual(sameOne.change.steps.map(s => s.id), ['modes'], 'the same set, cadence and args is already running');
+});
+
+test('review round 2: the City link carries exactly what the page can sign (mode, lanes, cap); schedules or a budget get none', async () => {
+  const a = await catMode({cat: 1, mode: 'auto', lanes: ['qa']}, city({enrolled: true}).deps);
+  assert.equal(a.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=auto&lanes=qa&return=agent');
+  const d = await catMode({cat: 1, mode: 'auto'}, city({enrolled: true}).deps);
+  assert.match(d.next.link, /lanes=qa%2Creads|lanes=qa,reads/);
+  const m = await catMode({cat: 1, mode: 'manual'}, city({enrolled: true}).deps);
+  assert.equal(m.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=manual&return=agent');
+  const s = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'x'}}]}, city({enrolled: true}).deps);
+  assert.equal(s.next.link, null); assert.ok(!s.next.options.some(o => /City page/.test(o.do)));
 });
