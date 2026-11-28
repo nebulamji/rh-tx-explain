@@ -6,16 +6,19 @@ import worker from './worker.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = '0x' + '1'.repeat(40), TX = '0x' + '2'.repeat(64);
-let verify = true, settled = 0;
+let verify = true, settled = 0, ownerChanged = false, flipAfterCalls = 0, ethCalls = 0;
 globalThis.fetch = async (input, init) => {
   const url = String(input), body = JSON.parse(init.body);
   if (url.endsWith('/verify')) return Response.json({isValid: verify, invalidReason: 'synthetic denial'});
   if (url.endsWith('/settle')) { settled++; return Response.json({success: true, transaction: TX, payer: A}); }
   assert(Array.isArray(body));
+  // The holder flips after the first chain read when a test asks for it: the MCP lookup sees house v2, paid() sees an outside holder.
+  const owner = ownerChanged ? '3'.repeat(40) : 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
+  if (body.some(x => x.method === 'eth_call') && flipAfterCalls && ++ethCalls >= flipAfterCalls) ownerChanged = true;
   return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result:
     x.method === 'eth_chainId' ? '0x' + (4663).toString(16) :
     x.method === 'eth_getBlockByNumber' ? {number: '0x100', hash: '0x' + 'a'.repeat(64), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)} :
-    x.method === 'eth_call' ? '0x' + '0'.repeat(24) + 'ff122dfec6029510aa36996ec6f5a67c84d75bdb' : x.method === 'eth_getCode' ? '0x' :
+    x.method === 'eth_call' ? '0x' + '0'.repeat(24) + owner : x.method === 'eth_getCode' ? '0x' :
     x.method === 'eth_blockNumber' ? '0x10' : x.method === 'eth_getLogs' ? [] : null})));
 };
 const ENV = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
@@ -43,4 +46,28 @@ test('MCP in-band payment refused by the facilitator: a fresh v2 PaymentRequired
   assert.equal(sc.x402Version, 2); assert.equal(sc.error, 'synthetic denial'); assert.ok(Array.isArray(sc.accepts) && sc.accepts.length >= 2);
   assert.deepEqual(JSON.parse(r.content[0].text), sc);
   assert.equal(r._meta['x402/payment-response'], undefined);
+});
+
+test('Codex 11-28: a refused in-band payment offers the terms paid() checked, not the earlier MCP lookup (the Cat changed hands in between)', async () => {
+  // Chain reads in order: poison_check's holder-guard read, the MCP handler's seller lookup, then paid()'s own reads. Flipping
+  // after the third makes the MCP lookup see house v2 and paid() an outside holder (checked: this test fails on 1887fd1).
+  verify = false; settled = 0; ownerChanged = false; ethCalls = 0; flipAfterCalls = 3;
+  const r = await call({'x402/payment': payment('eip155:4663')});
+  flipAfterCalls = 0; const flipped = ownerChanged; ownerChanged = false;
+  assert.ok(flipped, 'the owner flipped between the two lookups');
+  assert.equal(r.isError, true); assert.equal(settled, 0);
+  const sc = r.structuredContent;
+  // paid() saw an outside holder of Cat #1: Robinhood Chain pays Cat #1's own wallet, Base the holder, and no house Solana rail.
+  assert.equal(sc.accepts.find(a => a.network === 'eip155:4663').payTo.toLowerCase(), '0x1479be07e26976fd712db34f7bc1b8ac523f806e');
+  assert.equal(sc.accepts.find(a => a.network === 'eip155:8453').payTo, '0x' + '3'.repeat(40));
+  assert.ok(!sc.accepts.some(a => a.network.startsWith('solana')), JSON.stringify(sc.accepts));
+  assert.equal(sc.paymentRequired.payTo.toLowerCase(), '0x1479be07e26976fd712db34f7bc1b8ac523f806e');
+  assert.deepEqual(JSON.parse(r.content[0].text), sc);
+});
+
+test('paymentRequiredFromHeader: decodes the base64 v2 header, null for anything else', async () => {
+  const {paymentRequiredFromHeader} = await import('./x402-mcp.mjs');
+  const o = {x402Version: 2, error: 'e', resource: {url: 'u'}, accepts: [{network: 'eip155:8453'}]};
+  assert.deepEqual(paymentRequiredFromHeader(Buffer.from(JSON.stringify(o)).toString('base64')), o);
+  for (const bad of [null, '', 'not-base64!!', Buffer.from('{"accepts":[]}').toString('base64'), Buffer.from('[1]').toString('base64')]) assert.equal(paymentRequiredFromHeader(bad), null, String(bad));
 });

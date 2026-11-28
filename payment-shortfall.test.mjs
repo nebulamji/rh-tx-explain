@@ -12,18 +12,25 @@ test('which facilitator reasons mean "short": Toll and PayAI spellings, nothing 
 test('shortfall numbers, the other rails and the next step', () => {
   const rails = [{family: 'robinhood', v1: {network: 'robinhood', maxAmountRequired: '900000', payTo: '0xCITY', asset: '0xUSDG'}, v2: {network: 'eip155:4663', amount: '900000', payTo: '0xCITY', asset: '0xUSDG'}},
     {family: 'base', v1: {network: 'base', maxAmountRequired: '900000', payTo: '0xCITY', asset: '0xUSDC'}, v2: {network: 'eip155:8453', amount: '900000', payTo: '0xCITY', asset: '0xUSDC'}}, null];
+  rails[0].v1Field = 'acceptsRobinhood';
   const sf = shortfallOf({reason: 'insufficient_funds', tried: 'eip155:4663', payer: '0xW', needMicro: '900000', haveMicro: '250000', rails});
   assert.deepEqual([sf.chain, sf.asset, sf.need, sf.have, sf.short], ['Robinhood Chain', 'USDG', '0.90', '0.25', '0.65']);
   assert.equal(sf.text, 'Your wallet 0xW holds 0.25 USDG on Robinhood Chain; this read costs 0.90 USDG (short 0.65).');
   assert.deepEqual(sf.otherRails.map(r => [r.chain, r.asset, r.amount, r.network, r.v1Network, r.payTo]), [['Base', 'USDC', '0.90', 'eip155:8453', 'base', '0xCITY']]);
-  const n = shortNext(sf, {origin: 'https://o'});
+  // Codex 11-28: the holder option is the route's own (walls.mjs), never a generic 'holders read free'.
+  const wall = {options: [{do: 'Pay once', how: 'x402'}, {do: 'Hold 100,000 $JAZZ (Member)', how: '20 free paid reads a day'}], link: 'https://city/get?need=read'};
+  const n = shortNext(sf, {origin: 'https://o', holder: wall});
   assert.equal(n.wall, 'short'); assert.match(n.why, /short 0\.65.*Nothing was charged/);
-  assert.match(n.options[0].do, /Pay on Base instead/); assert.match(n.options[1].how, /https:\/\/o\/airport/); assert.match(n.options[2].do, /holder/);
+  assert.match(n.options[0].do, /Pay on Base instead/); assert.match(n.options[0].how, /body's accepts \(x402 v1\), the PAYMENT-REQUIRED header \(x402 v2\), or structuredContent\.accepts over MCP/);
+  assert.match(n.options[1].how, /https:\/\/o\/airport/); assert.match(n.options[2].do, /Member/); assert.equal(n.options.length, 3); assert.equal(n.link, wall.link);
+  // The Robinhood Chain rail, offered when the short payment was on Base, points at acceptsRobinhood (Codex 11-28).
+  const fromBase = shortfallOf({reason: 'insufficient_funds', tried: 'eip155:8453', payer: '0xW', needMicro: '900000', haveMicro: '0', rails});
+  assert.match(fromBase.otherRails[0].where, /the body's acceptsRobinhood \(x402 v1\)/);
   // An unreadable balance is said plainly; a v1 "robinhood" payment is the same rail as eip155:4663.
   const unk = shortfallOf({reason: 'insufficient_funds', tried: 'robinhood', payer: '0xW', needMicro: '10000', rails});
   assert.equal(unk.have, null); assert.equal(unk.short, null); assert.match(unk.text, /could not be read/); assert.equal(unk.otherRails.length, 1);
   assert.equal(units('10000'), '0.01'); assert.equal(units('0'), '0.00'); assert.equal(units('1234567'), '1.234567');
-  assert.equal(shortNext(sf, {holderFree: false}).options.length, 2);
+  assert.equal(shortNext(sf, {}).options.length, 2, 'no route wall, no holder option');
 });
 
 // ---- the real worker ----
@@ -63,6 +70,9 @@ test('real worker: short on Robinhood Chain → the facilitator code, the shortf
     assert.deepEqual(j.shortfall.otherRails.map(x => x.network).sort(), ['eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp']);
     assert.ok(j.shortfall.otherRails.every(x => x.amount === '0.90' && x.payTo));
     assert.equal(j.next.wall, 'short'); assert.match(j.next.why, /short 0\.90/);
+    // income-read's holder perk is the Member tier (walls.mjs), not any holder; the other rails say where they sit.
+    assert.ok(j.next.options.some(o => /Member/.test(o.do)), JSON.stringify(j.next.options)); assert.ok(!j.next.options.some(o => /JazzCat and \$JAZZ holders read free/.test(o.how || '')));
+    assert.ok(j.shortfall.otherRails.every(x => /x402 v1.*PAYMENT-REQUIRED header/.test(x.where)));
     assert.ok([...j.accepts, ...(j.acceptsRobinhood || [])].length >= 3, 'the full accepts list is still there to sign from'); // acceptsRobinhood: demand/x402-standard-clients
   }
   assert.equal(settled, 0);
@@ -73,7 +83,7 @@ test('real worker: short on Base (PayAI spelling) reads the Base USDC balance an
   const j = await (await read('eip155:8453')).json();
   assert.equal(j.error, 'invalid_exact_evm_insufficient_balance');
   assert.deepEqual([j.shortfall.chain, j.shortfall.asset, j.shortfall.have, j.shortfall.short], ['Base', 'USDC', '0.01', '0.89']);
-  assert.ok(j.shortfall.otherRails.some(x => x.network === 'eip155:4663' && x.v1Network === 'robinhood'));
+  assert.ok(j.shortfall.otherRails.some(x => x.network === 'eip155:4663' && x.v1Network === 'robinhood' && /acceptsRobinhood/.test(x.where)));
 });
 
 test('real worker: an unreadable balance still answers (have null), and other refusals are unchanged', async () => {

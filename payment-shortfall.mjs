@@ -23,22 +23,30 @@ export function shortfallOf({reason, tried, payer, needMicro, haveMicro = null, 
   const short = have == null ? null : have >= need ? 0n : need - have;
   const otherRails = rails.filter(r => r && r.family !== fam).map(r => ({chain: LABEL[r.family], asset: ASSET[r.family],
     amount: units(r.v1?.maxAmountRequired ?? r.v2?.amount), payTo: (r.v2 || r.v1).payTo, network: r.v2?.network ?? r.v1?.network, v1Network: r.v1?.network,
-    token: (r.v2 || r.v1).asset}));
+    token: (r.v2 || r.v1).asset, where: whereOf(r)}));
   const text = `Your wallet ${payer || '(unknown)'} ${have == null ? 'could not be read' : `holds ${units(have)} ${ASSET[fam]}`} on ${LABEL[fam]}; this read costs ${units(need)} ${ASSET[fam]}`
     + (short ? ` (short ${units(short)})` : '') + '.';
   return {reason: String(reason), chain: LABEL[fam], network: String(tried), asset: ASSET[fam], payer: payer || null,
     need: units(need), have: units(have), short: short == null ? null : units(short), text, otherRails};
 }
 
-// The `next` for a short payment, in the walls.mjs shape ({wall, why, options, link, then, say}).
-export function shortNext(sf, {origin = '', holderFree = true} = {}) {
+// Where a rail's entry sits in this answer, per transport (Codex 11-28): the body's v1 list (accepts, or acceptsRobinhood
+// when standard-client entries lead it), the v2 PAYMENT-REQUIRED header, and over MCP structuredContent.accepts.
+export function whereOf(r) {
+  const v1 = r?.v1Field || 'accepts';
+  return `the body's ${v1} (x402 v1), the PAYMENT-REQUIRED header (x402 v2), or structuredContent.accepts over MCP`;
+}
+
+// The `next` for a short payment, in the walls.mjs shape ({wall, why, options, link, then, say}). holder: the route's own
+// paid wall (walls.mjs nextFor('paid', …)), whose holder options already say which holders read this route free (Codex 11-28).
+export function shortNext(sf, {origin = '', holder = null} = {}) {
   const options = [];
   if (sf.otherRails.length) options.push({do: `Pay on ${sf.otherRails.map(r => r.chain).join(' or ')} instead`,
-    how: `Sign the ${sf.otherRails.map(r => `${r.chain} entry (${r.amount} ${r.asset} to ${r.payTo})`).join(', or the ')} from this same 402's accepts with a wallet that holds it, and call again.`});
+    how: sf.otherRails.map(r => `Sign the ${r.chain} entry (${r.amount} ${r.asset} to ${r.payTo}) from ${r.where}`).join('; or ') + ', with a wallet that holds it, and call again.'});
   options.push({do: `Add ${sf.short || sf.need} ${sf.asset} on ${sf.chain} to ${sf.payer || 'your wallet'}`,
     how: sf.chain === 'Robinhood Chain' ? `Arriving from Base, Solana or another chain: the airport board (${origin ? origin + '/airport' : 'airport tool'}) says what works from each. Then sign the same entry again.` : 'Then sign the same entry again.'});
-  if (holderFree) options.push({do: 'Read free as a holder', how: 'JazzCat and $JAZZ holders read free (holder_pass shows the tier and the key to send).'});
-  return {wall: 'short', why: sf.text + ' Nothing was charged.', options, link: null,
+  for (const o of holder?.options || []) if (!/^Pay once/i.test(o.do || '')) options.push(o);
+  return {wall: 'short', why: sf.text + ' Nothing was charged.', options, link: holder?.link ?? null,
     then: sf.otherRails.length ? {retry: 'the same call, with a payment on one of the other rails'} : {retry: 'the same call, once the wallet holds the amount'},
     say: 'Nothing was charged: the payment never settled.'};
 }

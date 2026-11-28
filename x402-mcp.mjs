@@ -46,6 +46,14 @@ export function syncChallengeText(r) {
   return {...r, content: [{type: 'text', text: JSON.stringify(r.structuredContent)}, ...r.content.slice(1)]};
 }
 
+// The v2 PaymentRequired a payment handler put in its PAYMENT-REQUIRED header (base64 JSON), or null. A retry offer is
+// built from this, not from an earlier lookup, so it names the receiver and rails the handler actually checked (Codex 11-28).
+export function paymentRequiredFromHeader(value) {
+  if (!value) return null;
+  let o; try { o = JSON.parse(decodeURIComponent(escape(atob(String(value))))); } catch { return null; }
+  return o && typeof o === 'object' && Array.isArray(o.accepts) && o.accepts.length ? o : null;
+}
+
 // The settlement the client reads, from the worker's payment record {tx, payer, paidTo, network, cat}.
 export function settlementOf(p) {
   if (!p || typeof p !== 'object' || !p.tx) return null;

@@ -111,7 +111,7 @@ import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
-import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlementOf} from './x402-mcp.mjs';
+import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlementOf, paymentRequiredFromHeader} from './x402-mcp.mjs';
 import {bodyAccepts, v2Order} from './x402-order.mjs';
 import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
@@ -1363,8 +1363,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     const payer = payload.payload?.authorization?.from || pick.v.payer || null;
     const have = onSol ? null : await usdBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
     const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
-      rails: [{family: 'robinhood', v1: requirement, v2: req2}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
-    return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holderFree: perks})});
+      rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
+    return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holder: next402()})});
   }
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
@@ -3183,8 +3183,8 @@ async function routeRequest(req, env, ctx) {
       // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
       // x402 MCP transport (x402-mcp.mjs): structuredContent is the v2 PaymentRequired; the v1 list stays in _meta and acceptsV1.
       const {accepts, requirement, req2, base2, sol2} = terms, v2 = v2Order([req2, base2, sol2]), resourceV2 = v2Resource(pay.url, requirement.description);
-      const challenge = (error, extra = {}) => mcpChallenge(paymentRequiredV2({error, resource: resourceV2, accepts: v2, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: pay, ...extra, acceptsV1: extra.acceptsV1 || accepts},
-        prose: `Paid read, ${pay.price}${railsText(v2) ? ' (' + railsText(v2) + ')' : ''}, to the settlement address each accepts entry names (${payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
+      const challenge = (error, extra = {}, offer = {accepts: v2, resource: resourceV2}, summary = pay) => mcpChallenge(paymentRequiredV2({error, resource: offer.resource || resourceV2, accepts: offer.accepts, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: summary, ...extra, acceptsV1: extra.acceptsV1 || accepts},
+        prose: `Paid read, ${summary.price}${railsText(offer.accepts) ? ' (' + railsText(offer.accepts) + ')' : ''}, to the settlement address each accepts entry names (${summary.payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
       const v1Meta = (error, list = bodyAccepts(accepts).accepts) => ({'x402/payment-required': {x402Version: 1, ...(error ? {error} : {}), accepts: list, extensions: bazaarMcp(pt)}});
       if (payment) {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
@@ -3192,9 +3192,12 @@ async function routeRequest(req, env, ctx) {
         const j = await r.json().catch(() => ({error: 'bad answer'}));
         // A wallet that reads free (guard perk) gets its answer with no settlement: only a settled payment carries x402/payment-response.
         if (r.status === 200) { const st = settlementOf(j.payment); return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, ...(st ? {_meta: {'x402/payment-response': st}} : {})}); }
-        // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason.
-        if (Array.isArray(j.accepts)) { const {x402Version, accepts: list, error, ...rest} = j;
-          return ok({...challenge(error, {...rest, acceptsV1: list}), _meta: v1Meta(error, list)}); }
+        // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason, built from
+        // the terms paid() itself checked (its PAYMENT-REQUIRED header), never from the earlier lookup above (Codex 11-28).
+        const fresh = paymentRequiredFromHeader(r.headers.get('payment-required'));
+        if (fresh && Array.isArray(j.accepts)) { const {x402Version, accepts: list, acceptsRobinhood = [], robinhoodChain, error, ...rest} = j;
+          const rh = fresh.accepts.find(a => a.network === 'eip155:' + CHAIN_ID), summary = {...pay, payTo: rh?.payTo || fresh.accepts[0].payTo};
+          return ok({...challenge(error, {...rest, ...(robinhoodChain ? {robinhoodChain} : {}), acceptsV1: [...acceptsRobinhood, ...list]}, {accepts: fresh.accepts, resource: fresh.resource}, summary), _meta: v1Meta(error, list)}); }
         return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: true});
       }
       return ok({...challenge('Payment required'), _meta: v1Meta(null)});
