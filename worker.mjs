@@ -1793,7 +1793,8 @@ const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_
 // (it never signs or sends itself). It's listed, and run, only for a caller that opts in with ?actions=on (or the header
 // x-njc-actions: on). destructive = what it prepares can move or redirect money once signed, or it spends a balance.
 // Until the box's own scripts opt in, MCP_ACTIONS=warn lets a named action call through with a notice; MCP_ACTIONS=enforce refuses it.
-export const ACTIONS = Object.freeze({award_job: true, buy_jazz: true, qhooks_trade: true, cat_trade: true, qhooks_launch: true, bull_deal: true, montra_launch: true,
+// cat_name has no read: every call prepares a naming or clearing signature and an unsigned $JAZZ burn (Codex on #242).
+export const ACTIONS = Object.freeze({cat_name: true, award_job: true, buy_jazz: true, qhooks_trade: true, cat_trade: true, qhooks_launch: true, bull_deal: true, montra_launch: true,
   pump_launch: true, pons_launch: true, stake_kit_setup: true, stake_kit_tx: true, bull_release: true, cat_bind_leg: true, cat_orbio_ask: true, cat_orbio_tool: true, cat_orbio: true, cat_sets: true, cat_texel: true,
   take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false, relay_cancel: false, cat_call_post: false,
   cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_portal: false, cat_call_plan: false, relay_message: false});
@@ -1809,7 +1810,7 @@ export const ACTION_MODES = Object.freeze({
   cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
   // Merged with main 11-28: cat_name reads a Cat's name with {cat}; with name, clear or a reservation tx it prepares the
   // holder's Sign-In-with-Ethereum signature and the unsigned $JAZZ transfer to the burn (it spends the holder's $JAZZ).
-  cat_name: {arg: '*', on: a => a.name != null || a.clear === true || a.tx != null, destructive: true, says: 'name, clear or tx (it prepares a signature and an unsigned $JAZZ transfer to the burn)'}});
+});
 // arg '*' hands the mode the whole argument object (a tool that acts on any of several arguments, e.g. cat_name).
 const modeOn = (m, args) => !!m && !!m.on(m.arg === '*' ? (args || {}) : args?.[m.arg]);
 export const isActionCall = (name, args) => isAction(name) || declaredActionNames().has(name) || modeOn(ACTION_MODES[name], args);
@@ -3036,7 +3037,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
-      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
+      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1&actions=on', readOnlyToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
@@ -3049,7 +3050,9 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
-      try { const r = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+        // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
+        const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
         return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }

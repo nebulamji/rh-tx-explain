@@ -107,10 +107,27 @@ test('cat_orbio is a destructive action (its credit mode spends the holder\'s US
 
 // Merged with main 11-28: the tools main added since #242. cat_name acts (signature + an unsigned $JAZZ burn transfer)
 // only with name, clear or tx; agent_flow, agent_flow_full (a paid read) and cat_graph only read.
-test('main\'s new tools: cat_name is a destructive acting mode; agent_flow, agent_flow_full and cat_graph read', async () => {
+test('main\'s new tools: cat_name is a destructive action (it has no read); agent_flow, agent_flow_full and cat_graph read', async () => {
   const {isActionCall, ACTION_MODES} = await import('./worker.mjs');
-  assert.equal(ACTION_MODES.cat_name.destructive, true);
-  assert.equal(isActionCall('cat_name', {cat: 1}), false, 'reading a name is not an action');
-  for (const a of [{cat: 1, name: 'Bird'}, {cat: 1, clear: true}, {cat: 1, tx: '0x' + 'a'.repeat(64)}]) assert.equal(isActionCall('cat_name', a), true, JSON.stringify(a));
+  // Codex on #242 (journey): every cat_name call prepares a naming or clearing signature and an unsigned $JAZZ burn.
+  assert.equal(ACTIONS.cat_name, true); assert.equal(ACTION_MODES.cat_name, undefined, 'not a mode: there is no read branch');
+  for (const a of [{cat: 1}, {cat: 1, name: 'Bird'}, {cat: 1, clear: true}, {cat: 1, tx: '0x' + 'a'.repeat(64)}]) assert.equal(isActionCall('cat_name', a), true, JSON.stringify(a));
+  assert.equal(annotate({name: 'cat_name', title: 'x'}).annotations.destructiveHint, true);
   for (const n of ['agent_flow', 'agent_flow_full', 'cat_graph']) assert.equal(isActionCall(n, {}), false, n);
+});
+
+test('Codex on #242 (journey): the brief says what warn and enforce do; the full list includes actions; market_entry gates its holder pass', async () => {
+  const env = {}, ctx = {waitUntil() {}};
+  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), env, ctx)).json();
+  const brief = JSON.stringify(init.result);
+  assert.match(brief, /listed only when you opt in/); assert.match(brief, /still runs for now and says it will need it; once enforcement is on, it is refused/);
+  const self = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'njc_self', arguments: {}}})}), env, ctx)).json();
+  const ep = self.result.structuredContent.endpoints;
+  assert.equal(ep.fullToolList, 'https://x.example/mcp?full=1&actions=on'); assert.equal(ep.readOnlyToolList, 'https://x.example/mcp?full=1');
+  const {holderPassReadOnly} = await import('./worker.mjs');
+  const pass = {next_steps: [{do: 'sign the holder key', sign: 'New Jazz City holder key …', at: 1}, {do: 'read'}]};
+  const ro = holderPassReadOnly(pass);
+  assert.ok(ro.next_steps.every(x => !('sign' in x)), 'no signing text'); assert.match(ro.next_steps[0].needsActions, /actions=on/);
+  const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /const r = env\.MCP_ACTIONS === 'enforce' && !actionsOn && Array\.isArray\(r0\?\.holder\?\.pass\?\.next_steps\) \? \{\.\.\.r0, holder: \{\.\.\.r0\.holder, pass: holderPassReadOnly\(r0\.holder\.pass\)\}\} : r0;/, 'market_entry applies the same gate to its holder pass');
 });
