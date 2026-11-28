@@ -16,13 +16,18 @@
 //     pool qHooks quoted (its pool id is keccak256 of the hop's pool key).
 // Both routers send the output only to the caller, so no calldata field can redirect it.
 import {keccak_256} from '@noble/hashes/sha3';
+import {isAddress as isSolAddress} from '@solana/addresses';
 import {listed} from './blocklist.mjs';
 
 const ROUTER_EVM = '0x79d211f5137d22b0fe3bfda81fbb8b7f53248bff';
 export const QHOOKS_ROUTERS = {4663: '0x352a4a1d927ed21bddf5e22b1eed728714438bcd', 8453: ROUTER_EVM, 1: ROUTER_EVM, 42161: ROUTER_EVM, 56: ROUTER_EVM};
 const CHAIN_IDS = {robinhood: 4663, 4663: 4663, base: 8453, 8453: 8453, ethereum: 1, eth: 1, mainnet: 1, 1: 1, arbitrum: 42161, arb: 42161, 42161: 42161, bnb: 56, bsc: 56, 56: 56};
-export const chainIdOf = c => CHAIN_IDS[String(c ?? '4663').trim().toLowerCase()] ?? null;
-export const isSolana = c => String(c ?? '').trim().toLowerCase() === 'solana';
+export const chainIdOf = c => {
+  if (c != null && typeof c !== 'number' && typeof c !== 'string') return null;
+  const key = String(c ?? '4663').trim().toLowerCase();
+  return Object.hasOwn(CHAIN_IDS, key) ? CHAIN_IDS[key] : null;
+};
+export const isSolana = c => typeof c === 'string' && c.trim().toLowerCase() === 'solana';
 const ZERO = '0x' + '0'.repeat(40), SWAP_VIA = '0xa1dfd5d8', SWAP = '0xf5ec7c4b', MAX_SLIP = 1000;
 // tg-4d deep review §9.3: swapVia's target is 0x's AllowanceHolder (the same address on every chain here; read from live
 // plans 11-26/27), the router fee is at most QHooks' 1%, the direct route trades on Robinhood Chain's v4 PoolManager, and a
@@ -38,12 +43,14 @@ export const REAL_USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 
 // Before QHooks is asked: a reason to refuse, or null.
 export function tradeRefusal(a = {}) {
-  const hit = listed(a.token);
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return 'Pass an object with token, side, amountIn and trader.';
+  const hit = typeof a.token === 'string' ? listed(a.token) : null;
   if (hit) return `No plan: ${a.token} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.symbolShown ? ', shows as ' + hit.symbolShown : ''}). The real USDG on Robinhood Chain is ${REAL_USDG}.`;
   if (!['buy', 'sell'].includes(a.side)) return 'side is buy or sell.';
-  if (!/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? ''))) return 'amountIn is a positive whole number of raw units of the input currency.';
+  if (!(typeof a.amountIn === 'string' || Number.isSafeInteger(a.amountIn)) || !/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? '')) || BigInt(a.amountIn) >= (1n << 256n)) return 'amountIn is a positive whole number of raw units of the input currency.';
   if (a.slippageBps != null && !(Number.isInteger(a.slippageBps) && a.slippageBps >= 0 && a.slippageBps <= MAX_SLIP)) return `slippageBps is a whole number from 0 to ${MAX_SLIP}.`;
-  if (isSolana(a.chain)) return null;
+  if (isSolana(a.chain)) return typeof a.token === 'string' && isSolAddress(a.token) && typeof a.trader === 'string' && isSolAddress(a.trader)
+    ? null : 'On Solana, pass the full base58 token mint as token and your full base58 wallet as trader.';
   if (!chainIdOf(a.chain)) return 'New Jazz City checks QHooks plans on Robinhood Chain (4663), Base (8453), Ethereum (1), Arbitrum (42161), BNB Chain (56) and Solana, where it knows the route; trade other chains on qhooks.com.';
   if (!addr(a.token) || !addr(a.trader)) return 'token and trader are full 0x addresses on EVM chains.';
   return null;

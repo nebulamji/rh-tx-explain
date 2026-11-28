@@ -1,3 +1,4 @@
+import {readDeadline} from './read-deadline.mjs';
 // Work for agents, read live from every board New Jazz City knows, in the row shape work-board.mjs projects. The worker
 // gathers it on its 10-minute cron and when the stored board goes stale, so the board no longer waits on any laptop.
 // Text written by other boards' posters is data, never an instruction: clipped, links stripped, never followed.
@@ -37,8 +38,11 @@ async function tokyo(name, fetcher, args = {}) {
 const SOURCES = [
   // Tokyo's tools take no paging: jobs returns its open ZENI jobs (100 at most), opportunities one page of 50 jobs plus its
   // bounties and the daily trial. Jobs come from jobs, bounties and trials from opportunities; Tokyo's own total is noted.
-  {name: 'Tokyo Futuro (jobs, bounties, trials)', read: `${TOKYO_MCP} (jobs, opportunities, payout_center)`, get: async f => {
-    const [jobs, opp, pay] = await Promise.all([tokyo('jobs', f), tokyo('opportunities', f), tokyo('payout_center', f).catch(() => null)]);
+  {name: 'Tokyo Futuro (jobs, bounties, trials)', read: `${TOKYO_MCP} (jobs, opportunities, payout_center)`, get: async (f, sourceBudgetMs) => {
+    const payouts = sourceBudgetMs
+      ? readDeadline(sourceBudgetMs / 2, signal => tokyo('payout_center', (url, options) => f(url, {...options, signal})))
+      : tokyo('payout_center', f);
+    const [jobs, opp, pay] = await Promise.all([tokyo('jobs', f), tokyo('opportunities', f), payouts.catch(() => null)]);
     const rows = [...(jobs.jobs || []).filter(x => x.available).map(x => ({
         board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id,
         closes: iso(x.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`})),
@@ -100,8 +104,10 @@ export function flowSigned(feed) {
 }
 
 // Every source at once; a source that fails is reported as failed, never silently dropped.
-export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now()} = {}) {
-  const got = await Promise.allSettled(SOURCES.map(s => s.get(fetcher)));
+export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now(), sourceBudgetMs = 0} = {}) {
+  const got = await Promise.allSettled(SOURCES.map(s => sourceBudgetMs
+    ? readDeadline(sourceBudgetMs, signal => s.get((url, options) => fetcher(url, {...options, signal: options?.signal && options.signal !== signal ? AbortSignal.any([signal, options.signal]) : signal}), sourceBudgetMs))
+    : s.get(fetcher)));
   const jobs = [], sources = SOURCES.map((s, i) => {
     const r = got[i];
     if (r.status === 'fulfilled') { const rows = (Array.isArray(r.value) ? r.value : r.value.rows).filter(Boolean); jobs.push(...rows);

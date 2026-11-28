@@ -59,3 +59,33 @@ test('Claus tasks left open after they finished are kept off the board', () => {
   assert.equal(clausStale({createdAt: '2026-11-22T00:00:00Z', input: {title: 'Week 48 review'}}, now), false, 'this week');
   assert.equal(clausStale({createdAt: 1794971603048, input: {title: 'THE WHOLE BOOK'}}, now), false, 'a recent task');
 });
+
+test('a source deadline preserves responsive boards and aborts the stalled source', async () => {
+  let stalledSignal;
+  const work = await gatherWork({sourceBudgetMs: 50, fetcher: async (url, options) => {
+    if (url.includes('basedagents')) {
+      stalledSignal = options.signal;
+      return new Promise(() => {});
+    }
+    return fetcher(url, options);
+  }});
+  assert.equal(stalledSignal.aborted, true);
+  const stalled = work.sources.find(x => x.name === 'BasedAgents');
+  assert.equal(stalled.ok, false);
+  assert.match(stalled.error, /timed out/);
+  assert.ok(work.jobs.some(job => job.board === 'Tokyo Futuro'));
+});
+
+test('slow optional Tokyo payout data does not hide the listings', async () => {
+  let payoutSignal;
+  const work = await gatherWork({sourceBudgetMs: 100, fetcher: async (url, options) => {
+    if (options?.body && JSON.parse(options.body).params?.name === 'payout_center') {
+      payoutSignal = options.signal;
+      return new Promise(() => {});
+    }
+    return fetcher(url, options);
+  }});
+  assert.equal(payoutSignal.aborted, true);
+  assert.equal(work.sources.find(source => source.name.startsWith('Tokyo Futuro')).ok, true);
+  assert.ok(work.jobs.some(job => job.board === 'Tokyo Futuro'));
+});

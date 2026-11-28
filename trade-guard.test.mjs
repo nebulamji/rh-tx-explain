@@ -72,7 +72,7 @@ test('worker qhooks_trade: the fake USDG never reaches QHooks; a good plan carri
     assert.deepEqual(JSON.parse(ok.content[0].text), ok.structuredContent, 'the text is the checked plan (§9.4), not QHooks\' raw text');
     assert.deepEqual(ok.structuredContent.steps, ok.structuredContent.transactions);
     reply = a => { const p = qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader}); p.transactions[0].to = '0x' + '66'.repeat(20); return p; };
-    const bad = await call(buy); assert.equal(bad.isError, true); assert.match(bad.content[0].text, /refused this QHooks plan/); assert.ok(!bad.structuredContent);
+    const bad = await call(buy); assert.equal(bad.isError, true); assert.match(bad.content[0].text, /refused this QHooks plan/); assert.ok(!bad.structuredContent.steps); assert.ok(bad.structuredContent.next.do);
   } finally { globalThis.fetch = real; }
 });
 

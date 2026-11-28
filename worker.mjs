@@ -1,3 +1,5 @@
+import {catArg, missingTradeFields} from './tool-input.mjs';
+import {readDeadline} from './read-deadline.mjs';
 import {agentFlowSummary, agentFlowFull, catFlowPass, refundCatFlow, FLOW_CAT_CAP} from './agent-flow.mjs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
@@ -12,13 +14,13 @@ import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
-import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
-import {qproofGate, refusalText} from './qproof-gate.mjs';
+import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
+import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {catTrade} from './cat-trade.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
-import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
+import {FRESH_MINUTES, MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
 import {lookalike as lookalikeAddr} from './lookalike.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
@@ -81,7 +83,7 @@ import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {EVM,solRpc} from './chains.mjs';
-import {CITY_SOURCE,LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
+import {CITY_SOURCE,LANES,WORK_BOARD_MAX_AGE_MS,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
@@ -2081,15 +2083,54 @@ const QHOOKS_TOOLS = [
     inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, token: {type: 'string'}, side: {type: 'string', enum: ['buy', 'sell']}, amountIn: {type: 'string', description: 'raw units'}, slippageBps: {type: 'integer'}}, required: ['cat', 'token', 'side', 'amountIn']}},
   {name: 'qhooks_launch', title: 'Launch a coin on QHooks', description: 'Free. Returns the QHooks launch link for a name and ticker, with New Jazz City as the referrer; the launching wallet completes it on qhooks.com.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'default 4663'}, name: {type: 'string'}, ticker: {type: 'string'}, style: {type: 'string'}}, required: ['name', 'ticker']}}];
+function qhooksMessage(text) {
+  // Some QHooks responses have a data line even without the event-stream content type.
+  for (const data of text.startsWith('{') ? [text] : text.split('\n').filter(x => x.startsWith('data:')).map(x => x.slice(5).trim())) {
+    try { const message = JSON.parse(data); if (message?.id === 1 && (message.result || message.error)) return message; } catch {}
+  }
+  return null;
+}
+async function qhooksSseResult(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let buffer = '', bytes = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return qhooksMessage(buffer + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > 262144) return null;
+      buffer += decoder.decode(value, {stream: true});
+      const lastLine = buffer.lastIndexOf('\n');
+      if (lastLine < 0) continue;
+      const answer = qhooksMessage(buffer.slice(0, lastLine));
+      if (answer) return answer;
+      buffer = buffer.slice(lastLine + 1);
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
 async function qhooksCall(name, args, timeoutMs = 30000) {
   try {
-    const r = await fetch(QHOOKS_MCP, {method: 'POST', signal: AbortSignal.timeout(timeoutMs), headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
-      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
-    const t = await r.text(), line = t.split('\n').map(x => x.replace(/^data: /, '').trim()).find(x => x.startsWith('{'));
-    const res = line ? JSON.parse(line).result : null;
-    if (res && typeof res === 'object') return res;
-  } catch {}
-  return {isError: true, content: [{type: 'text', text: 'QHooks did not answer; try again.'}]};
+    return await readDeadline(timeoutMs, async signal => {
+      const r = await fetch(QHOOKS_MCP, {method: 'POST', signal, headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+        body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
+      const message = r.headers.get('content-type')?.includes('text/event-stream')
+        ? await qhooksSseResult(r)
+        : qhooksMessage((await r.text()).trim());
+      if (message?.error && typeof message.error.message === 'string')
+        return {isError: true, content: [{type: 'text', text: 'QHooks reported an error. ' + scrubUntrusted(message.error.message, 500).text}]};
+      if (r.ok && message?.result && typeof message.result === 'object') return message.result;
+      return {isError: true, content: [{type: 'text', text: 'QHooks returned no usable reply. Try again.'}]};
+    });
+  } catch {
+    return {isError: true, content: [{type: 'text', text: 'QHooks did not answer in time. Try again.'}]};
+  }
+}
+function onboardingError(error, next, extra = {}) {
+  return {content: [{type: 'text', text: error + '\nNext: ' + next}], structuredContent: {error, next: {do: next}, ...extra}, isError: true};
 }
 // cat_trade's reads (cat-trade.mjs): the Cat's wallet, its direct holder, whether the holder is a contract, and the wallet's
 // ETH and token balance, all from Robinhood Chain.
@@ -2114,18 +2155,39 @@ async function cityReferrals(ctx = null, budgetMs = 0) {
   return Promise.race([referralsInflight.finally(() => clearTimeout(t)), late]);
 }
 // qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
+function normalizeQhooksInput(a) {
+  const chainId = chainIdOf(a.chain);
+  const token = typeof a.token === 'string' ? a.token.trim() : a.token;
+  const trader = typeof a.trader === 'string' ? a.trader.trim() : a.trader;
+  const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
+  return {...a, token: chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
+}
 async function qhooksTrade(a, referrer) {
-  const no = tradeRefusal(a); if (no) return {content: [{type: 'text', text: no}], isError: true};
-  // QProof before a buy (qproof-gate.mjs): Danger refuses; anything else rides along with the plan.
-  const {gate, qproof} = await qproofGate(a, (n, x) => qhooksCall(n, x, 8000));
-  if (gate === 'refuse') return {content: [{type: 'text', text: refusalText(qproof)}], structuredContent: {refused: 'qproof', qproof}, isError: true};
-  const req = {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
-  const res = await qhooksCall('prepare_trade', {...req, ...(referrer ? {referrer} : {})});
-  let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
-  if (res?.isError || !plan || plan.error) return res;
+  const missing = missingTradeFields(a);
+  if (missing.length) return onboardingError('Missing trade fields: ' + missing.join(', ') + '.',
+    'Send the full token address, buy or sell in side, a positive amountIn in raw units and the trader wallet that will sign.');
+  const chainId = chainIdOf(a.chain);
+  const no = tradeRefusal(a);
+  if (no) return onboardingError(no, 'Check the chain, token, side, raw amount and trader, then request a new unsigned plan.');
+  const chain = isSolana(a.chain) ? 'solana' : String(chainId);
+  const req = {chain, token: a.token, side: a.side, amountIn: String(a.amountIn), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
+  const {gate, qproof} = await qproofGate(req, (n, x) => qhooksCall(n, x, 8000));
+  if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
+    'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
+  const res = await qhooksCall('prepare_trade', {...req, ...(chain !== 'solana' && referrer ? {referrer} : {})}, 11000);
+  let plan = res?.structuredContent;
+  if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
+  if (res?.isError || !plan || typeof plan !== 'object' || Array.isArray(plan) || plan.error) {
+    const detail = [plan?.error, res?.content?.[0]?.text].find(v => typeof v === 'string' && v.trim() && !/^(?:\{|\[)/.test(v.trim()));
+    const reason = detail ? ' QHooks reported: “' + scrubUntrusted(detail, 280).text + '”' : '';
+    const next = /not enough tokens for this sell/i.test(detail || '')
+      ? 'Check the trader wallet’s token balance on the selected chain. Request a new sell quote with an amount within that balance, in raw units.'
+      : 'Check the chain, token address and amount, then retry the quote. If it still fails, check whether the token has a route on qhooks.com.';
+    return onboardingError('QHooks did not return an unsigned plan.' + reason, next);
+  }
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
-  let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
+  let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return onboardingError(e.message, 'Request a fresh quote. If this happens again, stop and check the route on qhooks.com.'); }
   return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
 }
 // tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
@@ -2410,15 +2472,27 @@ async function launchBoard(env, url) {
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 // The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
 // current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
-async function boardFor(env, ctx, {board = '', holder = null, lane = ''} = {}) {
-  const work = await liveWork(env, ctx), city = await readCityWork(env.QDB), now = Date.now();
-  const all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
-  let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
+async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0} = {}) {
+  const [work, city] = await Promise.all([
+    liveWork(env, ctx, sourceBudgetMs),
+    sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
+  ]);
+  const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
+  const readFirstSeen = () => env.USAGE?.get('jobs:firstSeen');
+  let map = null;
+  try {
+    const stored = await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
+    map = JSON.parse(stored || 'null');
+  } catch {}
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
+  // Only the regular board initializes the baseline. Treat listings as holder-first until it does.
+  const initializing = seed && !!sourceBudgetMs;
   let changed = seed;
-  for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
-  if (changed) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
-  return projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
+  for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed && !initializing ? 0 : now; changed = true; } }
+  if (changed && !initializing) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
+  const result = projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
+  return {...result, ...(initializing ? {firstLook: {...result.firstLook, initializing}} : {}),
+    ...(work?.refreshSources ? {refreshSources: work.refreshSources} : {})};
 }
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
@@ -2438,14 +2512,25 @@ async function cachedWork(env){
 const WORK_FRESH = 15 * 60_000;
 // A gather where every source failed is no observation: it never replaces the stored board.
 async function refreshWork(env){ const w = await gatherWork(); if (w.sources.some(x => x.ok)) await env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}); return w; }
-async function liveWork(env, ctx){
-  const c = await cachedWork(env), at = Date.parse(c?.at);
+async function liveWork(env, ctx, sourceBudgetMs = 0){
+  const c = await (sourceBudgetMs ? readDeadline(800, () => cachedWork(env)).catch(() => null) : cachedWork(env)), at = Date.parse(c?.at);
   // A stored board without per-source status is an old push (pre-#36): gather fresh instead of serving it.
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
-  try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
+  try {
+    const w = await gatherWork({sourceBudgetMs});
+    if (sourceBudgetMs) {
+      // The regular jobs board refresh owns the shared cache. Mark the refresh separately if we fall back.
+      if (!w.sources.some(x => x.ok) && Date.now() - at <= WORK_BOARD_MAX_AGE_MS && c?.sources?.some(x => x.ok))
+        return {...c, refreshSources: w.sources.map(({name, ok}) => ({name, ok}))};
+      return w;
+    }
+    if (!w.sources.some(x => x.ok)) return c;
+    ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}));
+    return w;
+  } catch { return c; }
 }
 // market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
-const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder}),
+const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3099,8 +3184,17 @@ async function routeRequest(req, env, ctx) {
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
-      try { const r = await catSelf(m.params.arguments?.cat, env, url.origin, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      const {cat, error} = catArg(m.params.arguments);
+      if (error) return ok(onboardingError(error, 'Call cat_self with your Cat number in cat, or call njc_self to learn about the City.'));
+      try {
+        const answer = await catSelf(cat, env, url.origin, ctx);
+        const needsRetry = answer.pending?.length || answer.payTo?.error || answer.record?.error || !answer.identity?.wallet;
+        const missingCat = /^No JazzCat #/.test(answer.payTo?.error || answer.record?.error || '');
+        const next = missingCat ? {do: 'Check that this Cat number exists on Robinhood Chain before retrying cat_self.'}
+          : {do: 'Call cat_self again in about 30 seconds for the missing parts.', call: {tool: 'cat_self', arguments: {cat}}};
+        const r = needsRetry ? {...answer, next} : answer;
+        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+      } catch { return ok(onboardingError('The Cat read is temporarily unavailable.', 'Retry cat_self in about 30 seconds.')); }
     }
     if (m.method === 'tools/call' && LAB_TOOLS.some(t => t.name === m.params?.name)) {
       try { const out = await labMcp(m.params.name, m.params.arguments || {}, env, {rpc: calls => rpcBatch(calls)});
@@ -3115,9 +3209,18 @@ async function routeRequest(req, env, ctx) {
         if (!actionsOn && r === r0 && Array.isArray(r0?.holder?.pass?.next_steps) && r0.holder.pass.next_steps.some(x => x?.sign != null))
           actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time, inside market_entry\'s holder pass; soon they will come only with the opt-in.');
         return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      catch (e) { return ok(e.status === 400
+        ? onboardingError(e.message, 'Call market_entry with one ERC-8004 id or a full 0x wallet in address. Omit optional fields for a public read.')
+        : onboardingError('The market entry read is temporarily unavailable.', 'Retry market_entry or call jobs_board for open work.')); }
     }
-    if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
+    if (m.method === 'tools/call' && m.params?.name === AGENT_TITLE_TOOL.name) {
+      try { const r = await agentTitle(m.params.arguments, {timeoutMs: 7500, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) {
+        if (e.status === 400) return ok(onboardingError(e.message, 'Call agent_title with one ERC-8004 id or one full 0x wallet in address.'));
+        if (e.status === 404) return ok(onboardingError(e.message, 'Check the ID or wallet on Robinhood Chain. If you have the wallet, look it up with address.'));
+        return ok(onboardingError('The title source did not answer with a usable title.', 'Retry agent_title in about 30 seconds. Verify the title before relying on it.'));
+      }
+    }
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
@@ -3277,10 +3380,10 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && QHOOKS_TOOLS.some(t => t.name === m.params?.name)) {
       // The City's referrer is an EVM wallet; QHooks refuses it for Solana ("Invalid referrer"), so Solana plans go
       // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
-      const a = m.params.arguments || {}, sol = String(a.chain || '').toLowerCase() === 'solana', referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
+      const a = m.params.arguments || {}, sol = isSolana(a.chain), referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
       const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer))
         : m.params.name === 'qhooks_trade'
-        ? await qhooksTrade(a, referrer)
+        ? await qhooksTrade(normalizeQhooksInput(a), referrer)
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(scrubProse(res));
     }
@@ -3382,6 +3485,8 @@ async function routeRequest(req, env, ctx) {
       }
       return ok({...challenge('Payment required'), _meta: v1Meta(null)});
     }
+    if (m.method === 'tools/call') return json({jsonrpc: '2.0', id: m.id, error: {code: -32602,
+      message: 'Unknown tool. Call find_tool with a description of what you want to do, then use the returned name.'}});
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
 }
 let TELE_OPTS = null;
