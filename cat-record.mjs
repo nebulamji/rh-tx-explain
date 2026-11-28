@@ -36,7 +36,13 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
   // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
   const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
   const byAsset = js => js.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {});
-  const paid = rows.filter(r => Number(r.amount) > 0), anchors = rows.length - paid.length;
+  // laptop 11-28 (cat-names found it): the Book also carries City Job release rows (xchain-book: label 'City Job …', buyer = the
+  // job's taker, token 0x0, the pay in the job's own asset) and $JAZZ burn rows. Neither is this Cat being paid for work: a job
+  // row named Bucks as the 'buyer' of 180,200 $JAZZ paid TO Bucks, and the record booked it as 180,200 USDG to Cat #1. Jobs are
+  // read from the City Jobs receipts (cityJobs below), with the right asset and direction; here they are only counted.
+  const jobRow = r => /^City Job /.test(String(r.label || '')), burnRow = r => /^burn: /.test(String(r.label || ''));
+  const paid = rows.filter(r => Number(r.amount) > 0 && !jobRow(r) && !burnRow(r)), jobRows = rows.filter(jobRow).length, burnRows = rows.filter(burnRow).length;
+  const anchors = rows.length - paid.length - jobRows - burnRows;
   const byBuyer = new Map();
   for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
   const chainPayers = income?.error ? null : (income?.payers || []).filter(p => p.kind === 'outside');
@@ -56,7 +62,8 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     rule: 'Joined by what each payment was for. USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
     paidWork: {source: 'the Book (ReceiptBook v1 rows 1-242, v2 after), rows for this Cat with an amount', rows: paid.length, usdgReported: sum(paid),
       byPayer: [...byBuyer.values()].map(b => ({...b, usdg: Math.round(b.usdg * 1e6) / 1e6})).sort((a, b) => b.usdg - a.usdg),
-      note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.'},
+      note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.',
+      leftOut: {jobRows, burnRows, why: 'City Job release rows and $JAZZ burn rows in the Book are not this Cat being paid: jobs are in cityJobs, from the receipts, with their own asset and payee.'}},
     anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
       differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.'} : {})} : {error: income?.error || 'not read'},
