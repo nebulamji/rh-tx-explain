@@ -1797,7 +1797,7 @@ const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_
 export const ACTIONS = Object.freeze({cat_name: true, award_job: true, buy_jazz: true, qhooks_trade: true, cat_trade: true, qhooks_launch: true, bull_deal: true, montra_launch: true,
   pump_launch: true, pons_launch: true, stake_kit_setup: true, stake_kit_tx: true, bull_release: true, cat_bind_leg: true, cat_orbio_ask: true, cat_orbio_tool: true, cat_orbio: true, cat_sets: true, cat_texel: true,
   take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false, relay_cancel: false, cat_call_post: false,
-  cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_portal: false, cat_call_plan: false, relay_message: false});
+  cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_call_plan: false, relay_message: false});
 export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, name);
 // holder_pass on a read-only connection under enforce (Codex #242): the pass without its signing texts.
 export const hasSignTexts = out => Array.isArray(out?.next_steps) && out.next_steps.some(x => x?.sign != null);
@@ -1807,6 +1807,8 @@ export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.ma
 export const ACTION_MODES = Object.freeze({
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
   cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
+  // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
+  cat_portal: {arg: '*', on: a => a.walk === true || a.enter != null, destructive: false, says: 'walk or enter (walk prepares a signature; enter forwards the one you signed)'},
   cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
   // Merged with main 11-28: cat_name reads a Cat's name with {cat}; with name, clear or a reservation tx it prepares the
   // holder's Sign-In-with-Ethereum signature and the unsigned $JAZZ transfer to the burn (it spends the holder's $JAZZ).
@@ -3053,6 +3055,9 @@ async function routeRequest(req, env, ctx) {
       try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
         // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
         const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
+        // Warn mode: signing texts inside market_entry's holder pass carry the same notice as holder_pass's own.
+        if (!actionsOn && r === r0 && Array.isArray(r0?.holder?.pass?.next_steps) && r0.holder.pass.next_steps.some(x => x?.sign != null))
+          actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time, inside market_entry\'s holder pass; soon they will come only with the opt-in.');
         return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }

@@ -131,3 +131,14 @@ test('Codex on #242 (journey): the brief says what warn and enforce do; the full
   const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
   assert.match(src, /const r = env\.MCP_ACTIONS === 'enforce' && !actionsOn && Array\.isArray\(r0\?\.holder\?\.pass\?\.next_steps\) \? \{\.\.\.r0, holder: \{\.\.\.r0\.holder, pass: holderPassReadOnly\(r0\.holder\.pass\)\}\} : r0;/, 'market_entry applies the same gate to its holder pass');
 });
+
+test('Codex on #242 round 2 (journey): cat_portal reads without the opt-in, walk/enter are actions; market_entry warns like holder_pass; the brief names forwarded requests', async () => {
+  const {isActionCall} = await import('./worker.mjs');
+  assert.equal(isActionCall('cat_portal', {cat: 1}), false, 'where a Cat lives: a read');
+  assert.equal(isActionCall('cat_portal', {cat: 1, walk: true}), true); assert.equal(isActionCall('cat_portal', {cat: 1, enter: {msg: 'm', sig: '0x'}}), true);
+  assert.equal(ACTIONS.cat_portal, undefined);
+  const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /if \(!actionsOn && r === r0 && Array\.isArray\(r0\?\.holder\?\.pass\?\.next_steps\) && r0\.holder\.pass\.next_steps\.some\(x => x\?\.sign != null\)\)\n {10}actionNotice \|\|=/, 'market_entry warns in warn mode');
+  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), {}, {waitUntil() {}})).json();
+  assert.match(JSON.stringify(init.result), /pass on a request you signed yourself/);
+});
