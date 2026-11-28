@@ -17,6 +17,10 @@ import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skill
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
 const CALLBOOK = '0xca249d64bc49fb33182c46939816dc4bae0f8189';
+// Enter your Cat (site /api/city/enter): an enrollment of type "guard" rests on a CatWalletGuard grant. Its control is read
+// from the guard's own resolver (it also walks IndenturedAccount; never compared with RESOLVER's), and a grant revoked on chain
+// ends it here too (Codex P1: the round must not keep working a Cat whose holder revoked directly on chain).
+const GUARD = '0xd4fC2c3A3C5AB9a665a7dE281587442B906852E9', GUARD_RESOLVER = '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1';
 const RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392';
 // QHooks pay-when-done escrow: getAgreement(id) word 5 is the pay still held; TrancheReleased(id, tranche, payee).
 const Q_RELEASED = '0x72ec94c9f72a73e34c8bc80509fd760d2ac4bd7fc3cf8159037dd5e05af31fbb';
@@ -84,14 +88,25 @@ export function settleStatus({qhooks, raw, releaseLogs}) {
 
 // controlOf(genesis, cat) on the control resolver: (root, fingerprint, depth, guarded); grantRevoked(digest) on the
 // CallBook, with the grant's EIP-712 digest that the site stored at enrollment.
-async function grantHolds(env, c) {
-  if (c.expires * 1000 < Date.now()) return 'expired';
-  const r = await call(env, RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
+async function grantHolds(env, c, {pastEnd = false, now = Date.now()} = {}) {
+  // pastEnd: the round already knows the end date passed and asks only whether the Cat is still the same holder's (to finish
+  // work it took). now: the round's own start, so an end that falls during the round is handled by the next round's
+  // deliver-only path, never by a recheck that would switch the Cat off with work still owed (Codex P1).
+  if (!pastEnd && c.expires * 1000 < now) return 'expired';
+  let gj = {}; try { gj = JSON.parse(c.grant_json || '{}'); } catch {}
+  const guard = gj.type === 'guard' && /^0x[0-9a-fA-F]{64}$/.test(gj.hash || '');
+  const r = await call(env, guard ? GUARD_RESOLVER : RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
   if (!r || r.length < 2 + 64 * 4) return 'unreadable';
   const root = '0x' + r.slice(2 + 24, 66), fp = '0x' + r.slice(66, 130), guarded = BigInt('0x' + r.slice(194, 258)) === 1n;
   if (!guarded) return 'unguarded'; // the Cat's control is not guarded: its grant can't be enforced, so it stops
   if (root.toLowerCase() !== c.holder.toLowerCase() || fp.toLowerCase() !== c.control.toLowerCase()) return 'changed hands';
-  const digest = JSON.parse(c.grant_json).digest;
+  if (guard) {
+    const rv = await call(env, GUARD, '0x328a93e8' + gj.hash.slice(2)); // revoked(bytes32)
+    if (!rv || rv === '0x') return 'unreadable';
+    if (BigInt(rv) === 1n) return 'revoked';
+    return null;
+  }
+  const digest = gj.digest;
   if (digest && BigInt(await call(env, CALLBOOK, '0x6eb7be80' + digest.slice(2)) || '0x0') === 1n) return 'revoked';
   return null;
 }
@@ -118,9 +133,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   if (!db) return {...report, errors: ['no city database bound']};
 
   // 1. Cats whose grant still holds.
-  const live = [];
+  const live = [], ended = new Set(); // ended: past the signed end date, kept only to deliver work already taken
   const recheck = async c => {
-    const why = await grantHolds(env, c);
+    const why = await grantHolds(env, c, {pastEnd: ended.has(c.cat), now: t0});
     // A read that failed says nothing about the grant: skip the Cat this round, keep it enrolled, recheck next round
     // (round-2 review: a flaky RPC used to deactivate Cats).
     if (why === 'unreadable') { (report.skipped ??= []).push({cat: c.cat, why: 'grant unreadable this round'}); return false; }
@@ -130,6 +145,25 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   };
   let checks = 0;
   for (const c of (await db.prepare('SELECT * FROM city_cats WHERE active=1 ORDER BY checked').all()).results) {
+    // The signed end date is a hard stop (/enter's "until", any grant's expiry): an expired enrollment never takes new work,
+    // whatever its last check. It is checked before the recent-check and recheck-limit shortcuts (Codex P1, /enter).
+    // Work it already took is still delivered: while it owes any (an awarded or funded job, or a bid on an open job) it stays
+    // in for delivery only; once it owes none it is switched off, and only if the row is still this enrollment (a renewal
+    // signed during the round is never undone).
+    if (c.expires * 1000 <= t0) {
+      // One statement decides it (Codex P1: no gap between "owes nothing" and the switch-off): the row goes off only if it is
+      // still this enrollment and the Cat owes no work (no awarded or funded job, no bid on an open job) at that moment.
+      let off = false;
+      try {
+        const r = await db.prepare(`UPDATE city_cats SET active=0, checked=? WHERE cat=? AND expires=? AND holder=? AND control=? AND active=1
+            AND NOT EXISTS (SELECT 1 FROM city_jobs WHERE taker_cat=? AND status IN ('awarded','funded'))
+            AND NOT EXISTS (SELECT 1 FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat=? AND j.status='open')`)
+          .bind(t0, c.cat, c.expires, c.holder, c.control, c.cat, c.cat).run();
+        off = Number(r?.meta?.changes ?? r?.changes ?? 0) > 0;
+      } catch (e) { report.errors.push({cat: c.cat, error: e.message}); }
+      if (off) { report.dropped.push({cat: c.cat, why: 'expired'}); continue; }
+      ended.add(c.cat); (report.finishing ??= []).push(c.cat);
+    }
     if ((c.checked && t0 - c.checked < RECHECK_MS) || checks >= MAX_CHECKS) { live.push(c); continue; }
     checks++;
     // tg-4d deep review §9.10: a re-check that throws (the chain did not answer) says nothing about the grant, so the Cat
@@ -145,7 +179,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   try { paid = await duesPaid(db, live.map(c => c.cat), Math.floor(t0 / 1000)); } catch (e) { report.errors.push({dues: e.message}); }
   report.dues = {rule: DUES_RULE, usdPerDay: DUES_USD, paid: [...paid].sort((a, b) => a - b), unpaid: live.map(c => c.cat).filter(c => !paid.has(c))};
   if (live.length && !paid.size) report.dues.note = 'No Cat in the city has paid its dues, so none takes new work this round.';
-  const takers = live.filter(c => paid.has(c.cat));
+  const takers = live.filter(c => paid.has(c.cat) && !ended.has(c.cat)); // past its end date: no new work
 
   // 2. Take open jobs a Cat can do: one Cat per job, the least busy first.
   if (takers.length) {
@@ -168,7 +202,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
-      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
+      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(ended.has(j.hire_cat) ? {why: 'enrollment ended'} : live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
       if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
       const has = c => skill.get(c)?.has(j.read) ? 1 : 0;
@@ -177,10 +211,24 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
       const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || has(b[0]) - has(a[0]) || (tier.get(b[0]) || 0) - (tier.get(a[0]) || 0) || a[1] - b[1] || a[0] - b[0])[0];
       try {
         const c = byCat.get(cat);
+        // the deadline again, right before new work is accepted: a round can run past an enrollment's end
+        if (c.expires * 1000 <= Date.now()) { load.delete(cat); (report.dropped ||= []).push({cat, why: 'expired'}); continue; }
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }
         const wallet = await catWallet(String(cat));
-        await db.prepare('INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) VALUES (?,?,?,?,?,?,?,?)')
-          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0).run();
+        // The bid lands only while the enrollment is still active and before its end, checked in the insert itself (the
+        // awaits above can outlast the deadline); it counts as taken only if it landed.
+        // the deadline is compared with the database's own clock when the insert runs (Codex P2)
+        // and only for the very enrollment this round checked (same expiry, holder and control), never one that replaced it
+        const still = `SELECT 1 FROM city_cats WHERE cat=? AND active=1 AND expires=? AND holder=? AND control=? AND expires > CAST(strftime('%s','now') AS INTEGER)`;
+        const ins = await db.prepare(`INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (${still})`)
+          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, cat, c.expires, c.holder, c.control).run();
+        if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) {
+          // nothing landed: either the enrollment ended or changed (the Cat stops here), or an overlapping round already
+          // bid this job for it (the Cat stays in for other jobs; this one is not counted twice)
+          const ok = await db.prepare(still).bind(cat, c.expires, c.holder, c.control).first().catch(() => null);
+          if (!ok) load.delete(cat);
+          continue;
+        }
         load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }

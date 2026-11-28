@@ -58,3 +58,24 @@ test('a stale pending fee is reconciled from the payment ledger: settled = paid 
   assert.deepEqual(await feeSettlement(db, 'dddddddddddd', NOW), {state: 'none'});
   assert.deepEqual(await feeSettlement({prepare: () => ({bind: () => ({all: async () => { throw new Error('D1 down'); }})})}, 'aaaaaaaaaaaa'), {state: 'unknown'}, 'an unreadable ledger refuses');
 });
+test('Enter your Cat: a "guard" enrollment is read on the guard\'s resolver and ends when its grant is revoked on chain (Codex P1)', async () => {
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const cats = () => [{cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: 0, grant_json: JSON.stringify({type: 'guard', hash})}];
+  const w = v => BigInt(v).toString(16).padStart(64, '0');
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + w(0) + w(1); // root, fingerprint, depth, guarded
+  for (const [revoked, expect] of [[1n, 'revoked'], [0n, null]]) {
+    const seen = []; const real = globalThis.fetch;
+    globalThis.fetch = async (u, init) => { const b = JSON.parse(init.body), reqs = Array.isArray(b) ? b : [b];
+      const out = reqs.map(r => { const to = r.params?.[0]?.to?.toLowerCase(); seen.push(to);
+        return {jsonrpc: '2.0', id: r.id, result: to === '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1' ? control : to === '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9' ? '0x' + w(revoked) : '0x'}; });
+      return Response.json(Array.isArray(b) ? out : out[0]); };
+    try {
+      const db = fakeDb(cats());
+      const r = await cityRound({QDB: db}, {run: {}, catWallet: async () => '0x' + 'c'.repeat(40), jazzOf: async () => '0x0', skillsOf: async () => new Set()});
+      assert.ok(seen.includes("0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1") && !seen.includes('0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d'), 'control read on the guard\'s resolver only');
+      assert.ok(seen.includes('0xd4fc2c3a3c5ab9a665a7de281587442b906852e9'), 'the guard was asked whether the grant is revoked');
+      if (expect) { assert.ok(r.dropped.some(d => d.cat === 7 && d.why === 'revoked')); assert.equal(r.enrolled, 0); }
+      else assert.equal(r.enrolled, 1, 'a live guard grant keeps the Cat in');
+    } finally { globalThis.fetch = real; }
+  }
+});
