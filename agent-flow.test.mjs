@@ -20,7 +20,7 @@ const kvOf = v => ({get: async k => (k === AGENT_FLOW_KEY ? v : null), put: asyn
 test('summary (free): counts, status, top pools by pair only; nothing stored yet says so', async () => {
   assert.equal((await agentFlowSummary({}, {kv: kvOf(null), clock: () => now})).published, false);
   const r = await agentFlowSummary({}, {kv: kvOf(rep()), clock: () => now});
-  assert.equal(r.complete, true); assert.equal(r.counts.tradingWallets, 2); assert.equal(r.counts.swaps, 7);
+  assert.equal(r.indexComplete, true); assert.equal(r.counts.tradingWallets, 2); assert.equal(r.counts.swaps, 7);
   assert.deepEqual(Object.keys(r.topPools[0]).sort(), ['agentWallets', 'pair', 'rank', 'swaps'], 'no pool ids, no wallets in the free summary');
   assert.match(r.topPools[1].pair, /withheld/); assert.equal(r.full.tool, 'agent_flow_full');
   assert.equal(r.sinceYesterday, undefined, 'the diff is in the paid read'); assert.equal(r.top, undefined);
@@ -38,10 +38,12 @@ test('full (paid): the table with pool ids, the diff, one pool with its wallets,
   await assert.rejects(agentFlowFull({}, {kv: kvOf({schema: 'x'})}), /not an agent-flow index/);
   await assert.rejects(agentFlowFull({}, {kv: kvOf(rep({rows: [{kind: 'v9'}]}))}), /malformed/);
   const inc = await agentFlowFull({}, {kv: kvOf(rep({complete: false, fails: {v4swap: 2}})), clock: () => now + 40 * 3600e3});
-  assert.equal(inc.complete, false); assert.equal(inc.failedReads, 2); assert.match(inc.status, /INCOMPLETE/); assert.equal(inc.stale, true);
+  assert.equal(inc.indexComplete, false); assert.equal(inc.failedChainReads, 2);
+  const {incompleteRead} = await import('./paid-complete.mjs');
+  assert.equal(incompleteRead(inc), false, 'a stored INCOMPLETE index is served (labelled), not refused as a failed read'); assert.match(inc.status, /INCOMPLETE/); assert.equal(inc.stale, true);
 });
 test('a JazzCat holder reads the full index free: signed key, then the chain; capped, refundable; a $JAZZ-only wallet is not this pass', async () => {
-  const raw = new DatabaseSync(':memory:'); raw.exec('CREATE TABLE njc_holder_read_quota (wallet TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (wallet, day))');
+  const raw = new DatabaseSync(':memory:'); raw.exec((await import('node:fs')).readFileSync(new URL('./migrations/0001-holder-read-quota.sql', import.meta.url), 'utf8')); // the real schema, CHECK (used >= 1)
   const env = {QDB: d1(raw)}, signer = async () => ({address: W1, at: 1, day: 'd'}), clock = () => now;
   const p = await catFlowPass('key', env, {signer, perk: async () => ({kind: 'cat', cats: 1}), rpc: null, clock});
   assert.equal(p.address, W1); assert.equal(p.left, FLOW_CAT_CAP - 1);
@@ -50,6 +52,9 @@ test('a JazzCat holder reads the full index free: signed key, then the chain; ca
   assert.ok(await catFlowPass('key', env, {signer, perk: async () => ({kind: 'cat-wallet', cat: 1}), rpc: null, clock}), 'a Cat\'s own wallet counts');
   await refundCatFlow(env, W1, p.day);
   assert.equal(raw.prepare("SELECT used FROM njc_holder_read_quota WHERE wallet = 'flow-cat:' || ?").get(W1).used, 1);
+  await refundCatFlow(env, W1, p.day);
+  assert.equal(raw.prepare("SELECT used FROM njc_holder_read_quota WHERE wallet = 'flow-cat:' || ?").get(W1), undefined, 'the last refund deletes the row (CHECK used >= 1)');
+  await catFlowPass('key', env, {signer, perk: async () => ({kind: 'cat'}), rpc: null, clock});
   raw.exec(`UPDATE njc_holder_read_quota SET used = ${FLOW_CAT_CAP}`);
   assert.equal(await catFlowPass('key', env, {signer, perk: async () => ({kind: 'cat'}), rpc: null, clock}), null, 'past the daily cap');
 });

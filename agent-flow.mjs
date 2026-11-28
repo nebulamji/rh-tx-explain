@@ -8,6 +8,7 @@
 //   JazzCat holders (the same signed key, then the chain: the wallet holds a Cat or is a Cat's own wallet).
 // It never computes on chain, signs or moves anything. Token symbols in `pair` are their creators' text: scrubbed.
 import {scrubUntrusted} from './checkup.mjs';
+import {refundQuota} from './holder-entitlement.mjs';
 
 export const AGENT_FLOW_SCHEMA = 'njc-agent-flow/v1';
 export const AGENT_FLOW_KEY = 'agent-flow:latest:v1';
@@ -38,7 +39,9 @@ async function load(kv) {
 
 const head = (rep, clock) => {
   const age = clock() - Date.parse(rep.at), failed = Object.values(rep.fails || {}).reduce((s, n) => s + (Number(n) || 0), 0), complete = rep.complete === true && failed === 0;
-  return {schema: AGENT_FLOW_SCHEMA, at: rep.at, ageHours: Math.round(age / 360e3) / 10, stale: age > AGENT_FLOW_STALE_MS, complete, failedReads: failed,
+  // `indexComplete`, not `complete`: the paid path reads `complete: false` as a read that failed and refuses it (Codex #272).
+  // Serving a stored INCOMPLETE index is a whole answer; it says so in `status` and `failedChainReads`.
+  return {schema: AGENT_FLOW_SCHEMA, at: rep.at, ageHours: Math.round(age / 360e3) / 10, stale: age > AGENT_FLOW_STALE_MS, indexComplete: complete, failedChainReads: failed,
     status: complete ? 'COMPLETE: every chain read answered' : `INCOMPLETE: ${failed} chain reads failed; counts are a lower bound`,
     counts: {agentWallets: rep.agentWallets, agentTxs: rep.agentTxs, tradingWallets: rep.tradingWallets, swaps: rep.swaps, pools: rep.pools}};
 };
@@ -104,4 +107,5 @@ export async function catFlowPass(header, env, {signer, perk, rpc, clock = () =>
   if (!Number.isSafeInteger(used?.used) || used.used < 1 || used.used > FLOW_CAT_CAP) return null;
   return {address: s.address, kind: p.kind, left: FLOW_CAT_CAP - used.used, day};
 }
-export const refundCatFlow = (env, wallet, day) => env?.QDB?.prepare ? env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>0').bind('flow-cat:' + String(wallet).toLowerCase(), day).run().catch(() => null) : null;
+// Codex #272: the table's CHECK (used >= 1) forbids 0, so the refund deletes at 1 (refundQuota), as the holder and guard refunds do.
+export const refundCatFlow = (env, wallet, day) => refundQuota(env, 'flow-cat:' + String(wallet).toLowerCase(), day);

@@ -1309,6 +1309,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // agent_flow_full (laptop 11-28): free for JazzCat holders too, on the same signed holder key (agent-flow.mjs).
   const catHolder = !pass && perks && url.pathname === '/x402/agent-flow' ? await catPass(req).catch(() => null) : null;
   if (catHolder) { let result; try { result = await work(); } catch (e) { await refundCatFlow(HOLDER_ENV, catHolder.address, catHolder.day); return json({error: e.message, freeReadReturned: true}, 400); }
+    // Codex #272: the same incomplete-result rule as the holder-key branch and MCP's freeRead.
+    if (incompleteRead(result)) { await refundCatFlow(HOLDER_ENV, catHolder.address, catHolder.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: catPaid(catHolder)}), {headers: H402}); }
   if (pass) { let result; try { result = await work(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
