@@ -125,12 +125,15 @@ export async function holderChain(rpc, wallet, max = 3) {
 // that Cat's ACTIVE stored grant (city_guard_grants + city_cats, the store the jobs API reads) is live and names one of
 // the City's agents, its holder chose the 'lab' lane for that grant's control, and the CatWalletGuard's own check passes
 // on chain right now (never cached; no answer = no). Every OURS, judge and holder-chain check still applies.
-// BEFORE turning the flag on (all three, in order): (1) migration 0013 is applied; (2) the site lets a holder choose the
+// BEFORE turning the flag on (in order): (1) migration 0013 is applied, then LAB_CITY_SCHEMA=on (opening times and labels); (2) the site lets a holder choose the
 // 'lab' lane (it isn't in the site's LANES or /api/city/modes yet: claude-6's change, dark there too), so cat_modes can
 // hold it through the supported flow; (3) the City runner has a seat-fee pay path from the Cat's wallet (tg-4d, P1-7).
 export const CITY_SEATS = {guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', operator: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9',
   outsideFirstSec: 72 * 3600, capPerJob: 3, label: 'City-operated for its holder'};
 export const citySeatsOn = env => env?.LAB_CITY_SEATS === 'on';
+// The schema flag: migration 0013 is applied. Opening times are tracked and City labels shown whenever it is on, even with
+// City seats off, so turning seats off never resets the outside-first window or hides provenance. LAB_CITY_SEATS implies it.
+export const citySchemaOn = env => env?.LAB_CITY_SCHEMA === 'on' || citySeatsOn(env);
 const cityOperatorOf = env => lower(env?.CITY_OPERATOR || CITY_SEATS.operator);
 const h32 = n => BigInt(n).toString(16).padStart(64, '0'), a32 = a => String(a).slice(2).toLowerCase().padStart(64, '0');
 const CHECK_SIG = 'check((address,uint256,address,bytes32,address,address,address[],bytes4[],uint256,uint256,uint64,uint256),bytes)';
@@ -206,9 +209,12 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   let live = await liveSeat();
   // A holder who withdrew the lab lane takes back an UNPAID City-operated seat with their own signed entry (a paid one runs
   // out on its own: fees aren't refunded). Its submissions, if any, keep what they were.
-  if (live && live.city_operated && !cityOp && ['gating', 'gated'].includes(live.status) && !(await cityLabGrant(env, live.wallet, {rpc}).catch(() => null))) {
-    await db.prepare("UPDATE lab_seats SET status='expired', reason='the holder took the seat back from the City' WHERE id=? AND status IN ('gating','gated')").bind(live.id).run();
-    live = await liveSeat();
+  if (live && live.city_operated && ['gating', 'gated'].includes(live.status)) {
+    const g = await cityLabGrant(env, live.wallet, {rpc}).catch(() => null);
+    if (!g || g.holder !== lower(live.city_holder)) { // consent withdrawn, or the Cat changed hands: the old unpaid seat is unusable
+      await db.prepare("UPDATE lab_seats SET status='expired', reason='replaced: the holder withdrew the lab lane or the Cat changed hands' WHERE id=? AND status IN ('gating','gated')").bind(live.id).run();
+      live = await liveSeat();
+    }
   }
   if (live) return {seat: seatView(live), note: 'This agent already has a seat.', ...payNext(live)};
   // A refused agent waits 7 days before the gate reads it again (the X spam gate is not a free retry loop).
@@ -258,6 +264,7 @@ export async function labPay(req, url, env, {x402Charge, erc8004, rpc}) {
   let reserved = false;
   // Robinhood Chain USDG only: seat fees fund the grades, which BrainChain takes in USDG on Robinhood Chain.
   const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
+    if (s.city_operated && (!citySeatsOn(env) || (await cityLabGrant(env, s.wallet, {rpc}))?.holder !== lower(s.city_holder))) throw Error('This City-operated seat is no longer usable (City seats closed, or the Lab lane withdrawn); nothing was charged.');
     const r = await db.prepare("UPDATE lab_seats SET status='paying', paying_at=? WHERE id=? AND (status='gated' OR (status='paying' AND paying_at < ?))").bind(now(), id, now() - 600).run();
     if (!r.meta?.changes) throw Error('This seat is no longer payable; nothing was charged.');
     reserved = true; return null;
@@ -309,7 +316,7 @@ export async function labSubmit(env, body, {rpc, fetcher} = {}) {
       WHERE (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND created > ?) < ?
         AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?${s.city_operated ? `
         AND (SELECT status FROM lab_jobs WHERE id=?)='open' AND (SELECT opened_at FROM lab_jobs WHERE id=?) <= ?
-        AND (EXISTS (SELECT 1 FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.agent_id=? AND x.job=? AND x.status IN ${CITY_LIVE})
+        AND (EXISTS (SELECT 1 FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.agent_id=? AND y.city_operated=1 AND x.job=? AND x.status IN ${CITY_LIVE})
           OR (SELECT COUNT(DISTINCT y.agent_id) FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}) < ?)` : ''}`)
       .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat,
         ...(s.city_operated ? [job, job, t - CITY_SEATS.outsideFirstSec, s.agent_id, job, job, CITY_SEATS.capPerJob] : [])).run();
@@ -318,7 +325,7 @@ export async function labSubmit(env, body, {rpc, fetcher} = {}) {
     if (s.city_operated) {
       const jj = await db.prepare('SELECT status, opened_at FROM lab_jobs WHERE id=?').bind(job).first();
       if (!jj || jj.status !== 'open' || !(jj.opened_at <= t - CITY_SEATS.outsideFirstSec)) return fail(`Job ${job} changed while this was sent; City-operated Cats work a job only after outside agents have had it for ${CITY_SEATS.outsideFirstSec / 3600} hours.`, 409);
-      const mine = await db.prepare(`SELECT 1 AS y FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.agent_id=? AND x.job=? AND x.status IN ${CITY_LIVE}`).bind(s.agent_id, job).first();
+      const mine = await db.prepare(`SELECT 1 AS y FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.agent_id=? AND y.city_operated=1 AND x.job=? AND x.status IN ${CITY_LIVE}`).bind(s.agent_id, job).first();
       const c = await db.prepare(`SELECT COUNT(DISTINCT y.agent_id) AS n FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}`).bind(job).first();
       if (!mine && Number(c?.n) >= CITY_SEATS.capPerJob) return fail(`At most ${CITY_SEATS.capPerJob} City-operated Cats work one job at a time.`, 429); }
     const day = await db.prepare('SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND created > ?').bind(seatId, t - 86400).first();
@@ -338,7 +345,7 @@ export function submissionView(r, {withSeat = null} = {}) {
 export async function labStatus(env, q) {
   const db = env.QDB; if (!db) return fail('The Lab is unavailable right now.', 503);
   if (q.submission) {
-    const r = /^L[0-9a-f]{16}$/.test(q.submission) && await db.prepare(`SELECT s.*, t.agent_id${citySeatsOn(env) ? ', t.city_operated' : ''} FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id WHERE s.id=?`).bind(q.submission).first();
+    const r = /^L[0-9a-f]{16}$/.test(q.submission) && await db.prepare(`SELECT s.*, t.agent_id${citySchemaOn(env) ? ', t.city_operated' : ''} FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id WHERE s.id=?`).bind(q.submission).first();
     if (!r) return fail('No such submission.', 404);
     return {untrusted: UNTRUSTED, submission: {...submissionView(r, {withSeat: r}), description: show(r.description, LAB.limits.descriptionChars)}};
   }
@@ -356,7 +363,7 @@ export async function labBoard(env) {
   const st = await state(db);
   const [jobs, subs, seats, events, rs] = await Promise.all([
     db.prepare('SELECT * FROM lab_jobs ORDER BY id').all(),
-    db.prepare(`SELECT s.*, t.agent_id${citySeatsOn(env) ? ', t.city_operated' : ''} FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id ORDER BY s.created DESC LIMIT 50`).all(),
+    db.prepare(`SELECT s.*, t.agent_id${citySchemaOn(env) ? ', t.city_operated' : ''} FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id ORDER BY s.created DESC LIMIT 50`).all(),
     db.prepare("SELECT COUNT(*) AS n FROM lab_seats WHERE status='active' AND expires_at > ?").bind(now()).first(),
     db.prepare("SELECT * FROM lab_events WHERE kind IN ('halt','resume','open','close','ruleset','fix','receipt') ORDER BY seq DESC LIMIT 50").all(),
     db.prepare("SELECT data FROM lab_events WHERE kind='ruleset' ORDER BY seq DESC LIMIT 1").first()]); // read on its own (Codex #247)
@@ -423,7 +430,7 @@ export async function runnerUpdate(env, body, {runner} = {}) {
       if (op.gradeUsed) await db.prepare('UPDATE lab_seats SET grades_used = grades_used + 1 WHERE id = (SELECT seat_id FROM lab_submissions WHERE id=?)').bind(op.id).run();
       if (set.length) await db.prepare(`UPDATE lab_submissions SET ${set.map(k => `${k}=?`).join(', ')}, updated=? WHERE id=?`).bind(...set.map(k => op[k] === null ? null : String(op[k]).slice(0, 300)), now(), op.id).run();
     } else if (op.op === 'job' && /^\d{3}$/.test(op.id) && ['open', 'queued', 'closed', 'done'].includes(op.status)) {
-      if (citySeatsOn(env)) await db.prepare(`INSERT INTO lab_jobs (id, title, tool, status, spec_url, pay, city_job, updated, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ?='open' THEN ? END)
+      if (citySchemaOn(env)) await db.prepare(`INSERT INTO lab_jobs (id, title, tool, status, spec_url, pay, city_job, updated, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ?='open' THEN ? END)
         ON CONFLICT(id) DO UPDATE SET title=excluded.title, tool=excluded.tool, spec_url=excluded.spec_url, pay=excluded.pay, city_job=excluded.city_job, updated=excluded.updated,
           opened_at=CASE WHEN excluded.status='open' AND lab_jobs.status<>'open' THEN excluded.updated WHEN excluded.status='open' THEN COALESCE(lab_jobs.opened_at, excluded.updated) ELSE lab_jobs.opened_at END,
           status=excluded.status`) // one statement: a reopened job is never seen with its old window (opened_at is set before status, from the old row)
