@@ -5,7 +5,7 @@ const word = n => BigInt(n).toString(16).padStart(64, '0'), aw = a => a.slice(2)
 const ZERO = '0x' + '0'.repeat(40);
 export function qhooksPlan({chainId = 4663, token, side = 'buy', amountIn, trader, net = 1_000_000n, slip = 100, deadline = Math.floor(Date.now() / 1000) + 300, approve = side === 'sell', router = QHOOKS_ROUTERS[chainId], minOut} = {}) {
   const min = minOut ?? BigInt(net) * BigInt(10000 - slip) / 10000n, [tin, tout] = side === 'buy' ? [ZERO, token] : [token, ZERO];
-  const data = '0xa1dfd5d8' + word(0x1ff3684fn) + word(0x140) + aw(tin) + aw(tout) + word(amountIn) + word(min) + word(side === 'buy' ? 1 : 0) + word(100) + word(deadline) + word(0);
+  const data = '0xa1dfd5d8' + aw('0x0000000000001ff3684f28c67538d4d072c22734') + word(0x140) + aw(tin) + aw(tout) + word(amountIn) + word(min) + word(side === 'buy' ? 1 : 0) + word(100) + word(deadline) + word(0);
   const trade = {to: router, data, value: side === 'buy' ? '0x' + BigInt(amountIn).toString(16) : '0x0', chainId: String(chainId)};
   const ap = {to: token, data: '0x095ea7b3' + aw(router) + word(amountIn), value: '0x0', chainId: String(chainId)};
   const transactions = approve ? [ap, trade] : [trade];

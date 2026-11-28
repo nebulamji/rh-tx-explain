@@ -525,10 +525,12 @@ test('house social: replies only, to a named X post, no link, quote, poll or thr
     [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video', extra: 1}]}), /one video/], [reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'gif'}]}), /one video/]];
   for (const [args, why] of bad) await assert.rejects(orbioTool('7', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).length, 0); assert.equal(rows(f).length, 0);
-  for (const text of ['Your JazzCat #7, drawn back by JazzCat #1. 0.05 of a vibe, e.g. this.', 'gm @catfan: $JAZZ city art'])
+  for (const text of ['Your JazzCat #7, drawn back by JazzCat #1. 0.05 of a vibe, e.g. this.', 'gm @catfan: $JAZZ city art']) {
     assert.equal((await orbioTool('7', {name: 'social.post', arguments: reply({text})}, f.deps, {runtime: true})).tool, 'social.post');
+    f.state.clock += 301 * 1000; } // one @JAZZCATSOL clock: posts >= 5 min apart
   const v = await orbioTool('7', {name: 'social.post', arguments: reply({media: [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}]})}, f.deps, {runtime: true});
   assert.equal(v.tool, 'social.post'); assert.deepEqual(spent(f).at(-1).body.media, [{url: 'https://v3.fal.media/files/a.mp4', type: 'video'}]);
+  f.state.clock += 301 * 1000;
   const r = await orbioTool('7', {name: 'social.post', arguments: reply()}, f.deps, {runtime: true});
   assert.equal(r.tool, 'social.post');
   const sent = spent(f).at(-1); assert.equal(sent.url, ORBIO.gateway + '/tools/social.post');
@@ -1001,4 +1003,33 @@ test('house quotes: the same post with leading zeros is still the same post (rev
   await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992376001')}, f.deps, {runtime: true});
   f.state.clock += 601 * 1000;
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('02126116520992376001')}, f.deps, {runtime: true}), /already quoted/);
+});
+
+test('one @JAZZCATSOL clock (laptop 11-28, AGENTS.md): replies, quotes and own posts from any house Cat go >= 5 min apart; 50 replies a day; a race never reads as a cap', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await orbioCallback({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 50, monthly: 500, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const quote = id => ({text: 'Agents paying agents, live on Robinhood Chain.', platforms: ['twitter'], quote: id});
+  const call = (cat, args) => orbioTool(cat, {name: 'social.post', arguments: args}, f.deps, {runtime: true});
+  assert.equal((await call('1', reply())).tool, 'social.post');
+  f.state.clock += 60 * 1000;
+  await assert.rejects(call('1', quote('2126116520992379001')), e => e.status === 429 && /share one clock/.test(e.message), 'a quote 1 min after a reply');
+  await assert.rejects(call('1', {text: 'A plain thesis too soon.', platforms: ['twitter']}), /share one clock/, 'a plain post 1 min after a reply');
+  f.state.clock += 241 * 1000;
+  assert.equal((await call('1', quote('2126116520992379001'))).tool, 'social.post', '5 min after the reply, the quote goes');
+  f.state.clock += 301 * 1000;
+  assert.equal((await call('1', reply())).tool, 'social.post', 'replies are not held to the 10-minute quote gap, only the one clock');
+  // 50 replies in 24 hours, account-wide
+  for (let i = 0; i < 48; i++) { f.state.clock += 301 * 1000; assert.equal((await call('1', reply())).tool, 'social.post'); }
+  f.state.clock += 301 * 1000;
+  await assert.rejects(call('1', reply()), e => e.status === 429 && /50 replies from @JAZZCATSOL in 24 hours/.test(e.message));
+  // a refused INSERT with no limit reached (a racing slot handed back) is "try again", never a false daily cap
+  f.state.clock += 86400 * 1000;
+  const db = f.deps.db, prep = db.prepare.bind(db); let once = true;
+  db.prepare = sql => { const st = prep(sql); if (once && /^INSERT INTO njc_orbio_quotes/.test(sql.trim())) { once = false; return {...st, bind: (...a) => ({...st.bind(...a), run: async () => ({meta: {changes: 0}})})}; } return st; };
+  await assert.rejects(call('1', quote('2126116520992379002')), e => e.status === 409 && /took the slot just now/.test(e.message) && !/most/.test(e.message));
+  db.prepare = prep;
+  assert.equal((await call('1', quote('2126116520992379002'))).tool, 'social.post', 'and the retry goes');
 });

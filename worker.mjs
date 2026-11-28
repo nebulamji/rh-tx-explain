@@ -91,7 +91,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, claimQuote, releaseQuote, anyCoinPaidToday, reserveAnyCoinRead, releaseAnyCoinRead, ANY_DAILY_READS, quoteNonce, quoteHeader, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 // The token-quote seal: HMAC-SHA256 keyed from the worker's secret, domain-separated. No secret, no pinned quotes (the
 // retry is then checked against a fresh quote with 5% slack, as before).
 async function quoteSeal(text) {
@@ -1233,8 +1233,11 @@ const tokenRpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[
 async function anyCoinOffer(url, {usd, payToken, payTo}) {
   if (!payTo) return json({error: `This Cat has no ${payToken.chain} payee; pay in USDG over x402.`}, 402);
   let coin; try { coin = await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: e.message, paid: false}, 402); }
-  const raw = quoteRaw(usd, coin.priceUsd, coin.decimals), expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS, path = url.pathname + url.search;
-  const quote = `ANY.${raw}.${expires}.${await SEAL()(quoteText({symbol: coin.id, raw: raw.toString(), to: payTo, path, expires}))}`;
+  // Codex #255: no quote, and no instruction to pay, once the coin has used its reads for today.
+  const qdb = HOLDER_ENV?.QDB;
+  if (qdb?.prepare && await anyCoinPaidToday(qdb, coin.id).catch(() => 0) >= ANY_DAILY_READS) return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402);
+  const raw = quoteRaw(usd, coin.priceUsd, coin.decimals), expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS, path = url.pathname + url.search, nonce = quoteNonce();
+  const quote = await quoteHeader({prefix: 'ANY', raw, expires, nonce, seal: SEAL(), text: quoteText({symbol: coin.id, raw: raw.toString(), to: payTo, path, expires, nonce})});
   return json({x402Version: 1, error: 'Payment required', alternatives: [{token: coin.symbol, contract: coin.address, chain: coin.chain, chainId: coin.chainId, payTo, amountRaw: raw.toString(), priceUsd: coin.priceUsd,
     poolLiquidityUsd: coin.liquidityUsd, usd, validSeconds: QUOTE_SECONDS, quote, how: `Transfer at least amountRaw of this token to payTo on ${coin.chain}, then call this URL again with X-PAY-TOKEN (the same), X-PAYMENT-QUOTE: <quote>, X-PAYMENT-TX: ${coin.chain}:<tx hash> and X-PAYMENT-SIG: the sending wallet's personal_sign of "New Jazz City read ${coin.chain}:<tx hash> ${path}".`}]}, 402);
 }
@@ -1251,6 +1254,12 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   if (quote && !pinned) return json({error: 'That quote is not valid for this read, payee or token, or it expired; request a fresh 402.', paid: false}, 402);
   let need = pinned?.raw;
   if (need == null) { try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); } }
+  // tg-4d deep review §9.5: an any-coin token's pool is checked again now (a pool pulled after the quote pays nothing),
+  // and a coin pays at most ANY_DAILY_READS reads a day.
+  if (any) {
+    try { await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: 'This coin no longer qualifies to pay a read: ' + e.message, paid: false}, 402); }
+    if (await anyCoinPaidToday(db, symbol) >= ANY_DAILY_READS) return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402); // fast path
+  }
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
   const v = await verifyTokenPayment(payTx, {symbol, token: any?.token, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
@@ -1259,13 +1268,20 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   const message = tokenPayMessage(payTx, url.pathname + url.search);
   if (!await signedBy(payTx.chain === 'base' ? 'base' : 'rh', v.payer, message, String(sig || '')))
     return json({error: `Sign this with the wallet that sent the transfer (${v.payer}) and send it as X-PAYMENT-SIG: ${message}`, paid: false}, 402);
+  // One quote, one transfer (§9.5): a second transfer sent against the same sealed quote buys nothing.
+  if (pinned && !await claimQuote(db, pinned.mac, v.tx)) return json({error: 'This quote already paid for a read; request a fresh 402.', paid: false}, 409);
+  const reservedAt = Date.now();
+  // the day's allowance for an any-coin token, reserved atomically now (Codex #255); given back if the read doesn't run
+  if (any && !await reserveAnyCoinRead(db, symbol, reservedAt)) { if (pinned) await releaseQuote(db, pinned.mac, v.tx);
+    return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402); }
+  const unquote = async () => { if (pinned) await releaseQuote(db, pinned.mac, v.tx); if (any) await releaseAnyCoinRead(db, symbol, reservedAt); };
   await db.prepare(TOKEN_PAYMENTS).run();
   const claim = await db.prepare('INSERT OR IGNORE INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind(v.tx, symbol, v.payer, v.value, url.pathname + url.search, Date.now()).run();
-  if (!claim.meta?.changes) return json({error: 'This payment transaction was already used for a read.', paid: false}, 409);
+  if (!claim.meta?.changes) { if (any) await releaseAnyCoinRead(db, symbol, reservedAt); return json({error: 'This payment transaction was already used for a read.', paid: false}, 409); }
   let result; try { result = await work(); } catch (e) {
-    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 400); }
-  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: incompleteText(result), missing: missingParts(result), paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 503); }
   return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }
@@ -1809,8 +1825,14 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
-  const extra = qproof ? {cityCheck, qproof} : {cityCheck};
-  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify(extra)}], structuredContent: {...plan, ...extra}};
+  return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
+}
+// tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
+// its raw text are dropped; `steps` is exactly the checked `transactions`.
+export function checkedTradeResult(plan, extra) {
+  const {steps: _unchecked, ...rest} = plan || {};
+  const out = {...rest, steps: rest.transactions, ...extra};
+  return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a New Jazz City job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
