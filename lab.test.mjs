@@ -604,3 +604,27 @@ test('City-operated seat (DARK), last notes: the cap counts Cats by Cat id; a pa
   const own = await cityEnter(e, op, 945, kw.address, rpc2, kw);
   assert.equal(own.seat?.id, c.seat.id, 'paused: the same seat comes back'); assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(c.seat.id).status, 'gated');
 });
+
+test('City-operated seat (DARK): a HALT pauses the outside-first window; the INSERT itself rechecks the stored grant and lane', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20);
+  const {e, op} = envCity(); await openLab(e);
+  const t0 = now() - 10 * 3600; e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(t0, '001');
+  await runner(e, [{op: 'halt', reason: 'test'}], nextAt());
+  e.raw.prepare("UPDATE lab_meta SET v=? WHERE k='halted'").run(String(now() - 70 * 3600)); // halted for 70 h
+  await runner(e, [{op: 'resume'}], nextAt());
+  const after = e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at;
+  assert.ok(after >= t0 + 70 * 3600 - 5, 'the halted time is added back to the window');
+  // the INSERT's own consent check: a lane withdrawn after the on-chain check still blocks the enqueue
+  e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 80 * 3600, '001');
+  const w = '0x' + 'e7'.repeat(20); grantCat(e, {cat: 120, wallet: w, holder: HOLDER, agent: op.address});
+  const base = registry({1200: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 120}}}, {[w]: HOLDER}, {[`${COLL_}:120`]: HOLDER}, {ok: true, calls: []});
+  const r = await cityEnter(e, op, 1200, w, base); e.raw.prepare("UPDATE lab_seats SET status='active', expires_at=? WHERE id=?").run(now() + 86400, r.seat.id);
+  let withdraw = false;
+  const rpc = async c => { const out = await base(c); if (withdraw && c.some(([, [{to}]]) => String(to).toLowerCase() === CITY_SEATS.guard)) e.raw.prepare('UPDATE cat_modes SET params=? WHERE cat=120').run(JSON.stringify({work: ['qa']})); return out; };
+  const diff = '--- a/tools/agent-gate/src/G.sol\n+++ b/tools/agent-gate/src/G.sol\n@@ -0,0 +1 @@\n+// g\n';
+  const f = await labSubmit(e, {seat: r.seat.id, job: '001', title: 'g', diff}, {rpc, fetcher: noCode});
+  withdraw = true;
+  const res = await labSubmit(e, {seat: r.seat.id, job: '001', title: 'g', diff, at: f.at, signature: sign(op.priv, f.sign)}, {rpc, fetcher: noCode});
+  assert.equal(res.status, 403, 'withdrawn during the check: never enqueued, and the reason says so'); assert.match(res.error, /no longer allows the Lab/);
+  assert.equal(e.raw.prepare("SELECT COUNT(*) n FROM lab_submissions WHERE seat_id=?").get(r.seat.id).n, 0);
+});

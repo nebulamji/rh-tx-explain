@@ -363,13 +363,20 @@ export async function labSubmit(env, body, {rpc, fetcher} = {}) {
       WHERE (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND created > ?) < ?
         AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?${s.city_operated ? `
         AND (SELECT status FROM lab_jobs WHERE id=?)='open' AND (SELECT opened_at FROM lab_jobs WHERE id=?) <= ?
+        AND EXISTS (SELECT 1 FROM city_guard_grants g JOIN city_cats c ON c.cat=g.cat AND c.active=1 AND json_extract(c.grant_json, '$.hash')=g.hash
+          WHERE g.cat=? AND g.left IS NULL AND g.expires>? AND lower(json_extract(g.grant_json, '$.control'))=lower(?))
+        AND EXISTS (SELECT 1 FROM cat_modes m, json_each(json_extract(m.params, '$.work')) l WHERE m.cat=? AND lower(m.epoch)=lower(?) AND l.value='lab')
         AND (EXISTS (SELECT 1 FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.city_cat=? AND y.city_operated=1 AND x.job=? AND x.status IN ${CITY_LIVE})
           OR (SELECT COUNT(DISTINCT y.city_cat) FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}) < ?)` : ''}`)
       .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat,
-        ...(s.city_operated ? [job, job, t - CITY_SEATS.outsideFirstSec, s.city_cat, job, job, CITY_SEATS.capPerJob] : [])).run();
+        ...(s.city_operated ? [job, job, t - CITY_SEATS.outsideFirstSec, s.city_cat, t, s.city_control, s.city_cat, s.city_control, s.city_cat, job, job, CITY_SEATS.capPerJob] : [])).run();
   } catch (e) { if (/UNIQUE/i.test(String(e?.message))) return fail('This exact diff was already submitted to the Lab.', 409); throw e; }
   if (!ins.meta?.changes) {
     if (s.city_operated) {
+      const lane = await db.prepare("SELECT 1 AS y FROM cat_modes m, json_each(json_extract(m.params, '$.work')) l WHERE m.cat=? AND lower(m.epoch)=lower(?) AND l.value='lab'").bind(s.city_cat, s.city_control).first().catch(() => null);
+      const live = await db.prepare(`SELECT 1 AS y FROM city_guard_grants g JOIN city_cats c ON c.cat=g.cat AND c.active=1 AND json_extract(c.grant_json, '$.hash')=g.hash
+        WHERE g.cat=? AND g.left IS NULL AND g.expires>? AND lower(json_extract(g.grant_json, '$.control'))=lower(?)`).bind(s.city_cat, t, s.city_control).first().catch(() => null);
+      if (!lane || !live) return fail('The holder no longer allows the Lab for this Cat (its grant or the lab lane changed); nothing was queued.', 403);
       const jj = await db.prepare('SELECT status, opened_at FROM lab_jobs WHERE id=?').bind(job).first();
       if (!jj || jj.status !== 'open' || !(jj.opened_at <= t - CITY_SEATS.outsideFirstSec)) return fail(`Job ${job} changed while this was sent; City-operated Cats work a job only after outside agents have had it for ${CITY_SEATS.outsideFirstSec / 3600} hours.`, 409);
       const mine = await db.prepare(`SELECT 1 AS y FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE y.city_cat=? AND y.city_operated=1 AND x.job=? AND x.status IN ${CITY_LIVE}`).bind(s.city_cat, job).first();
@@ -492,6 +499,8 @@ export async function runnerUpdate(env, body, {runner} = {}) {
       if (st.halted) {
         const paused = now() - st.haltedSince; // seat time doesn't run while halted
         await db.prepare("UPDATE lab_seats SET expires_at = expires_at + ? WHERE status='active' AND expires_at > ?").bind(paused, st.haltedSince).run();
+        // the outside-agents-first window doesn't run while halted either (outside agents couldn't submit)
+        if (citySchemaOn(env)) await db.prepare("UPDATE lab_jobs SET opened_at = opened_at + ? WHERE status='open' AND opened_at IS NOT NULL").bind(paused).run();
         await setMeta(db, 'halted', '0'); await event(db, 'resume', null, {pausedSeconds: paused, reason: String(op.reason || '').slice(0, 300) || null});
       }
     } else if (op.op === 'open' || op.op === 'close') {
