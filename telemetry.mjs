@@ -7,9 +7,17 @@
 //   pay     paid (x402 settled in-band) | challenge (we asked for payment) | payment-failed (an in-band payment was sent and
 //           refused or not settled: we asked again) | holder-free | free
 //   error   rpc:<code> | tool:<name> (an isError result) | http:5xx
-//   clients the number of distinct client hashes that day
-// A client hash is SHA-256(daily salt ‖ IP ‖ User-Agent), cut to 16 bytes. The salt is random per UTC day and deleted after
-// 2 days, as are the hashes, so nothing can be linked back to an IP or across days. No IP, User-Agent or wallet is stored.
+//   clients    all: the number of distinct client hashes that day; returned: how many of them were also clients the day before
+//   measured   clients: how many of the day's clients were checked for returned (the day is complete when it equals clients.all;
+//              a day without this row predates the check: "not measured", never zero)
+//   first_tool the first tool each client called that day (one count per client)
+//   int:<m>    the same metrics for New Jazz City's own traffic (the box's IPs in TELEMETRY_INTERNAL_IPS, or our scripts' header),
+//              counted apart so the plain metrics are outside traffic. Hosted connectors on shared IPs can't be told apart.
+// A client hash is SHA-256(daily salt ‖ IP ‖ User-Agent), cut to 16 bytes. The salt is random per UTC day. For that day a
+// hash also has one mark: whether the client has called a tool (a row "<hash>.tool"; the tool itself is only in the count).
+// Returned (laptop 11-28, count only): when a hash is new for the day, the same IP and User-Agent are also hashed with the
+// previous day's salt (read, never created) and looked up in the previous day's hashes; only the number of matches is kept.
+// Hashes, marks and salts are deleted after 2 days. No IP, User-Agent or wallet is stored.
 // Recording runs in waitUntil after the answer is built: a telemetry failure never changes an answer.
 
 export const KEY_CAP = 200; // distinct keys per metric per day; overflow is counted as "other"
@@ -83,18 +91,55 @@ export async function bump(db, day, metric, key) {
   if (!r) await db.prepare(BUMP_ANY).bind(day, metric, 'other').run();
 }
 
-// A new client hash for the day bumps "clients".
-export async function seen(db, day, hid) {
+// A new client hash for the day bumps "clients" (or "int:clients"); true when the hash is new today.
+export async function seen(db, day, hid, metric = 'clients') {
   const r = await db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2) RETURNING hid').bind(day, hid).first();
-  if (r) await db.prepare(BUMP_ANY).bind(day, 'clients', 'all').run();
+  if (r) await db.prepare(BUMP_ANY).bind(day, metric, 'all').run();
+  return !!r;
 }
 
-let SALT = null; // {db, day, salt}: one D1 read per isolate per day
-export async function record(db, {day = dayOf(), ip, ua, events}) {
+export const prevDay = day => dayOf(Date.parse(day + 'T00:00:00Z') - 86400e3);
+let SALT = null, PREV = null; // {db, day, salt}: one D1 read per isolate per day, for today's salt and for yesterday's
+// Yesterday's salt, read only: a missing one stays missing (a new salt could match nothing) and is remembered as null.
+export async function prevSalt(db, day) {
+  if (PREV?.db !== db || PREV.day !== day) {
+    const y = prevDay(day), row = await db.prepare('SELECT salt FROM mcp_salt WHERE day = ?1').bind(y).first();
+    PREV = {db, day, y, salt: row?.salt ?? null};
+  }
+  return PREV;
+}
+// A client new today: was the same IP and User-Agent a client yesterday? Only the count of matches is kept; "measured" counts
+// the clients checked, so a day the check didn't cover reads "not measured", not zero.
+export async function returning(db, day, ip, ua, M = m => m) {
+  const {y, salt} = await prevSalt(db, day);
+  const hit = salt ? await db.prepare('SELECT 1 AS hit FROM mcp_clients WHERE day = ?1 AND hid = ?2').bind(y, await clientHash(salt, ip, ua)).first() : null;
+  await db.prepare(BUMP_ANY).bind(day, M('measured'), 'clients').run();
+  if (hit) await db.prepare(BUMP_ANY).bind(day, M('clients'), 'returned').run();
+}
+// The first tool a client calls in a day: one mark row per client and day (no tool name in it), the tool only in the count.
+export async function firstTool(db, day, hid, tool, M = m => m) {
+  const r = await db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2) RETURNING hid').bind(day, hid + '.tool').first();
+  if (r) await bump(db, day, M('first_tool'), tool);
+}
+
+export async function record(db, {day = dayOf(), ip, ua, events, internal = false}) {
   if (SALT?.db !== db || SALT.day !== day) SALT = {db, day, salt: await daySalt(db, day)};
-  const salt = SALT.salt;
-  await seen(db, day, await clientHash(salt, ip, ua));
-  for (const [metric, key] of events) await bump(db, day, metric, key);
+  const M = m => internal ? 'int:' + m : m, hid = await clientHash(SALT.salt, ip, ua);
+  const fresh = await seen(db, day, hid, M('clients'));
+  for (const [metric, key] of events) await bump(db, day, M(metric), key);
+  // The funnel counts come after the base counts, each on its own: a failure here never costs the counts above.
+  if (fresh) await returning(db, day, ip, ua, M).catch(() => {});
+  const tool = events.find(([m]) => m === 'tool')?.[1];
+  if (tool) await firstTool(db, day, hid, tool, M).catch(() => {});
+}
+
+// New Jazz City's own traffic: the box's IPs (TELEMETRY_INTERNAL_IPS, set on the worker, not in the repo) or our scripts'
+// header. A caller who sends the header only takes itself out of the outside counts.
+export const INTERNAL_HEADER = 'x-njc-internal';
+export function isInternal(req, env) {
+  if (req.headers.get(INTERNAL_HEADER) === '1') return true;
+  const ip = (req.headers.get('cf-connecting-ip') || '').trim().toLowerCase();
+  return !!ip && String(env?.TELEMETRY_INTERNAL_IPS || '').toLowerCase().split(/[\s,]+/).filter(Boolean).includes(ip);
 }
 
 export async function purge(db, now = Date.now()) {
@@ -107,14 +152,18 @@ export async function purge(db, now = Date.now()) {
 export const LIMITS = [
   'Clients behind one IP with the same User-Agent count as one client; one agent that changes IP counts as more than one.',
   '"init" counts MCP connections (initialize calls), not distinct agents. Clients that send no clientInfo are counted as "other".',
-  'Counts are daily (UTC) aggregates. No IP address, User-Agent or wallet is stored; client hashes and their salt are deleted after 2 days.'];
+  'Counts are daily (UTC) aggregates. No IP address, User-Agent or wallet is stored. A client is a hash of the day\'s random salt, its IP and its User-Agent; for that day the hash also marks whether the client has called a tool, so the first tool each client calls is counted.',
+  'Returned: when a client first appears in a day, its IP and User-Agent are also hashed with the previous day\'s salt and checked against the previous day\'s hashes; only the number of matches is kept. "measured" is how many clients were checked; a day without it was not measured.',
+  'Client hashes, their marks and the salts are deleted after 2 days.',
+  'New Jazz City\'s own traffic is counted apart (metrics starting "int:") where it can be told apart; traffic through shared hosts, such as hosted connectors, stays in the main counts.'];
 
 export async function usageReport(db, days = 30, now = Date.now()) {
   const from = dayOf(now - (days - 1) * 86400e3);
   const rows = (await db.prepare('SELECT day, metric, key, n FROM mcp_usage WHERE day >= ?1 ORDER BY day DESC, metric, n DESC').bind(from).all())?.results || [];
   const byDay = {};
   for (const r of rows) ((byDay[r.day] ??= {})[r.metric] ??= {})[r.key] = r.n;
-  return {from, to: dayOf(now), days: Object.entries(byDay).map(([day, m]) => ({day, clients: m.clients?.all ?? 0, ...Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'clients'))})), limits: LIMITS};
+  return {from, to: dayOf(now), days: Object.entries(byDay).map(([day, m]) => ({day, clients: m.clients?.all ?? 0, returned: m.measured ? m.clients?.returned ?? 0 : null,
+    ...Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'clients'))})), limits: LIMITS};
 }
 
 // Wraps the worker's fetch for POST /mcp. handler(req, env, ctx) builds the answer exactly as before.
@@ -128,7 +177,7 @@ export async function withMcpTelemetry(req, env, ctx, handler, opts = {}) {
     try { msg = JSON.parse(raw); } catch {}
     try { if ((res.headers.get('content-type') || '').includes('json')) body = await res.clone().json(); } catch {}
     const events = classify(msg, res.status, body, opts);
-    await record(env.QDB, {ip: req.headers.get('cf-connecting-ip') || '', ua: (req.headers.get('user-agent') || '').slice(0, 200), events});
+    await record(env.QDB, {ip: req.headers.get('cf-connecting-ip') || '', ua: (req.headers.get('user-agent') || '').slice(0, 200), events, internal: isInternal(req, env)});
   })().catch(() => {});
   ctx?.waitUntil?.(job);
   return res;

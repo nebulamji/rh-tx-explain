@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import worker from './worker.mjs';
-import {clientKey, toolOf, classify, clientHash, record, purge, usageReport, bump, KEY_CAP, dayOf, withMcpTelemetry} from './telemetry.mjs';
+import {clientKey, toolOf, classify, clientHash, record, purge, usageReport, bump, KEY_CAP, dayOf, withMcpTelemetry, isInternal, INTERNAL_HEADER, LIMITS, prevDay} from './telemetry.mjs';
+import {brief} from './njc-brief.mjs';
 
 const d1 = () => {
   const db = new DatabaseSync(':memory:');
@@ -127,4 +128,109 @@ test('GET /usage fails closed unless USAGE_PUBLIC=1', async () => {
   const open = await worker.fetch(new Request('https://fixture.example/usage'), {QDB: db, USAGE_PUBLIC: '1'}, {});
   assert.equal(open.status, 200);
   assert(Array.isArray((await open.json()).days));
+});
+
+// laptop 11-28 (KB: MCP users first): first tool per client, returned (count only), our own traffic apart.
+const get = (db, metric, key) => db.raw.prepare('SELECT n FROM mcp_usage WHERE day = ? AND metric = ? AND key = ?').get(...[db.day, metric, key])?.n ?? null;
+const at = (db, day) => Object.assign(db, {day});
+const call = (tool, extra = []) => [['method', 'tools/call'], ['tool', tool], ...extra];
+
+test('first tool: counted once per client per day; the mark row holds no tool name', async () => {
+  const db = at(d1(), '2026-11-29'), day = db.day;
+  await record(db, {day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'initialize'], ['init', 'claude-code/2.1.0']]});
+  await record(db, {day, ip: '203.0.113.7', ua: 'a/1', events: call('find_tool')});
+  await record(db, {day, ip: '203.0.113.7', ua: 'a/1', events: call('cat_self')});
+  await record(db, {day, ip: '198.51.100.9', ua: 'b/2', events: call('cat_self')});
+  await record(db, {day, ip: '192.0.2.1', ua: 'c/3', events: [['method', 'tools/list']]});
+  assert.equal(get(db, 'first_tool', 'find_tool'), 1); assert.equal(get(db, 'first_tool', 'cat_self'), 1, 'b only: a\'s cat_self was its second tool');
+  assert.equal(get(db, 'clients', 'all'), 3, 'marks are not clients');
+  const hids = db.raw.prepare('SELECT hid FROM mcp_clients WHERE day = ?').all(day).map(r => r.hid);
+  assert.equal(hids.length, 5); assert.equal(hids.filter(h => h.endsWith('.tool')).length, 2);
+  for (const h of hids) assert.match(h, /^[0-9a-f]{32}(\.tool)?$/, 'a hash or a hash mark, nothing else');
+  // The next day the same client's first tool counts again (a new salt, a new hash).
+  at(db, '2026-11-30'); await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: call('cat_self')});
+  assert.equal(get(db, 'first_tool', 'cat_self'), 1);
+});
+
+test('returned: a client of yesterday counts once today; only the count is kept; measured says the day was checked', async () => {
+  const db = at(d1(), '2026-11-29');
+  await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]});
+  await record(db, {day: db.day, ip: '198.51.100.9', ua: 'b/2', events: [['method', 'ping']]});
+  at(db, '2026-11-30');
+  for (let i = 0; i < 3; i++) await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]}); // came back, 3 calls
+  await record(db, {day: db.day, ip: '198.51.100.9', ua: 'b/3', events: [['method', 'ping']]}); // new User-Agent: a new client
+  await record(db, {day: db.day, ip: '192.0.2.1', ua: 'c/1', events: [['method', 'ping']]});
+  assert.equal(get(db, 'clients', 'all'), 3); assert.equal(get(db, 'clients', 'returned'), 1, 'once, not per call');
+  assert.equal(get(db, 'measured', 'clients'), 3, 'every client of the day was checked');
+  const r = await usageReport(db, 30, Date.parse('2026-11-30T12:00:00Z'));
+  assert.equal(r.days.find(d => d.day === '2026-11-30').returned, 1); assert.equal(r.days.find(d => d.day === '2026-11-29').returned, 0, 'checked, none yesterday');
+  const everything = JSON.stringify([...dump(db), ...db.raw.prepare('SELECT * FROM mcp_clients').all(), ...db.raw.prepare('SELECT * FROM mcp_salt').all()]);
+  for (const x of ['203.0.113.7', '198.51.100.9', '192.0.2.1', 'a/1', 'b/2', 'b/3', 'c/1']) assert(!everything.includes(x), `stored ${x}`);
+});
+
+test('returned: yesterday\'s salt is read, never created; a day without the check reads "not measured", not zero', async () => {
+  const db = at(d1(), '2026-12-05');
+  await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]});
+  assert.deepEqual(db.raw.prepare('SELECT day FROM mcp_salt').all().map(r => r.day), ['2026-12-05'], 'no salt made for 12-04');
+  assert.equal(get(db, 'clients', 'returned'), null); assert.equal(get(db, 'measured', 'clients'), 1, 'checked: none could return');
+  assert.equal(prevDay('2026-12-01'), '2026-11-30'); assert.equal(prevDay('2027-01-01'), '2026-12-31');
+  // A day recorded before the check existed (clients only, no measured row): the report says null, not 0.
+  db.raw.prepare("INSERT INTO mcp_usage (day, metric, key, n) VALUES ('2026-11-28', 'clients', 'all', 201)").run();
+  const r = await usageReport(db, 30, Date.parse('2026-12-05T12:00:00Z'));
+  assert.equal(r.days.find(d => d.day === '2026-11-28').returned, null);
+});
+
+test('a failed returned or first-tool step never costs the base counts', async () => {
+  // Yesterday's salt can't be read: the client and its tool still count, first_tool too; measured is not bumped (not checked).
+  const db = at(d1(), '2026-12-06'), real = db.prepare.bind(db);
+  const down = {bind: () => ({first: async () => { throw Error('down'); }, run: async () => { throw Error('down'); }})};
+  const noPrev = {...db, prepare: sql => sql === 'SELECT salt FROM mcp_salt WHERE day = ?1' ? {bind: d => d === db.day ? real(sql).bind(d) : down.bind()} : real(sql)};
+  await record(noPrev, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: call('cat_self')});
+  assert.equal(get(db, 'clients', 'all'), 1); assert.equal(get(db, 'tool', 'cat_self'), 1); assert.equal(get(db, 'measured', 'clients'), null);
+  assert.equal(get(db, 'first_tool', 'cat_self'), 1, 'the first tool still counted');
+  // The mark can't be written: the base counts still land.
+  const db2 = at(d1(), '2026-12-06'), real2 = db2.prepare.bind(db2);
+  const noMark = {...db2, prepare: sql => sql.startsWith('INSERT OR IGNORE INTO mcp_clients') ? {bind: (d, h) => String(h).endsWith('.tool') ? down.bind() : real2(sql).bind(d, h)} : real2(sql)};
+  await record(noMark, {day: db2.day, ip: '203.0.113.8', ua: 'b/1', events: call('cat_self')});
+  assert.equal(get(db2, 'clients', 'all'), 1); assert.equal(get(db2, 'tool', 'cat_self'), 1); assert.equal(get(db2, 'first_tool', 'cat_self'), null);
+});
+
+test('our own traffic is counted apart: by header, or by an IP in TELEMETRY_INTERNAL_IPS; outside counts stay outside', async () => {
+  const req = h => new Request('https://fixture.example/mcp', {method: 'POST', headers: h});
+  assert.equal(INTERNAL_HEADER, 'x-njc-internal');
+  assert.equal(isInternal(req({'x-njc-internal': '1'}), {}), true); assert.equal(isInternal(req({'x-njc-internal': 'yes'}), {}), false);
+  assert.equal(isInternal(req({'cf-connecting-ip': '198.51.100.20'}), {TELEMETRY_INTERNAL_IPS: '203.0.113.1, 198.51.100.20'}), true);
+  assert.equal(isInternal(req({'cf-connecting-ip': '198.51.100.21'}), {TELEMETRY_INTERNAL_IPS: '203.0.113.1,198.51.100.20'}), false);
+  assert.equal(isInternal(req({'cf-connecting-ip': '2001:DB8::1'}), {TELEMETRY_INTERNAL_IPS: '2001:db8::1'}), true);
+  assert.equal(isInternal(req({}), {TELEMETRY_INTERNAL_IPS: ''}), false); assert.equal(isInternal(req({'cf-connecting-ip': ''}), {}), false);
+  const db = at(d1(), dayOf()), jobs = [], ctx = {waitUntil: p => jobs.push(p)}; // the wrapper records under today's date
+  const body = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {clientInfo: {name: 'probe', version: '1'}}});
+  const send = h => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', headers: {'content-type': 'application/json', ...h}, body}), {QDB: db, TELEMETRY_INTERNAL_IPS: '198.51.100.20'}, ctx);
+  await send({'cf-connecting-ip': '198.51.100.20', 'user-agent': 'box'}); await send({'cf-connecting-ip': '203.0.113.9', 'user-agent': 'ours', 'x-njc-internal': '1'});
+  await send({'cf-connecting-ip': '192.0.2.50', 'user-agent': 'outside'});
+  await Promise.all(jobs);
+  assert.equal(get(db, 'clients', 'all'), 1, 'one outside client'); assert.equal(get(db, 'int:clients', 'all'), 2, 'two of ours');
+  assert.equal(get(db, 'init', 'probe/1'), 1); assert.equal(get(db, 'int:init', 'probe/1'), 2);
+  assert.equal(get(db, 'measured', 'clients'), 1); assert.equal(get(db, 'int:measured', 'clients'), 2);
+});
+
+test('purge still clears hashes, marks and salts after 2 days', async () => {
+  const db = at(d1(), '2026-11-20'), now = Date.parse('2026-11-27T12:00:00Z');
+  await record(db, {day: '2026-11-20', ip: '203.0.113.7', ua: 'a', events: call('cat_self')});
+  await record(db, {day: '2026-11-27', ip: '203.0.113.7', ua: 'a', events: call('cat_self')});
+  await purge(db, now);
+  assert.deepEqual(db.raw.prepare('SELECT day, COUNT(*) AS n FROM mcp_clients GROUP BY day').all().map(r => ({...r})), [{day: '2026-11-27', n: 2}]);
+  assert.deepEqual(db.raw.prepare('SELECT day FROM mcp_salt').all().map(r => r.day), ['2026-11-27']);
+});
+
+test('the privacy note says exactly what is stored, in the brief and in /usage\'s limits', () => {
+  const text = brief('https://fixture.example'), note = text.slice(text.indexOf('## Usage counts'));
+  assert.ok(text.includes('## Usage counts'), 'the brief has the note');
+  for (const s of ['daily (UTC) totals only', 'No IP address, User-Agent or wallet is stored', "hash of the day's random salt, its IP and its User-Agent",
+    'whether the caller has called a tool', "hashed with the previous day's salt", 'only the number of matches is kept', 'deleted after 2 days', "New Jazz City's own traffic is counted apart"])
+    assert.ok(note.includes(s), `the note says: ${s}`);
+  assert.doesNotMatch(note, /x-njc-internal|TELEMETRY_INTERNAL_IPS/, 'how ours is marked is not published');
+  assert.doesNotMatch(LIMITS.join(' '), /nothing can be linked/i); assert.ok(LIMITS.some(l => /previous day's salt/.test(l) && /only the number of matches/.test(l)));
+  const src = readFileSync(new URL('./telemetry.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /nothing can be linked back to an IP or across days/, 'the old line is gone');
 });
