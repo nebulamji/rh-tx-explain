@@ -35,7 +35,8 @@ const response=async env=>{
 test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quote',async ()=>{
  const r=await response();
  assert.equal(r.status,402);
- const byNetwork=derive(r.http.accepts);
+ const byNetwork=derive([...(r.http.acceptsRobinhood||[]),...r.http.accepts]); // demand lane: Robinhood Chain sits in acceptsRobinhood
+ assert(r.http.accepts.every(a=>['base','solana'].includes(a.network)));
  assert.equal(byNetwork.get('eip155:4663')[0],CITY);
  assert.equal(byNetwork.get('eip155:4663')[2],'900000');
  assert.equal(derive(r.hdr.accepts).get('eip155:4663')[0],CITY);

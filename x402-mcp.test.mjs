@@ -94,11 +94,14 @@ test('real worker: an MCP paid tool answers with the x402 MCP transport shape a 
     assert.equal(addr(pr.accepts.find(a => a.network === 'eip155:4663').payTo), CITY);
     // content[0] is the same data as structuredContent, including what the wrappers added (next).
     assert.deepEqual(JSON.parse(r.content[0].text), sc); assert.equal(sc.next?.wall, 'paid');
-    assert.match(r.content[1].text, /USDG on Robinhood Chain, USDC on Base or USDC on Solana/); assert.doesNotMatch(r.content[1].text, /on Robinhood to/);
+    for (const rail of ['USDG on Robinhood Chain', 'USDC on Base', 'USDC on Solana']) assert.ok(r.content[1].text.includes(rail), rail);
+    assert.doesNotMatch(r.content[1].text, /on Robinhood to/);
     // The City's fields stay: the summary, the v1 list (also in _meta for v1 clients), the MCP catalog extension.
     assert.equal(addr(sc.paymentRequired.payTo), CITY); assert.equal(sc.paymentRequired.url, pr.resource.url);
     assert.ok(sc.acceptsV1.some(a => a.network === 'robinhood' && a.maxAmountRequired));
-    assert.equal(r._meta['x402/payment-required'].x402Version, 1); assert.deepEqual(r._meta['x402/payment-required'].accepts, sc.acceptsV1);
+    assert.equal(r._meta['x402/payment-required'].x402Version, 1);
+    // _meta's v1 list is the body list a reference v1 client parses (x402-order.mjs), each entry one of acceptsV1.
+    assert.ok(r._meta['x402/payment-required'].accepts.every(a => ['base', 'solana'].includes(a.network) && sc.acceptsV1.some(b => b.network === a.network && b.payTo === a.payTo)));
     assert.equal(sc.extensions?.bazaar?.info?.input?.toolName, 'income_read');
   }
 });
