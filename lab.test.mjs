@@ -8,7 +8,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {d1} from './test-d1.mjs';
 import {personalHash} from './legs.mjs';
-import {LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS, LAB_APP_MANIFEST, appSetup, appCreated, sealToRunner, labRoute} from './lab.mjs';
+import {JUDGE_HOUSE, LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS, LAB_APP_MANIFEST, appSetup, appCreated, sealToRunner, labRoute} from './lab.mjs';
 import nodeCrypto from 'node:crypto';
 
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -264,4 +264,14 @@ test('runner queue pages by cursor (no starvation); the ruleset fingerprint surv
   assert.deepEqual((await labBoard(e)).ruleset, {sha256: '0xabc'});
   await runner(e, [{op: 'sub', id: 'L0000000000000000', status: 'grading', grade: '0x' + '1'.repeat(64), gradeUsed: true}], nextAt());
   assert.equal(e.raw.prepare('SELECT grades_used FROM lab_seats WHERE id=?').get(seat).grades_used, 1);
+});
+
+test('S17: the judge\'s house agents and their owner are refused at entry, before any payment', async () => {
+  const e = env(); await openLab(e);
+  const k = key();
+  const r1 = await enter(e, k, 20425, registry({20425: {owner: k.address}}));
+  assert.equal(r1.status, 403); assert.match(r1.error, /judge/);
+  const k2 = key(), r2 = await enter(e, k2, 555, registry({555: {owner: JUDGE_HOUSE.owner, wallet: k2.address}}));
+  assert.equal(r2.status, 403); assert.match(r2.error, /judge/, 'an agent owned by the judge, entered through its agent wallet');
+  assert.equal(e.raw.prepare('SELECT COUNT(*) AS n FROM lab_seats').get().n, 0);
 });
