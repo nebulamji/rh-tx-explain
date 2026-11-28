@@ -1,0 +1,131 @@
+// One-step $JAZZ from Base or Solana (jazz-anywhere.mjs): real Relay quotes read 2026-11-28, saved as fixtures, then
+// tampered one field at a time. Every tampered step must be refused; nothing is ever posted to Relay but /quote.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {jazzFromAnywhere, creatorTaxBps, parseUnits, RELAY} from './jazz-anywhere.mjs';
+
+const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/relay-quote-${n}.json`, import.meta.url)));
+const Q = {permit: fx('base-usdc-permit'), eth: fx('base-eth'), susdc: fx('sol-usdc'), ssol: fx('sol-sol')};
+const T = '0xabababababababababababababababababababab', S = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+const NOW = (1795901245 - 600) * 1000, clock = () => NOW;   // ten minutes before the fixture's authorization expires
+const ARGS = {permit: {from: 'base', usdc: '5', trader: T}, eth: {from: 'base', eth: '0.002', trader: T},
+  susdc: {from: 'solana', usdc: '5', trader: S, recipient: T}, ssol: {from: 'solana', sol: '0.03', trader: S, recipient: T}};
+function relay(q, mut, seen = []) {
+  return async (url, init) => { seen.push({url, body: JSON.parse(init.body)}); const c = structuredClone(q); mut?.(c); return new Response(JSON.stringify(c), {status: 200}); };
+}
+const run = (k, mut, deps = {}, args = ARGS[k]) => jazzFromAnywhere(args, {fetcher: relay(Q[k], mut), clock, ...deps});
+const item = q => q.steps[0].items[0];
+
+test('each origin becomes ONE unsigned step, and only /quote is ever called', async () => {
+  for (const [k, kind] of [['permit', 'signature'], ['eth', 'transaction'], ['susdc', 'solanaTransaction'], ['ssol', 'solanaTransaction']]) {
+    const seen = [], r = await jazzFromAnywhere(ARGS[k], {fetcher: relay(Q[k], null, seen), clock});
+    assert.equal(r.oneStep, true); assert.equal(r.stepCount, 1); assert.equal(r.step.kind, kind, k);
+    assert.equal(r.receive.chainId, 4663); assert.equal(r.receive.token, '0x1f243c6638a6becd787f326b240227687a3835bc'); assert.equal(r.receive.recipient, T);
+    assert.ok(BigInt(r.receive.minimum) > 0n && BigInt(r.receive.minimum) < BigInt(r.receive.expected));
+    assert.equal(r.signed, false); assert.equal(r.broadcast, false); assert.match(r.custody, /never holds/);
+    assert.equal(seen.length, 1); assert.equal(seen[0].url, 'https://api.relay.link/quote');
+    assert.equal(seen[0].body.destinationChainId, 4663); assert.equal(seen[0].body.recipient, T);
+    assert.equal(seen[0].body.usePermit, k === 'permit' ? true : undefined);
+  }
+});
+
+test('base + usdc: the one signature is a USDC ReceiveWithAuthorization to Relay, and the agent submits it', async () => {
+  const r = await run('permit');
+  assert.equal(r.step.sign.primaryType, 'ReceiveWithAuthorization'); assert.equal(r.step.sign.domain.verifyingContract, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+  assert.ok(RELAY.baseApprovalProxies.has(r.step.sign.message.to)); assert.equal(r.step.sign.message.value, '5000000');
+  assert.match(r.step.submit.url, /^https:\/\/api\.relay\.link\/execute\/permits\?signature=/); assert.match(r.step.submit.how, /New Jazz City does not/);
+  assert.equal(r.step.expiresAt, new Date(1795901245 * 1000).toISOString()); assert.equal(r.transactions, undefined);
+  assert.match(r.step.status, /^https:\/\/api\.relay\.link\/intents\/status\?requestId=0x/);
+});
+
+test('every tampered Base USDC authorization is refused', async () => {
+  const s = q => item(q).data.sign, cases = [
+    q => { s(q).domain.chainId = 1; }, q => { s(q).domain.verifyingContract = '0x' + '1'.repeat(40); }, q => { s(q).domain.name = 'USDC'; },
+    q => { s(q).primaryType = 'TransferWithAuthorization'; s(q).types.TransferWithAuthorization = s(q).types.ReceiveWithAuthorization; delete s(q).types.ReceiveWithAuthorization; },
+    q => { s(q).types.Extra = [{name: 'x', type: 'uint256'}]; }, q => { s(q).types.ReceiveWithAuthorization[1].name = 'spender'; },
+    q => { s(q).value.from = '0x' + '2'.repeat(40); }, q => { s(q).value.to = '0x' + '3'.repeat(40); }, q => { s(q).value.value = '5000001'; },
+    q => { s(q).value.nonce = '0x1234'; }, q => { s(q).value.validBefore = 1795901245 + 7200; }, q => { s(q).value.validBefore = NOW / 1000 - 1; },
+    q => { s(q).value.validAfter = NOW / 1000 + 60; }, q => { item(q).data.post.endpoint = '/execute/anything'; }, q => { item(q).data.post.body.kind = 'permit2'; },
+    q => { s(q).signatureKind = 'eip191'; }, q => { q.steps[0].kind = 'transaction'; },
+  ];
+  for (const [i, mut] of cases.entries()) await assert.rejects(run('permit', mut), /refused/, 'case ' + i);
+});
+
+test('base + eth: one deposit to Relay\'s Base depository, exactly the amount, from the trader; tampering refused', async () => {
+  const r = await run('eth');
+  assert.equal(r.step.transaction.to, RELAY.baseDepository); assert.equal(r.step.transaction.value, '2000000000000000');
+  assert.deepEqual(r.transactions, [r.step.transaction]); assert.equal(r.simulation.ran, false);
+  const d = q => item(q).data, cases = [
+    q => { d(q).to = '0x' + '4'.repeat(40); }, q => { d(q).value = '2000000000000001'; }, q => { d(q).chainId = 1; }, q => { d(q).from = '0x' + '5'.repeat(40); },
+    q => { d(q).data = d(q).data.slice(0, 34) + '6'.repeat(40) + d(q).data.slice(74); }, q => { d(q).data = '0xa9059cbb' + d(q).data.slice(10); }, q => { d(q).data += '00'; },
+  ];
+  for (const [i, mut] of cases.entries()) await assert.rejects(run('eth', mut), /refused/, 'case ' + i);
+});
+
+test('solana: only Relay\'s depository program, the trader the only signer, the vault, the asset and the exact amount', async () => {
+  for (const k of ['susdc', 'ssol']) {
+    const r = await run(k); assert.equal(r.step.feePayer, S); assert.ok(r.step.instructions.every(i => i.programId === RELAY.solProgram));
+    assert.match(r.simulation.why, /your wallet simulates/);
+  }
+  const ins = q => item(q).data.instructions, cases = [
+    q => { ins(q).push({programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', keys: [], data: ''}); },
+    q => { ins(q)[0].programId = '11111111111111111111111111111111'; },
+    q => { ins(q)[0].keys.push({pubkey: 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe', isSigner: true, isWritable: true}); },
+    q => { ins(q)[0].keys = ins(q)[0].keys.filter(k => k.pubkey !== RELAY.solVault); },
+    q => { ins(q)[0].keys = ins(q)[0].keys.filter(k => k.pubkey !== 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'); },
+    q => { ins(q)[0].data = '00'.repeat(8) + ins(q)[0].data.slice(16); },
+    q => { const h = ins(q)[0].data; ins(q)[0].data = h.slice(0, 16) + '414b4c0000000000' + h.slice(32); },
+    q => { ins(q).push(structuredClone(ins(q)[0])); },
+  ];
+  for (const [i, mut] of cases.entries()) await assert.rejects(run('susdc', mut), /refused/, 'case ' + i);
+  // a SOL deposit instruction offered for a USDC plan (and back) is refused by its discriminator
+  await assert.rejects(jazzFromAnywhere(ARGS.susdc, {fetcher: relay(Q.ssol, q => { q.details.currencyIn = structuredClone(Q.susdc.details.currencyIn); }), clock}), /refused/);
+});
+
+test('every origin: wrong output, chain, recipient, input, minimum, app fee or a huge impact is refused; impact over 10% warns', async () => {
+  const cases = [
+    q => { q.details.currencyOut.currency.address = '0x' + '7'.repeat(40); }, q => { q.details.currencyOut.currency.chainId = 8453; },
+    q => { q.details.recipient = '0x' + '8'.repeat(40); }, q => { q.details.currencyIn.amount = '1'; }, q => { q.details.currencyIn.currency.chainId = 1; },
+    q => { delete q.details.currencyOut.minimumAmount; }, q => { q.details.currencyOut.minimumAmount = '0'; },
+    q => { q.fees.app = {amount: '1000', amountUsd: '0.10'}; }, q => { q.details.totalImpact = {percent: '-30'}; },
+  ];
+  for (const k of Object.keys(Q)) for (const [i, mut] of cases.entries()) await assert.rejects(run(k, mut), /refused/, k + ' case ' + i);
+  const r = await run('eth', q => { q.details.totalImpact = {percent: '-12.5'}; }); assert.match(r.impactWarning, /12\.5%/);
+  assert.equal((await run('eth')).impactWarning, undefined);
+});
+
+test('more than one step comes back as NOT_ONE_STEP (the worker falls back to two Base transactions)', async () => {
+  await assert.rejects(run('permit', q => { q.steps.push(structuredClone(q.steps[0])); }), e => e.code === 'NOT_ONE_STEP');
+});
+
+test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x recipient, a contract wallet must name one', async () => {
+  const bad = [[{from: 'arbitrum', usdc: '5', trader: T}, /from must be/], [{from: 'base', sol: '1', trader: T}, /from must be/],
+    [{from: 'base', usdc: '5', eth: '0.01', trader: T}, /exactly one amount/], [{from: 'base', trader: T}, /exactly one amount/],
+    [{from: 'base', usdc: '0.5', trader: T}, /at least 1/], [{from: 'base', eth: '5', trader: T}, /cap/], [{from: 'solana', sol: '0.001', trader: S, recipient: T}, /minimum/],
+    [{from: 'solana', usdc: '5', trader: S}, /recipient/], [{from: 'solana', usdc: '5', trader: T, recipient: T}, /Solana wallet/], [{from: 'base', usdc: '5', trader: S}, /trader/],
+    [{from: 'base', usdc: '5', trader: T, slippageBps: 900}, /slippageBps/]];
+  for (const [a, re] of bad) await assert.rejects(jazzFromAnywhere(a, {fetcher: relay(Q.permit), clock}), re, JSON.stringify(a));
+  const code = c => async m => m === 'eth_getCode' ? c : '0x';
+  await assert.rejects(run('eth', null, {baseRpc: code('0x6080604052')}), /contract: pass recipient/);
+  await assert.rejects(run('permit', null, {baseRpc: code('0x6080604052')}, {...ARGS.permit, recipient: T}), e => e.code === 'NOT_ONE_STEP');
+  assert.equal((await run('permit', null, {baseRpc: code('0xef0100' + '9'.repeat(40))})).oneStep, true);   // EIP-7702 EOA
+  assert.equal(parseUnits('0.03', 9, {min: 1n, max: 10n ** 12n, name: 'sol'}), 30_000_000n);
+});
+
+test('the creator tax is read live and named; a failed read still names it and says so', async () => {
+  const rec = '0x' + ('1f243c6638a6becd787f326b240227687a3835bc'.padStart(64, '0')) + '0'.repeat(64 * 7) + (330).toString(16).padStart(64, '0') + '0'.repeat(64 * 6);
+  const rhRpc = async (m, p) => { assert.equal(m, 'eth_call'); assert.equal(p[0].data.slice(0, 10), '0x3cf28b5a'); return rec; };
+  assert.equal(await creatorTaxBps(rhRpc), 330);
+  const r = await run('permit', null, {rhRpc}); assert.equal(r.fees.creatorTaxBps, 330); assert.match(r.fees.creatorTax, /^3\.3% creator tax/); assert.match(r.fees.creatorTax, /inside the expected and minimum/);
+  const f = await run('permit', null, {rhRpc: async () => { throw new Error('down'); }}); assert.equal(f.fees.creatorTaxBps, null); assert.match(f.fees.creatorTax, /3\.3% at launch; the live read failed/);
+  await assert.rejects(creatorTaxBps(async () => '0x' + '0'.repeat(64 * 15)), /did not answer/);
+});
+
+test('base + eth is simulated with eth_call and a balance override; a revert is reported, not hidden', async () => {
+  const calls = [], ok = async (m, p) => { calls.push([m, p]); return m === 'eth_getCode' ? '0x' : '0x'; };
+  const r = await run('eth', null, {baseRpc: ok}); assert.deepEqual(r.simulation, {ran: true, ok: true, how: 'eth_call on Base with the trader\'s balance overridden'});
+  const sim = calls.find(c => c[0] === 'eth_call')[1]; assert.equal(sim[0].to, RELAY.baseDepository); assert.ok(BigInt(sim[2][T].balance) > BigInt(sim[0].value));
+  const bad = async m => { if (m === 'eth_getCode') return '0x'; throw new Error('execution reverted'); };
+  const f = await run('eth', null, {baseRpc: bad}); assert.equal(f.simulation.ok, false); assert.match(f.simulation.error, /reverted/);
+});
