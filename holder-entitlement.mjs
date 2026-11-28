@@ -51,7 +51,19 @@ export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.
  }catch{return null;}
 }
 // tg-4d deep review §9.11: a free read that failed or came back incomplete is given back (never below zero).
-export const refundHolderRead=(env,wallet,day)=>env?.QDB?.prepare?env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>0').bind(String(wallet).toLowerCase(),day).run().catch(()=>null):null;
+// The quota table's CHECK (used >= 1) (migrations/0001) forbids 0, so a refund at 1 deletes the row and one above 1
+// decrements it; never below nothing (Codex #272: an UPDATE to 0 was rejected and swallowed, so the first read of the day
+// was never given back). Delete first, then decrement only if nothing was deleted, so one refund never takes two.
+export async function refundQuota(env,key,day){
+ if(!env?.QDB?.prepare)return null;
+ try{
+  const del=await env.QDB.prepare('DELETE FROM njc_holder_read_quota WHERE wallet=? AND day=? AND used=1').bind(key,day).run();
+  if(Number(del?.meta?.changes)>0)return true;
+  const up=await env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>1').bind(key,day).run();
+  return Number(up?.meta?.changes)>0;
+ }catch{return null;}
+}
+export const refundHolderRead=(env,wallet,day)=>refundQuota(env,String(wallet).toLowerCase(),day);
 export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  const h=req.headers.get('x-jazz-holder')??'';
  // Personal signatures and EIP-1271 signatures use the existing City's exact
