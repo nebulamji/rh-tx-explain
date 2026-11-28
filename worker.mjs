@@ -1055,6 +1055,16 @@ export function servableLastGood(stored, facts, now = Date.now()) {
   return {...stored.value, lastGood: {observedAt: stored.at, ageMinutes: Math.max(0, Math.round(age)), ownershipEpoch: String(facts.epoch),
     note: 'The last whole read of this record. The Cat has not changed hands since (owner and ownership epoch read live just now); a fresh read is running.'}};
 }
+// A record is whole only when every source answered in full (Codex #246): the title; income with no error and no partial
+// sections (unread senders or log windows); the City Jobs receipts; the wallet's own actions with on-chain discovery read;
+// Rheilon without an error; and, where the City's database is bound, the compute, works and dues ledgers. Only a whole
+// record may become the last good copy.
+export function recordWhole([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title, hasDb = true) {
+  if (!title || !Array.isArray(rows) || !income || income.error || (Array.isArray(income.partial) && income.partial.length)) return false;
+  if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid)) return false;
+  if (hasDb && (compute == null || works == null || dues == null || walletActions == null || walletActions.discovery === 'unavailable')) return false;
+  return true;
+}
 export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null && b.epoch != null && String(a.owner).toLowerCase() === String(b.owner).toLowerCase() && String(a.epoch) === String(b.epoch));
 async function ownerEpochOf(n) {
   const id = BigInt(n).toString(16).padStart(64, '0');
@@ -1122,7 +1132,7 @@ async function recordParts(n, env) {
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3];
-    Object.defineProperty(value, 'whole', {value: !!(title && !income?.error && cityJobs), enumerable: false}); // never in the JSON
+    Object.defineProperty(value, 'whole', {value: recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
     recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;

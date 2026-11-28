@@ -56,3 +56,22 @@ test('Codex #246: a record is stored only when owner and epoch before the read m
   assert.equal(sameHands(null, a), false, 'the before read failed');
   assert.equal(sameHands(a, null), false, 'the after read failed');
 });
+
+// Codex #246 (round 2): only a record whose every source answered in full may become the last good copy.
+import {recordWhole} from './worker.mjs';
+test('recordWhole: income partial sections, a missing source or an unread discovery keep a record out of last good', () => {
+  const actions = Object.defineProperty([], 'discovery', {value: 'read'}), unread = Object.defineProperty([], 'discovery', {value: 'unavailable'});
+  const ok = [[], {chainId: 4663}, [], [], {calls: 0}, actions, {crews: []}, [], {}];
+  const t = {transfers: {}};
+  assert.equal(recordWhole(ok, t), true);
+  assert.equal(recordWhole(ok, null), false, 'no title');
+  const set = (i, v) => { const r = [...ok]; r[i] = v; return r; };
+  assert.equal(recordWhole(set(1, {chainId: 4663, partial: ['senders']}), t), false, 'income partial (unread senders)');
+  assert.equal(recordWhole(set(1, {error: 'rpc'}), t), false);
+  assert.equal(recordWhole(set(3, null), t), false, 'City Jobs receipts unread');
+  assert.equal(recordWhole(set(5, unread), t), false, 'wallet discovery unread');
+  assert.equal(recordWhole(set(5, null), t), false);
+  assert.equal(recordWhole(set(6, {error: 'rpc'}), t), false, 'Rheilon unread');
+  for (const i of [4, 7, 8]) assert.equal(recordWhole(set(i, null), t), false, `ledger ${i} unread`);
+  assert.equal(recordWhole(set(4, null), t, false), true, 'no database bound: its ledgers are not expected');
+});
