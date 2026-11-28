@@ -6,7 +6,8 @@
 
 export const CREDITS_SQL = 'CREATE TABLE IF NOT EXISTS njc_set_credits (id TEXT PRIMARY KEY, cat INTEGER NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, payer TEXT, tx TEXT, at INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER, holder TEXT, fingerprint TEXT, epoch TEXT)';
 export const CREDIT_TTL_S = 7 * 86400;
-const H = {'content-type': 'application/json', 'cache-control': 'private, no-store'};
+// The same CORS as the paid routes (worker.mjs H402): a browser buyer must be able to read its credit and its replay (Codex #253).
+const H = {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*', 'vary': 'X-Set-Credit, X-Payment, Payment-Signature'};
 const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: H});
 const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
 // The arguments a set was bought with, as one canonical string (sorted keys), hashed.

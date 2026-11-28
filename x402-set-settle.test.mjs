@@ -85,6 +85,7 @@ test('settled, but the set fails: a one-time credit replays it free, for that se
   const j = await r.json();
   assert.notEqual(r.status, 200);
   assert.equal(j.paid, true); assert.match(j.credit?.id || '', /^[0-9a-f]{32}$/); assert.match(j.error, /credit/i);
+  assert.equal(r.headers.get('access-control-allow-origin'), '*', 'a browser buyer can read its credit');
   // another set or other arguments: refused
   const other = await buy({'x-set-credit': j.credit.id}, 'question=something+else');
   assert.equal(other.status, 409);
@@ -93,6 +94,7 @@ test('settled, but the set fails: a one-time credit replays it free, for that se
   const again = await buy({'x-set-credit': j.credit.id});
   const k = await again.json();
   assert.equal(again.status, 200, JSON.stringify(k).slice(0, 300)); assert.equal(k.payment.paidWith, 'credit');
+  assert.equal(again.headers.get('access-control-allow-origin'), '*', 'and its replay');
   assert.ok(!log.includes('verify') && !log.includes('settle'));
   // single use
   const twice = await buy({'x-set-credit': j.credit.id});
