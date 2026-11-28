@@ -16,7 +16,7 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
   const refresh = () => {
     let flight = inFlight.get(cacheKey);
     if (!flight) {
-      flight = readDeadline(24_000, async () => {
+      flight = readDeadline(29_500, async () => {
         const value = await read();
         if (!validate(value)) throw Error('Snapshot did not match the requested scope.');
         const at = clock();

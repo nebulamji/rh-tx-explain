@@ -121,7 +121,8 @@ test('warm payout reads require the current owner, epoch and primary binding row
     const start = Date.now(), result = (await mcp('cat_legs', {cat: 411}, {QDB: db})).structuredContent;
     assert.ok(Date.now() - start < 3000);
     assert.equal(result.freshness.status, 'cached');
-    assert.equal(result.legs[0].payee, payee);
+    assert.equal(result.legs[0].payee, null);
+    assert.match(result.next, /live payee/);
     assert.equal(primary, 1);
     assert.equal(count, 1);
   } finally { globalThis.fetch = save; globalThis.caches = priorCache; }

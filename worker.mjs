@@ -772,7 +772,7 @@ const pendingSnapshot = next => ({pending: true, freshness: {status: 'pending', 
 async function publicLegSnapshot(n, env, ctx) {
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw Error('Pass a JazzCat number in cat.');
   const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
-  const next = 'Retry cat_legs in about 10 seconds and verify the current payee before paying.';
+  const next = `Retry cat_legs in about 10 seconds for account observations. Use /cat/${n}/legs for a live payee check before paying.`;
   const readScope = () => Promise.all([
     ownerEpochOf(n), loadLegs(env.QDB?.withSession?.('first-primary') || env.QDB, n),
   ]);
@@ -782,19 +782,21 @@ async function publicLegSnapshot(n, env, ctx) {
   const scope = await readDeadline(SNAPSHOT_RESPONSE_MS, readScope).catch(() => null);
   if (!scope) return pendingSnapshot(next);
   const [live, rows] = scope, version = scopeKey(scope);
-  return readSnapshot({key: `cat-legs/${n}/${version}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
-    freshFor: 15_000, cachedFor: 120_000,
+  const snapshot = await readSnapshot({key: `cat-legs/${n}/${version}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
+    freshFor: 15_000, cachedFor: 120_000, retainIncompleteFor: 20_000,
     validate: value => value?.cat === Number(n) && legsCacheable(value, live) && Array.isArray(value.legs),
     complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' ||
       (leg.catWalletHere != null && leg.catWalletHere !== 'unread' && leg.refusal !== 'Account could not be read on this chain.')),
     read: async () => {
-      const value = await catLegs(await catFacts(n, live), {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO});
-      if (scopeKey(await readScope()) !== version) throw Error('The payout scope changed during the read.');
+      const facts = await readDeadline(14_000, () => catFacts(n, live));
+      const value = await catLegs(facts, {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO, chainTimeoutMs: 10_000});
+      if (scopeKey(await readDeadline(3500, readScope)) !== version) throw Error('The payout scope changed during the read.');
       return value;
     },
-    staleView: value => ({...value, legs: value.legs.map(leg => ({...leg, payee: null,
-      refusal: 'This observation aged. Re-read the live payee before paying.'}))}),
   });
+  if (snapshot.freshness.status === 'live' || !snapshot.legs) return snapshot;
+  return {...snapshot, next, legs: snapshot.legs.map(leg => ({...leg, payee: null,
+    refusal: leg.refusal || 'Use the live payee check before paying.'}))};
 }
 async function bindCall(n, a, env) {
   const facts = await catFacts(n);
@@ -3212,9 +3214,9 @@ async function routeRequest(req, env, ctx) {
           const scope = live && {owner: live.root, epoch: live.fingerprint};
           r = !scope || !scope.owner || !scope.epoch ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${scope.owner.toLowerCase()}/${scope.epoch.toLowerCase()}`, deadline, next,
             waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
-            read: () => catMode(args, deps), validate: value => value?.cat === n &&
+            read: () => catMode(args, {...deps, worker: path => readDeadline(20_000, () => deps.worker(path))}), validate: value => value?.cat === n &&
               sameHands({owner: value.now?.holder, epoch: value.now?.epoch?.toLowerCase()}, {owner: scope.owner, epoch: scope.epoch.toLowerCase()}) && !value.change,
-            complete: value => value.now?.mode !== 'unknown',
+            complete: value => value.now?.mode !== 'unknown', retainIncompleteFor: 20_000,
             staleView: ({now, how, ...value}) => ({...value, snapshot: now}),
           });
         }
