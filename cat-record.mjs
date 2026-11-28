@@ -16,7 +16,7 @@
 //   dues:       the City round's dues (city-dues.mjs): Cat Calls ON days paid in $JAZZ to JazzFeeFlow, burned
 // A token counts as USD only at what a pool could pay; a negotiated mark is shown, never added to a total.
 import {rheilonSection} from './rheilon.mjs';
-import {lastPlaceOf, dailyOf} from './cat-activity.mjs';
+import {lastPlaceOf, dailyOf, dailyGaps} from './cat-activity.mjs';
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const IN_KIND = {
@@ -68,7 +68,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
   if (dues?.payments) dues = {...dues, payments: placed(dues.payments, 'call-book')};
   return {
     lastPlace,
-    daily: {days: 14, dayIs: 'UTC', rule: 'earned: outside pay only (the Book\'s paid rows, City Jobs released from outside posters); holder deposits and customer-zero jobs are never earnings. spentFromCatWallet: what the Cat\'s own wallet paid out (and $JAZZ dues), the number the Enter-your-Cat ceiling governs. spentByHolder: Orbio compute and Texel works on the holder\'s balance.', rows: daily},
+    daily: {days: 14, dayIs: 'UTC', ...(dailyGaps({rows, compute, works, dues}, {days: 14, now: nowMs}).length ? {incomplete: dailyGaps({rows, compute, works, dues}, {days: 14, now: nowMs})} : {}), rule: 'earned: outside pay only (the Book\'s paid rows, City Jobs released from outside posters); holder deposits and customer-zero jobs are never earnings. spentFromCatWallet: what the Cat\'s own wallet paid out (and $JAZZ dues), the number the Enter-your-Cat ceiling governs. spentByHolder: Orbio compute and Texel works on the holder\'s balance.', rows: daily},
     schema: 'njc-cat-record/v1', cat: Number(cat), wallet, observedAt: at,
     rule: 'Joined by what each payment was for. USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
     paidWork: {source: 'the Book (ReceiptBook v1 rows 1-242, v2 after), rows for this Cat with an amount', rows: paid.length, usdgReported: sum(paid),

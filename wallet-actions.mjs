@@ -104,8 +104,8 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
   // doesn't answer leaves at null; the time is never guessed.
   // recordAction stores the block's own timestamp in njc_cat_actions.at, so a written row needs no read; only trades found on chain
   // this read (no row yet) fetch their block time, one batch, newest 80. A block that doesn't answer leaves at null.
-  const atOf = new Map(rows.map(r => [String(r.tx).toLowerCase(), Number.isFinite(Number(r.at)) && r.at != null ? new Date(Number(r.at) * 1000).toISOString() : null]));
-  for (const a of out) a.at = atOf.get(String(a.tx).toLowerCase()) ?? null;
+  // Codex: only facts.blockTime (stored from the block when written) is a block time; a write-time fallback or a legacy row's at is not
+  for (const a of out) a.at = typeof a.blockTime === 'string' ? a.blockTime : null;
   const blocks = [...new Set(out.filter(a => !a.at && Number.isInteger(a.block)).map(a => a.block))].sort((x, y) => y - x).slice(0, 80);
   if (blocks.length) { const got = await rpc(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]])).catch(() => []);
     const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
@@ -135,6 +135,7 @@ export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   if (rc.status !== '0x1' || !proves(facts)) throw fail(`This transaction doesn't show JazzCat #${n}'s own wallet ${wallet} acting (a qHooks trade, an approval or a payment it sent) or being paid by a known escrow (${Object.values(ESCROWS).join('; ')}). Nothing was written.`, 422);
   const block = Number(BigInt(rc.blockNumber)), [blk] = await rpc([['eth_getBlockByNumber', [rc.blockNumber, false]]]);
   const at = blk?.timestamp ? Number(BigInt(blk.timestamp)) : Math.floor(Date.now() / 1000), kind = kindFor(facts), where = p || placeFor(facts);
+  if (blk?.timestamp) facts.blockTime = new Date(at * 1000).toISOString(); // the block's own time; absent when the node didn't answer (Codex)
   const ins = await db.prepare("INSERT OR IGNORE INTO njc_cat_actions (tx, cat, kind, note, at, place, block, facts, via) VALUES (?,?,?,?,?,?,?,?,'verified')")
     .bind(h, n, kind, null, at, where, block, JSON.stringify(facts)).run()
     .catch(unmigrated);

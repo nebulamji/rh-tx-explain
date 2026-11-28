@@ -30,12 +30,21 @@ export function candidates({walletActions = [], compute = null, works = null, du
 }
 export function lastPlaceOf(src) {
   let best = null;
-  for (const c of candidates(src)) if (!best || c.at > best.at || (c.at === best.at && (c.block ?? -1) > (best.block ?? -1))) best = c;
+  for (const c of candidates(src)) if (placeInfo(c.place) && (!best || c.at > best.at || (c.at === best.at && (c.block ?? -1) > (best.block ?? -1)))) best = c; // Codex: a retired place id never hides an older valid pin
   if (!best) return null;
   const p = placeInfo(best.place); if (!p) return null;
   return {...p, at: best.at, block: best.block, tx: best.tx, kind: best.kind, section: best.section};
 }
 
+// Which daily sources may be cut short by their display caps (Codex): named, so a short total is never read as the whole window.
+export function dailyGaps({rows = [], compute = null, works = null, dues = null} = {}, {days = 14, now = Date.now()} = {}) {
+  const start = now - days * 86400e3, g = [], oldest = xs => xs.reduce((m, x) => { const t = Date.parse(x.at || x.paidAt || ''); return Number.isFinite(t) && t < m ? t : m; }, Infinity);
+  if (compute?.receipts && Number(compute.calls) > compute.receipts.length && oldest(compute.receipts) > start) g.push('compute: only the newest ' + compute.receipts.length + ' of ' + compute.calls + ' Orbio calls are listed');
+  if (works?.pieces && Number(works.made) > works.pieces.length && oldest(works.pieces) > start) g.push('works: only the newest ' + works.pieces.length + ' of ' + works.made + ' Texel pieces are listed');
+  if (dues?.payments && dues.payments.length >= 50 && oldest(dues.payments) > start) g.push('dues: only the newest 50 payments are listed'); // catDues lists 50
+  if (rows.some(r => Number(r.amount) > 0 && r.at == null && r.block != null)) g.push('book: rows beyond the newest 120 dated blocks are not dated');
+  return g;
+}
 export function dailyOf({rows = [], walletActions = [], compute = null, works = null, dues = null, cityJobs = null} = {}, {days = 14, now = Date.now(), wallet = ''} = {}) {
   const start = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate()) - (days - 1) * 86400e3;
   const book = new Map(), w = String(wallet || '').toLowerCase();
@@ -48,9 +57,10 @@ export function dailyOf({rows = [], walletActions = [], compute = null, works = 
   for (const a of walletActions || []) { const d = day(a.at); if (!d) continue;
     for (const p of a.payments || []) { const t = String(p.token || '').toLowerCase(), amt = Number(p.amount || 0); if (!(amt > 0)) continue;
       const s = of(d).spentFromCatWallet; if (t === USDG) s.usdg += amt; else if (t === JAZZ) s.jazz += amt; else s.other.push({token: t, amount: String(p.amount), symbol: p.symbol || null}); } }
-  for (const p of dues?.payments || []) { const d = day(p.at); if (!d || (w && String(p.payer || '').toLowerCase() !== w)) continue; of(d).spentFromCatWallet.jazz += Number(p.jazz || 0); }
+  const walletTx = new Set((walletActions || []).map(a => String(a.tx || '').toLowerCase()).filter(Boolean));
+  for (const p of dues?.payments || []) { const d = day(p.at); if (!d || (w && String(p.payer || '').toLowerCase() !== w) || walletTx.has(String(p.tx || '').toLowerCase())) continue; of(d).spentFromCatWallet.jazz += Number(p.jazz || 0); } // Codex: a dues transfer already in walletActions counts once
   for (const r of compute?.receipts || []) { const d = day(r.at); if (!d) continue; of(d).spentByHolder.computeUsd += Number(r.charged ?? r.cost ?? 0); }
-  for (const p of works?.pieces || []) { const d = day(p.paidAt || p.at); if (!d) continue; of(d).spentByHolder.worksUsdg += Number(p.usdg || 0); }
+  for (const p of works?.pieces || []) { if (!p.payTx || !p.paidAt) continue; const d = day(p.paidAt); if (!d) continue; of(d).spentByHolder.worksUsdg += Number(p.usdg || 0); } // Codex: the Texel ledger's own rule: a checked payment, by paidAt
   return [...book.values()].sort((a, b) => b.dayUtc.localeCompare(a.dayUtc)).map(x => ({...x,
     earned: {...x.earned, usdg: r6(x.earned.usdg), jazz: r6(x.earned.jazz)},
     spentFromCatWallet: {...x.spentFromCatWallet, usdg: r6(x.spentFromCatWallet.usdg), jazz: r6(x.spentFromCatWallet.jazz)},

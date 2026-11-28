@@ -1,7 +1,7 @@
 // cat-activity.mjs: lastPlace and the per-day earned/spent view for any entered Cat (KB 11-28 Enter your Cat; journey's map ask).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {lastPlaceOf, dailyOf, placeInfo} from './cat-activity.mjs';
+import {lastPlaceOf, dailyOf, placeInfo, dailyGaps} from './cat-activity.mjs';
 import {catRecord} from './cat-record.mjs';
 
 const W = '0x' + 'c'.repeat(40), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
@@ -37,7 +37,7 @@ test('daily: earned is outside pay only, spent is split between the Cat wallet a
     walletActions: [{at: '2026-11-28T11:00:00Z', payments: [{token: USDG, amount: '6.1'}, {token: JAZZ, amount: '100'}]}],
     dues: {payments: [{payer: W, jazz: 24534, at: '2026-11-28T06:35:04Z'}, {payer: '0x' + 'd'.repeat(40), jazz: 999, at: '2026-11-28T06:00:00Z'}]},
     compute: {receipts: [{charged: '0.02', at: '2026-11-28T12:00:00Z'}, {charged: '0.00', at: '2026-11-28T12:05:00Z'}]},
-    works: {pieces: [{usdg: '0.0189', paidAt: '2026-11-27T23:37:55Z'}]},
+    works: {pieces: [{usdg: '0.0189', payTx: '0x' + 'e'.repeat(64), paidAt: '2026-11-27T23:37:55Z'}]},
   };
   const d = dailyOf(src, {now, wallet: W});
   assert.deepEqual(d.map(x => x.dayUtc), ['2026-11-28', '2026-11-27']);
@@ -63,4 +63,19 @@ test('the record puts place on the other sections\' rows (journey ask 2) and dat
   assert.equal(r.cityJobs.receipts[0].place, 'city-jobs'); assert.equal(r.cityJobs.receipts[0].at, '2026-11-28T14:00:00Z');
   assert.equal(r.compute.receipts[0].place, 'label'); assert.equal(r.works.pieces[0].place, 'label'); assert.equal(r.dues.payments[0].place, 'call-book');
   assert.equal(r.lastPlace.id, 'city-jobs'); assert.equal(r.lastPlace.map, 'gig-board');
+});
+
+test('Codex round 1: dues paid through a recorded wallet transfer count once; only checked Texel payments; a retired place id never hides a valid pin', () => {
+  const tx = '0x' + '9'.repeat(64);
+  const d = dailyOf({walletActions: [{tx, at: '2026-11-28T06:35:04Z', payments: [{token: JAZZ, amount: '24534'}]}], dues: {payments: [{tx, payer: W, jazz: 24534, at: '2026-11-28T06:35:04Z'}]},
+    works: {pieces: [{usdg: '0.5', at: '2026-11-28T09:00:00Z'}, {usdg: '0.02', payTx: '0x' + 'a'.repeat(64), paidAt: '2026-11-28T09:00:00Z'}]}}, {now, wallet: W});
+  assert.equal(d[0].spentFromCatWallet.jazz, 24534, 'once, not twice'); assert.equal(d[0].spentByHolder.worksUsdg, 0.02, 'the unpaid piece is not spending');
+  const lp = lastPlaceOf({walletActions: [{place: 'old-retired-place', at: '2026-11-28T19:00:00Z'}, {place: 'market-desk', at: '2026-11-28T10:00:00Z'}]});
+  assert.equal(lp.id, 'market-desk');
+});
+
+test('Codex round 1: a daily view cut short by a display cap says so', () => {
+  const g = dailyGaps({compute: {calls: 900, receipts: [{at: '2026-11-28T10:00:00Z'}]}, rows: [{amount: 1, at: null, block: 5}]}, {now});
+  assert.equal(g.length, 2); assert.match(g[0], /compute/); assert.match(g[1], /book/);
+  assert.deepEqual(dailyGaps({compute: {calls: 1, receipts: [{at: '2026-11-28T10:00:00Z'}]}}, {now}), []);
 });
