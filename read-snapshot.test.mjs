@@ -141,3 +141,51 @@ test('a partial Call Book result can be retained for retries with its incomplete
   assert.deepEqual(repeat.records, []);
   assert.match(repeat.next, /archive/);
 });
+
+test('mode refresh refuses to publish if the controller changes during the read', async () => {
+  const savedFetch = globalThis.fetch, savedCaches = globalThis.caches, cache = cacheFixture();
+  globalThis.caches = {default: cache};
+  const cat = 283, holder = '0x' + '3a'.repeat(20), epoch = '0x' + '4b'.repeat(32);
+  const nextEpoch = '0x' + '5c'.repeat(32);
+  let controls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/api/city/modes')) return Response.json({holder, epoch, modes: {work: []}});
+    if (String(url).includes('/api/city/cats')) return Response.json({cats: []});
+    const requests = JSON.parse(init.body);
+    const fingerprint = ++controls === 1 ? epoch : nextEpoch;
+    const result = '0x' + holder.slice(2).padStart(64, '0') + fingerprint.slice(2) + '0'.repeat(63) + '1' + '0'.repeat(63) + '1';
+    return Response.json(requests.map(request => ({jsonrpc: '2.0', id: request.id, result})));
+  };
+  try {
+    const db = {prepare: () => ({bind() { return this; }, run: async () => ({}), first: async () => null, all: async () => ({results: []})})};
+    const result = (await mcp('cat_mode', {cat}, {QDB: db})).structuredContent;
+    assert.equal(result.pending, true);
+    assert.equal(result.now, undefined);
+    assert.equal(await cache.match(`https://njc-public-snapshot.cache/v1/cat-mode/${cat}/${holder}/${epoch}`), undefined);
+    assert.ok(controls >= 2);
+  } finally { globalThis.fetch = savedFetch; globalThis.caches = savedCaches; }
+});
+
+test('out-of-range REST leg IDs are rejected without an RPC', async () => {
+  const savedFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = async () => { attempts++; throw Error('unexpected RPC'); };
+  try {
+    const response = await worker.fetch(new Request('https://fixture.example/cat/5679/legs'), {}, {});
+    assert.equal(response.status, 400);
+    assert.equal(attempts, 0);
+  } finally { globalThis.fetch = savedFetch; }
+});
+
+test('a canceled leg RPC aborts the in-flight fetch without retrying a mirror', async () => {
+  const {evmRpc} = await import('./chains.mjs');
+  const controller = new AbortController();
+  let attempts = 0;
+  const fetcher = async (_, {signal}) => {
+    attempts++;
+    controller.abort();
+    signal.throwIfAborted();
+  };
+  await assert.rejects(evmRpc('rh', [['eth_blockNumber', []]], fetcher, {signal: controller.signal}), {name: 'AbortError'});
+  assert.equal(attempts, 1);
+});

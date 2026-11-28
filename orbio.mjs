@@ -756,7 +756,7 @@ export async function catSpend(cat, deps) {
 export async function orbioBudgetText(cat, q = {}, deps) {
   if (!deps.db?.prepare) throw Error('Orbio connection storage unavailable.');
   const {ctl} = await holderControl(cat, deps), now = sec(deps.clock()), b = resolveBudget(q, await loadBudget(deps.db, cat, ctl));
-  return {schema: 'njc-cat-orbio-budget/v1', cat: Number(cat), holder: ctl.holder, current: budgetView(await budgetNow(deps.db, cat, ctl, now), cat),
+  return {schema: 'njc-cat-orbio-budget/v1', cat: Number(cat), holder: ctl.holder, fingerprint: ctl.fingerprint, current: budgetView(await budgetNow(deps.db, cat, ctl, now), cat),
     proposed: {daily: usd(b.daily), monthly: usd(b.monthly), perCall: usd(b.perCall)}, sign: budgetMessage({cat, ...ctl, ...b, at: now}), at: now,
     how: `The Cat's holder (${ctl.holder}) personal_signs this exact text, then POSTs {daily, monthly, perCall, at, signature} to /cat/${cat}/orbio/budget within 15 minutes.`};
 }

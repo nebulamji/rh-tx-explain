@@ -3013,7 +3013,11 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return page('Not connected', e.message); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
-        if (!c[2] && req.method === 'GET') return json(await checkedLegRead(c[1], env, await readLegScope(c[1], env)));
+        if (!c[2] && req.method === 'GET') {
+          const {error} = catArg({cat: Number(c[1])});
+          if (error) throw Error(error);
+          return json(await checkedLegRead(c[1], env, await readLegScope(c[1], env)));
+        }
         if (c[2] === '/register-tx' && req.method === 'GET') return json(await legTool('cat_register_tx', {cat: c[1], chain: url.searchParams.get('chain'), account: url.searchParams.get('account')}, url.origin, env));
         if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
@@ -3220,11 +3224,21 @@ async function routeRequest(req, env, ctx) {
           const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
           const next = 'Retry cat_mode in about 10 seconds for the current mode.';
           const live = await readDeadline(SNAPSHOT_RESPONSE_MS, () => controlOfCat(n, calls => rpcBatch(calls, OFFICIAL))).catch(() => null);
-          const scope = live && {owner: live.root, epoch: live.fingerprint};
+          const scope = live && {owner: live.root, epoch: live.fingerprint?.toLowerCase()};
           r = !scope || !scope.owner || !scope.epoch ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${scope.owner.toLowerCase()}/${scope.epoch.toLowerCase()}`, deadline, next,
             waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
-            read: () => catMode(args, {...deps, worker: path => readDeadline(20_000, () => deps.worker(path))}), validate: value => value?.cat === n &&
-              sameHands({owner: value.now?.holder, epoch: value.now?.epoch?.toLowerCase()}, {owner: scope.owner, epoch: scope.epoch.toLowerCase()}) && !value.change,
+            read: async () => {
+              const value = await catMode(args, {...deps, worker: async path => {
+                const part = await readDeadline(20_000, () => deps.worker(path));
+                return sameHands({owner: part?.holder, epoch: part?.fingerprint?.toLowerCase()}, scope) ? part : null;
+              }});
+              const after = await readDeadline(SNAPSHOT_RESPONSE_MS, () => controlOfCat(n, calls => rpcBatch(calls, OFFICIAL)));
+              if (!sameHands({owner: after?.root, epoch: after?.fingerprint?.toLowerCase()}, scope))
+                throw Error('Cat control changed during the mode read.');
+              return value;
+            },
+            validate: value => value?.cat === n &&
+              sameHands({owner: value.now?.holder, epoch: value.now?.epoch?.toLowerCase()}, scope) && !value.change,
             complete: value => value.now?.mode !== 'unknown' && value.readCoverage &&
               Object.values(value.readCoverage).every(Boolean), retainIncompleteFor: 20_000,
             staleView: ({now, how, ...value}) => ({...value, snapshot: now}),

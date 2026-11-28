@@ -244,7 +244,7 @@ export async function setsStatus(cat, deps) {
     rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all())]);
   // A schedule's arguments stay private; their digest (the same one its signed text carries) tells two schedules apart.
   const digests = await Promise.all(schedules.map(r => sha(r.args)));
-  return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, sets: catalog(),
+  return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, fingerprint: control?.fingerprint ?? null, sets: catalog(),
     played: played.map(r => ({id: r.id, set: r.name, at: new Date(r.at * 1000).toISOString(), via: r.via, charged: usd(r.charged), status: r.status, digest: r.digest})),
     autoplay: schedules.map((r, i) => ({id: r.id, set: r.name, argsDigest: digests[i], every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
       next: new Date(r.next_at * 1000).toISOString(), ...(r.last_at ? {last: new Date(r.last_at * 1000).toISOString(), lastResult: r.last} : {})})),
