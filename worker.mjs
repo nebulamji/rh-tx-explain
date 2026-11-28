@@ -1705,6 +1705,8 @@ const FIND_TOOL = {name: 'find_tool', title: 'Find the tool for what you want to
 const RUN_TOOL = {name: 'run_tool', title: 'Run any New Jazz City tool by name', description: 'Free to call; the tool itself may be paid (its 402 says so). Same checks as calling the tool directly.',
   inputSchema: {type: 'object', properties: {name: {type: 'string'}, arguments: {type: 'object'}}, required: ['name']}};
 const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_check', 'agent_title', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
+// The MCP protocol versions this server speaks (Streamable HTTP); initialize answers with one of these (§10 nit).
+export const MCP_VERSIONS = ['2025-03-26', '2025-06-18', '2024-11-05'];
 const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
 function findTool(query) {
   const words = String(query || '').toLowerCase().split(/[^a-z0-9$]+/).filter(w => w.length > 1);
@@ -2783,6 +2785,8 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname.startsWith('/lab/')) { count(env, ctx, 'lab'); return labRoute(req, url, env, {rpc: calls => rpcBatch(calls), x402Charge, erc8004: NJC_8004()}); }
     if (url.pathname !== '/mcp' || req.method !== 'POST') return json({error: 'POST /mcp (MCP JSON-RPC), GET /?tx=0x… (free), or GET /x402/ledger?address=0x… (0.05 USDG via x402)'}, 404);
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
+    // tg-4d deep review §10 nit: a JSON-RPC batch is answered (MCP's current version has no batching), never dropped.
+    if (Array.isArray(m)) return json({jsonrpc: '2.0', id: null, error: {code: -32600, message: 'Batches are not supported: send one request per POST.'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
     // walls.mjs: a paid tool's challenge, or a refusal the walls know (needs the Cat's holder, the holders-first window),
     // gains one structured `next` (why, options, one City link, the re-check). run_tool's inner call counts as the tool.
@@ -2791,7 +2795,7 @@ async function routeRequest(req, env, ctx) {
     const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
     // places.mjs: every answer from a tool at a place says where it happened (_meta njc/place: {id, name, map}).
     const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool) : plansNamed(result)});
-    if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
+    if (m.method === 'initialize') return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
     // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
