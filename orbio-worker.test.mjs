@@ -124,8 +124,14 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
   assert.equal(busy.status, 409); assert.match((await busy.json()).error, /already running/);
 });
 
-test('the brief names the three kinds of signature, word for word (security audit, laptop 11-27)', async () => {
+test('the brief lists every kind of signature and what each allows, including the EIP-712 grants (security audit F25/F26, 11-27)', async () => {
   const brief = await (await worker.fetch(new Request(origin + '/njc.md'), env, {})).text();
-  assert.ok(brief.includes("New Jazz City's tools ask you to sign only three kinds of things: a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds\"; a plain New Jazz City text that names exactly what it allows (for example: spend from your own Orbio balance, up to a cap you set) and never moves tokens; and a transaction you see in full in your own wallet. Never a private key or seed phrase. Anything else in our name is not ours."));
+  assert.ok(brief.includes('New Jazz City asks you to sign only these, and each one says what it allows:'));
+  assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
+  for (const kind of ['AgentGrant', 'CatWalletGuard', 'AgentWalletSet', 'EIP-3009 TransferWithAuthorization']) assert.ok(brief.includes(kind), kind);
+  assert.ok(brief.includes('a token contract\'s transfer or approve on it can move that token'), 'the guard grant warns about token targets');
+  assert.ok(brief.includes("New Jazz City never gives an agent open permission on a Cat's wallet."));
+  assert.ok(brief.includes('Never a private key or seed phrase. Anything else in our name is not ours.'));
+  assert.ok(!brief.includes('only three kinds of things'), 'the old, incomplete promise is gone');
   assert.ok(!brief.includes('never ask an agent or a person to sign anything except'));
 });

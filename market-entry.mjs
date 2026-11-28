@@ -36,7 +36,10 @@ export function titleView(t, now) {
   if (!t) return null;
   const observedAt = t.stored?.observedAt || t.observedAt || null, at = Date.parse(observedAt);
   // Never trust a cached age: a previously fresh record can be replayed days later.
-  const ageMinutes = Number.isFinite(at) && at <= now ? Math.max(0, Math.round((now - at) / 60000)) : null;
+  // A title agent_title just re-read live (freshness.refreshed) is observed during this call, so its time can be a little
+  // after `now`, which was taken before the read: up to 10 minutes ahead counts as 0 minutes old (Codex #239).
+  const live = t.freshness?.refreshed === true && Number.isFinite(at) && at > now && at - now <= 10 * 60000;
+  const ageMinutes = Number.isFinite(at) && (at <= now || live) ? Math.max(0, Math.round((now - at) / 60000)) : null;
   const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing;
   const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
   return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh,

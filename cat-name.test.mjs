@@ -62,6 +62,32 @@ test('catNamePlan: passes the site\'s own text through, plans only', async () =>
   await assert.rejects(catNamePlan({cat: 7}), /name is/);
   await assert.rejects(catNamePlan({cat: 7, name: 'Bob', wallet: 'nope'}), /wallet/);
 });
+test('catNamePlan: the $JAZZ fee is a transfer the worker builds itself, to JazzFeeFlow only; then the message with tx', async () => {
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
+  const data = '0xa9059cbb' + FLOW.slice(2).padStart(64, '0') + (11000n * 10n ** 18n).toString(16).padStart(64, '0');
+  const quote = {usd: 1, jazz: '11000', jazzUsd: 0.0001, token: JAZZ, sendTo: '0x338363c90595b8a35539c5F232108Cb4090f0d8e', from: [SETBY],
+    transaction: {to: JAZZ, data, value: '0x0'}};
+  const seen = [];
+  const p = await catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({action: 'pay', name: 'Blue Train', pay: quote, signWith: SETBY}, 402); }});
+  assert.equal(p.action, 'pay');
+  assert.deepEqual(p.pay.transaction, {to: JAZZ, data, value: '0x0', chainId: 4663}, 'the unsigned transfer: 11,000 $JAZZ to JazzFeeFlow');
+  assert.ok(p.pay.from.includes(SETBY) && /cat_name again/.test(p.then) && !('message' in p), 'pay first, then ask again with tx');
+  for (const bad of [{...quote, sendTo: SETBY}, {...quote, transaction: {...quote.transaction, to: SETBY}},
+    {...quote, transaction: {...quote.transaction, data: data.replace(FLOW.slice(2), SETBY.slice(2))}}, {...quote, jazz: '12000'}, {...quote, usd: 5000},
+    {...quote, transaction: {...quote.transaction, value: '0x1'}}])
+    await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({action: 'pay', pay: bad}, 402)}), /did not check out/, JSON.stringify(bad).slice(0, 80));
+  const tx = '0x' + 'ab'.repeat(32);
+  const m = await catNamePlan({cat: 7, name: 'Blue Train', tx}, {fetcher: async u => { seen.push(new URL(String(u)));
+    return jsonRes({cat: 7, action: 'set', name: 'Blue Train', nonce: 'a'.repeat(32), message: 'the site text', signWith: SETBY, paid: {tx, jazz: 11000}}); }});
+  assert.equal(seen.at(-1).searchParams.get('tx'), tx, 'the payment goes to the site with the ask');
+  assert.deepEqual(m.paid, {tx, jazz: 11000});
+  assert.equal(m.message, 'the site text');
+  await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train', tx: 'nope'}), /tx is/);
+  const c = await catNamePlan({cat: 7, clear: true, tx}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({cat: 7, action: 'clear', nonce: 'b'.repeat(32), message: 'clear text'}); }});
+  assert.ok(!seen.at(-1).searchParams.has('tx') && c.action === 'clear', 'clearing is free: no tx sent');
+  assert.match(CAT_NAME_TOOL.description, /\$1 in \$JAZZ, burned/);
+  assert.ok(CAT_NAME_TOOL.inputSchema.properties.tx && !/^Free\./.test(CAT_NAME_TOOL.description), 'the tool takes tx and no longer says Free');
+});
 test('the Cat card shows the name beside the number, escaped; anything else is ignored', () => {
   const base = {cat: '7', wallet: '0x' + '2'.repeat(40), holder: null, balanceAtoms: null, rows: [], origin: 'https://example.com/'};
   const plain = renderPublicCat(base);

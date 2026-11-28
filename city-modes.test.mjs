@@ -1,11 +1,12 @@
 // The city round honors a Cat's modes: only modes signed under the Cat's current control epoch count, and a Cat whose
-// modes list the work it does never takes another kind. In-memory D1; no chain or network.
+// modes list the work it does never takes another kind; and only Cats whose dues are paid (Cat Calls ON days, plan P3-13)
+// take new work. In-memory D1; no chain or network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cityRound, jobKind} from './city.mjs';
 
 const NOW = Date.now(), E1 = '0x' + '1'.repeat(64), E2 = '0x' + '2'.repeat(64);
-function fakeDb({cats, modes, jobs}) {
+function fakeDb({cats, modes, jobs, paid = cats.map(c => c.cat)}) {
   const bids = [], rounds = [];
   const db = {bids, rounds, prepare(sql) {
     const q = {args: [], bind(...a) { this.args = a; return this; },
@@ -13,6 +14,8 @@ function fakeDb({cats, modes, jobs}) {
         if (/FROM city_cats WHERE active=1/.test(sql)) return {results: cats};
         if (/FROM cat_modes/.test(sql)) { if (!modes) throw Error('no such table: cat_modes'); return {results: modes.filter(m => this.args.includes(m.cat))}; }
         if (/FROM city_bids b JOIN/.test(sql)) return {results: []};
+        if (/FROM cat_calls_on WHERE paid_until > \?/.test(sql)) { if (paid === null) throw Error('no such table: cat_calls_on'); if (paid === 'down') throw Error('D1 is down');
+          return {results: paid.filter(c => this.args.slice(1).includes(c)).map(c => ({cat: c}))}; }
         if (/WHERE status='open'/.test(sql)) return {results: jobs};
         return {results: []};
       },
@@ -73,4 +76,23 @@ test('skills: a Cat with the job\'s skill equipped takes it before a higher-tier
   const r = await cityRound(env(db), {...deps, jazzOf: async w => w === wallets[8] ? bandleader : '0x0', skillsOf: async w => new Set(w === wallets[7] ? ['money-trail'] : [])});
   assert.deepEqual(db.bids, [{job: 'j1', cat: 7}, {job: 'j2', cat: 8}]);
   assert.deepEqual(r.took, [{job: 'j1', cat: 7, skill: 'money-trail'}, {job: 'j2', cat: 8}]);
+});
+
+test('dues: only Cats with paid Cat Calls ON days take new work; the round says who and why', async () => {
+  const db = fakeDb({cats: [cat(5, E1), cat(6, E1)], paid: [6], jobs: [{id: 'j1', read: 'money-trail'}, {id: 'j2', read: 'income-read', hire_cat: 5}]});
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 6}], 'the unpaid Cat takes nothing, even the job that hires it');
+  assert.deepEqual(r.waiting, [{job: 'j2', cat: 5, why: 'dues unpaid'}]);
+  assert.deepEqual(r.dues.paid, [6]); assert.deepEqual(r.dues.unpaid, [5]); assert.equal(r.dues.usdPerDay, 0.25);
+  assert.match(r.dues.rule, /\$0\.25 a day in \$JAZZ, sent to JazzFeeFlow and burned/);
+  assert.deepEqual(db.rounds[0].dues, r.dues, 'in the stored round report');
+});
+
+test('dues: nobody paid (no table yet) or an unreadable table means no new work, said plainly', async () => {
+  const db = fakeDb({cats: [cat(5, E1)], paid: null, jobs: [{id: 'j1', read: 'money-trail'}]});
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, []); assert.deepEqual(r.dues.unpaid, [5]); assert.match(r.dues.note, /No Cat in the city has paid its dues/); assert.deepEqual(r.errors, []);
+  const db2 = fakeDb({cats: [cat(5, E1)], paid: 'down', jobs: [{id: 'j1', read: 'money-trail'}]});
+  const r2 = await cityRound(env(db2), deps);
+  assert.deepEqual(db2.bids, [], 'fail closed'); assert.deepEqual(r2.errors, [{dues: 'D1 is down'}]);
 });
