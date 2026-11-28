@@ -1,3 +1,4 @@
+import {refundQuota} from './holder-entitlement.mjs';
 // Holder guard (KB 11-24): the poison check and the send check are free for the wallets we serve. A JazzCat holder, or a
 // Cat's own ERC-6551 wallet, gets GUARD_CAPS.cat free guard reads a day; a $JAZZ holder (any amount) gets GUARD_CAPS.jazz;
 // everyone else pays the normal x402 price. Access, never a payout. The perk is keyed to the wallet being checked, so
@@ -22,7 +23,7 @@ export async function guardPerk(address, rpc) {
 // One free guard read for `address`, or null. The daily count shares the holder-key table under a "guard:" key, so it
 // never spends a holder's 20 free paid reads and needs no new schema.
 // tg-4d deep review §9.11: a free guard read that failed or came back incomplete is given back (never below zero).
-export const refundGuardRead = (env, wallet, day) => env?.QDB?.prepare ? env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>0').bind('guard:' + String(wallet).toLowerCase(), day).run().catch(() => null) : null;
+export const refundGuardRead = (env, wallet, day) => refundQuota(env, 'guard:' + String(wallet).toLowerCase(), day);
 export async function guardPass(env, address, {rpc, clock = () => Date.now()} = {}) {
   if (!env?.QDB?.prepare || !rpc || !/^0x[0-9a-fA-F]{40}$/.test(address || '')) return null;
   try {
