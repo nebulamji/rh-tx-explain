@@ -38,11 +38,13 @@ export function titleView(t, now) {
   const live = t.freshness?.refreshed === true && Number.isFinite(at) && at > now && at - now <= 10 * 60000;
   const ageMinutes = Number.isFinite(at) && (at <= now || live) ? Math.max(0, Math.round((now - at) / 60000)) : null;
   const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing && !t.partial && !t.freshness?.stale;
-  const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
+  const agents = Array.isArray(t.agents) ? t.agents.map(x => ({agentId: x.agentId ?? x.id, name: x.name ?? null}))
+    .filter(x => Number.isSafeInteger(x.agentId) && x.agentId > 0).slice(0, 20) : undefined;
+  const agent = t.agentId ?? (agents?.length === 1 ? agents[0].agentId : null);
   return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh, ...(t.schema === 'njc-agent-title-pending/v1' ? {pending: true} : {}),
     note: fresh ? `Observed ${ageMinutes} min ago.` : `Snapshot from ${observedAt || 'an unknown time'}${ageMinutes != null ? ` (${ageMinutes} min old)` : ''}${refreshing ? ', and the source is refreshing it' : ''}: re-read before relying on it.`,
     agentId: agent, name: t.name ?? null, owner: t.owner ?? null, wallet: t.wallet ?? null, verdict: t.verdict ?? null, control: t.control ?? null,
-    agents: Array.isArray(t.agents) ? t.agents.map(x => ({agentId: x.agentId, name: x.name ?? null})).slice(0, 20) : undefined, page: t.page ?? null};
+    agents, page: t.page ?? null};
 }
 
 export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true}) {

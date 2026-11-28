@@ -52,5 +52,20 @@ test('a slow refresh continues after the stale title is returned when the Worker
   assert.equal(result.freshness.stale, true);
   assert.equal(refreshSignal.aborted, false);
   resolveRefresh(res(200, {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, complete: true}));
-  assert.equal((await background[0]).complete, true);
+  assert.equal((await background.at(-1)).complete, true);
+});
+
+test('a cold full title is allowed to finish after a confirmed pending reply', async () => {
+  let resolveCold, coldSignal;
+  const background = [];
+  const result = await agentTitle({id: 164}, {timeoutMs: 20, coreFallback: true,
+    waitUntil: task => background.push(task), fetcher: (url, {signal}) => {
+      if (url.includes('/agents?')) return res(200, {schema: 'njc-agent-core/v1', chainId: 4663, agentId: 164});
+      coldSignal = signal;
+      return new Promise(resolve => { resolveCold = resolve; });
+    }});
+  assert.equal(result.partial, true);
+  assert.equal(coldSignal.aborted, false);
+  resolveCold(res(200, {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, complete: true}));
+  assert.equal((await background.at(-1)).complete, true);
 });

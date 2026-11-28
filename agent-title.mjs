@@ -33,25 +33,30 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     if (byAddr && (d.schema !== 'njc-agent-core/v1' || !Array.isArray(d.agents) || d.agents.some(x => !x || typeof x !== 'object'))) throw Error('Invalid title source');
     return d;
   });
+  // The by-ID endpoint persists complete cold reads as well as explicit refreshes.
+  // Let it finish under waitUntil while keeping the caller's deadline independent.
+  const titleRead = (url, canStore) => {
+    if (!canStore || !waitUntil) return read(url);
+    const inFlight = read(url, 45000);
+    waitUntil(inFlight.catch(() => null));
+    return readDeadline(timeoutMs, () => inFlight);
+  };
   let data, freshness;
-  try { data = await read(src); } catch (error) {
+  try { data = await titleRead(src, byId); } catch (error) {
     if (!byId || !coreFallback || error.status === 404) throw error;
     const core = await readDeadline(1800, async signal => {
       const response = await fetcher(`${SITE}/api/public/agents?id=${id}`, {redirect: 'manual', signal, headers: {accept: 'application/json'}});
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
       return readCapped(response);
     }).catch(() => null);
-    if (core?.schema !== 'njc-agent-core/v1' || core.chainId !== 4663 || core.agentId !== id) throw error;
+    if (core?.schema !== 'njc-agent-core/v1' || core.chainId !== 4663 || (core.agentId ?? core.id) !== id) throw error;
     return {schema: 'njc-agent-title-pending/v1', chainId: 4663, agentId: id, partial: true, page: `${SITE}/title/${id}`,
       next: {do: 'The registry has this agent. Retry agent_title in about 30 seconds for the full title before relying on its wallet or control.',
         call: {tool: 'agent_title', arguments: {id}}}};
   }
   const age = Number(data.stored?.ageMinutes);
   if (byId && Number.isFinite(age) && age > maxAgeMinutes) {
-    const refresh = read(src + '&fresh=1', waitUntil ? 45000 : timeoutMs).catch(() => null);
-    // The title source stores complete refreshes. Keep the fetch alive even when callers get a stale snapshot.
-    waitUntil?.(refresh);
-    const live = waitUntil ? await readDeadline(timeoutMs, () => refresh).catch(() => null) : await refresh;
+    const live = await titleRead(src + '&fresh=1', true).catch(() => null);
     if (live) { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
     else freshness = {observedAt: data.stored.observedAt ?? null, ageMinutes: age, stale: true,
       warning: `This title is ${Math.round(age / 60)} hours old and a live read failed: recent changes (a sale, new allowances, payments) may be missing. Read it again before you rely on it.`};
