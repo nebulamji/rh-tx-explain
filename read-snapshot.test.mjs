@@ -62,7 +62,7 @@ test('cat_calls uses the warm cache through MCP and preserves the source timesta
   const readAt = new Date().toISOString();
   globalThis.fetch = async input => {
     requestCount++;
-    if (String(input).includes('/api/public/chops')) return Response.json({cat: 321});
+    if (String(input).includes('/api/public/chops')) return Response.json({cat: 321, underCurrentOwner: {chops: 12}});
     return Response.json({books: [], readAt, cats: [{cat: 321}]});
   };
   try {
@@ -72,6 +72,8 @@ test('cat_calls uses the warm cache through MCP and preserves the source timesta
     assert.ok(Date.now() - t0 < 3000);
     assert.equal(warm.freshness.status, 'cached');
     assert.equal(warm.allBooks.readAt, readAt);
+    assert.equal(warm.underCurrentOwner, undefined);
+    assert.equal(warm.underOwnerAtObservation.chops, 12);
     assert.equal(requestCount, 2);
   } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
 });

@@ -85,7 +85,7 @@ export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher, 
     const calls = [['eth_getCode', [facts.rhWallet, 'latest']], ...(candidate ? [['eth_getCode', [candidate, 'latest']]] : []),
       ...(bound && row.agent_id ? [['eth_call', [{to: REGISTRY_8004, data: '0x6352211e' + uint(row.agent_id)}, 'latest']]] : [])];
     let res; try {
-      const read = () => evmRpc(chain, calls, fetcher);
+      const read = () => evmRpc(chain, calls, fetcher, chainTimeoutMs ? {attemptMs: Math.min(3000, Math.floor(chainTimeoutMs / 3))} : undefined);
       res = await (chainTimeoutMs ? readDeadline(chainTimeoutMs, read) : read());
     } catch {
       legs.push({network: chain, chain: caip2(chain), account: candidate, source, payee: null, refusal: `${EVM[chain].name} could not be read right now; no payee is quoted without a fresh read.`}); return;

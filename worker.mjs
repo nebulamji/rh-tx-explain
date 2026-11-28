@@ -3309,9 +3309,14 @@ async function routeRequest(req, env, ctx) {
       try {
         const a = m.params.arguments ?? {};
         const key = a.cat != null ? `cat/${Number(a.cat)}` : a.call != null ? `call/${Number(a.call)}` : 'leaderboard';
-        const out = m.params.name === 'cat_calls' ? await readSnapshot({key: 'cat-calls/' + key, read: () => catCalls(a),
+        let out = m.params.name === 'cat_calls' ? await readSnapshot({key: 'cat-calls/' + key, read: () => catCalls(a),
           next: 'Retry cat_calls in about 10 seconds for a complete Call Book observation.', waitUntil: ctx?.waitUntil?.bind(ctx),
           freshFor: 30_000, cachedFor: 300_000, retainIncompleteFor: 20_000, validate: value => value?.callBook && !value.error, complete: value => !!value.allBooks}) : m.params.name === 'cat_calls_method' ? await callsMethod() : await callPlan(a, {rpc: calls => rpcBatch(calls)});
+        if (m.params.name === 'cat_calls' && out.freshness?.status !== 'live' && !out.pending) {
+          const historical = ({underCurrentOwner, ...value}) => ({...value, ...(underCurrentOwner ? {underOwnerAtObservation: underCurrentOwner} : {})});
+          out = {...historical(out), ...(Array.isArray(out.leaderboard) ? {leaderboard: out.leaderboard.map(historical)} : {}),
+            ownershipNote: 'Owner-scoped statistics describe the owner at observation time; the Cat may have changed hands.'};
+        }
         return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out});
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }

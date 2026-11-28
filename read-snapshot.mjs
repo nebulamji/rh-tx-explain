@@ -53,6 +53,7 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
     const result = await readDeadline(Math.max(0, deadline - Date.now()), refresh);
     return decorate(result.value, result.at, complete(result.value) ? 'live' : 'incomplete');
   } catch (error) {
+    if (error?.status === 400 || error?.status === 404) throw error;
     return pending(error?.name === 'TimeoutError' ? 'pending' : 'unavailable');
   }
 }

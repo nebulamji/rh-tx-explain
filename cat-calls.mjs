@@ -62,9 +62,14 @@ export const CAT_CALLS_TOOLS = [
 ];
 
 export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
+  if (cat != null && (!Number.isSafeInteger(Number(cat)) || Number(cat) < 1 || Number(cat) > 5678))
+    throw Object.assign(Error('Pass a JazzCat number from 1 to 5678.'), {status: 400});
+  if (cat == null && call != null && (!Number.isSafeInteger(Number(call)) || Number(call) < 0))
+    throw Object.assign(Error('Pass a nonnegative Call Book entry number.'), {status: 400});
   const q = cat != null ? `&cat=${Number(cat)}` : call != null ? `&call=${Number(call)}` : '&limit=20';
   const [d, all] = await Promise.all([
     fetchImpl(CHOPS + q, {signal: AbortSignal.timeout(20000)}).then(r => {
+      if (r.status === 404) throw Object.assign(Error('The Call Book did not find that entry. Check its ID.'), {status: 404});
       if (!r.ok) throw Error('The Call Book read did not answer. Try again in a moment.');
       return r.json();
     }),
