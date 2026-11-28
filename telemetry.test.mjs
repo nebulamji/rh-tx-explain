@@ -234,3 +234,41 @@ test('the privacy note says exactly what is stored, in the brief and in /usage\'
   const src = readFileSync(new URL('./telemetry.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /nothing can be linked back to an IP or across days/, 'the old line is gone');
 });
+
+test('Codex review: ours and outside are tracked apart (same IP and User-Agent both ways count once in each; an internal day never makes an outside return)', async () => {
+  const db = at(d1(), '2026-12-01');
+  await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: call('cat_self'), internal: true});
+  await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: call('find_tool')});
+  assert.equal(get(db, 'int:clients', 'all'), 1); assert.equal(get(db, 'clients', 'all'), 1, 'the outside client is not swallowed by ours');
+  assert.equal(get(db, 'int:first_tool', 'cat_self'), 1); assert.equal(get(db, 'first_tool', 'find_tool'), 1, 'each cohort has its own first tool');
+  at(db, '2026-12-02');
+  await record(db, {day: db.day, ip: '198.51.100.9', ua: 'b/1', events: [['method', 'ping']], internal: true}); // yesterday: ours only
+  at(db, '2026-12-03');
+  await record(db, {day: db.day, ip: '198.51.100.9', ua: 'b/1', events: [['method', 'ping']]});
+  assert.equal(get(db, 'clients', 'returned'), null, 'ours yesterday is not an outside return'); assert.equal(get(db, 'measured', 'clients'), 1);
+});
+
+test('Codex review: the first tool goes to the call that arrived first, not the one that finished first', async () => {
+  const db = at(d1(), dayOf()), jobs = [], ctx = {waitUntil: p => jobs.push(p)};
+  const callReq = name => new Request('https://fixture.example/mcp', {method: 'POST', headers: {'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.7', 'user-agent': 'a/1'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: {}}})});
+  let release; const slow = new Promise(r => { release = r; });
+  const handler = async req => { const {params} = await req.json(); if (params.name === 'cat_self') await slow;
+    return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: {content: []}}), {headers: {'content-type': 'application/json'}}); };
+  const first = withMcpTelemetry(callReq('cat_self'), {QDB: db}, ctx, handler);
+  await new Promise(r => setTimeout(r, 20));
+  await withMcpTelemetry(callReq('find_tool'), {QDB: db}, ctx, handler); await Promise.all(jobs); // the second call finishes first
+  release(); await first; await Promise.all(jobs);
+  assert.equal(get(db, 'first_tool', 'cat_self'), 1, 'the first call to arrive'); assert.equal(get(db, 'first_tool', 'find_tool'), null);
+  assert.equal(get(db, 'tool', 'cat_self'), 1); assert.equal(get(db, 'tool', 'find_tool'), 1);
+});
+
+test('Codex review: a return is written with its check in one statement', async () => {
+  const db = at(d1(), '2026-12-10'), seenSql = [], real = db.prepare.bind(db);
+  await record(db, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]});
+  at(db, '2026-12-11');
+  const spy = {...db, prepare: sql => { seenSql.push(sql); return real(sql); }};
+  await record(spy, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]});
+  const both = seenSql.filter(q => /'clients', 1\), \(\?1, \?3, 'returned', 1\)/.test(q));
+  assert.equal(both.length, 1, 'measured and returned in one INSERT'); assert.equal(get(db, 'clients', 'returned'), 1); assert.equal(get(db, 'measured', 'clients'), 1);
+});

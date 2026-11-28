@@ -108,29 +108,39 @@ export async function prevSalt(db, day) {
   }
   return PREV;
 }
-// A client new today: was the same IP and User-Agent a client yesterday? Only the count of matches is kept; "measured" counts
-// the clients checked, so a day the check didn't cover reads "not measured", not zero.
-export async function returning(db, day, ip, ua, M = m => m) {
-  const {y, salt} = await prevSalt(db, day);
-  const hit = salt ? await db.prepare('SELECT 1 AS hit FROM mcp_clients WHERE day = ?1 AND hid = ?2').bind(y, await clientHash(salt, ip, ua)).first() : null;
-  await db.prepare(BUMP_ANY).bind(day, M('measured'), 'clients').run();
-  if (hit) await db.prepare(BUMP_ANY).bind(day, M('clients'), 'returned').run();
+// Our own traffic and outside traffic are tracked apart (Codex review): an internal client's hash is stored as "int:<hash>",
+// so the same IP and User-Agent seen both ways counts once in each, and an internal client never counts as an outside return.
+const cohort = (hid, internal) => internal ? 'int:' + hid : hid;
+// A client new today: was the same IP and User-Agent a client yesterday (in the same cohort)? Only the count of matches is
+// kept; "measured" counts the clients checked, so a day the check didn't cover reads "not measured", not zero. Both counts go
+// in one statement (Codex review), so coverage never shows a check whose match was lost.
+const MEASURED = 'INSERT INTO mcp_usage (day, metric, key, n) VALUES (?1, ?2, \'clients\', 1) ON CONFLICT(day, metric, key) DO UPDATE SET n = n + 1';
+const MEASURED_RETURNED = 'INSERT INTO mcp_usage (day, metric, key, n) VALUES (?1, ?2, \'clients\', 1), (?1, ?3, \'returned\', 1) ON CONFLICT(day, metric, key) DO UPDATE SET n = n + 1';
+export async function returning(db, day, ip, ua, {internal = false} = {}) {
+  const M = m => internal ? 'int:' + m : m, {y, salt} = await prevSalt(db, day);
+  const hit = salt ? await db.prepare('SELECT 1 AS hit FROM mcp_clients WHERE day = ?1 AND hid = ?2').bind(y, cohort(await clientHash(salt, ip, ua), internal)).first() : null;
+  if (hit) await db.prepare(MEASURED_RETURNED).bind(day, M('measured'), M('clients')).run();
+  else await db.prepare(MEASURED).bind(day, M('measured')).run();
 }
-// The first tool a client calls in a day: one mark row per client and day (no tool name in it), the tool only in the count.
-export async function firstTool(db, day, hid, tool, M = m => m) {
-  const r = await db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2) RETURNING hid').bind(day, hid + '.tool').first();
-  if (r) await bump(db, day, M('first_tool'), tool);
+// The first tool a client calls in a day: one mark row per client and day ("<hash>.tool", no tool name in it), the tool only in
+// the count. claimTool runs when the request arrives, before the answer is built (Codex review: a slow first call must not lose
+// the mark to a faster second one); true when this call is the client's first tool call today.
+export async function claimTool(db, {day = dayOf(), ip, ua, internal = false}) {
+  if (SALT?.db !== db || SALT.day !== day) SALT = {db, day, salt: await daySalt(db, day)};
+  const hid = cohort(await clientHash(SALT.salt, ip, ua), internal);
+  return !!await db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2) RETURNING hid').bind(day, hid + '.tool').first();
 }
 
-export async function record(db, {day = dayOf(), ip, ua, events, internal = false}) {
+// claim: the promise claimTool started when the request arrived (the wrapper), else the claim is made here.
+export async function record(db, {day = dayOf(), ip, ua, events, internal = false, claim}) {
   if (SALT?.db !== db || SALT.day !== day) SALT = {db, day, salt: await daySalt(db, day)};
-  const M = m => internal ? 'int:' + m : m, hid = await clientHash(SALT.salt, ip, ua);
+  const M = m => internal ? 'int:' + m : m, hid = cohort(await clientHash(SALT.salt, ip, ua), internal);
   const fresh = await seen(db, day, hid, M('clients'));
   for (const [metric, key] of events) await bump(db, day, M(metric), key);
   // The funnel counts come after the base counts, each on its own: a failure here never costs the counts above.
-  if (fresh) await returning(db, day, ip, ua, M).catch(() => {});
+  if (fresh) await returning(db, day, ip, ua, {internal}).catch(() => {});
   const tool = events.find(([m]) => m === 'tool')?.[1];
-  if (tool) await firstTool(db, day, hid, tool, M).catch(() => {});
+  if (tool && await (claim ?? claimTool(db, {day, ip, ua, internal})).catch(() => false)) await bump(db, day, M('first_tool'), tool).catch(() => {});
 }
 
 // New Jazz City's own traffic: the box's IPs (TELEMETRY_INTERNAL_IPS, set on the worker, not in the repo) or our scripts'
@@ -171,13 +181,18 @@ export async function withMcpTelemetry(req, env, ctx, handler, opts = {}) {
   const url = new URL(req.url);
   if (url.pathname !== '/mcp' || req.method !== 'POST' || !env?.QDB) return handler(req, env, ctx);
   const raw = await req.clone().text().catch(() => '');
+  const day = dayOf(), who = {day, ip: req.headers.get('cf-connecting-ip') || '', ua: (req.headers.get('user-agent') || '').slice(0, 200), internal: isInternal(req, env)};
+  let msg = null;
+  try { msg = JSON.parse(raw); } catch {}
+  // A tool call claims the client's first-tool mark as it arrives, alongside the answer (never awaited by it).
+  const claim = msg && !Array.isArray(msg) && msg.method === 'tools/call' ? claimTool(env.QDB, who).catch(() => false) : null;
+  if (claim) ctx?.waitUntil?.(claim);
   const res = await handler(req, env, ctx);
   const job = (async () => {
-    let msg = null, body = null;
-    try { msg = JSON.parse(raw); } catch {}
+    let body = null;
     try { if ((res.headers.get('content-type') || '').includes('json')) body = await res.clone().json(); } catch {}
     const events = classify(msg, res.status, body, opts);
-    await record(env.QDB, {ip: req.headers.get('cf-connecting-ip') || '', ua: (req.headers.get('user-agent') || '').slice(0, 200), events, internal: isInternal(req, env)});
+    await record(env.QDB, {...who, events, claim: claim ?? undefined});
   })().catch(() => {});
   ctx?.waitUntil?.(job);
   return res;
