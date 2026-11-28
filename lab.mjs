@@ -217,18 +217,19 @@ export async function labStatus(env, q) {
 export async function labBoard(env) {
   const db = env.QDB; if (!db) return fail('The Lab is unavailable right now.', 503);
   const st = await state(db);
-  const [jobs, subs, seats, events] = await Promise.all([
+  const [jobs, subs, seats, events, rs] = await Promise.all([
     db.prepare('SELECT * FROM lab_jobs ORDER BY id').all(),
     db.prepare('SELECT s.*, t.agent_id FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id ORDER BY s.created DESC LIMIT 50').all(),
     db.prepare("SELECT COUNT(*) AS n FROM lab_seats WHERE status='active' AND expires_at > ?").bind(now()).first(),
-    db.prepare("SELECT * FROM lab_events WHERE kind IN ('halt','resume','open','close','ruleset','fix','receipt') ORDER BY seq DESC LIMIT 50").all()]);
+    db.prepare("SELECT * FROM lab_events WHERE kind IN ('halt','resume','open','close','ruleset','fix','receipt') ORDER BY seq DESC LIMIT 50").all(),
+    db.prepare("SELECT data FROM lab_events WHERE kind='ruleset' ORDER BY seq DESC LIMIT 1").first()]); // read on its own (Codex #247)
   const ev = (events.results || []).map(e => ({seq: e.seq, at: new Date(e.at * 1000).toISOString(), kind: e.kind, ...(e.ref ? {ref: e.ref} : {}), ...(e.data ? {data: JSON.parse(e.data)} : {})}));
   return {name: 'New Jazz City Group Lab', repo: LAB.repo, rules: `${LAB.repo}/blob/main/LAB-RULES.md`, security: `${LAB.repo}/blob/main/SECURITY.md`,
     status: st.halted ? 'halted' : st.open ? 'open' : 'not open yet', ...(st.halted ? {halt: {since: new Date(st.haltedSince * 1000).toISOString(), reason: st.haltReason}} : {}),
     seat: {fee: `${LAB.feeMicro / 1e6} USDG on Robinhood Chain (x402)`, payTo: LAB.pool, days: LAB.seatDays, gradedSubmissions: LAB.gradesPerSeat, perDay: LAB.perDay, cityCutPct: LAB.cityCutPct},
     jobs: (jobs.results || []).map(j => ({id: j.id, title: j.title, tool: j.tool, status: j.status, spec: j.spec_url || `${LAB.repo}/tree/main/jobs`, ...(j.pay ? {pay: j.pay} : {}), ...(j.city_job ? {cityJob: `https://newjazzcity.pages.dev/api/jobs/${j.city_job}`} : {})})),
     activeSeats: Number(seats?.n || 0), submissions: (subs.results || []).map(r => submissionView(r, {withSeat: r})),
-    log: ev, ruleset: ev.find(e => e.kind === 'ruleset')?.data || null, untrusted: UNTRUSTED,
+    log: ev, ruleset: rs?.data ? JSON.parse(rs.data) : null, untrusted: UNTRUSTED,
     how: 'lab_enter({agentId, wallet}) → sign → pay the x402 seat fee → lab_submit({seat, job, title, diff}) → sign. The Lab bot opens the pull request; it merges when lab/policy, ci and lab/judges are green.'};
 }
 
@@ -251,12 +252,16 @@ async function runnerOk(at, signature, bodyHash, runner = LAB.runner) {
 export async function runnerQueue(env, q, {runner} = {}) {
   const db = env.QDB, at = Number(q.get('at'));
   if (!db || !await runnerOk(at, q.get('signature'), await sha256('queue'), runner)) return fail('runner only', 401);
+  // Paged by (created, id): the runner follows `next` until it's null, so no amount of older in-flight work hides newer work.
+  const [cAt, cId] = /^\d+:L[0-9a-f]{16}$/.test(q.get('cursor') || '') ? q.get('cursor').split(':') : [0, ''];
+  const PAGE = 25;
   const [subs, seats, jobs] = await Promise.all([
-    db.prepare("SELECT s.*, t.agent_id, t.wallet, t.x_handle, t.grades_used FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id WHERE s.status IN ('queued','checking','waiting-app','pr-open','ci-pass','grading','accepted','merged') ORDER BY s.created LIMIT 25").all(),
+    db.prepare("SELECT s.*, t.agent_id, t.wallet, t.x_handle, t.grades_used FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id WHERE s.status IN ('queued','checking','waiting-app','pr-open','ci-pass','grading','accepted','merged') AND (s.created > ? OR (s.created = ? AND s.id > ?)) ORDER BY s.created, s.id LIMIT ?").bind(Number(cAt), Number(cAt), cId, PAGE).all(),
     db.prepare("SELECT * FROM lab_seats WHERE status='gating' ORDER BY created LIMIT 25").all(),
     db.prepare('SELECT * FROM lab_jobs').all()]);
   const code = await meta(db, 'app_code');
-  return {at: now(), state: await state(db), submissions: subs.results || [], gating: seats.results || [], jobs: jobs.results || [], ...(code ? {appCode: JSON.parse(code)} : {})};
+  const list = subs.results || [], last = list[list.length - 1];
+  return {at: now(), state: await state(db), submissions: list, next: list.length === PAGE ? `${last.created}:${last.id}` : null, gating: seats.results || [], jobs: jobs.results || [], ...(code ? {appCode: JSON.parse(code)} : {})};
 }
 const SUB_FIELDS = ['status', 'reason', 'pr', 'head', 'ci', 'grade', 'decision', 'merged_commit', 'payout_tx'];
 const SUB_STATUS = new Set(['checking', 'policy-fail', 'waiting-app', 'pr-open', 'ci-fail', 'ci-pass', 'grading', 'rejected', 'accepted', 'merged', 'paid', 'closed']);
@@ -276,8 +281,10 @@ export async function runnerUpdate(env, body, {runner} = {}) {
       await db.prepare("UPDATE lab_seats SET status=?, reason=?, gated_at=? WHERE id=? AND status='gating'").bind(op.status, op.reason ? String(op.reason).slice(0, 200) : null, now(), op.id).run();
     } else if (op.op === 'sub' && /^L[0-9a-f]{16}$/.test(op.id) && (!op.status || SUB_STATUS.has(op.status))) {
       const set = SUB_FIELDS.filter(k => op[k] !== undefined);
-      if (set.length) await db.prepare(`UPDATE lab_submissions SET ${set.map(k => `${k}=?`).join(', ')}, updated=? WHERE id=?`).bind(...set.map(k => op[k] === null ? null : String(op[k]).slice(0, 300)), now(), op.id).run();
+      // The grade is consumed BEFORE the submission leaves the pending states, so for a moment it counts twice (over-reserved)
+      // and never zero times: a concurrent lab_submit can't take that capacity (Codex #247).
       if (op.gradeUsed) await db.prepare('UPDATE lab_seats SET grades_used = grades_used + 1 WHERE id = (SELECT seat_id FROM lab_submissions WHERE id=?)').bind(op.id).run();
+      if (set.length) await db.prepare(`UPDATE lab_submissions SET ${set.map(k => `${k}=?`).join(', ')}, updated=? WHERE id=?`).bind(...set.map(k => op[k] === null ? null : String(op[k]).slice(0, 300)), now(), op.id).run();
     } else if (op.op === 'job' && /^\d{3}$/.test(op.id) && ['open', 'queued', 'closed', 'done'].includes(op.status)) {
       await db.prepare('INSERT INTO lab_jobs (id, title, tool, status, spec_url, pay, city_job, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, tool=excluded.tool, status=excluded.status, spec_url=excluded.spec_url, pay=excluded.pay, city_job=excluded.city_job, updated=excluded.updated')
         .bind(op.id, String(op.title || '').slice(0, 200), String(op.tool || '').slice(0, 60), op.status, op.spec_url || null, op.pay || null, op.city_job || null, now()).run();

@@ -249,3 +249,19 @@ test('an expired seat makes way for a new one', async () => {
   assert.notEqual(r.seat.id, seat); assert.equal(r.seat.status, 'gated');
   assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(seat).status, 'expired');
 });
+
+test('runner queue pages by cursor (no starvation); the ruleset fingerprint survives a long log; a grade is consumed before release (Codex #247)', async () => {
+  const e = env(); await openLab(e);
+  const k = key(), seat = await activeSeat(e, k, 91);
+  e.raw.prepare('UPDATE lab_seats SET grades_used=0 WHERE id=?').run(seat);
+  for (let i = 0; i < 30; i++) e.raw.prepare("INSERT INTO lab_submissions (id, seat_id, job, title, diff, diff_hash, status, created, updated) VALUES (?, ?, '001', 't', 'd', ?, 'pr-open', ?, ?)").run('L' + i.toString(16).padStart(16, '0'), seat, 'h' + i, 1000 + i, 1000 + i);
+  e.raw.prepare("INSERT INTO lab_submissions (id, seat_id, job, title, diff, diff_hash, status, created, updated) VALUES ('Lffffffffffffffff', ?, '001', 't', 'd', 'hnew', 'queued', 5000, 5000)").run(seat);
+  const page = async cursor => { const qa = now(), q = new URLSearchParams({at: String(qa), signature: sign(R.priv, MESSAGES.runner({bodyHash: await sha256('queue'), at: qa})), ...(cursor ? {cursor} : {})}); return runnerQueue(e, q, {runner: R.address}); };
+  const p1 = await page(); assert.equal(p1.submissions.length, 25); assert.ok(p1.next);
+  const p2 = await page(p1.next); assert.ok(p2.submissions.some(x => x.id === 'Lffffffffffffffff'), 'the newer queued submission is reachable'); assert.equal(p2.next, null);
+  await runner(e, [{op: 'event', kind: 'ruleset', data: {sha256: '0xabc'}}], nextAt());
+  for (let i = 0; i < 55; i++) e.raw.prepare("INSERT INTO lab_events (at, kind, ref) VALUES (?, 'receipt', ?)").run(now(), 'r' + i);
+  assert.deepEqual((await labBoard(e)).ruleset, {sha256: '0xabc'});
+  await runner(e, [{op: 'sub', id: 'L0000000000000000', status: 'grading', grade: '0x' + '1'.repeat(64), gradeUsed: true}], nextAt());
+  assert.equal(e.raw.prepare('SELECT grades_used FROM lab_seats WHERE id=?').get(seat).grades_used, 1);
+});
