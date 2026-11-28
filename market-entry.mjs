@@ -94,9 +94,12 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     return {why: 'payee safety', do: `Do not pay the proposed payee or use any blocklisted wallet. ${reason} Re-read the agent title and independently verify a safe full address before any send_check or payment.`,
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
-  if (titleError?.status === 404 || title?.agents?.length === 0) return {why: 'no ERC-8004 agent found',
+  if (titleError?.status === 404) return {why: 'no ERC-8004 agent found',
     do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, call jobs_board.',
     call: {tool: 'jobs_board', arguments: filters}};
+  if (title?.agents?.length === 0) return {why: 'wallet index has no match',
+    do: 'The stored wallet index returned no matches. Check the wallet address and retry, or call market_entry with the ERC-8004 agent ID if you know it.',
+    call: {tool: 'market_entry', arguments: {...subject, ...filters}}};
   if (title?.agents?.length) return {why: 'choose an agent ID',
     do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
     ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId, ...filters}}} : {})};

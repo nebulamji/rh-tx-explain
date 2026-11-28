@@ -76,7 +76,8 @@ test('an address lookup with no agents never certifies its own payee', async () 
   assert.equal(r.payee.wallet, null); assert.equal(r.payee.payTo.exactMatch, false);
   assert.equal(r.payee.status, 'unverified-payee'); assert.equal(r.next.why, 'payee safety');
   const withoutPayTo = await marketEntry({address: WALLET}, deps({title: async () => ({agents: [], stored: {observedAt: new Date(NOW).toISOString(), refreshing: false}})}), {now: NOW});
-  assert.equal(withoutPayTo.next.why, 'no ERC-8004 agent found'); assert.equal(withoutPayTo.next.job, undefined);
+  assert.equal(withoutPayTo.next.why, 'wallet index has no match'); assert.equal(withoutPayTo.next.job, undefined);
+  assert.match(withoutPayTo.next.do, /agent ID if you know it/);
 });
 
 test('a stale matching payee is not a verified current match', async () => {
