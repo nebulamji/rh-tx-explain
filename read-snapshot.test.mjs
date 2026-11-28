@@ -126,3 +126,14 @@ test('warm payout reads require the current owner, epoch and primary binding row
     assert.equal(count, 1);
   } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
 });
+
+test('a partial Call Book result can be retained for retries with its incomplete stamp', async () => {
+  const cache = cacheFixture();
+  const opts = {key: 'fixture/incomplete', cache, next: 'Retry the archive read.', retainIncompleteFor: 20_000,
+    read: async () => ({callBook: 'verified', records: []}), complete: value => !!value.allBooks};
+  assert.equal((await readSnapshot(opts)).freshness.status, 'incomplete');
+  const repeat = await readSnapshot({...opts, read: () => assert.fail('incomplete observation can be reused')});
+  assert.equal(repeat.freshness.status, 'incomplete');
+  assert.deepEqual(repeat.records, []);
+  assert.match(repeat.next, /archive/);
+});

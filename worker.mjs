@@ -748,7 +748,8 @@ const catCard = (n, wallet, origin, agentId = CAT_AGENTS[n]) => ({type: 'https:/
 async function catFacts(n, live) {
   if (!/^[1-9]\d{0,3}$/.test(n || '') || Number(n) > 5678) throw new Error('cat must be a JazzCat token id (1-5678).');
   const {owner, epoch} = live || await ownerEpochOf(n);
-  const [holderEOA, wallet] = await Promise.all([catHolderEOA(n).catch(() => null), catWallet(n)]);
+  const holderRead = catHolderEOA(n);
+  const [holderEOA, wallet] = await Promise.all([live ? holderRead : holderRead.catch(() => null), catWallet(n)]);
   return {cat: n, owner, holderEOA, epoch, rhWallet: wallet.toLowerCase(),
     projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: catAgentNow(n)};
 }
@@ -3298,7 +3299,7 @@ async function routeRequest(req, env, ctx) {
         const key = a.cat != null ? `cat/${Number(a.cat)}` : a.call != null ? `call/${Number(a.call)}` : 'leaderboard';
         const out = m.params.name === 'cat_calls' ? await readSnapshot({key: 'cat-calls/' + key, read: () => catCalls(a),
           next: 'Retry cat_calls in about 10 seconds for a complete Call Book observation.', waitUntil: ctx?.waitUntil?.bind(ctx),
-          freshFor: 30_000, cachedFor: 300_000, validate: value => value?.callBook && !value.error, complete: value => !!value.allBooks}) : m.params.name === 'cat_calls_method' ? await callsMethod() : await callPlan(a, {rpc: calls => rpcBatch(calls)});
+          freshFor: 30_000, cachedFor: 300_000, retainIncompleteFor: 20_000, validate: value => value?.callBook && !value.error, complete: value => !!value.allBooks}) : m.params.name === 'cat_calls_method' ? await callsMethod() : await callPlan(a, {rpc: calls => rpcBatch(calls)});
         return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out});
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }

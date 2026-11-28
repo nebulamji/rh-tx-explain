@@ -5,7 +5,7 @@ const inFlight = new Map();
 
 // This cache is for public observations only. Authority-bearing callers put their live scope in
 // the key, and supply a validator for the read and the stored observation.
-export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_000, freshFor = cachedFor,
+export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_000, freshFor = cachedFor, retainIncompleteFor = 0,
   deadline = Date.now() + SNAPSHOT_RESPONSE_MS, clock = Date.now, cache = globalThis.caches?.default,
   validate = () => true, complete = () => true, staleView = value => value}) {
   const cacheKey = 'https://njc-public-snapshot.cache/v1/' + key;
@@ -20,9 +20,10 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
         const value = await read();
         if (!validate(value)) throw Error('Snapshot did not match the requested scope.');
         const at = clock();
-        if (complete(value) && cache?.put) {
+        const ttl = complete(value) ? cachedFor : retainIncompleteFor;
+        if (ttl > 0 && cache?.put) {
           await readDeadline(500, () => cache.put(cacheKey, Response.json({value, at}, {
-            headers: {'cache-control': 'public, max-age=' + Math.ceil(cachedFor / 1000)},
+            headers: {'cache-control': 'public, max-age=' + Math.ceil(ttl / 1000)},
           }))).catch(() => {});
         }
         return {value, at};
@@ -36,6 +37,12 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
   const stored = cache?.match ? await readDeadline(Math.min(300, Math.max(0, deadline - Date.now())),
     async () => (await cache.match(cacheKey))?.json()).catch(() => null) : null;
   const age = clock() - stored?.at;
+  if (Number.isFinite(age) && age >= 0 && validate(stored.value)) {
+    if (!complete(stored.value) && age < retainIncompleteFor) {
+      if (waitUntil && age >= 5000) refresh().catch(() => {});
+      return decorate(stored.value, stored.at, 'incomplete');
+    }
+  }
   if (Number.isFinite(age) && age >= 0 && age <= cachedFor && validate(stored.value) && complete(stored.value)) {
     if (age <= freshFor) return decorate(stored.value, stored.at, 'cached');
     if (waitUntil) refresh().catch(() => {});
