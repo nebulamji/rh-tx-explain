@@ -22,6 +22,7 @@ import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} fro
 import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
+import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
@@ -787,7 +788,7 @@ const LEG_TOOLS = [
       model: {type: 'string'}, max_tokens: {type: 'integer', minimum: 16, maximum: 4096}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
   {name: 'cat_orbio_tool', title: "Run an Orbio tool for a JazzCat on its holder's balance: web search, X reads, chain reads, image", description: "Spends the holder's Orbio balance; same auth as cat_orbio_ask (the current holder's signed ask text, or the City runtime). Allowlist, by Orbio's exact names: " + Object.keys(ORBIO_TOOLS).join(', ') + " (web search and scrape, X posts, profiles and lookups, chain.read on 14 EVM chains, text.decide, image generation and collecting a slow image). Posting: " + Object.keys(HOUSE_SOCIAL_TOOLS).join(', ') + ". A holder's Cat posts to the holder's own accounts connected on Orbio (X, LinkedIn, Instagram, Facebook, TikTok, YouTube, Threads, Reddit, Pinterest), only if the holder connected with social, and each social.post only with the holder's signature over that exact post (call it unsigned to get the text), used once; never a link, never by the City runtime. House Cats (held by the City) reply on X from the City's account. Each call carries max_cost: the smallest of the tool's cap, your max_cost, what the holder's budget has left and the balance; Orbio runs nothing quoted above it. Each call is a sequenced receipt on the Cat's record (compute). Schemas: https://www.orbio.so/api/v1/tools.",
     inputSchema: {type: 'object', required: ['cat', 'name'], properties: {cat: CAT_ID, name: {type: 'string', enum: [...Object.keys(ORBIO_TOOLS), ...Object.keys(HOUSE_SOCIAL_TOOLS)]}, arguments: {type: 'object'}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
-  {name: 'cat_sets', title: "Have a JazzCat play a set on its holder's Orbio balance: research, X pulse, wallet brief, token check, portrait, or on a schedule", description: "A set is finished work, not a raw call: the Cat chains Orbio tools and a model (default " + 'anthropic/claude-haiku-5.5' + ") into one deliverable, under a cap of its own and inside the holder's Orbio budget; every step is a receipt on the Cat's record. Sets: " + Object.keys(SETS).join(', ') + ". With no set: the list, what this Cat played (names, times, cost; never the content) and the text the holder signs. Play: set + args + at + signature, where signature is the holder's personal_sign of the ask text, a Sign-In with Ethereum message from newjazzcity.pages.dev whose statement reads 'New Jazz City: JazzCat #N may spend from my own Orbio balance for the next 10 minutes, within its budget. It never moves tokens.' (good for 10 minutes); cat_sets with no set returns it as sign, and a call without a signature answers with it (or the City runtime plays it). read: a past deliverable (sealed; the holder or the runtime only). autoplay: {set, every (" + Object.keys(AUTOPLAY_EVERY).join('|') + "), args} returns the schedule text to sign; with at + signature it saves it; {stop: id} ends one. offer: the holder sells a set to other agents at a signed price (at least its cap plus the app fee); buyers pay the Cat over x402 at /x402/set and are charged only when it is delivered. Schedules and offers end when the Cat sells.",
+  {name: 'cat_sets', title: "Have a JazzCat play a set on its holder's Orbio balance: research, X pulse, wallet brief, token check, portrait, or on a schedule", description: "A set is finished work, not a raw call: the Cat chains Orbio tools and a model (default " + 'anthropic/claude-haiku-5.5' + ") into one deliverable, under a cap of its own and inside the holder's Orbio budget; every step is a receipt on the Cat's record. Sets: " + Object.keys(SETS).join(', ') + ". With no set: the list, what this Cat played (names, times, cost; never the content) and the text the holder signs. Play: set + args + at + signature, where signature is the holder's personal_sign of the ask text, a Sign-In with Ethereum message from newjazzcity.pages.dev whose statement reads 'New Jazz City: JazzCat #N may spend from my own Orbio balance for the next 10 minutes, within its budget. It never moves tokens.' (good for 10 minutes); cat_sets with no set returns it as sign, and a call without a signature answers with it (or the City runtime plays it). read: a past deliverable (sealed; the holder or the runtime only). autoplay: {set, every (" + Object.keys(AUTOPLAY_EVERY).join('|') + "), args} returns the schedule text to sign; with at + signature it saves it; {stop: id} ends one. offer: the holder sells a set to other agents at a signed price (at least its cap plus the app fee); buyers pay the Cat over x402 at /x402/set; it plays after their payment settles, and a set that fails then leaves them a one-time free replay. Schedules and offers end when the Cat sells.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, set: {type: 'string', enum: Object.keys(SETS)}, args: {type: 'object'}, model: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'},
       read: {type: 'string', description: 'id of a past set to read back'},
       offer: {type: 'object', description: 'Sell a set to other agents: {set, price (USD)} returns the text to sign; with at + signature it saves it; {set, stop: true} ends it', properties: {set: {type: 'string', enum: Object.keys(SETS)}, price: {type: 'string'}, stop: {type: 'boolean'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
@@ -1131,7 +1132,7 @@ async function paidTerms(url, reqOf) {
 const GUARD = {'poison-check': q => q.get('address'), 'send-check': q => q.get('from')};
 const guardFor = (route, q) => GUARD[route] ? guardPass(HOLDER_ENV, GUARD[route](q), {rpc: readChain}).catch(() => null) : null;
 const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk: perk.kind, freeGuardReadsLeftToday: perk.left});
-async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true} = {}) {
+async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(url.pathname.replace('/x402/', ''), url.searchParams) : null;
   if (perk) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
@@ -1178,6 +1179,19 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
+  // settleFirst (review 2026-11-28 #6): work that spends someone else's balance (a sold set plays on the SELLER's Orbio
+  // balance) runs only after the buyer's payment has settled, so an authorization that expires or a payer whose USDG
+  // moves mid-play gets nothing. If the work then fails, the buyer has paid: paidButFailed answers (a one-time credit).
+  if (settleFirst) {
+    const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
+    if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed; nothing was played.'); }
+    await claim.settled(st.transaction);
+    const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)};
+    const after = {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}};
+    let result; try { result = await work(); } catch (e) { return paidButFailed ? paidButFailed(payment, e.message) : json({error: e.message, paid: true, payment}, 502); }
+    if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
+    return new Response(JSON.stringify({...result, payment}), after);
+  }
   let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   // Work may outlive an NFT transfer. Re-resolve the signed receiver before
@@ -2137,7 +2151,7 @@ function openapi(origin) {
   paths['/cat/{N}/sets/{set}'] = {post: {operationId: 'cat_set_play', summary: "Play a set (JSON body: args, model?, at, signature): research, pulse, wallet, token or portrait; capped, budgeted, receipted", security: [], parameters: [catParam, {name: 'set', in: 'path', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set/v1'}, 401: {description: 'Not the holder or the City runtime'}, 402: {description: 'Budget, cap or balance; what ran is on the record'}}}};
   paths['/cat/{N}/sets/offer'] = {get: {operationId: 'cat_offer_text', summary: 'The offer text the holder signs to sell a set to other agents (query: set, price; or stop=1)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-offer/v1'}}},
     post: {operationId: 'cat_offer', summary: "Save or stop an offer with the holder's signature (JSON body: set, price, at, signature; or set, stop, at, signature)", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-offer/v1'}}}};
-  paths['/x402/set'] = {get: {operationId: 'x402_set', summary: "Buy a set from a JazzCat over x402: played on its holder's Orbio balance, USDG to the Cat's wallet, settled only when delivered", security: [], parameters: [{name: 'cat', in: 'query', required: true, schema: {type: 'integer'}}, {name: 'set', in: 'query', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set-sold/v1'}, 402: {description: 'Payment required'}, 404: {description: 'The Cat does not sell that set'}}}};
+  paths['/x402/set'] = {get: {operationId: 'x402_set', summary: "Buy a set from a JazzCat over x402: played on its holder's Orbio balance, USDG to the Cat's wallet, settled before it plays (a set that fails after that gives the buyer a one-time credit: X-SET-CREDIT)", security: [], parameters: [{name: 'cat', in: 'query', required: true, schema: {type: 'integer'}}, {name: 'set', in: 'query', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set-sold/v1'}, 402: {description: 'Payment required'}, 404: {description: 'The Cat does not sell that set'}}}};
   paths['/cat/{N}/sets/read'] = {post: {operationId: 'cat_set_read', summary: 'Read a past deliverable back (JSON body: id, at, signature); sealed, holder or runtime only', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-set/v1'}, 404: {description: 'No such set under the current holder'}}}};
   paths['/cat/{N}/sets/autoplay'] = {get: {operationId: 'cat_autoplay_text', summary: 'The schedule text the holder signs (query: set, every, args JSON; or stop=id)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-autoplay/v1'}}},
     post: {operationId: 'cat_autoplay', summary: 'Save a schedule or stop one with the holder\'s signature (JSON body: set, every, args, at, signature; or stop, at, signature)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-autoplay/v1'}, 409: {description: 'Already three schedules'}}}};
@@ -2250,12 +2264,16 @@ async function routeRequest(req, env, ctx) {
       const setReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: String(terms.price), resource, description: terms.description, mimeType: 'application/json',
         payTo: CAT1_WALLET, maxTimeoutSeconds: 300, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', extra: {name: 'Global Dollar', version: '1'}});
       // No holder perks or token payments here: a sold set spends the seller's Orbio balance, so only a verified USDG/USDC
-      // payment runs it, and it settles only after the set is delivered.
+      // payment runs it, and it plays only after that payment has settled (review 2026-11-28 #6). A set that fails after
+      // its payment settled leaves the buyer a one-time credit for that same set (set-credits.mjs).
+      const credit = req.headers.get('x-set-credit');
+      if (credit) return redeemSetCredit(env.QDB, credit, {cat, name, args: terms.args}, () => sellSet(cat, name, terms.args, deps));
       const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
-      if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false});
+      const failed = (payment, error) => issueSetCredit(env.QDB, {cat, name, args: terms.args, payment, error});
+      if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed});
       const payer = await salePayer(header);
       if (!await saleClaim(env.QDB, cat, payer, Math.floor(Date.now() / 1000))) return json({error: 'A sale to this payer from this Cat is already running; wait for it to finish. Nothing was charged.', paid: false}, 409);
-      try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false}); }
+      try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed}); }
       finally { await saleRelease(env.QDB, cat, payer); } }
     if (url.pathname === '/x402/riff' && req.method === 'GET') return paid(req, url, () => riff(url.searchParams.get('token'), url.searchParams.get('cat')), riffReq);
     if (url.pathname === '/x402/ledger' && req.method === 'GET') return paid(req, url, () => ledger(url.searchParams.get('address'), url.searchParams.get('days')));

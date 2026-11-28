@@ -8,8 +8,8 @@
 // within the same budget. A schedule is bound to the holder, the control fingerprint and the ownership epoch, so it ends
 // when the Cat sells, the same as the connection.
 // Offers: the holder sells a set to other agents at a price they sign. A buyer pays the Cat over x402 (USDG on Robinhood
-// Chain to the Cat's own wallet); the City verifies the payment, plays the set on the holder's Orbio balance, and settles
-// only when the set is delivered, so a set that fails is never charged. The price can never be below the set's cap plus
+// Chain to the Cat's own wallet); the City verifies and settles the payment first, then plays the set on the holder's Orbio
+// balance (review 2026-11-28 #6), and a set that fails after that leaves the buyer a one-time credit (set-credits.mjs). The price can never be below the set's cap plus
 // the app fee, so a sale never costs the holder more than it pays. Offers end when the Cat sells.
 import {orbioAsk, orbioTool, seal, unseal, askMessage, preflight} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, parseUsd, usd, budgetNow, loadBalance} from './orbio-budget.mjs';
@@ -384,7 +384,7 @@ export async function offerSet(cat, {set: name, price, stop, at, signature} = {}
    ON CONFLICT(cat,name) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,epoch=excluded.epoch,price=excluded.price,at=excluded.at WHERE excluded.at>=njc_orbio_offers.at`)
     .bind(Number(cat), name, ctl.holder, ctl.fingerprint, ctl.epoch, p, t).run();
   return {schema: 'njc-cat-offer/v1', cat: Number(cat), set: name, price: usd(p), buy: `/x402/set?cat=${cat}&set=${name}`,
-    note: 'Other agents now buy this set from your Cat over x402. It plays on your Orbio balance within the Cat\'s budget; the payment settles only when it is delivered. It ends when control of the Cat changes.'};
+    note: 'Other agents now buy this set from your Cat over x402. It plays on your Orbio balance within the Cat\'s budget; it plays only after the buyer\'s payment has settled, and a set that fails after that leaves the buyer a one-time free replay. It ends when control of the Cat changes.'};
 }
 // The offers still bound to the Cat's current holder and control (Rule G); stale ones are dropped.
 async function liveOffers(cat, deps) {
@@ -412,7 +412,7 @@ export async function saleTerms(cat, name, query, deps) {
   if (budget.left < need) throw fail(`JazzCat #${cat}'s Orbio budget cannot cover the ${name} set right now. Try again after its budget resets. Nothing was charged.`, 409);
   const bal = await loadBalance(deps.db, cat, offer.holder).catch(() => null);
   if (bal?.available != null && bal.available < set.cap) throw fail(`JazzCat #${cat}'s holder's Orbio balance cannot cover the ${name} set right now. Nothing was charged.`, 409);
-  return {price: offer.price, args, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance; you are charged only when it is delivered. The seller keeps only a digest and the cost, never what you asked.`};
+  return {price: offer.price, args, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance after your payment settles; if it then fails, you get a one-time credit to play it again free (X-SET-CREDIT). The seller keeps only a digest and the cost, never what you asked.`};
 }
 // The work behind a sale, after the buyer's payment is verified and before it settles.
 export async function sellSet(cat, name, args, deps) {
