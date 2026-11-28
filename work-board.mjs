@@ -78,7 +78,9 @@ export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.d
 // held: how many of the City's open jobs the first look is withholding from this caller, and nextOpensAt, when the next one
 // is listed for everyone (each held job opens FIRST_LOOK_MS after it was first seen). rows and held are both counted over
 // every City row, before any board or lane filter, so the source row always describes the whole source (Codex review 11-28).
-const citySource=(city,fresh,rows,held)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,nextOpensAt:held.nextOpensAt}:{})}]:[];
+// rows is the raw record count, as for every source; open is the City rows the board projects as work (not assigned,
+// expired or held), the set held is counted from (Codex review round 2).
+const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,nextOpensAt:held.nextOpensAt}:{})}]:[];
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
@@ -95,7 +97,7 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const cityHeld={n:cityHeldAt.length,nextOpensAt:cityHeldAt.length?new Date(cityHeldAt[0]).toISOString():null};
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
   count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
-  expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
+  expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld,cityWork.length)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.',
   untrusted:{fields:UNTRUSTED_FIELDS,note:UNTRUSTED_NOTE}};

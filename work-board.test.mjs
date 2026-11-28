@@ -95,3 +95,10 @@ test('City source (Codex review): two held jobs report when the NEXT one opens; 
  assert.equal(c.rows,2);assert.equal(c.held,2,'held counted over the same rows as rows, not the filtered listing');
  assert.equal(qa.count,0);
 });
+test('City source (Codex review round 2): open counts only rows the board projects as work; rows keeps the raw count',()=>{
+ const job=r({board:'New Jazz City',title:'Job A'}),assigned=r({board:'New Jazz City',title:'worker: Cat #1 round'});
+ const c=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job,assigned]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,2);assert.equal(c.open,1,'the assigned row is not open work');
+ const off=projectWorkBoard(null,{now,city:{status:'unavailable',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(off.open,0);
+});
