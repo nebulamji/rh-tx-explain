@@ -10,6 +10,15 @@ id = "b182475d1d9a4dd5ba836838c62b15e1"
 [ai]
 binding = "AI"
 
+# Fair use on the MCP (slime's review, P0-2f): 120 calls a minute per caller IP (worker.mjs mcpFairUse).
+[[ratelimits]]
+name = "MCP_LIMIT"
+namespace_id = "4663"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
 # New Jazz City's round (city.mjs): the city's D1 and its schedule.
 [[d1_databases]]
 binding = "QDB"

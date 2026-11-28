@@ -2722,8 +2722,26 @@ async function routeRequest(req, env, ctx) {
 }
 let TELE_OPTS = null;
 const teleOpts = () => (TELE_OPTS ??= {known: new Set([...mcpTools(), ...everydayTools(), FIND_TOOL, RUN_TOOL].map(t => t.name)), aliases: CAT_CALLS_ALIASES});
+// Fair use (slime's review, P0-2f): MCP calls are limited per caller IP through the Workers rate-limiting binding (MCP_LIMIT,
+// wrangler.toml). Every MCP answer carries RateLimit-Policy; over the limit it's a JSON-RPC error with HTTP 429 and
+// Retry-After. Without the binding nothing is limited and no limit is advertised.
+export const MCP_POLICY = {limit: 120, windowSeconds: 60};
+export async function mcpFairUse(req, env) {
+  const url = new URL(req.url);
+  if (url.pathname !== '/mcp' || req.method !== 'POST' || typeof env?.MCP_LIMIT?.limit !== 'function') return null;
+  const key = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'unknown';
+  let ok = true; try { ok = (await env.MCP_LIMIT.limit({key})).success !== false; } catch { ok = true; } // a limiter fault never blocks
+  return {ok, policy: `${MCP_POLICY.limit};w=${MCP_POLICY.windowSeconds}`};
+}
+const withPolicy = (res, policy) => { const h = new Headers(res.headers); h.set('RateLimit-Policy', policy); return new Response(res.body, {status: res.status, statusText: res.statusText, headers: h}); };
 export default {
-  async fetch(req, env, ctx) { return withMcpTelemetry(req, env, ctx, routeRequest, teleOpts()); },
+  async fetch(req, env, ctx) {
+    const fair = await mcpFairUse(req, env);
+    if (fair && !fair.ok) return new Response(JSON.stringify({jsonrpc: '2.0', id: null, error: {code: -32029, message: `Too many calls: New Jazz City's MCP takes ${MCP_POLICY.limit} calls a minute per caller. Wait a minute and retry.`}}),
+      {status: 429, headers: {'content-type': 'application/json', 'retry-after': String(MCP_POLICY.windowSeconds), 'RateLimit-Policy': fair.policy, 'access-control-allow-origin': '*'}});
+    const res = await withMcpTelemetry(req, env, ctx, routeRequest, teleOpts());
+    return fair ? withPolicy(res, fair.policy) : res;
+  },
   // New Jazz City's round for every enrolled Cat (city.mjs), on the worker's cron.
   async scheduled(event, env, ctx) {
     setGlobals(env);
