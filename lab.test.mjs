@@ -539,3 +539,43 @@ test('City-operated seat (DARK), final round: the grant binds the agent\'s Cat a
   assert.equal(again.seat?.id, r3.seat.id, 'and the same seat comes back');
   assert.equal((await cityEnter(e, op, 980, kw.address, down)).status, 503, 'a City entry during an outage is a 503, not a refusal');
 });
+
+import {decodeBinding, sameGrant} from './lab.mjs';
+// bindingOf's return: (Grant g, Terms t, bool live), built from the same tuple encoding the guard check uses
+const h32_ = n => BigInt(n).toString(16).padStart(64, '0'), a32_ = a => String(a).slice(2).toLowerCase().padStart(64, '0');
+const bindingRet = (g, operator, live) => { const enc = encodeGuardCheck(g, '0x'); const tuple = enc.slice(2 + 8 + 128, enc.length - 64);
+  return '0x' + h32_(256) + a32_(operator) + h32_(25e6) + h32_(0) + h32_(0) + h32_(3) + h32_(1) + h32_(live ? 1 : 0) + tuple; };
+
+test('the ONE grant rule, (b): a bridge-named grant counts only through a live binding of this grant for the City operator', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20), BRIDGE = '0x' + 'b2'.repeat(20);
+  const run = async ({live = true, operator, tweak = null, reply = 'ok', guardReply = 'ok'} = {}) => {
+    const {e, op} = envCity(); e.CITY_BRIDGE = BRIDGE; await openLab(e); const w = '0x' + 'a7'.repeat(20);
+    const g = grantCat(e, {cat: 110, wallet: w, holder: HOLDER, agent: BRIDGE});
+    const bound = tweak ? {...g, ...tweak} : g;
+    const base = registry({1100: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 110}}}, {[w]: HOLDER}, {[`${COLL_}:110`]: HOLDER}, {ok: true, calls: []});
+    const rpc = async calls => { const out = await base(calls); return calls.map(([, [{to}]], i) => {
+      if (String(to).toLowerCase() === BRIDGE) return reply === 'missing' ? undefined : bindingRet(bound, operator || op.address, live);
+      if (String(to).toLowerCase() === CITY_SEATS.guard && guardReply === 'missing') return undefined;
+      return out[i]; }); };
+    return cityEnter(e, op, 1100, w, rpc);
+  };
+  assert.equal((await run()).seat?.status, 'gated', 'a live binding of this grant for the City operator counts');
+  assert.equal((await run({live: false})).status, 401, 'not live');
+  assert.equal((await run({operator: '0x' + '99'.repeat(20)})).status, 401, 'a binding naming another operator');
+  assert.equal((await run({tweak: {salt: '8'}})).status, 401, 'a binding of a different grant');
+  assert.equal((await run({reply: 'missing'})).status, 503, 'an omitted bridge reply is an outage');
+  assert.equal((await run({guardReply: 'missing'})).status, 503, 'an omitted guard reply is an outage');
+  const g = {token: COLL_, tokenId: '9', wallet: '0x' + '71'.repeat(20), control: '0x' + 'cc'.repeat(32), holder: HOLDER, agent: BRIDGE, targets: ['0x' + '01'.repeat(20)], selectors: ['0x9e63798d', '0x12345678'], perCall: '0', perDay: '0', expires: '1800000000', salt: '7'};
+  const d = decodeBinding(bindingRet(g, '0x3af629dc18572bf9ae3bb038c80f34710f269fb9', true));
+  assert.ok(sameGrant(d.grant, g)); assert.equal(d.live, true); assert.equal(d.terms.operator, '0x3af629dc18572bf9ae3bb038c80f34710f269fb9');
+});
+
+test('decodeBinding matches viem\'s encoding of (Grant, Terms, bool)', {skip: !existsSync(VIEM) && 'viem not on this machine'}, async () => {
+  const {encodeAbiParameters, parseAbiParameters} = await import(VIEM);
+  const g = {token: COLL_, tokenId: 5678n, wallet: '0x' + '71'.repeat(20), control: '0x' + 'cc'.repeat(32), holder: '0x' + '5a'.repeat(20), agent: '0x' + 'b2'.repeat(20),
+    targets: ['0x' + '01'.repeat(20), '0x' + '02'.repeat(20)], selectors: ['0x12345678', '0xdeadbeef'], perCall: 0n, perDay: 25000000n, expires: 1800000000n, salt: 99n};
+  const t = {operator: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9', usdgPerDay: 25000000n, jazzPerPay: 1n, jazzPerDay: 2n, legs: 3n, generation: 4n};
+  const enc = encodeAbiParameters(parseAbiParameters('(address token,uint256 tokenId,address wallet,bytes32 control,address holder,address agent,address[] targets,bytes4[] selectors,uint256 perCall,uint256 perDay,uint64 expires,uint256 salt) g, (address operator,uint256 usdgPerDay,uint256 jazzPerPay,uint256 jazzPerDay,uint256 legs,uint256 generation) t, bool live'), [g, t, true]);
+  const d = decodeBinding(enc);
+  assert.ok(sameGrant(d.grant, {...g, tokenId: '5678', perCall: '0', perDay: '25000000', expires: '1800000000', salt: '99'})); assert.equal(d.terms.operator, t.operator); assert.equal(d.live, true);
+});

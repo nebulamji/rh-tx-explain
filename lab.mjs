@@ -131,7 +131,7 @@ export async function holderChain(rpc, wallet, max = 3) {
 // on chain right now (never cached; no answer = no). Every OURS, judge and holder-chain check still applies.
 // BEFORE turning the flag on (in order): (1) migration 0013 is applied, then LAB_CITY_SCHEMA=on (opening times and labels); (2) the site lets a holder choose the
 // 'lab' lane (it isn't in the site's LANES or /api/city/modes yet: claude-6's change, dark there too), so cat_modes can
-// hold it through the supported flow; (3) the City runner has a seat-fee pay path from the Cat's wallet (tg-4d, P1-7).
+// hold it through the supported flow; (3) the City runner has a seat-fee pay path from the Cat's wallet (tg-4d, P1-7); (4) for bridge-named grants, CITY_BRIDGE is set.
 export const CITY_SEATS = {guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', operator: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9',
   outsideFirstSec: 72 * 3600, capPerJob: 3, label: 'City-operated for its holder'};
 export const citySeatsOn = env => env?.LAB_CITY_SEATS === 'on';
@@ -151,11 +151,32 @@ export function encodeGuardCheck(g, sig) {
   const tuple = head + tEnc + sEnc, sh = String(sig).slice(2).toLowerCase(), n = sh.length / 2;
   return '0x' + sel + h32(64) + h32(64 + tuple.length / 2) + tuple + h32(n) + sh.padEnd(Math.ceil(n / 32) * 64, '0');
 }
-// The grant must name the very operator that signs (Codex P1): a grant naming the City bridge authorizes the bridge's own
-// legs, not the operator's off-chain Lab actions. (The jobs API accepts either; aligning the two is an open question.)
+// The ONE grant rule for the Lab and the jobs API (tg-4d, 3:17 PM ET 11-28), checked at every call: the Cat's stored active
+// grant, CatWalletGuard.check passing now, and exactly one of (a) grant.agent IS the City operator that signs, or (b)
+// grant.agent is the City bridge (env CITY_BRIDGE; off until set) AND on chain bridge.bindingOf(grant.wallet) returns this
+// same grant (every field: equivalent to the guard's hashGrant), terms.operator == the City operator, live == true. The
+// request is signed by the City operator either way. Anything else is refused.
+const sel4 = sig => Array.from(keccak_256(new TextEncoder().encode(sig)).slice(0, 4), b => b.toString(16).padStart(2, '0')).join('');
+const BINDING_OF = sel4('bindingOf(address)');
+// Decodes CityBridge.bindingOf's (Grant g, Terms t, bool live): head = [offset of g, the 6 Terms words, live], then g.
+export function decodeBinding(ret) {
+  const h = String(ret).slice(2), W = i => h.slice(i * 64, i * 64 + 64), num = w => BigInt('0x' + (w || '0'));
+  if (h.length < 64 * 9) throw Error('short binding');
+  const g0 = Number(num(W(0))) * 2, gw = i => h.slice(g0 + i * 64, g0 + i * 64 + 64), addr = w => '0x' + w.slice(24);
+  const arr = (off, f) => { const n = Number(num(h.slice(g0 + off, g0 + off + 64))); if (n > 64) throw Error('array too long'); return Array.from({length: n}, (_, k) => f(h.slice(g0 + off + 64 + k * 64, g0 + off + 128 + k * 64))); };
+  const grant = {token: addr(gw(0)), tokenId: num(gw(1)).toString(), wallet: addr(gw(2)), control: '0x' + gw(3), holder: addr(gw(4)), agent: addr(gw(5)),
+    targets: arr(Number(num(gw(6))) * 2, addr), selectors: arr(Number(num(gw(7))) * 2, w => '0x' + w.slice(0, 8)),
+    perCall: num(gw(8)).toString(), perDay: num(gw(9)).toString(), expires: num(gw(10)).toString(), salt: num(gw(11)).toString()};
+  return {grant, terms: {operator: addr(W(1))}, live: num(W(7)) === 1n};
+}
+const nstr = v => { try { return BigInt(String(v)).toString(); } catch { return null; } };
+export const sameGrant = (a, b) => ['token', 'wallet', 'holder', 'agent'].every(k => lower(a[k]) === lower(b[k])) && lower(a.control) === lower(b.control)
+  && ['tokenId', 'perCall', 'perDay', 'expires', 'salt'].every(k => nstr(a[k]) !== null && nstr(a[k]) === nstr(b[k]))
+  && (a.targets || []).length === (b.targets || []).length && (a.targets || []).every((x, i) => lower(x) === lower(b.targets[i]))
+  && (a.selectors || []).length === (b.selectors || []).length && (a.selectors || []).every((x, i) => lower(x) === lower(b.selectors[i]));
 export async function cityLabGrant(env, wallet, {rpc}) {
   if (!citySeatsOn(env) || !env?.QDB || !rpc) return null;
-  const t = now(), signer = cityOperatorOf(env);
+  const t = now(), signer = cityOperatorOf(env), bridge = /^0x[0-9a-fA-F]{40}$/.test(String(env?.CITY_BRIDGE || '')) ? lower(env.CITY_BRIDGE) : null;
   // Returns the grant's identity when it passes; null when it's confirmed not to (no grant, no lab lane, the guard said no);
   // {unavailable: true} when a check couldn't complete (storage or chain down), so a caller never mistakes an outage for a
   // withdrawal (Codex P2).
@@ -166,10 +187,17 @@ export async function cityLabGrant(env, wallet, {rpc}) {
   let unavailable = false;
   for (const r of rows) {
     let g; try { g = JSON.parse(r.grant_json); } catch { continue; }
-    if (lower(g.agent) !== signer) continue; // the grant names the operator that signs
+    if (lower(g.agent) === signer) { /* (a): the grant names the operator that signs */ }
+    else if (bridge && lower(g.agent) === bridge) { // (b): the bridge's live binding is this grant, for the City operator
+      let b; try { [b] = await rpc([['eth_call', [{to: bridge, data: '0x' + BINDING_OF + a32(g.wallet)}, 'latest']]]); } catch { unavailable = true; continue; }
+      if (b === undefined) { unavailable = true; continue; }
+      let d = null; try { if (typeof b === 'string' && b.length >= 2 + 64 * 9) d = decodeBinding(b); } catch {}
+      if (!d || !d.live || lower(d.terms.operator) !== signer || !sameGrant(d.grant, g)) continue;
+    } else continue;
     let m = null, lanes = []; try { m = await env.QDB.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(r.cat)).first(); lanes = JSON.parse(m?.params || '{}').work || []; } catch { unavailable = true; continue; }
     if (!m || lower(m.epoch) !== lower(g.control) || lower(m.holder) !== lower(g.holder) || !Array.isArray(lanes) || !lanes.includes('lab')) continue;
     let res; try { [res] = await rpc([['eth_call', [{to: CITY_SEATS.guard, data: encodeGuardCheck(g, r.signature)}, 'latest']]]); } catch { unavailable = true; continue; }
+    if (res === undefined) { unavailable = true; continue; } // an omitted reply is an outage, not the guard's no
     if (typeof res === 'string' && /^0x[0-9a-fA-F]{64}$/.test(res)) // a revert is null
       return {cat: Number(r.cat), token: lower(g.token), tokenId: String(g.tokenId), holder: lower(g.holder), wallet: lower(g.wallet), control: lower(g.control)};
   }
