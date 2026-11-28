@@ -32,6 +32,9 @@ test('cat_self resolves common Cat labels and rejects conflicting aliases before
   try {
     const conflict = await call('cat_self', {cat: 1, tokenId: 2});
     assert.match(conflict.result.content[0].text, /Two different Cats/);
+    const wrongChain = await call('cat_self', {tokenId: 1, chain: 'base'});
+    assert.equal(wrongChain.result.isError, true);
+    assert.match(wrongChain.result.content[0].text, /Check the chain/);
     const result = (await call('cat_self', {tokenId: 'JazzCat #1'})).result;
     assert.equal(result.isError, undefined);
     assert.equal(result.structuredContent.cat, 1);

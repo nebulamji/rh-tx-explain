@@ -3186,7 +3186,10 @@ async function routeRequest(req, env, ctx) {
       try {
         const answer = await catSelf(cat, env, url.origin, ctx);
         const needsRetry = answer.pending?.length || answer.payTo?.error || answer.record?.error || !answer.identity?.wallet;
-        const r = needsRetry ? {...answer, next: {do: 'Call cat_self again in about 30 seconds for the missing parts.', call: {tool: 'cat_self', arguments: {cat}}}} : answer;
+        const missingCat = /^No JazzCat #/.test(answer.payTo?.error || answer.record?.error || '');
+        const next = missingCat ? {do: 'Check that this Cat number exists on Robinhood Chain before retrying cat_self.'}
+          : {do: 'Call cat_self again in about 30 seconds for the missing parts.', call: {tool: 'cat_self', arguments: {cat}}};
+        const r = needsRetry ? {...answer, next} : answer;
         return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
       } catch { return ok(onboardingError('The Cat read is temporarily unavailable.', 'Retry cat_self in about 30 seconds.')); }
     }

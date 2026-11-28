@@ -7,6 +7,7 @@ const bad = message => Object.assign(Error(message), {status: 400});
 // A key as the caller sent it, safe to echo: letters, digits, _ and -, at most 32 characters.
 const echo = k => String(k).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || '?';
 const present = (a, k) => a[k] != null && a[k] !== '';
+const isRobinhood = chain => (typeof chain === 'string' || typeof chain === 'number') && ROBINHOOD.has(String(chain).trim().toLowerCase());
 
 // A positive whole number: 26026, "26026", "#26026" (no decimals, no signs, no other text).
 function idOf(v) {
@@ -22,7 +23,7 @@ export function agentRef(args, {tool, also = []} = {}) {
   const need = `${tool} needs one of: id, an ERC-8004 agent id on Robinhood Chain (for example {"id": 26026}), or address, a full 0x wallet address (0x and 40 hex characters).`;
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : null;
   if (!a) throw bad(need);
-  if (present(a, 'chain') && ((typeof a.chain !== 'string' && typeof a.chain !== 'number') || !ROBINHOOD.has(String(a.chain).trim().toLowerCase())))
+  if (present(a, 'chain') && !isRobinhood(a.chain))
     throw bad(`${tool} reads agents on Robinhood Chain only. Use "robinhood" in chain or omit it.`);
   const idKeys = ID_KEYS.filter(k => present(a, k)), addrKeys = ADDRESS_KEYS.filter(k => present(a, k));
   const ids = [...new Set(idKeys.map(k => idOf(a[k])))];
@@ -52,6 +53,7 @@ const CAT_NEED = `needs cat: a JazzCat number from 1 to ${MAX_CAT}, for example 
 // cat_self's input: {cat} or one of its aliases. Returns {cat} or {error} (the text to answer with).
 export function catArg(args, tool = 'cat_self') {
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  if (present(a, 'chain') && !isRobinhood(a.chain)) return {error: 'cat_self reads JazzCats on Robinhood Chain. Check the chain before using a token ID.'};
   const keys = CAT_KEYS.filter(k => present(a, k)), cats = [...new Set(keys.map(k => catNumberOf(a[k])))];
   if (!keys.length) return {error: `${tool} ${CAT_NEED}` + (Object.keys(a).length ? ` Got: ${Object.keys(a).slice(0, 8).map(echo).join(', ')}.` : ' Got no input.')};
   if (cats.includes(null)) return {error: `${tool} ${CAT_NEED} ${echo(keys.find(k => catNumberOf(a[k]) == null))} was not one.`};
