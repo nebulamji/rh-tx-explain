@@ -56,7 +56,7 @@ const AT = {
   'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check'],
   'holders-hall': ['holder_pass', 'jazz_holders', 'burn_leaders', 'meow_board'],
   'treasury': ['city_economics', 'jazz_fees', 'jazz_flywheel'],
-  'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'bandstand', 'record_action'],
+  'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'cat_graph', 'bandstand', 'record_action'],
   'risk': ['cat_mode'],
   'launchpads': ['pons_launch', 'montra_launch', 'pump_launch', 'qhooks_launch', 'revenue_tokens', 'stake_kit_setup', 'stake_kit_status', 'stake_kit_tx'],
   'guard-post': ['send_check', 'poison_check', 'agent_checkup'],
