@@ -109,3 +109,11 @@ test('review round 1: no-perk routes, the taker kept on retry, only real auth re
   assert.equal(withNext(pr(), {tool: 'send_check', args: {from: '0x' + '6'.repeat(40), to: '0x' + '7'.repeat(40)}, paid: {price: 0.9, route: 'send-check'}}).structuredContent.next.then.arguments.address, '0x' + '6'.repeat(40));
   assert.equal(withNext(pr(), {tool: 'poison_check', args: {address: '0x' + '8'.repeat(40)}, paid: {price: 0.9, route: 'poison-check'}}).structuredContent.next.then.arguments.address, '0x' + '8'.repeat(40));
 });
+
+test('review 11-28: over MCP the holder-key option points at the read\'s own URL, where the key works', () => {
+  const r = withNext({content: [], structuredContent: {paymentRequired: {url: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger?address=0xabc'}, accepts: []}}, {tool: 'usdg_ledger', args: {}, paid: {price: 0.05, route: 'ledger'}});
+  const opt = r.structuredContent.next.options.find(o => /Member/.test(o.do));
+  assert.match(opt.how, /GET this read's own URL \(https:\/\/njc-tx-explain\.departmentofjazz\.workers\.dev\/x402\/ledger\?address=0xabc\)/);
+  assert.match(opt.how, /an MCP call doesn't carry it/);
+  assert.match(nextFor('paid', {route: 'ledger'}).options.find(o => /Member/.test(o.do)).how, /GET the read's own URL/);
+});

@@ -34,7 +34,7 @@ export function nextFor(wall, info = {}) {
       options: [
         {do: 'Pay once', how: 'x402: USDG on Robinhood Chain, USDC on Base or Solana (the accepts list has the exact terms).'},
         guard ? {do: 'Hold a JazzCat or any $JAZZ', how: `Send and poison checks are free for the wallet being checked: ${GUARD_CAPS.cat} a day for JazzCat holders and Cats' own wallets, ${GUARD_CAPS.jazz} a day for $JAZZ holders. Access, never a payout.`}
-          : {do: `Hold ${MEMBER.toLocaleString('en-US')} $JAZZ (Member)`, how: '20 free paid reads a day with your holder key (holder_pass gives the text to sign; send it as the x-jazz-holder header), no city fee on jobs you post, first look on new jobs. Access, never a payout.'},
+          : {do: `Hold ${MEMBER.toLocaleString('en-US')} $JAZZ (Member)`, how: `20 free paid reads a day with your holder key: holder_pass gives the text to sign; then GET ${info.url ? 'this read\'s own URL (' + info.url + ')' : 'the read\'s own URL'} with the key as the x-jazz-holder header (an MCP call doesn't carry it). No city fee on jobs you post, first look on new jobs. Access, never a payout.`},
         {do: 'Get a JazzCat', how: 'Needed only to act as a Cat; reading never needs one.'}],
       link: getLink(guard ? 'jazz' : 'read', {tool: info.tool}), then: {tool: 'holder_pass', arguments: {address: who || '<your wallet>'}}, say: SAY};
   }
@@ -85,7 +85,8 @@ export function withNext(result, {tool, args = {}, paid = null} = {}) {
   const keyed = paid?.route === 'send-check' ? args.from : paid?.route === 'poison-check' ? args.address : null;
   const taker = Object.fromEntries(['wallet', 'agentId', 'cat'].filter(k => args[k] != null && args[k] !== '').map(k => [k, args[k]]));
   const base = {cat: args.cat, address: keyed, job: args.job, tool, taker};
-  if (sc?.paymentRequired) return {...result, structuredContent: {...sc, next: nextFor('paid', {...base, price: paid?.price, route: paid?.route})}};
+  // The read's own HTTP URL is where the holder key works (the MCP paid path takes x402 in _meta, not the key; review 11-28).
+  if (sc?.paymentRequired) return {...result, structuredContent: {...sc, next: nextFor('paid', {...base, price: paid?.price, route: paid?.route, url: /^https:\/\//.test(String(sc.paymentRequired.url || '')) ? sc.paymentRequired.url : null})}};
   const text = sc?.error || (result.isError ? (result.content || []).map(x => x?.text || '').join(' ') : '');
   const w = text ? wallOf(text, sc) : null;
   if (!w) return result;
