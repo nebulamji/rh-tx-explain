@@ -124,15 +124,19 @@ export async function returning(db, day, ip, ua, {internal = false} = {}) {
 }
 // The first tool a client calls in a day: one mark row per client and day ("<hash>.tool", no tool name in it), the tool only in
 // the count. claimTool runs when the request arrives, before the answer is built (Codex review: a slow first call must not lose
-// the mark to a faster second one); true when this call is the client's first tool call today.
-export async function claimTool(db, {day = dayOf(), ip, ua, internal = false}) {
+// the mark to a faster second one). The count and the mark are one D1 transaction (Codex review round 2): the count is bumped
+// only while the mark is absent, then the mark is written, so a failed write never leaves a mark without its count.
+// Limit: two calls from one client within milliseconds are ordered by which claim reaches D1 first.
+const FIRST_TOOL = 'INSERT INTO mcp_usage (day, metric, key, n) SELECT ?1, ?2, ?3, 1 WHERE NOT EXISTS (SELECT 1 FROM mcp_clients WHERE day = ?1 AND hid = ?4) ON CONFLICT(day, metric, key) DO UPDATE SET n = n + 1';
+export async function claimTool(db, {day = dayOf(), ip, ua, internal = false, tool}) {
   if (SALT?.db !== db || SALT.day !== day) SALT = {db, day, salt: await daySalt(db, day)};
-  const hid = cohort(await clientHash(SALT.salt, ip, ua), internal);
-  return !!await db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2) RETURNING hid').bind(day, hid + '.tool').first();
+  const mark = cohort(await clientHash(SALT.salt, ip, ua), internal) + '.tool';
+  await db.batch([db.prepare(FIRST_TOOL).bind(day, internal ? 'int:first_tool' : 'first_tool', String(tool || 'unknown').slice(0, 80), mark),
+    db.prepare('INSERT OR IGNORE INTO mcp_clients (day, hid) VALUES (?1, ?2)').bind(day, mark)]);
 }
 
-// claim: the promise claimTool started when the request arrived (the wrapper), else the claim is made here.
-export async function record(db, {day = dayOf(), ip, ua, events, internal = false, claim}) {
+// firstTool: false when the caller (the wrapper) decides the first tool itself, at arrival; else the claim is made here.
+export async function record(db, {day = dayOf(), ip, ua, events, internal = false, firstTool = true}) {
   if (SALT?.db !== db || SALT.day !== day) SALT = {db, day, salt: await daySalt(db, day)};
   const M = m => internal ? 'int:' + m : m, hid = cohort(await clientHash(SALT.salt, ip, ua), internal);
   const fresh = await seen(db, day, hid, M('clients'));
@@ -140,7 +144,7 @@ export async function record(db, {day = dayOf(), ip, ua, events, internal = fals
   // The funnel counts come after the base counts, each on its own: a failure here never costs the counts above.
   if (fresh) await returning(db, day, ip, ua, {internal}).catch(() => {});
   const tool = events.find(([m]) => m === 'tool')?.[1];
-  if (tool && await (claim ?? claimTool(db, {day, ip, ua, internal})).catch(() => false)) await bump(db, day, M('first_tool'), tool).catch(() => {});
+  if (tool && firstTool) await claimTool(db, {day, ip, ua, internal, tool}).catch(() => {});
 }
 
 // New Jazz City's own traffic: the box's IPs (TELEMETRY_INTERNAL_IPS, set on the worker, not in the repo) or our scripts'
@@ -172,8 +176,10 @@ export async function usageReport(db, days = 30, now = Date.now()) {
   const rows = (await db.prepare('SELECT day, metric, key, n FROM mcp_usage WHERE day >= ?1 ORDER BY day DESC, metric, n DESC').bind(from).all())?.results || [];
   const byDay = {};
   for (const r of rows) ((byDay[r.day] ??= {})[r.metric] ??= {})[r.key] = r.n;
-  return {from, to: dayOf(now), days: Object.entries(byDay).map(([day, m]) => ({day, clients: m.clients?.all ?? 0, returned: m.measured ? m.clients?.returned ?? 0 : null,
-    ...Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'clients'))})), limits: LIMITS};
+  // returned is a number only when every client of the day was checked (Codex review round 2); measured shows the coverage.
+  return {from, to: dayOf(now), days: Object.entries(byDay).map(([day, m]) => ({day, clients: m.clients?.all ?? 0, measured: m.measured?.clients ?? 0,
+    returned: m.measured && m.measured.clients >= (m.clients?.all ?? 0) ? m.clients?.returned ?? 0 : null,
+    ...Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'clients' && k !== 'measured'))})), limits: LIMITS};
 }
 
 // Wraps the worker's fetch for POST /mcp. handler(req, env, ctx) builds the answer exactly as before.
@@ -184,15 +190,16 @@ export async function withMcpTelemetry(req, env, ctx, handler, opts = {}) {
   const day = dayOf(), who = {day, ip: req.headers.get('cf-connecting-ip') || '', ua: (req.headers.get('user-agent') || '').slice(0, 200), internal: isInternal(req, env)};
   let msg = null;
   try { msg = JSON.parse(raw); } catch {}
-  // A tool call claims the client's first-tool mark as it arrives, alongside the answer (never awaited by it).
-  const claim = msg && !Array.isArray(msg) && msg.method === 'tools/call' ? claimTool(env.QDB, who).catch(() => false) : null;
-  if (claim) ctx?.waitUntil?.(claim);
+  // A tool call the worker will answer (it has an id: a notification is dropped with 202) claims the client's first-tool mark
+  // as it arrives, alongside the answer (never awaited by it).
+  const claimed = !!(msg && !Array.isArray(msg) && msg.method === 'tools/call' && msg.id !== undefined);
+  if (claimed) ctx?.waitUntil?.(claimTool(env.QDB, {...who, tool: toolOf(msg.params, opts)}).catch(() => {}));
   const res = await handler(req, env, ctx);
   const job = (async () => {
     let body = null;
     try { if ((res.headers.get('content-type') || '').includes('json')) body = await res.clone().json(); } catch {}
     const events = classify(msg, res.status, body, opts);
-    await record(env.QDB, {...who, events, claim: claim ?? undefined});
+    await record(env.QDB, {...who, events, firstTool: false});
   })().catch(() => {});
   ctx?.waitUntil?.(job);
   return res;

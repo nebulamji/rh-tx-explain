@@ -15,7 +15,9 @@ const d1 = () => {
     first: async () => db.prepare(sql).get(...a) ?? null,
     run: async () => { const r = db.prepare(sql).run(...a); return {meta: {changes: r.changes}}; },
     all: async () => ({results: db.prepare(sql).all(...a)})})});
-  return {raw: db, prepare: stmt};
+  // D1's batch: the statements run in one transaction, all or none.
+  const batch = async stmts => { db.exec('BEGIN'); try { for (const st of stmts) await st.run(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } };
+  return {raw: db, prepare: stmt, batch};
 };
 const dump = db => db.raw.prepare('SELECT day, metric, key, n FROM mcp_usage ORDER BY metric, key').all().map(r => ({...r}));
 
@@ -271,4 +273,17 @@ test('Codex review: a return is written with its check in one statement', async 
   await record(spy, {day: db.day, ip: '203.0.113.7', ua: 'a/1', events: [['method', 'ping']]});
   const both = seenSql.filter(q => /'clients', 1\), \(\?1, \?3, 'returned', 1\)/.test(q));
   assert.equal(both.length, 1, 'measured and returned in one INSERT'); assert.equal(get(db, 'clients', 'returned'), 1); assert.equal(get(db, 'measured', 'clients'), 1);
+});
+
+test('Codex review round 2: a tool call without an id (dropped with 202) claims nothing; /usage shows returned only at full coverage', async () => {
+  const db = at(d1(), dayOf()), jobs = [], ctx = {waitUntil: p => jobs.push(p)};
+  const send = body => withMcpTelemetry(new Request('https://fixture.example/mcp', {method: 'POST', headers: {'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.7', 'user-agent': 'a/1'}, body: JSON.stringify(body)}),
+    {QDB: db}, ctx, async () => new Response(null, {status: 202}));
+  await send({jsonrpc: '2.0', method: 'tools/call', params: {name: 'cat_self', arguments: {}}}); await Promise.all(jobs);
+  assert.equal(get(db, 'first_tool', 'cat_self'), null, 'a notification is not a first tool');
+  const db2 = d1(), day = '2026-12-12';
+  for (const [k, n] of [['clients', 'all', 5], ['measured', 'clients', 3], ['clients', 'returned', 0]].map(([m, key, v]) => [[m, key], v]))
+    db2.raw.prepare('INSERT INTO mcp_usage (day, metric, key, n) VALUES (?, ?, ?, ?)').run(day, k[0], k[1], n);
+  const d = (await usageReport(db2, 30, Date.parse('2026-12-12T12:00:00Z'))).days[0];
+  assert.equal(d.measured, 3); assert.equal(d.returned, null, '3 of 5 checked: not a measured zero'); assert.equal(typeof d.measured, 'number');
 });
