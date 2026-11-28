@@ -1,5 +1,6 @@
 import {catArg, missingTradeFields} from './tool-input.mjs';
 import {readDeadline} from './read-deadline.mjs';
+import {manifestRoute} from './manifest.mjs';
 import {agentFlowSummary, agentFlowFull, catFlowPass, refundCatFlow, FLOW_CAT_CAP} from './agent-flow.mjs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
@@ -2691,6 +2692,9 @@ export function setGlobals(env) {
 async function routeRequest(req, env, ctx) {
     setGlobals(env);
     const url = new URL(req.url);
+    if (url.pathname === '/manifest' || url.pathname.startsWith('/manifest/')) {
+      return manifestRoute(req, env, {rpc: calls => rpcBatch(calls, OFFICIAL)});
+    }
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
     if (url.pathname === '/cat/guard' && req.method === 'POST') return catGuard(req, env);
