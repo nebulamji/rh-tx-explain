@@ -31,3 +31,19 @@ test('a failed source still fails the read (the caller answers the error)', asyn
   const p = Promise.resolve({rest, title: after(10, null), build: () => ({}), full: rest});
   await assert.rejects(budgetedRecord(p, 500), /rows unreadable/);
 });
+
+// The last good record (P0-2g): served only while the Cat's owner and Genesis ownership epoch read live are the ones it
+// was stored with, and only for a day; never across a sale or a buyback (a buyback raises the epoch).
+import {servableLastGood, LAST_GOOD_MAX_MIN} from './worker.mjs';
+test('last good: same owner and epoch within a day is served, labelled; any change, or older, is not', () => {
+  const now = Date.parse('2026-11-28T02:00:00Z'), owner = '0x' + 'a'.repeat(40);
+  const stored = {owner, epoch: '3', at: '2026-11-28T01:00:00Z', value: {schema: 'njc-cat-record/v1', paidWork: {rows: 2}}};
+  const v = servableLastGood(stored, {owner: owner.toUpperCase().replace('0X', '0x'), epoch: '3'}, now);
+  assert.equal(v.paidWork.rows, 2); assert.equal(v.lastGood.ageMinutes, 60); assert.equal(v.lastGood.ownershipEpoch, '3'); assert.match(v.lastGood.note, /not changed hands/);
+  assert.equal(servableLastGood(stored, {owner, epoch: '4'}, now), null, 'a sale or buyback raises the epoch');
+  assert.equal(servableLastGood(stored, {owner: '0x' + 'b'.repeat(40), epoch: '3'}, now), null, 'another owner');
+  assert.equal(servableLastGood(stored, null, now), null, 'no live read, nothing served');
+  assert.equal(servableLastGood(stored, {owner, epoch: '3'}, now + LAST_GOOD_MAX_MIN * 60000), null, 'older than a day');
+  assert.equal(servableLastGood({...stored, at: 'junk'}, {owner, epoch: '3'}, now), null);
+  assert.equal(servableLastGood(null, {owner, epoch: '3'}, now), null);
+});

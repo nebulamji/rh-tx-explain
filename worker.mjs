@@ -1040,14 +1040,47 @@ const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
 // The title only feeds the reputation, so that answer says reputation is pending. The full read, title included, keeps
 // going and fills the 10-minute cache, so the next call is whole. The record route (no budget) still waits for everything.
 export const RECORD_TITLE_WAIT_MS = 3000;
+// Last good record (P0-2g): cold reads are bound by the official RPC's rate limit (it and our proxy answer 429 to bursts).
+// The last whole record a full read produced is kept in KV, with the Cat's owner and Genesis ownership epoch at that time.
+// A budgeted read that would answer "record pending" serves it instead, only while a live read shows the same owner and
+// epoch (never across a sale or a buyback) and it is at most a day old, labelled with when it was read. payTo is never
+// served from it: payout addresses are always read live.
+export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30;
+const lastGoodKey = n => `record:lastgood:v1:${n}`;
+export function servableLastGood(stored, facts, now = Date.now()) {
+  if (!stored?.value || !facts?.owner || facts.epoch == null) return null;
+  if (String(stored.owner).toLowerCase() !== String(facts.owner).toLowerCase() || String(stored.epoch) !== String(facts.epoch)) return null;
+  const at = Date.parse(stored.at), age = (now - at) / 60000;
+  if (!Number.isFinite(at) || age < -1 || age > LAST_GOOD_MAX_MIN) return null;
+  return {...stored.value, lastGood: {observedAt: stored.at, ageMinutes: Math.max(0, Math.round(age)), ownershipEpoch: String(facts.epoch),
+    note: 'The last whole read of this record. The Cat has not changed hands since (owner and ownership epoch read live just now); a fresh read is running.'}};
+}
+async function ownerEpochOf(n) {
+  const id = BigInt(n).toString(16).padStart(64, '0');
+  const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
+  if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
+  return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
+}
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
   const parts = recordParts(n, env), full = parts.then(x => x.full);
   if (!budgetMs) return full;
-  ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
+  const kv = env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
+  const servedP = kv ? Promise.all([storedP, ownerEpochOf(n).catch(() => null)]).then(([st, f]) => servableLastGood(st, f)) : Promise.resolve(null);
+  ctx?.waitUntil?.(full.then(async v => {
+    if (v.pending?.length) return;
+    await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
+    if (!kv || !v.whole) return;
+    const st = await storedP, f = await ownerEpochOf(n);
+    const fresh = st && String(st.epoch) === f.epoch && st.owner === f.owner && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
+    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: f.owner, epoch: f.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
+  }).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
-  return budgetedRecord(parts, budgetMs);
+  const v = await budgetedRecord(parts, budgetMs);
+  if (v?.partial) { const lg = await within(servedP, 500, 'lastgood', []); if (lg && lg !== PENDING) return lg; }
+  return v;
 }
 // parts resolves to {rest, title, build, full}: the answer within budgetMs, waiting for the title only until titleWaitMs.
 export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITLE_WAIT_MS} = {}) {
@@ -1084,6 +1117,7 @@ async function recordParts(n, env) {
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3];
+    Object.defineProperty(value, 'whole', {value: !!(title && !income?.error && cityJobs), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
     recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
@@ -1598,7 +1632,7 @@ async function catSelf(cat, env, origin, ctx = null) {
     identity: {collection: GENESIS, wallet: catWalletOf, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
-    record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
+    record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
       tokenPaidReads: record.tokenPaid.rows,
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
