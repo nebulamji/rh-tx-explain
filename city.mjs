@@ -130,6 +130,12 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   };
   let checks = 0;
   for (const c of (await db.prepare('SELECT * FROM city_cats WHERE active=1 ORDER BY checked').all()).results) {
+    // The signed end date is a hard stop (/enter's "until", any grant's expiry): an expired enrollment never takes new work,
+    // whatever its last check. It is checked before the recent-check and recheck-limit shortcuts (Codex P1, /enter).
+    if (c.expires * 1000 <= t0) {
+      try { await db.prepare('UPDATE city_cats SET active=0, checked=? WHERE cat=?').bind(t0, c.cat).run(); } catch (e) { report.errors.push({cat: c.cat, error: e.message}); }
+      report.dropped.push({cat: c.cat, why: 'expired'}); continue;
+    }
     if ((c.checked && t0 - c.checked < RECHECK_MS) || checks >= MAX_CHECKS) { live.push(c); continue; }
     checks++;
     // tg-4d deep review §9.10: a re-check that throws (the chain did not answer) says nothing about the grant, so the Cat
@@ -177,6 +183,8 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
       const [cat] = j.hire_cat ? [j.hire_cat] : able.sort((a, b) => house(a[0]) - house(b[0]) || has(b[0]) - has(a[0]) || (tier.get(b[0]) || 0) - (tier.get(a[0]) || 0) || a[1] - b[1] || a[0] - b[0])[0];
       try {
         const c = byCat.get(cat);
+        // the deadline again, right before new work is accepted: a round can run past an enrollment's end
+        if (c.expires * 1000 <= Date.now()) { load.delete(cat); (report.dropped ||= []).push({cat, why: 'expired'}); continue; }
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }
         const wallet = await catWallet(String(cat));
         await db.prepare('INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) VALUES (?,?,?,?,?,?,?,?)')

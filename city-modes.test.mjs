@@ -96,3 +96,14 @@ test('dues: nobody paid (no table yet) or an unreadable table means no new work,
   const r2 = await cityRound(env(db2), deps);
   assert.deepEqual(db2.bids, [], 'fail closed'); assert.deepEqual(r2.errors, [{dues: 'D1 is down'}]);
 });
+
+test('an expired enrollment never takes new work, even when it was checked moments ago (the /enter end date)', async () => {
+  const gone = {...cat(5, E1), expires: NOW / 1000 - 60, checked: NOW};   // ended a minute ago, checked just now
+  const db = fakeDb({cats: [gone, cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail'}, {id: 'j2', read: 'income-read', hire_cat: 5}]});
+  const updates = []; const prep = db.prepare.bind(db);
+  db.prepare = sql => { const q = prep(sql); const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) updates.push(q.args); return run(); }; return q; };
+  const r = await cityRound(env(db), deps);
+  assert.deepEqual(db.bids, [{job: 'j1', cat: 6}], 'only the live Cat bids; the expired one takes nothing, not even a job that hires it');
+  assert.ok(r.dropped.some(d => d.cat === 5 && d.why === 'expired'));
+  assert.ok(updates.some(a => a[1] === 5), 'the expired enrollment is switched off');
+});
