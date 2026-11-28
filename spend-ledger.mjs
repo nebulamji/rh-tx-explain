@@ -33,11 +33,14 @@ async function ensure(db) {
 
 // The holder's signed daily cap in micro-USD, or null when there is none for the Cat's current control.
 // ctl: {holder, fingerprint} (the Cat's control now).
+// Fails closed: only a missing table (no modes were ever set on this database) reads as no cap. Any other storage error
+// throws, so a spend is refused rather than let through without its cap.
 export async function capFor(db, cat, ctl) {
   let row = null;
-  try { row = await db.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(cat)).first(); } catch { return null; }
+  try { row = await db.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(cat)).first(); }
+  catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw Object.assign(Error('The Cat\'s daily cap could not be read just now, so nothing is spent. Try again.'), {status: 503}); }
   if (!row || lower(row.holder) !== lower(ctl.holder) || lower(row.epoch) !== lower(ctl.fingerprint)) return null;
-  let p = null; try { p = JSON.parse(row.params); } catch { return null; }
+  let p = null; try { p = JSON.parse(row.params); } catch { throw Object.assign(Error('The Cat\'s signed modes could not be read, so nothing is spent.'), {status: 503}); }
   const n = Number(p?.maxSpendUsdgPerDay);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * MICRO) : null;
 }

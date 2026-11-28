@@ -424,7 +424,7 @@ async function spendCall(cat, {kind, name, via, plan, send, done}, deps) {
   const budget = await budgetNow(deps.db, cat, ctl, now);
   if (budget.left <= 0) throw budgetRefusal(cat, budget);
   // spend-ledger.mjs: the holder's signed daily cap covers Orbio and every other spend together.
-  const cap = await capFor(deps.db, cat, ctl).catch(() => null), day = cap == null ? null : await spendToday(deps.db, cat, ctl, now);
+  const cap = await capFor(deps.db, cat, ctl), day = cap == null ? null : await spendToday(deps.db, cat, ctl, now); // fails closed
   if (day && day.left <= 0) throw capRefusal(cat, day);
   const token = await accessFor(row, deps), key = await keyRead(cat, row.holder, token, deps);
   // The rate Orbio reports for this person is the rate it charges, 0 included (Orbio: "Your own account pays no fee through

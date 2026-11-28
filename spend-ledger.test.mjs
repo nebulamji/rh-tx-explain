@@ -76,3 +76,13 @@ test('bad input is refused', async () => {
   await assert.rejects(reserveSpend(db, {cat: 1, ctl, kind: 'yield', ref: 'x', micro: 1, now: NOW}), /kind is one of/);
   await assert.rejects(reserveSpend(db, {cat: 1, ctl, kind: 'gas', ref: 'x', micro: 0, now: NOW}), /positive/);
 });
+
+test('review round 1: a failed cap lookup fails closed; only a missing table reads as no cap', async () => {
+  const broken = {prepare: sql => ({bind: () => ({first: async () => { throw Error('D1_ERROR: network connection lost'); }, run: async () => ({}), all: async () => ({results: []})}),
+    run: async () => ({}), first: async () => { throw Error('D1_ERROR: network connection lost'); }})};
+  await assert.rejects(capFor(broken, 1, ctl), e => e.status === 503 && /could not be read/.test(e.message));
+  const empty = d1(new DatabaseSync(':memory:'));
+  assert.equal(await capFor(empty, 1, ctl), null, 'no cat_modes table yet: no cap');
+  const bad = await fresh(); await bad.prepare("UPDATE cat_modes SET params='{not json' WHERE cat=1").run();
+  await assert.rejects(capFor(bad, 1, ctl), e => e.status === 503);
+});
