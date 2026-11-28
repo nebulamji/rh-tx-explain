@@ -36,3 +36,13 @@ test('outside journey: the MCP board says it read New Jazz City and how many Cit
  assert.match(board.inputSchema.properties.holder.description,/6 hours first/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
  await Promise.all(effects);
 });
+test('outside journey: City Job #3 shape (1 open, inside the first look): the MCP text says it is held and until when',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)},seenAt=Date.now()-60*60_000,row={id:'d854ab7541a5',title:'Re-derive the agent-flow index',amount:'110700',asset:'JAZZ'};
+ const key=JSON.stringify(['New Jazz City','https://newjazzcity.pages.dev/api/jobs/'+row.id,row.title]);
+ const env3={USAGE:{get:async k=>k==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):k==='jobs:firstSeen'?JSON.stringify({[key]:seenAt}):null,put:async()=>{}},
+  QDB:{prepare:()=>({all:async()=>({results:[row]})})}};
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env3,ctx);
+ const text=(await mcp.json()).result.content[0].text;
+ assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders until ${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}, then listed for everyone\\.`));
+ await Promise.all(effects);
+});

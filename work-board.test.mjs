@@ -75,3 +75,13 @@ test('outside journey: the City is a named source, read with its open count, or 
  assert.equal(zero.ok,true);assert.equal(zero.rows,0,'read, 0 open: distinguishable from not read');
  assert.equal(projectWorkBoard(null,{now}).sources.some(s=>s.name==='New Jazz City'),false);
 });
+test('outside journey: a City Job inside the first look counts as open and held, with the time it is listed for everyone',()=>{
+ const job=r({board:'New Jazz City',title:'Job 3'}),seenAt=now-60*60_000;
+ const firstSeen={[JSON.stringify([job.board,job.url,job.title])]:seenAt};
+ const b=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen});
+ assert.equal(b.count,0,'withheld from a non-holder');
+ const c=b.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,1);assert.equal(c.held,1);assert.equal(c.opensAt,new Date(seenAt+6*60*60_000).toISOString());
+ const h=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen,holder:{tier:{name:'Member'}}});
+ assert.equal(h.count,1);assert.equal(h.sources.find(s=>s.name==='New Jazz City').held,undefined,'a holder sees it: nothing held');
+});
