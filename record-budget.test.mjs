@@ -74,4 +74,5 @@ test('recordWhole: income partial sections, a missing source or an unread discov
   assert.equal(recordWhole(set(6, {error: 'rpc'}), t), false, 'Rheilon unread');
   for (const i of [4, 7, 8]) assert.equal(recordWhole(set(i, null), t), false, `ledger ${i} unread`);
   assert.equal(recordWhole(set(4, null), t, false), true, 'no database bound: its ledgers are not expected');
+  assert.equal(recordWhole(set(2, Object.defineProperty([], 'failed', {value: true})), t), false, 'the token_payments query failed (Codex #246)');
 });

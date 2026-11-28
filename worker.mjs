@@ -1061,7 +1061,7 @@ export function servableLastGood(stored, facts, now = Date.now()) {
 // record may become the last good copy.
 export function recordWhole([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title, hasDb = true) {
   if (!title || !Array.isArray(rows) || !income || income.error || (Array.isArray(income.partial) && income.partial.length)) return false;
-  if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid)) return false;
+  if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid) || tokenPaid.failed) return false;
   if (hasDb && (compute == null || works == null || dues == null || walletActions == null || walletActions.discovery === 'unavailable')) return false;
   return true;
 }
@@ -1111,7 +1111,7 @@ async function recordParts(n, env) {
   const titleOf = () => siteTitle(n).then(j => j?.data || j || null).catch(() => null); // shared with catAgentOf; a cold title read takes ~11 s
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
-    return (results || []).filter(r => mine(r.path)); } catch { return []; } };
+    return (results || []).filter(r => mine(r.path)); } catch { return Object.defineProperty([], 'failed', {value: true, enumerable: false}); } }; // a failed query is never an empty one (Codex #246)
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
