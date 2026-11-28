@@ -63,7 +63,7 @@ test('real worker: short on Robinhood Chain → the facilitator code, the shortf
     assert.deepEqual(j.shortfall.otherRails.map(x => x.network).sort(), ['eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp']);
     assert.ok(j.shortfall.otherRails.every(x => x.amount === '0.90' && x.payTo));
     assert.equal(j.next.wall, 'short'); assert.match(j.next.why, /short 0\.90/);
-    assert.ok(j.accepts.length >= 3, 'the full accepts list is still there to sign from');
+    assert.ok([...j.accepts, ...(j.acceptsRobinhood || [])].length >= 3, 'the full accepts list is still there to sign from'); // acceptsRobinhood: demand/x402-standard-clients
   }
   assert.equal(settled, 0);
 });
