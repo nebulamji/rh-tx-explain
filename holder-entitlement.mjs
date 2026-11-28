@@ -25,6 +25,19 @@ async function read(url,fetcher){
 // Who holds, without spending a free read: the same signed proof as consumeHolderRead (the site's /api/city/holder over
 // today's message, the City's own config), returning the wallet and its tier, or null. Used for access perks such as
 // first look on new jobs, which must never burn the holder's paid-read quota.
+// Who signed, without the $JAZZ test (agent_flow, laptop 11-28: free for Cat holders too): the same site check of the
+// holder key's signature and freshness, but the site's `holder` flag (about $JAZZ) is not required. The caller then decides
+// eligibility from the chain (a Cat). Returns {address, at, day} or null; spends nothing.
+export async function verifiedSigner(header,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
+ const match=KEY.exec(header??'');
+ if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ)return null;
+ const address=match[1],at=Number(match[2]),signature=match[3],day=new Date(clock()).toISOString().slice(0,10);
+ try{
+  const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
+  if(typeof proof.holder!=='boolean'||proof.address?.toLowerCase()!==address.toLowerCase()||!fresh(proof,at,clock)||proof.day!==day)return null;
+  return {address:address.toLowerCase(),at,day};
+ }catch{return null;}
+}
 export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  const match=KEY.exec(header??'');
  if(!match||env?.JAZZ_TOKEN?.toLowerCase()!==OFFICIAL_JAZZ)return null;
