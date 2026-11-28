@@ -92,13 +92,17 @@ async function agentControllers(rpc, agentId) {
 export const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18'; // owns every Cat's ERC-8004 agent: a registry, not a holder
 // An agent owned by the binder belongs to the NFT bound to it (as income.mjs reads it): binder 0x4d69ebc2(agentId) gives the
 // collection and token, and that token's ownerOf is the real holder. Returns that holder, or null for an unbound agent.
-export async function boundHolder(rpc, agentId) {
+export async function boundToken(rpc, agentId) {
   const id = BigInt(agentId).toString(16).padStart(64, '0');
   const r = await rpc([['eth_call', [{to: BINDER, data: '0x4d69ebc2' + id}, 'latest']]]);
   if (!Array.isArray(r) || r[0] === undefined) throw Error('no reply from the binder');
   const b = r[0];
   if (!(typeof b === 'string' && b.length >= 194 && BigInt('0x' + b.slice(2, 66)) === 0n)) return null;
-  const coll = '0x' + b.slice(90, 130), tok = b.slice(130, 194);
+  return {coll: '0x' + b.slice(90, 130).toLowerCase(), tok: b.slice(130, 194)};
+}
+export async function boundHolder(rpc, agentId) {
+  const bt = await boundToken(rpc, agentId); if (!bt) return null;
+  const coll = bt.coll, tok = bt.tok;
   const o = await rpc([['eth_call', [{to: coll, data: '0x6352211e' + tok}, 'latest']]]);
   if (!Array.isArray(o) || o[0] === undefined) throw Error('no reply for the bound token');
   // A confirmed binding must name a real owner: a revert, an empty answer or the zero address fails the entry (never "unbound").
@@ -152,20 +156,28 @@ export function encodeGuardCheck(g, sig) {
 export async function cityLabGrant(env, wallet, {rpc}) {
   if (!citySeatsOn(env) || !env?.QDB || !rpc) return null;
   const t = now(), signer = cityOperatorOf(env);
+  // Returns the grant's identity when it passes; null when it's confirmed not to (no grant, no lab lane, the guard said no);
+  // {unavailable: true} when a check couldn't complete (storage or chain down), so a caller never mistakes an outage for a
+  // withdrawal (Codex P2).
   let rows; try {
     rows = (await env.QDB.prepare(`SELECT g.cat, g.grant_json, g.signature FROM city_guard_grants g JOIN city_cats c ON c.cat=g.cat AND c.active=1
       AND json_extract(c.grant_json, '$.hash')=g.hash WHERE lower(json_extract(g.grant_json, '$.wallet'))=lower(?) AND g.left IS NULL AND g.expires>? LIMIT 1`).bind(wallet, t).all()).results || [];
-  } catch { return null; }
+  } catch { return {unavailable: true}; }
+  let unavailable = false;
   for (const r of rows) {
     let g; try { g = JSON.parse(r.grant_json); } catch { continue; }
     if (lower(g.agent) !== signer) continue; // the grant names the operator that signs
-    let m = null, lanes = []; try { m = await env.QDB.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(r.cat)).first(); lanes = JSON.parse(m?.params || '{}').work || []; } catch { continue; }
+    let m = null, lanes = []; try { m = await env.QDB.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(r.cat)).first(); lanes = JSON.parse(m?.params || '{}').work || []; } catch { unavailable = true; continue; }
     if (!m || lower(m.epoch) !== lower(g.control) || lower(m.holder) !== lower(g.holder) || !Array.isArray(lanes) || !lanes.includes('lab')) continue;
-    let res; try { [res] = await rpc([['eth_call', [{to: CITY_SEATS.guard, data: encodeGuardCheck(g, r.signature)}, 'latest']]]); } catch { continue; }
-    if (typeof res === 'string' && /^0x[0-9a-fA-F]{64}$/.test(res)) return {cat: Number(r.cat), holder: lower(g.holder), wallet: lower(g.wallet)}; // a revert is null
+    let res; try { [res] = await rpc([['eth_call', [{to: CITY_SEATS.guard, data: encodeGuardCheck(g, r.signature)}, 'latest']]]); } catch { unavailable = true; continue; }
+    if (typeof res === 'string' && /^0x[0-9a-fA-F]{64}$/.test(res)) // a revert is null
+      return {cat: Number(r.cat), token: lower(g.token), tokenId: String(g.tokenId), holder: lower(g.holder), wallet: lower(g.wallet), control: lower(g.control)};
   }
-  return null;
+  return unavailable ? {unavailable: true} : null;
 }
+// A City seat stays usable only while the live grant is for the same holder, the same Cat and the same control epoch it
+// was entered under: a sale (even a sale and buy-back) or a change of Cat ends it.
+const seatGrantOk = (g, s) => !!g && !g.unavailable && g.holder === lower(s.city_holder) && g.cat === Number(s.city_cat) && g.control === lower(s.city_control);
 
 // ---- entry ----
 export async function labEnter(env, body, {rpc, fetcher} = {}) {
@@ -186,6 +198,7 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
     // DARK: the City operator, for a Cat wallet whose live grant allows the lab lane (see CITY_SEATS)
     if (citySeatsOn(env) && lower(recoverSigner(MESSAGES.enter({...fields, at}), String(body.signature)) || '') === cityOperatorOf(env))
       cityOp = await cityLabGrant(env, wallet, {rpc});
+    if (cityOp?.unavailable) return fail('The Cat\'s City grant could not be checked right now; nothing was charged. Try again.', 503);
     if (!cityOp) return fail('The signature is not from that wallet.', 401);
   }
   let ctl; try { ctl = await agentControllers(rpc, agentId); } catch { return fail('The ERC-8004 registry could not be read right now; nothing was charged. Try again.', 503); }
@@ -203,6 +216,10 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   } catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
   if (holders.some(h => OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
   if (cityOp && (wallet !== ctl.wallet || !holders.includes(cityOp.holder))) return fail('The Cat\'s grant is not for this agent or its current holder.', 403);
+  if (cityOp) { // the agent must be bound to the very Cat the grant names (two agents can share a registry wallet)
+    let bt; try { bt = ctl.owner === BINDER ? await boundToken(rpc, agentId) : null; } catch { return fail('The agent\'s Cat could not be read right now; nothing was charged. Try again.', 503); }
+    if (!bt || bt.coll !== cityOp.token || BigInt('0x' + bt.tok) !== BigInt(cityOp.tokenId)) return fail('The Cat\'s grant is not for this agent\'s Cat.', 403);
+  }
   if (holders.some(h => h === JUDGE_HOUSE.owner)) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
   await db.prepare("UPDATE lab_seats SET status='expired' WHERE agent_id=? AND status='active' AND expires_at <= ?").bind(agentId, now()).run();
   const liveSeat = () => db.prepare(`SELECT * FROM lab_seats WHERE agent_id=? AND status IN (${SEAT_LIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`).bind(agentId, ...SEAT_LIVE).first();
@@ -210,8 +227,8 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   // A holder who withdrew the lab lane takes back an UNPAID City-operated seat with their own signed entry (a paid one runs
   // out on its own: fees aren't refunded). Its submissions, if any, keep what they were.
   if (live && live.city_operated && ['gating', 'gated'].includes(live.status)) {
-    const g = await cityLabGrant(env, live.wallet, {rpc}).catch(() => null);
-    if (!g || g.holder !== lower(live.city_holder)) { // consent withdrawn, or the Cat changed hands: the old unpaid seat is unusable
+    const g = await cityLabGrant(env, live.wallet, {rpc}).catch(() => ({unavailable: true}));
+    if (!g?.unavailable && !seatGrantOk(g, live)) { // confirmed: consent withdrawn, or the Cat changed hands; an outage never expires it
       await db.prepare("UPDATE lab_seats SET status='expired', reason='replaced: the holder withdrew the lab lane or the Cat changed hands' WHERE id=? AND status IN ('gating','gated')").bind(live.id).run();
       live = await liveSeat();
     }
@@ -224,8 +241,8 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   // lab_seats_one_live (a partial unique index) makes "one live seat per agent" hold under concurrent entries (Codex #247).
   try {
     // the city_operated column is written only for a City-operated seat, so with the flag off nothing needs migration 0013
-    if (cityOp) await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at, city_operated, city_holder) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)')
-      .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at, cityOp.holder).run();
+    if (cityOp) await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at, city_operated, city_holder, city_cat, city_control) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)')
+      .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at, cityOp.holder, cityOp.cat, cityOp.control).run();
     else await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at).run();
   } catch (e) {
@@ -260,11 +277,11 @@ export async function labPay(req, url, env, {x402Charge, erc8004, rpc}) {
   if (s.status === 'active') return fail('This seat is already paid.', 409, {seat: seatView(s)});
   if (!(s.status === 'gated' || (s.status === 'paying' && s.paying_at < now() - 600))) return fail(`This seat is ${s.status}; it can't be paid now.`, 409, {seat: seatView(s)});
   // A City-operated seat is charged only while it could still be used: the flag is on and the Cat's grant still allows the Lab.
-  if (s.city_operated && (!citySeatsOn(env) || (await cityLabGrant(env, s.wallet, {rpc}))?.holder !== lower(s.city_holder))) return fail('This City-operated seat can\'t be paid now: City seats are closed or the Cat\'s grant no longer allows the Lab. Nothing was charged.', 403, {seat: seatView(s)});
+  if (s.city_operated && (!citySeatsOn(env) || !seatGrantOk(await cityLabGrant(env, s.wallet, {rpc}), s))) return fail('This City-operated seat can\'t be paid now: City seats are closed or the Cat\'s grant no longer allows the Lab. Nothing was charged.', 403, {seat: seatView(s)});
   let reserved = false;
   // Robinhood Chain USDG only: seat fees fund the grades, which BrainChain takes in USDG on Robinhood Chain.
   const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
-    if (s.city_operated && (!citySeatsOn(env) || (await cityLabGrant(env, s.wallet, {rpc}))?.holder !== lower(s.city_holder))) throw Error('This City-operated seat is no longer usable (City seats closed, or the Lab lane withdrawn); nothing was charged.');
+    if (s.city_operated && (!citySeatsOn(env) || !seatGrantOk(await cityLabGrant(env, s.wallet, {rpc}), s))) throw Error('This City-operated seat is no longer usable (City seats closed, or the Lab lane withdrawn); nothing was charged.');
     const r = await db.prepare("UPDATE lab_seats SET status='paying', paying_at=? WHERE id=? AND (status='gated' OR (status='paying' AND paying_at < ?))").bind(now(), id, now() - 600).run();
     if (!r.meta?.changes) throw Error('This seat is no longer payable; nothing was charged.');
     reserved = true; return null;
@@ -301,8 +318,9 @@ export async function labSubmit(env, body, {rpc, fetcher} = {}) {
     // after outside agents have had the job for the window; the per-job cap is enforced inside the INSERT below.
     if (!citySeatsOn(env)) return fail('City-operated seats are not open.', 403);
     const g = lower(recoverSigner(MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature)) || '') === cityOperatorOf(env) ? await cityLabGrant(env, s.wallet, {rpc}) : null;
+    if (g?.unavailable) return fail('The Cat\'s City grant could not be checked right now. Try again.', 503);
     if (!g) return fail('The signature is not from the City operator for a Cat whose grant allows the Lab.', 401);
-    if (g.holder !== lower(s.city_holder)) return fail('This City-operated seat was entered for an earlier holder; a sale ended it.', 403);
+    if (!seatGrantOk(g, s)) return fail('This City-operated seat was entered under an earlier holder, Cat or grant; a sale ended it.', 403);
     if (!(j.opened_at && now() - j.opened_at >= CITY_SEATS.outsideFirstSec)) return fail(`City-operated Cats work a job only after outside agents have had it for ${CITY_SEATS.outsideFirstSec / 3600} hours.`, 409);
   } else if (!await signedBy('rh', s.wallet, MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature), fetcher).catch(() => false)) return fail('The signature is not from the seat wallet.', 401);
   // The daily limit and the grade allowance are checked inside the INSERT itself, so concurrent submissions can't share the

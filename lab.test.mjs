@@ -512,3 +512,30 @@ test('City-operated seat (DARK), round 3 notes: schema flag keeps windows and la
   const r9 = await labSubmit(e, {seat: c9.seat.id, job: '001', title: 'z', diff, at: f.at, signature: sign(op.priv, f.sign)}, {rpc: rpc9, fetcher: noCode});
   assert.equal(r9.status, 429, 'three City Cats on the job; an ordinary seat\'s submission gives no City slot: ' + JSON.stringify(r9).slice(0, 120));
 });
+
+test('City-operated seat (DARK), final round: the grant binds the agent\'s Cat and epoch; an outage never expires a seat', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20);
+  const {e, op} = envCity(); await openLab(e); e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 80 * 3600, '001');
+  // two agents share a registry wallet: the grant for Cat 95 never opens a seat for the agent bound to Cat 96
+  const w = '0x' + 'f1'.repeat(20); grantCat(e, {cat: 95, wallet: w, holder: HOLDER, agent: op.address});
+  const shared = registry({960: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 96}}}, {[w]: HOLDER}, {[`${COLL_}:96`]: HOLDER}, {ok: true, calls: []});
+  const r1 = await cityEnter(e, op, 960, w, shared); assert.equal(r1.status, 403); assert.match(r1.error, /this agent's Cat/);
+  // the epoch: a fresh grant under a new control (same holder) ends the seat entered under the old one
+  const w2 = '0x' + 'f2'.repeat(20); grantCat(e, {cat: 97, wallet: w2, holder: HOLDER, agent: op.address});
+  const rpc2 = registry({970: {owner: BINDER_, wallet: w2, bound: {coll: COLL_, tok: 97}}}, {[w2]: HOLDER}, {[`${COLL_}:97`]: HOLDER}, {ok: true, calls: []});
+  const r2 = await cityEnter(e, op, 970, w2, rpc2); assert.equal(r2.seat?.status, 'gated'); e.raw.prepare("UPDATE lab_seats SET status='active', expires_at=? WHERE id=?").run(now() + 86400, r2.seat.id);
+  const C2 = '0x' + 'dd'.repeat(32);
+  e.raw.prepare("UPDATE city_guard_grants SET grant_json=json_set(grant_json, '$.control', ?) WHERE cat=97").run(C2); e.raw.prepare('UPDATE cat_modes SET epoch=? WHERE cat=97').run(C2);
+  const diff = '--- a/tools/agent-gate/src/E.sol\n+++ b/tools/agent-gate/src/E.sol\n@@ -0,0 +1 @@\n+// e\n';
+  const f = await labSubmit(e, {seat: r2.seat.id, job: '001', title: 'e', diff}, {rpc: rpc2, fetcher: noCode});
+  assert.equal((await labSubmit(e, {seat: r2.seat.id, job: '001', title: 'e', diff, at: f.at, signature: sign(op.priv, f.sign)}, {rpc: rpc2, fetcher: noCode})).status, 403, 'a new epoch ends the old seat');
+  // an outage while re-entering never expires an unpaid seat
+  const kw = key(), wk = kw.address.toLowerCase(); grantCat(e, {cat: 98, wallet: wk, holder: HOLDER, agent: op.address});
+  const ok98 = registry({980: {owner: BINDER_, wallet: kw.address, bound: {coll: COLL_, tok: 98}}}, {[wk]: HOLDER}, {[`${COLL_}:98`]: HOLDER}, {ok: true, calls: []});
+  const r3 = await cityEnter(e, op, 980, kw.address, ok98); assert.equal(r3.seat?.status, 'gated');
+  const down = async c => { if (c.some(([, [{to}]]) => String(to).toLowerCase() === CITY_SEATS.guard)) throw Error('rpc down'); return ok98(c); };
+  const again = await cityEnter(e, op, 980, kw.address, down, kw);
+  assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(r3.seat.id).status, 'gated', 'the unpaid seat survives an outage');
+  assert.equal(again.seat?.id, r3.seat.id, 'and the same seat comes back');
+  assert.equal((await cityEnter(e, op, 980, kw.address, down)).status, 503, 'a City entry during an outage is a 503, not a refusal');
+});
