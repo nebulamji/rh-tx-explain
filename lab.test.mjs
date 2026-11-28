@@ -8,7 +8,8 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {d1} from './test-d1.mjs';
 import {personalHash} from './legs.mjs';
-import {LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS} from './lab.mjs';
+import {LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS, LAB_APP_MANIFEST, appSetup, appCreated, sealToRunner} from './lab.mjs';
+import nodeCrypto from 'node:crypto';
 
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 const key = () => { const priv = secp256k1.utils.randomPrivateKey(); return {priv, address: hex(keccak_256(secp256k1.getPublicKey(priv, false).slice(1)).slice(12))}; };
@@ -179,4 +180,33 @@ test('runner: only its key, never replayed, never stale; queue needs the key too
   const qa = now(), q = new URLSearchParams({at: String(qa), signature: sign(R.priv, MESSAGES.runner({bodyHash: await sha256('queue'), at: qa}))});
   assert.ok(Array.isArray((await runnerQueue(e, q, {runner: R.address})).submissions));
   assert.equal((await runnerQueue(e, q)).status, 401);
+});
+
+test('the Lab bot setup: only inside the armed window; the one-time code is stored sealed to the runner key; cleared after use', async () => {
+  const e = env(), state = 'st_' + hex(nodeCrypto.randomBytes(16)).slice(2);
+  const closed = await (await appSetup(e, new URL(`https://x/lab/app/setup?state=${state}`))).text();
+  assert.match(closed, /Not armed/);
+  await runner(e, [{op: 'app-arm', stateHash: await sha256(state), ttl: 3600}], nextAt());
+  const html = await (await appSetup(e, new URL(`https://x/lab/app/setup?state=${state}`))).text();
+  assert.match(html, /action="https:\/\/github.com\/organizations\/newjazzcity\/settings\/apps\/new\?state=/);
+  const manifest = JSON.parse(html.match(/name="manifest" value="([^"]+)"/)[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  assert.deepEqual(manifest.default_permissions, {contents: 'write', pull_requests: 'write', statuses: 'write', checks: 'read', metadata: 'read'});
+  assert.equal(manifest.public, false); assert.ok(!('workflows' in manifest.default_permissions) && !('administration' in manifest.default_permissions));
+  assert.deepEqual(manifest, LAB_APP_MANIFEST);
+  assert.match(await (await appCreated(e, new URL(`https://x/lab/app/created?code=abc12345&state=wrong-state-000000000000000`))).text(), /Not accepted/);
+  assert.match(await (await appCreated(e, new URL(`https://x/lab/app/created?code=v1.abc123def456&state=${state}`))).text(), /Install the Lab bot/);
+  const row = e.raw.prepare("SELECT v FROM lab_meta WHERE k='app_code'").get().v;
+  assert.ok(!row.includes('v1.abc123def456'), 'the code is never stored in the clear');
+  assert.match(await (await appCreated(e, new URL(`https://x/lab/app/created?code=other999999&state=${state}`))).text(), /Not accepted|Already/, 'one code only');
+  // only the runner's private key opens it (node ECDH = the runner's side)
+  const k = nodeCrypto.createECDH('secp256k1'); k.generateKeys();
+  const sealed = await sealToRunner('v1.code-xyz', k.getPublicKey('hex', 'compressed'));
+  const shared = k.computeSecret(Buffer.from(sealed.eph, 'hex')), aes = nodeCrypto.createHash('sha256').update(shared).digest();
+  const ct = Buffer.from(sealed.ct, 'hex'), d = nodeCrypto.createDecipheriv('aes-256-gcm', aes, Buffer.from(sealed.iv, 'hex'));
+  d.setAuthTag(ct.subarray(ct.length - 16));
+  assert.equal(Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]).toString(), 'v1.code-xyz');
+  const qa = now(), q = new URLSearchParams({at: String(qa), signature: sign(R.priv, MESSAGES.runner({bodyHash: await sha256('queue'), at: qa}))});
+  assert.equal((await runnerQueue(e, q, {runner: R.address})).appCode.scheme, 'ecies-secp256k1-sha256-aes256gcm');
+  await runner(e, [{op: 'app-code-used'}], nextAt());
+  assert.equal((await runnerQueue(e, q, {runner: R.address})).appCode, undefined);
 });

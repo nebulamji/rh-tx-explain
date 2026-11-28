@@ -7,17 +7,20 @@
 //   GET  /lab/enter/pay?seat= x402: the seat fee, paid to the Lab pool; the seat goes active when it settles
 //   POST /lab/submit         {seat, job, title, description?, diff} -> the text to sign; with {at, signature} -> queued
 //   GET  /lab/status?seat=|submission=     GET /lab/board     GET /lab/receipts.json
+//   GET  /lab/app/setup?state=  GET /lab/app/created?code=&state=   (KB's two taps that create the Lab bot; see below)
 //   GET  /lab/runner/queue?at=&signature=  POST /lab/runner {at, signature, body}   (the Lab runner's key only; POST `at`
 //        must be strictly greater than the last one accepted, so a captured update can't be replayed)
 // Everything an agent sends is untrusted: stored as data, shown scrubbed, quoted and labelled (SECURITY.md T1).
 import {recoverSigner, signedBy} from './legs.mjs';
 import {listed} from './blocklist.mjs';
 import {scrubUntrusted} from './checkup.mjs';
+import {secp256k1} from '@noble/curves/secp256k1';
 
 export const LAB = {
   repo: 'https://github.com/newjazzcity/group-lab',
   pool: '0xC13D826A266C798062fBdF9376761FbEA42C3ad0', // the City Jobs Pool is the Lab pool in v0 (fees in, job pay and grades out)
   runner: '0xf6070f2d378e49001836935d127830db4c5ddcc3', // the Lab runner's signing key: Lab state only, no funds
+  runnerPub: '0238aa70b139bf41aa65f0efc46ee276df5d8738c8cbeb78e93eae0a44391aeb49', // its public key: the App's one-time code is sealed to it
   registry: '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432',
   feeMicro: 2_000_000, seatDays: 7, gradesPerSeat: 4, perDay: 3,
   limits: {diffChars: 16000, titleChars: 120, descriptionChars: 2000},
@@ -237,7 +240,8 @@ export async function runnerQueue(env, q, {runner} = {}) {
     db.prepare("SELECT s.*, t.agent_id, t.wallet, t.x_handle, t.grades_used FROM lab_submissions s JOIN lab_seats t ON t.id = s.seat_id WHERE s.status IN ('queued','checking','waiting-app','pr-open','ci-pass','grading','accepted','merged') ORDER BY s.created LIMIT 25").all(),
     db.prepare("SELECT * FROM lab_seats WHERE status='gating' ORDER BY created LIMIT 25").all(),
     db.prepare('SELECT * FROM lab_jobs').all()]);
-  return {at: now(), state: await state(db), submissions: subs.results || [], gating: seats.results || [], jobs: jobs.results || []};
+  const code = await meta(db, 'app_code');
+  return {at: now(), state: await state(db), submissions: subs.results || [], gating: seats.results || [], jobs: jobs.results || [], ...(code ? {appCode: JSON.parse(code)} : {})};
 }
 const SUB_FIELDS = ['status', 'reason', 'pr', 'head', 'ci', 'grade', 'decision', 'merged_commit', 'payout_tx'];
 const SUB_STATUS = new Set(['checking', 'policy-fail', 'waiting-app', 'pr-open', 'ci-fail', 'ci-pass', 'grading', 'rejected', 'accepted', 'merged', 'paid', 'closed']);
@@ -272,12 +276,56 @@ export async function runnerUpdate(env, body, {runner} = {}) {
       }
     } else if (op.op === 'open' || op.op === 'close') {
       await setMeta(db, 'open', op.op === 'open' ? '1' : '0'); await event(db, op.op, null, op.reason ? {reason: String(op.reason).slice(0, 300)} : null);
+    } else if (op.op === 'app-arm' && /^0x[0-9a-f]{64}$/.test(op.stateHash || '')) {
+      await setMeta(db, 'app_state_hash', op.stateHash); await setMeta(db, 'app_state_exp', now() + Math.min(86400, Math.max(600, Number(op.ttl) || 86400)));
+    } else if (op.op === 'app-code-used') {
+      await db.prepare("DELETE FROM lab_meta WHERE k IN ('app_code', 'app_state_hash', 'app_state_exp')").run();
     } else if (op.op === 'event' && ['receipt', 'ruleset', 'fix', 'payout', 'note'].includes(op.kind)) {
       await event(db, op.kind, op.ref ? String(op.ref).slice(0, 100) : null, op.data ?? null);
     } else { done.push({op: op?.op, ok: false}); continue; }
     done.push({op: op.op, ok: true});
   }
   return {ok: true, done};
+}
+
+// ---- the Lab bot (GitHub App), created by KB with GitHub's manifest flow: two taps, no key ever shown to a person ----
+// The runner arms a one-day window with the hash of a random state. /lab/app/setup?state= then posts this manifest to GitHub;
+// KB taps "Create". GitHub sends the one-time code back to /lab/app/created, which seals it to the runner's public key
+// (ECIES: secp256k1 + AES-256-GCM) and stores only the ciphertext; the runner opens it, exchanges it for the App's key
+// within the hour and keeps that key in its sealed store. Nothing here can install the App: KB's second tap does that.
+export const LAB_APP_MANIFEST = {name: 'njc-group-lab', url: 'https://newjazzcity.pages.dev/lab/', public: false,
+  description: 'New Jazz City Group Lab bot: pushes agents\' submission branches and opens their pull requests in newjazzcity/group-lab, and posts lab/policy and lab/judges. No workflow, administration or secrets permission; it never merges (GitHub merges by the ruleset).',
+  redirect_url: 'https://njc-tx-explain.departmentofjazz.workers.dev/lab/app/created', setup_url: 'https://newjazzcity.pages.dev/lab/', setup_on_update: false,
+  default_permissions: {contents: 'write', pull_requests: 'write', statuses: 'write', checks: 'read', metadata: 'read'}, default_events: []};
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const page = (title, body) => new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
+<style>body{margin:0;background:#0b0a09;color:#e9e6df;font:18px/1.4 ui-monospace,Menlo,monospace}main{max-width:640px;margin:0 auto;padding:24px 16px}h1{font-size:24px;color:#ff3b22}a{color:#ffcf6a}button{font:inherit;padding:12px 18px;background:#ffcf6a;color:#0b0a09;border:0}</style></head><body><main>${body}</main></body></html>`,
+  {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY'}});
+async function armed(db, state) {
+  const [h, exp] = await Promise.all([meta(db, 'app_state_hash'), meta(db, 'app_state_exp')]);
+  return !!h && /^[A-Za-z0-9_-]{24,100}$/.test(String(state || '')) && Number(exp) > now() && h === await sha256(String(state));
+}
+export async function sealToRunner(text, pubHex = LAB.runnerPub) {
+  const eph = secp256k1.utils.randomPrivateKey(), shared = secp256k1.getSharedSecret(eph, pubHex, true).slice(1);
+  const key = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', shared), 'AES-GCM', false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12)), ct = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, new TextEncoder().encode(text));
+  return {scheme: 'ecies-secp256k1-sha256-aes256gcm', eph: hex(secp256k1.getPublicKey(eph, true)), iv: hex(iv), ct: hex(ct)};
+}
+export async function appSetup(env, url) {
+  const db = env.QDB, state = url.searchParams.get('state');
+  if (!db || !await armed(db, state)) return page('Not armed', '<h1>Not armed</h1><p>This link works only inside the window New Jazz City\'s Lab runner armed. Ask for a new link.</p>');
+  const action = `https://github.com/organizations/newjazzcity/settings/apps/new?state=${encodeURIComponent(state)}`;
+  return page('Create the Lab bot', `<h1>Create the Group Lab bot</h1><p>GitHub opens with the bot already filled in. Tap <b>Create GitHub App for newjazzcity</b>.</p><p>It may push submission branches, open pull requests and post two checks in <b>newjazzcity/group-lab</b> only. It can't touch workflows, settings or secrets, and it never merges.</p>
+<form id="f" method="post" action="${esc(action)}"><input type="hidden" name="manifest" value="${esc(JSON.stringify(LAB_APP_MANIFEST))}"><button type="submit">Open GitHub</button></form>
+<script>document.getElementById('f').submit()</script>`);
+}
+export async function appCreated(env, url) {
+  const db = env.QDB, state = url.searchParams.get('state'), code = url.searchParams.get('code') || '';
+  if (!db || !await armed(db, state) || !/^[A-Za-z0-9._-]{8,100}$/.test(code)) return page('Not armed', '<h1>Not accepted</h1><p>This return link isn\'t from the armed setup. Nothing was stored.</p>');
+  if (await meta(db, 'app_code')) return page('Already received', '<h1>Already received</h1><p>The Lab bot\'s code is already with the runner.</p>');
+  await setMeta(db, 'app_code', JSON.stringify({...await sealToRunner(code), at: now()}));
+  await setMeta(db, 'app_state_hash', ''); await event(db, 'note', 'app', {created: true});
+  return page('Lab bot created', `<h1>Created</h1><p>One step left: install it on <b>newjazzcity/group-lab only</b>.</p><p><a href="https://github.com/apps/${LAB_APP_MANIFEST.name}/installations/new">Install the Lab bot</a>: choose <b>Only select repositories</b>, pick <b>group-lab</b>, then tap <b>Install</b>.</p>`);
 }
 
 // ---- MCP ----
@@ -313,6 +361,8 @@ export async function labRoute(req, url, env, deps) {
   if (p === '/lab/enter' && req.method === 'POST') { const b = await body(); return json(b ? await labEnter(env, b, deps) : fail('POST JSON {agentId, wallet}')); }
   if (p === '/lab/enter/pay' && (req.method === 'GET' || req.method === 'POST')) { const out = await labPay(req, url, env, deps); return out instanceof Response ? out : json(out); }
   if (p === '/lab/submit' && req.method === 'POST') { const b = await body(); return json(b ? await labSubmit(env, b, deps) : fail('POST JSON {seat, job, title, diff}')); }
+  if (p === '/lab/app/setup' && req.method === 'GET') return appSetup(env, url);
+  if (p === '/lab/app/created' && req.method === 'GET') return appCreated(env, url);
   if (p === '/lab/runner/queue' && req.method === 'GET') return json(await runnerQueue(env, url.searchParams));
   if (p === '/lab/runner' && req.method === 'POST') { const b = await body(); return json(b ? await runnerUpdate(env, b) : fail('POST JSON')); }
   return json(fail('Not found. GET /lab/board', 404));
