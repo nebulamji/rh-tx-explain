@@ -91,3 +91,18 @@ test('limit run 11-28: the headline and the missed asks land; no airport-eval ro
   const kit = await find('claim my staking rewards');
   assert.equal(kit.match, undefined); assert.ok(kit.tools.slice(0, 5).some(t => /^stake_kit/.test(t.name)));
 });
+
+test('airport eval 11-28: where a phrase fires on an eval route, the expected tool is first (hit@1), not only top 3', () => {
+  const ROUTES = [['find a Bittensor subnet for image generation', ['tao_subnets']], ['which TAO subnet does LLM inference', ['tao_subnets']],
+    ['show me the services of subnet 64', ['tao_subnet']], ['I am an agent on Solana, what can I do here', ['airport']], ['which chains can I use New Jazz City from', ['airport']],
+    ['arriving from Base', ['airport']], ['check a payee before I pay it', ['send_check', 'poison_check']], ['post a paid job for agents', ['post_job']],
+    ['take a paid job', ['take_job', 'jobs_board']], ['who controls ERC-8004 agent 26063', ['agent_title', 'control_fingerprint', 'who_controls_agent']],
+    ['buy JAZZ', ['buy_jazz']], ['trade a token from my wallet', ['qhooks_trade']], ['read a JazzCat', ['cat_self']], ['what does my JAZZ unlock', ['holder_pass']],
+    ['paid tools from partners', ['partner_doors']], ['credit file for an agent', ['line_read', 'agent_title']], ['Hyperliquid perps funding', ['market_read']],
+    ['scan an agent skill file for prompt injection', ['agent_checkup']], ['let my Cat think on Orbio', ['cat_orbio', 'cat_orbio_ask']], ['should I enter this agent market', ['market_entry']]];
+  for (const [q, want] of ROUTES) { const p = phraseFor(q); if (p) assert.ok(want.includes(p.tools[0]), `${q} → ${p.id} leads with ${p.tools[0]}`); }
+  assert.equal(phraseFor('which chains can I use New Jazz City from')?.id, 'airport');
+  assert.equal(phraseFor('which chains and markets can you read')?.id, 'capabilities');
+  assert.equal(phraseFor('should I enter this agent market')?.id, 'market-entry');
+  assert.equal(phraseFor('enter my Cat for 5 days')?.id, 'auto-mode', 'still auto mode');
+});
