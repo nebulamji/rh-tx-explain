@@ -61,10 +61,11 @@ test('unpaid: a 402 at 0.25 USD to the City on Robinhood Chain, Base (7702 EOA) 
   verified = settled = fileReads = 0;
   const r = await worker.fetch(new Request('https://fixture.example/x402/credit-certificate?cat=1'), env, {});
   assert.equal(r.status, 402);
-  const o = await r.json(), nets = o.accepts.map(a => a.network);
-  assert.deepEqual(nets, ['robinhood', 'eip155:4663', 'base', 'solana']);
-  assert(o.accepts.every(a => a.maxAmountRequired === '250000'));
-  assert.equal(o.accepts[0].payTo, CITY); assert.equal(o.accepts[2].payTo, CITY);
+  // demand lane (x402-order.mjs): the body's accepts lists what the reference v1 client parses, Base first; Robinhood Chain sits in acceptsRobinhood.
+  const o = await r.json(), all = [...o.acceptsRobinhood, ...o.accepts];
+  assert.deepEqual(o.accepts.map(a => a.network), ['base', 'solana']); assert.deepEqual(o.acceptsRobinhood.map(a => a.network), ['robinhood', 'eip155:4663']);
+  assert(all.every(a => a.maxAmountRequired === '250000'));
+  assert.equal(o.acceptsRobinhood[0].payTo, CITY); assert.equal(o.accepts[0].payTo, CITY);
   assert.equal(fileReads, 0); assert.equal(settled, 0);
 });
 

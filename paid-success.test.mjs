@@ -53,7 +53,7 @@ test('a seller transfer during work prevents settlement to the old treasury rout
 test('Cat1 sold outside the project no longer routes RH to the City or Base to a cached old owner',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=true;changeDuringWork=false;
  const response=await worker.fetch(new Request('https://fixture.example/x402/poison-check?address='+A),ENV,{});
- assert.equal(response.status,402);const q=await response.json();
+ assert.equal(response.status,402);const q0=await response.json(),q={accepts:[...(q0.acceptsRobinhood||[]),...q0.accepts]}; // demand lane: Robinhood Chain sits in acceptsRobinhood
  assert.equal(q.accepts.find(x=>x.network==='robinhood').payTo.toLowerCase(),'0x1479be07e26976fd712db34f7bc1b8ac523f806e');
  assert.equal(q.accepts.find(x=>x.network==='base').payTo,'0x'+'3'.repeat(40));
  assert(!q.accepts.some(x=>x.network==='solana'));
