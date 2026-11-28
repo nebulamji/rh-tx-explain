@@ -53,7 +53,7 @@ function payStep(cat, pay, message) {
     || String(t.to || '').toLowerCase() !== JAZZ || String(t.data || '').toLowerCase() !== transferData(jazz) || (t.value != null && BigInt(t.value) !== 0n)
     || !String(message || '').includes(`urn:njc:pay:jazz:${jazz}`) || !String(message || '').includes(`urn:njc:pay:to:${JAZZ_FEE_FLOW}`))
     throw new Error('The City\'s payment step did not check out, so nothing is planned. Try again in a moment.');
-  return {usd, rename: pay.rename === true, jazz, jazzUsd: pay.jazzUsd ?? null, token: JAZZ, sendTo: JAZZ_FEE_FLOW, from: Array.isArray(pay.from) ? pay.from.filter(a => ADDRESS.test(a)) : [],
+  return {usd, ...(typeof pay.rename === 'boolean' ? {rename: pay.rename} : {}), jazz, // unknown stays unknown (an older site) jazzUsd: pay.jazzUsd ?? null, token: JAZZ, sendTo: JAZZ_FEE_FLOW, from: Array.isArray(pay.from) ? pay.from.filter(a => ADDRESS.test(a)) : [],
     transaction: {to: JAZZ, data: transferData(jazz), value: '0x0', chainId: 4663},
     burn: 'Sent to the buyback & burn contract (JazzFeeFlow), whose burnHeld() burns it.'};
 }

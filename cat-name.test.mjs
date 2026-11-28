@@ -91,7 +91,9 @@ test('catNamePlan: sign -> reserve -> pay -> submit; the worker builds the $JAZZ
   assert.ok(!seen.at(-1).searchParams.has('tx') && c.action === 'clear' && !c.pay, 'clearing is free: no tx, no payment');
   assert.match(CAT_NAME_TOOL.description, /By default a Cat's first official name costs \$1 in \$JAZZ and every rename after it \$100 in \$JAZZ/);
   assert.match(CAT_NAME_TOOL.description, /the plan this returns is the actual charge/);
-  assert.equal(p.pay.rename, false, 'a first name says so');
+  assert.ok(!('rename' in p.pay), 'a quote that does not say (an older site) leaves rename out, never guesses false');
+  const p1 = await catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, pay: {...quote, rename: false}})});
+  assert.equal(p1.pay.rename, false, 'a first name says so');
   // a rename (KB 11-28): the site quotes $100 and says rename; the worker plans it, and still refuses a quote over $100
   const rData = '0xa9059cbb' + FLOW.slice(2).padStart(64, '0') + (1000000n * 10n ** 18n).toString(16).padStart(64, '0');
   const rq = {...quote, usd: 100, rename: true, jazz: '1000000', transaction: {to: JAZZ, data: rData, value: '0x0'}};
