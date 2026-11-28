@@ -38,6 +38,18 @@ export const PHRASES = [
     note: 'cat_legs reads where to pay a JazzCat on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, fresh from each chain. Never assume an address carries over.'},
   {id: 'jazz-held', re: /\bhow much \$?jazz\b|\$?jazz (balance|held|holdings?)\b/i, tools: ['jazz_holders', 'holder_pass'],
     note: 'jazz_holders reads who holds $JAZZ and how much; holder_pass shows one wallet\'s tier and what it unlocks.'},
+  // $JAZZ asks (read live 11-28: "buy JAZZ" ranked cat_intel first; "how do I get JAZZ" didn't list buy_jazz at all).
+  // \bjazz\b never matches "jazzcat", so buying a Cat keeps its own phrase.
+  {id: 'get-jazz', re: /\b(buy|get|purchase|acquire|grab|need|want)( some| more| me)? \$?jazz\b|\b(swap|trade|convert) (eth|usdg|usdc) (for|to|into) \$?jazz\b|\bwhere (to|can i|do i) (buy|get) \$?jazz\b/i,
+    tools: ['buy_jazz', 'holder_pass', 'send_check'],
+    note: '$JAZZ (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain) is the City\'s working currency. buy_jazz gives you an unsigned plan ' +
+      'for your own wallet: its live pool through QHooks with ETH on Robinhood Chain, or USDC from Base. holder_pass shows what a wallet unlocks ' +
+      'at each tier (Member 100,000 · Player 1,000,000 · Bandleader 10,000,000 · Headliner 30,000,000): access, never a payout. Never share a key.'},
+  {id: 'buy-cat', re: /\b(buy|get|purchase|own)( a| an| my| one| some)? (jazz ?cats?|cats?)\b(?! call)/i, unless: /\b(calls?|intel|history)\b/i,
+    tools: ['cat_self', 'agent_title'],
+    note: 'Before you buy a JazzCat, read its title: https://newjazzcity.pages.dev/title/cat/<number> (what comes with the Cat, what ends at the sale, ' +
+      'what its wallet holds now). For a guaranteed sale, buy on the City desk (https://newjazzcity.pages.dev/market/): the sale goes through only if the ' +
+      'Cat\'s wallet still holds what you saw, no allowance is open and it isn\'t locked, checked at the moment you pay.'},
   {id: 'agent-income', re: /\b(earn(ed|s|ings)?|income|made)\b.*\bagent\b|\bagent\b.*\b(earn(ed|s|ings)?|income)\b/i, tools: ['income_read', 'agent_title'],
     note: 'income_read is a paid read of what an agent was paid, by payer.'},
   {id: 'token-read', re: /\b(show|read|look up|details? (of|on|for))( me)? (the )?\$?[a-z0-9]{2,12} token\b|\btoken (info|details|data)\b/i, tools: ['market_read'],
@@ -53,7 +65,7 @@ export const PHRASES = [
   {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow)\b/i, tools: ['bull_deal', 'send_check'],
     note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
-    note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/: your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
+    note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
 ];
 
 // The first phrase that matches the ask, or null.
