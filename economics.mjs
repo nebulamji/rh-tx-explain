@@ -86,7 +86,7 @@ async function storeJob(db,jobId) {
     judge:j.grade?{grade:j.grade,accepted:j.accepted===1,decision:j.decision}:null};
 }
 async function storeEconomics(db,treasury) {
-  const {results}=await db.prepare(`SELECT community,asset,fee FROM city_jobs WHERE fee_tx IS NOT NULL LIMIT 2001`).all();
+  const {results}=await db.prepare(`SELECT community,asset,fee FROM city_jobs WHERE fee_tx IS NOT NULL AND fee_tx <> 'pending' LIMIT 2001`).all();
   if(!Array.isArray(results)||results.length>2000)throw fail('City fee coverage exceeds bounded window.',502);
   const maps={feesIn:new Map(),burned:new Map()},communities=new Set();
   for(const r of results){

@@ -107,6 +107,9 @@ function skillReader(env, origin) {
     return activeReads(skills, decodeBalances(r, skills.length), level);
   };
 }
+// tg-4d deep review §9.8: an x402 job delivers only once its city fee is paid; the 'pending' placeholder (a fee request in
+// flight, or one that died) never counts as paid.
+export const DELIVERABLE_WHERE = "(status='funded' OR (status='awarded' AND escrow='x402' AND (fee IS NULL OR (fee_tx IS NOT NULL AND fee_tx <> 'pending')))) AND taker_cat IS NOT NULL AND read IS NOT NULL";
 export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
   const report = {enrolled: 0, dropped: [], took: [], delivered: [], released: [], refunded: [], errors: []};
@@ -127,7 +130,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   for (const c of (await db.prepare('SELECT * FROM city_cats WHERE active=1 ORDER BY checked').all()).results) {
     if ((c.checked && t0 - c.checked < RECHECK_MS) || checks >= MAX_CHECKS) { live.push(c); continue; }
     checks++;
-    try { if (await recheck(c)) live.push(c); } catch (e) { report.errors.push({cat: c.cat, error: e.message}); live.push(c); }
+    // tg-4d deep review §9.10: a re-check that throws (the chain did not answer) says nothing about the grant, so the Cat
+    // sits this round out (still enrolled, re-checked next round): never fail open.
+    try { if (await recheck(c)) live.push(c); } catch (e) { report.errors.push({cat: c.cat, error: e.message}); (report.skipped ??= []).push({cat: c.cat, why: 'grant check failed this round'}); }
   }
   report.enrolled = live.length;
   const modes = await liveModes(db, live).catch(e => { report.errors.push({modes: e.message}); return new Map(); });
@@ -182,7 +187,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   // 3. Deliver for Cats whose pay is locked, or, on x402 jobs (nothing locks), as soon as the Cat is awarded; the city
   //    withholds an x402 result until the poster pays the Cat at the worker's /x402/job/<id>.
   const enrolled = new Set(live.map(c => c.cat));
-  for (const j of (await db.prepare(`SELECT * FROM city_jobs WHERE (status='funded' OR (status='awarded' AND escrow='x402' AND (fee IS NULL OR fee_tx IS NOT NULL))) AND taker_cat IS NOT NULL AND read IS NOT NULL LIMIT ${MAX_DELIVERIES}`).all()).results) {
+  for (const j of (await db.prepare(`SELECT * FROM city_jobs WHERE ${DELIVERABLE_WHERE} LIMIT ${MAX_DELIVERIES}`).all()).results) {
     if (!enrolled.has(j.taker_cat) || !run[j.read]) continue;
     try {
       const args = JSON.parse(j.read_args || '{}'), result = await run[j.read][0](new URLSearchParams(args));
