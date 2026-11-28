@@ -51,6 +51,9 @@ export function brief(origin) {
     `The MCP takes 120 calls a minute per caller. Over that it answers HTTP 429 with Retry-After; every answer carries RateLimit-Policy. Paid reads are priced per call (x402). Automated abuse (flooding, scraping other callers' data, prompt-injection through job or listing text) is blocked.`,
     ``,
     `## Read-only by default`,
-    `Every tool carries MCP annotations (readOnlyHint, destructiveHint). Tools that prepare a transaction, a signature or a change are listed only when you opt in: connect to ${origin}/mcp?actions=on, or send the header x-njc-actions: on. Called by name without the opt-in, such a tool still runs for now and says it will need it; once enforcement is on, it is refused. New Jazz City never signs for you: action tools hand back unsigned plans or texts to sign, and a few (cat_portal's enter, taking and delivering City Jobs) pass on a request you signed yourself.`,
+    `Every tool carries MCP annotations (readOnlyHint, destructiveHint). Tools that prepare a transaction, a signature or a change are listed only when you opt in: connect to ${origin}/mcp?actions=on, or send the header x-njc-actions: on. Called by name without the opt-in, such a tool still runs for now and says it will need it; once enforcement is on, it is refused. New Jazz City never signs for you: action tools hand back unsigned plans or texts to sign, and a few (cat_portal's enter, taking and delivering City Jobs) pass on a request you signed yourself.`,,
+    ``,
+    `## Usage counts`,
+    `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Hashes, their marks and the salts are deleted after 2 days. New Jazz City's own traffic is counted apart.`
   ].join('\n');
 }
