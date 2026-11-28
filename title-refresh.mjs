@@ -147,3 +147,36 @@ export async function priceTransfers(env, {rpc = rpcAny} = {}) {
   }
   return {read: rows.length, priced};
 }
+
+// The registry scan above writes agent_core. Refresh the already-enrolled full titles through
+// Pages, which owns validation and only stores a complete source observation in the shared D1.
+export const FULL_TITLE_MAX_AGE_MS = 60 * 60_000;
+const FULL_TITLE_RETRY_MS = 30 * 60_000;
+export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now()} = {}) {
+  const db = env.QDB;
+  if (!db) return {attempted: 0, refreshed: 0};
+  const {results} = await db.prepare(`SELECT t.id FROM agent_titles t
+    LEFT JOIN title_meta m ON m.k = 'full_title_attempt:' || t.id
+    WHERE t.observed < ? AND (m.v IS NULL OR CAST(m.v AS INTEGER) < ?)
+    ORDER BY COALESCE(CAST(m.v AS INTEGER), 0), t.observed, t.id LIMIT 4`).bind(now - FULL_TITLE_MAX_AGE_MS, now - FULL_TITLE_RETRY_MS).all();
+  const rows = results || [];
+  let refreshed = 0;
+  for (let i = 0; i < rows.length; i += 2) {
+    await Promise.all(rows.slice(i, i + 2).map(async ({id}) => {
+      if (!Number.isSafeInteger(id) || id < 1) return;
+      try {
+        await db.prepare('INSERT OR REPLACE INTO title_meta (k,v) VALUES (?,?)').bind(`full_title_attempt:${id}`, String(now)).run();
+        const res = await fetcher(`https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`, {
+          redirect: 'error', signal: AbortSignal.timeout(50000), headers: {accept: 'application/json'},
+        });
+        const data = res.ok ? await res.json() : null;
+        if (data?.schema === 'njc-agent-title/v1' && data.agentId === id && data.complete === true &&
+            Date.parse(data.observedAt) >= now - 60_000) {
+          const saved = await db.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
+          if (saved?.observed >= now) refreshed++;
+        }
+      } catch {}
+    }));
+  }
+  return {attempted: rows.length, refreshed};
+}

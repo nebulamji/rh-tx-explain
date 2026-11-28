@@ -63,11 +63,13 @@ export const CAT_CALLS_TOOLS = [
 
 export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
   const q = cat != null ? `&cat=${Number(cat)}` : call != null ? `&call=${Number(call)}` : '&limit=20';
-  const r = await fetchImpl(CHOPS + q, {signal: AbortSignal.timeout(20000)});
-  if (!r.ok) throw Error('The Call Book read did not answer. Try again in a moment.');
-  const d = await r.json();
-  // The whole record across both books (v2 to 2026-11-26, v3 rounds since), rebuilt from chain by the site.
-  const all = await fetchImpl(RECORD, {signal: AbortSignal.timeout(25000)}).then(x => (x.ok ? x.json() : null)).catch(() => null);
+  const [d, all] = await Promise.all([
+    fetchImpl(CHOPS + q, {signal: AbortSignal.timeout(20000)}).then(r => {
+      if (!r.ok) throw Error('The Call Book read did not answer. Try again in a moment.');
+      return r.json();
+    }),
+    fetchImpl(RECORD, {signal: AbortSignal.timeout(22000)}).then(r => r.ok ? r.json() : null).catch(() => null),
+  ]);
   const allBooks = all ? (cat != null ? {books: all.books, readAt: all.readAt, ...(all.cats.find(c => c.cat === Number(cat)) ?? {cat: Number(cat), note: 'No settled calls yet.'})}
     : {books: all.books, readAt: all.readAt, total: all.total, chops: all.chops}) : null;
   const out = {...d, ...(allBooks ? {allBooks} : {}), callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',

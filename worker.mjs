@@ -1,3 +1,4 @@
+import {readSnapshot, SNAPSHOT_RESPONSE_MS} from './read-snapshot.mjs';
 import {catArg, missingTradeFields} from './tool-input.mjs';
 import {readDeadline} from './read-deadline.mjs';
 import {manifestRoute} from './manifest.mjs';
@@ -24,7 +25,7 @@ import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {FRESH_MINUTES, MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
 import {lookalike as lookalikeAddr} from './lookalike.mjs';
-import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
+import {appendTransfers, priceTransfers, refreshFullTitles, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
 import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} from './wallet-actions.mjs';
@@ -744,15 +745,14 @@ const catCard = (n, wallet, origin, agentId = CAT_AGENTS[n]) => ({type: 'https:/
   ...(agentId ? {registrations: [agentId, ...(EARLIER_AGENTS[n] || [])].map(agentId => ({agentId, agentRegistry: 'eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432'}))} : {})});
 
 // A Cat's ownership facts on Robinhood Chain: its holder, its ownership epoch (Control Epochs) and its own wallet.
-async function catFacts(n) {
+async function catFacts(n, live) {
   if (!/^[1-9]\d{0,3}$/.test(n || '') || Number(n) > 5678) throw new Error('cat must be a JazzCat token id (1-5678).');
-  const id = BigInt(n).toString(16).padStart(64, '0');
-  const [owner, epoch] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
-  if (!owner || owner.length < 66 || BigInt(owner) === 0n || !epoch || epoch.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain right now.');
-  const [holderEOA, wallet] = await Promise.all([catHolderEOA(n).catch(() => null), catWallet(n)]); // independent reads, at once
-  return {cat: n, owner: '0x' + owner.slice(26).toLowerCase(), holderEOA, epoch: BigInt(epoch).toString(), rhWallet: wallet.toLowerCase(),
+  const {owner, epoch} = live || await ownerEpochOf(n);
+  const [holderEOA, wallet] = await Promise.all([catHolderEOA(n).catch(() => null), catWallet(n)]);
+  return {cat: n, owner, holderEOA, epoch, rhWallet: wallet.toLowerCase(),
     projectOwned: HOUSE.has((holderEOA || '').toLowerCase()), agentId: catAgentNow(n)};
 }
+
 // A holder Cat's bound payee on base or solana, only while the binding matches the current holder and ownership epoch.
 // Solana also needs an existing USDC account at that address, so an x402 transfer cannot fail on a missing account.
 async function boundLeg(cat, chain) {
@@ -767,6 +767,32 @@ async function boundLeg(cat, chain) {
   return row.account;
 }
 async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
+const pendingSnapshot = next => ({pending: true, freshness: {status: 'pending', observedAt: null}, retryAfter: 10, next});
+async function publicLegSnapshot(n, env, ctx) {
+  if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw Error('Pass a JazzCat number in cat.');
+  const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
+  const next = 'Retry cat_legs in about 10 seconds and verify the current payee before paying.';
+  const readScope = () => Promise.all([
+    ownerEpochOf(n), loadLegs(env.QDB?.withSession?.('first-primary') || env.QDB, n),
+  ]);
+  const scopeKey = ([live, rows]) => `${live.owner}/${live.epoch}/${bytesToHex(keccak_256(utf8ToBytes(JSON.stringify(
+    rows.map(r => [r.chain, r.account, r.epoch, r.holder, r.agent_id, r.at]).sort()
+  ))))}`;
+  const scope = await readDeadline(SNAPSHOT_RESPONSE_MS, readScope).catch(() => null);
+  if (!scope) return pendingSnapshot(next);
+  const [live, rows] = scope, version = scopeKey(scope);
+  return readSnapshot({key: `cat-legs/${n}/${version}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
+    freshFor: 15_000, cachedFor: 120_000,
+    validate: value => value?.cat === Number(n) && legsCacheable(value, live),
+    read: async () => {
+      const value = await catLegs(await catFacts(n, live), {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO});
+      if (scopeKey(await readScope()) !== version) throw Error('The payout scope changed during the read.');
+      return value;
+    },
+    staleView: value => ({...value, legs: value.legs.map(leg => ({...leg, payee: null,
+      refusal: 'This observation aged. Re-read the live payee before paying.'}))}),
+  });
+}
 async function bindCall(n, a, env) {
   const facts = await catFacts(n);
   const args = {chain: a.chain, account: a.account, ...(a.agentId != null && a.agentId !== '' ? {agentId: String(a.agentId)} : {}),
@@ -865,7 +891,7 @@ function burnsPage(r, kind) {
 const relayDeps = () => ({title: x => agentTitle(typeof x === 'object' ? x : {id: x}), sendCheck, listed, firstFunding: w => firstFunding(w, calls => rpcBatch(calls, OFFICIAL)), hey: p => heyProject(p),
   holder: w => fetch('https://newjazzcity.pages.dev/api/relay/holder?wallet=' + w, {signal: AbortSignal.timeout(8500)}).then(r => r.ok ? r.json() : {allowed: null, retry: true, why: `holder read ${r.status}`})});
 const LEG_TOOLS = [
-  {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana where to pay this Cat directly, read fresh from each chain (an x402 challenge always names its own receiver; check it before paying). Never assumes an address carries over between chains; a sale makes bound accounts stale.",
+  {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana where to pay this Cat directly, with freshness and live ownership checks (an x402 challenge always names its own receiver; check it before paying). Never assumes an address carries over between chains; a sale makes bound accounts stale.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID}, additionalProperties: false}},
   {name: 'cat_bind_leg', title: "Bind a JazzCat's account on another chain", description: "Free. The Cat's current holder binds an account on base, bnb, eth, arb or solana. Call once for the text to sign; sign it as the holder (personal_sign) and with the account itself (personal_sign, ERC-1271 on that chain, or Ed25519 for Solana); call again with both signatures. Tied to the Cat's ownership epoch. agentId records the Cat's ERC-8004 identity on that chain.",
     inputSchema: {type: 'object', required: ['cat', 'chain', 'account'], properties: {cat: CAT_ID, chain: {type: 'string', enum: ['base', 'bnb', 'eth', 'arb', 'solana']}, account: {type: 'string'}, agentId: {type: 'string'}, at: {type: 'integer'}, holderSignature: {type: 'string'}, accountSignature: {type: 'string'}}, additionalProperties: false}},
@@ -3172,7 +3198,22 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === CAT_MODE_TOOL.name) {
       const site = p => fetch(MODE_SITE + p, {headers: {'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(12000)}).then(r => r.json());
       const self = p => routeRequest(new Request(url.origin + p), env, ctx).then(r => r.json());
-      try { const r = await catMode(m.params.arguments || {}, {site, worker: self, origin: url.origin}); count(env, ctx, 'mcp-cat_mode');
+      try {
+        const args = m.params.arguments || {}, deps = {site, worker: self, origin: url.origin}, n = Number(args.cat);
+        let r;
+        if (args.mode != null || !Number.isSafeInteger(n) || n < 1 || n > 5678) r = await catMode(args, deps);
+        else {
+          const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
+          const next = 'Retry cat_mode in about 10 seconds for the current mode.';
+          const live = await readDeadline(SNAPSHOT_RESPONSE_MS, () => ownerEpochOf(String(n))).catch(() => null);
+          r = !live ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${live.owner}/${live.epoch}`, deadline, next,
+            waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
+            read: () => catMode(args, deps), validate: value => value?.cat === n && sameHands({owner: value.now?.holder, epoch: value.now?.epoch}, live) && !value.change,
+            complete: value => value.now?.mode !== 'unknown',
+            staleView: ({now, how, ...value}) => ({...value, snapshot: now}),
+          });
+        }
+        count(env, ctx, 'mcp-cat_mode');
         return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
@@ -3250,7 +3291,10 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && CAT_CALLS_TOOLS.some(t => t.name === m.params?.name)) {
       try {
         const a = m.params.arguments ?? {};
-        const out = m.params.name === 'cat_calls' ? await catCalls(a) : m.params.name === 'cat_calls_method' ? await callsMethod() : await callPlan(a, {rpc: calls => rpcBatch(calls)});
+        const key = a.cat != null ? `cat/${Number(a.cat)}` : a.call != null ? `call/${Number(a.call)}` : 'leaderboard';
+        const out = m.params.name === 'cat_calls' ? await readSnapshot({key: 'cat-calls/' + key, read: () => catCalls(a),
+          next: 'Retry cat_calls in about 10 seconds for a complete Call Book observation.', waitUntil: ctx?.waitUntil?.bind(ctx),
+          freshFor: 30_000, cachedFor: 300_000, validate: value => value?.callBook && !value.error, complete: value => !!value.allBooks}) : m.params.name === 'cat_calls_method' ? await callsMethod() : await callPlan(a, {rpc: calls => rpcBatch(calls)});
         return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out});
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
@@ -3320,7 +3364,8 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
-      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env), req.headers.get('cf-connecting-ip')); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = m.params.name === 'cat_legs' ? await publicLegSnapshot(String(m.params.arguments?.cat ?? ''), env, ctx)
+        : await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env), req.headers.get('cf-connecting-ip')); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
@@ -3546,7 +3591,10 @@ export default {
     ctx.waitUntil(refreshWork(env).catch(() => {}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly
     ctx.waitUntil(refreshAirportChecks(env).catch(() => {})); // airport: outpost chain reads (Bittensor EVM, Elysium), at most hourly
-    ctx.waitUntil(refreshTitles(env).catch(() => {})); // title for AI agents: keep every stored agent title current
+    ctx.waitUntil(refreshTitles(env).catch(() => {})); // Refresh registry core rows separately from full title snapshots.
+    ctx.waitUntil(refreshFullTitles(env).then(({attempted, refreshed}) => {
+      if (attempted && refreshed < attempted) console.warn('Full title refresh incomplete', {attempted, refreshed});
+    }).catch(() => console.warn('Full title refresh could not read its schedule.')));
     ctx.waitUntil(appendTransfers(env).catch(() => {})); // chain of title: new ERC-8004 transfers
     ctx.waitUntil(priceTransfers(env).catch(() => {})); // price at transfer: money in the same transaction as each change of hands
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
