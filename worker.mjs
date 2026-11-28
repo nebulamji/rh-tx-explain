@@ -2213,7 +2213,7 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
   const micro = usd => String(Math.round(Number(usd) * 1e6)), from402 = {payTo: null, payToFrom: '402'}, maybe = {...from402, onlyIf: 'the 402 lists it'};
   const toCity = owner === 'house' && !!cityWallet;
   const rh = owner === null ? from402 : {payTo: toCity ? cityWallet : CAT1_WALLET};
-  const base = owner === null ? maybe : toCity ? {payTo: cityWallet} : owner === 'contract' ? null : from402;
+  const base_ = owner === null ? maybe : toCity ? {payTo: cityWallet} : owner === 'contract' ? null : from402;
   const sol = owner === null ? maybe : owner === 'house' ? {payTo: SOL_PAYTO} : null;
   const accepts = (usd, [r, b, so]) => [
     r && {network: 'eip155:' + CHAIN_ID, asset: USDG_CHECKSUM, symbol: 'USDG', amount: micro(usd), ...r},
@@ -2223,7 +2223,11 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
   return {x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
     note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
     receivers: owner === 'house' ? 'house: Cat #1 is held by New Jazz City' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
-    resources: PAID_TOOLS.map(t => ({resource: `${origin}/x402/${t.route}?${qs(t)}`, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base, sol]), perCat: `${origin}/x402/${t.route}?${qs(t)}&cat={catId}`, perCatTerms: 'in that URL\'s own 402', mcp: t.name})),
+    // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
+    // pool=&wallet=); optional inputs are listed, to append only with a value.
+    resources: PAID_TOOLS.map(t => { const req = t.inputSchema.required || [], opt = Object.keys(t.inputSchema.properties).filter(k => !req.includes(k)), base = `${origin}/x402/${t.route}` + (req.length ? '?' + req.map(k => `${k}={${k}}`).join('&') : '');
+      return {resource: base, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base_, sol]), ...(opt.length ? {optional: opt, optionalRule: 'append &name=value only with a value; leave it out for the default'} : {}),
+        perCat: base + (req.length ? '&' : '?') + 'cat={catId}', perCatTerms: 'in that URL\'s own 402', mcp: t.name}; }),
     cityResources: certificate ? [{resource: origin + '/x402/credit-certificate?cat={cat}', price: String(certPrice),
       accepts: accepts(certPrice, [{payTo: cert}, {payTo: cert, onlyIf: 'the 402 lists it'}, {payTo: SOL_PAYTO}])}] : [],
     quote: origin + '/quote?token={token}&usd={usd}&chain=robinhood'};

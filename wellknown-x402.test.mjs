@@ -15,12 +15,17 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
   const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house'});
   assert.equal(w.resources.length, PAID_TOOLS.length);
   for (const t of PAID_TOOLS) {
-    const r = w.resources.find(x => x.resource.startsWith(`${O}/x402/${t.route}?`));
+    const r = w.resources.find(x => x.resource.split('?')[0] === `${O}/x402/${t.route}`);
     assert.ok(r, t.route + ' listed'); assert.equal(r.priceUsd, t.price); assert.equal(r.mcp, t.name);
-    assert.ok(r.perCat.endsWith('&cat={catId}') && r.perCat.startsWith(r.resource), 'per Cat keeps the read\'s own arguments');
+    assert.ok(r.perCat.endsWith('cat={catId}') && r.perCat.startsWith(r.resource), 'per Cat keeps the read\'s own arguments');
+    // Codex review round 5: only required inputs in the template; optional ones are listed, never sent empty.
+    const req = t.inputSchema.required || [], opt = Object.keys(t.inputSchema.properties).filter(k => !req.includes(k));
+    assert.deepEqual([...new URL(r.resource.replace(/[{}]/g, '')).searchParams.keys()], req, t.route + ' template has its required inputs only');
+    assert.deepEqual(r.optional ?? [], opt, t.route + ' optional inputs listed'); if (opt.length) assert.match(r.optionalRule, /only with a value/);
     assert.equal(r.perCatTerms, 'in that URL\'s own 402', 'accepts are the default URL\'s; a per-Cat URL\'s terms are in its 402');
   }
-  for (const route of ['riff', 'agent-flow']) assert.ok(w.resources.some(r => r.resource.includes(`/x402/${route}?`)), route);
+  for (const route of ['riff', 'agent-flow']) assert.ok(w.resources.some(r => r.resource.split('?')[0].endsWith(`/x402/${route}`)), route);
+  assert.equal(w.resources.find(r => r.mcp && r.resource.endsWith('/x402/agent-flow')).resource, `${O}/x402/agent-flow`, 'agent-flow: the default report needs no arguments');
 });
 
 test('every accept names a real receiver and asset on Robinhood Chain, Base and Solana; nothing like "Cat holder"', () => {
