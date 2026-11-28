@@ -16,7 +16,7 @@ const {default: worker} = await import('./worker.mjs');
 const origin = 'https://fixture.example';
 const mcp = async (msg, q = '') => (await worker.fetch(new Request(origin + '/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...msg})}), {}, {})).json();
 test('bull_release is on the MCP and in llms.txt; a ready agreement returns release(7) on the pinned contract', async () => {
-  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, names = all.map(t => t.name);
+  const all = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result.tools, names = all.map(t => t.name); // an action: listed with actions on (#242)
   assert.ok(names.includes('bull_release')); assert.equal(names.indexOf('bull_release'), names.indexOf('bull_deal') + 1);
   const llms = await (await worker.fetch(new Request(origin + '/llms.txt'), {}, {})).text(); assert.ok(llms.includes('bull_release({id, cat?})'));
   const r = (await mcp({method: 'tools/call', params: {name: 'bull_release', arguments: {id: 7}}})).result;

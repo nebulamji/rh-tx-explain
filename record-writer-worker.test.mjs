@@ -25,7 +25,7 @@ const mcp = async (msg, q = '') => (await worker.fetch(new Request(origin + '/mc
 const post = (n, body) => worker.fetch(new Request(`${origin}/cat/${n}/record/actions`, {method: 'POST', body: JSON.stringify(body)}), env, {});
 
 test('record_action is on the MCP, and llms.txt and the OpenAPI document name it', async () => {
-  const t = (await mcp({method: 'tools/list'}, '?full=1')).result.tools.find(x => x.name === 'record_action');
+  const t = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result.tools.find(x => x.name === 'record_action'); // declares itself an action (#242)
   assert.ok(t); assert.deepEqual(t.inputSchema.required, ['cat', 'tx']);
   const llms = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
   assert.ok(llms.includes('record_action(') && llms.includes('/cat/{N}/record/actions'));

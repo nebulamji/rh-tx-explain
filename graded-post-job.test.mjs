@@ -6,7 +6,7 @@ import worker from './worker.mjs';
 const env={USAGE:{get:async()=>null,put:async()=>{}},QDB:{prepare:()=>({bind:()=>({first:async()=>null,run:async()=>({})}),all:async()=>({results:[]})})}};
 const ctx={waitUntil:()=>{}};
 const rpc=(name,args)=>worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,ctx).then(r=>r.json());
-const list=()=>worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})}),env,ctx).then(r=>r.json());
+const list=()=>worker.fetch(new Request('https://example.com/mcp?actions=on',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})}),env,ctx).then(r=>r.json());
 test('post_job sends graded and judge to the site, unsigned and signed',async t=>{
  const seen=[],real=globalThis.fetch;t.after(()=>{globalThis.fetch=real;});
  globalThis.fetch=async(u,o)=>{u=String(u);if(u.startsWith('https://newjazzcity.pages.dev/api/jobs')){const b=JSON.parse(o.body);seen.push({u,b});

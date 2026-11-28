@@ -31,7 +31,7 @@ const origin = 'https://fixture.example';
 const mcp = (body, q = '') => worker.fetch(new Request(origin + '/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), env, {}).then(r => r.json());
 
 test('the MCP lists cat_texel, and find_tool puts it first for plain asks', async () => {
-  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, t = all.find(x => x.name === 'cat_texel');
+  const all = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result.tools, t = all.find(x => x.name === 'cat_texel');
   assert.ok(t, 'cat_texel is listed');
   assert.deepEqual(t.inputSchema.properties.kind.enum, ['image', 'clip', 'voice']);
   assert.match(t.description, /at most 1 USDG a call/); assert.match(t.description, /never above 2/); assert.match(t.description, /ERC-6551 wallet is a contract/);

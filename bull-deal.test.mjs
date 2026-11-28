@@ -81,7 +81,7 @@ test('inputs: full addresses only, sane amounts and terms, and blocklisted parti
 
 test('bull_deal is on the open MCP: find_tool finds it, run_tool and a direct call return Bull\'s steps; llms.txt and njc.md list it', async () => {
   const mcp = body => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), {}, {}).then(r => r.json());
-  const full = (await worker.fetch(new Request('https://fixture.example/mcp?full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), {}, {}).then(r => r.json())).result.tools;
+  const full = (await worker.fetch(new Request('https://fixture.example/mcp?full=1&actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), {}, {}).then(r => r.json())).result.tools;
   assert.ok(full.some(t => t.name === BULL_DEAL_TOOL.name));
   const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'settle a deal on bull escrow'}}})).result.structuredContent.tools.map(t => t.name);
   assert.ok(found.includes('bull_deal'), found.join(','));
