@@ -498,7 +498,7 @@ test('City-operated seat (DARK), round 3 notes: schema flag keeps windows and la
   assert.ok(paid instanceof Response && paid.status === 402, 'withdrawn during verification: refused at settlement');
   assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(second.seat.id).status, 'gated');
   // an ordinary seat's live submission never lets that agent reuse a City slot
-  const ins = (sid, agent, city, holder) => e.raw.prepare("INSERT INTO lab_seats (id, agent_id, wallet, status, created, expires_at, city_operated, city_holder) VALUES (?,?,?,?,?,?,?,?)").run(sid, agent, '0x' + agent.toString(16).padStart(40, '0'), 'active', now(), now() + 86400, city, holder);
+  const ins = (sid, agent, city, holder) => e.raw.prepare("INSERT INTO lab_seats (id, agent_id, wallet, status, created, expires_at, city_operated, city_holder, city_cat) VALUES (?,?,?,?,?,?,?,?,?)").run(sid, agent, '0x' + agent.toString(16).padStart(40, '0'), 'active', now(), now() + 86400, city, holder, city ? agent : null);
   const sub = (lid, sid, h) => e.raw.prepare("INSERT INTO lab_submissions (id, seat_id, job, title, description, diff, diff_hash, status, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?)").run(lid, sid, '001', 't', '', 'd', h, 'queued', now(), now());
   ins('S00000000000000e1', 931, 0, null); sub('L00000000000000e1', 'S00000000000000e1', '0xe1');
   for (const [i, ag] of [[2, 932], [3, 933], [4, 934]]) { ins(`S00000000000000e${i}`, ag, 1, HOLDER); sub(`L00000000000000e${i}`, `S00000000000000e${i}`, `0xe${i}`); }
@@ -578,4 +578,29 @@ test('decodeBinding matches viem\'s encoding of (Grant, Terms, bool)', {skip: !e
   const enc = encodeAbiParameters(parseAbiParameters('(address token,uint256 tokenId,address wallet,bytes32 control,address holder,address agent,address[] targets,bytes4[] selectors,uint256 perCall,uint256 perDay,uint64 expires,uint256 salt) g, (address operator,uint256 usdgPerDay,uint256 jazzPerPay,uint256 jazzPerDay,uint256 legs,uint256 generation) t, bool live'), [g, t, true]);
   const d = decodeBinding(enc);
   assert.ok(sameGrant(d.grant, {...g, tokenId: '5678', perCall: '0', perDay: '25000000', expires: '1800000000', salt: '99'})); assert.equal(d.terms.operator, t.operator); assert.equal(d.live, true);
+});
+
+test('City-operated seat (DARK), last notes: the cap counts Cats by Cat id; a paused flag never replaces a seat; signing hints match', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20);
+  const {e, op} = envCity(); await openLab(e); e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 80 * 3600, '001');
+  // two agents bound to the same Cat (99) take ONE slot; with Cat 100 that's 2 Cats, so a third Cat still fits
+  const ins = (sid, agent, cat) => e.raw.prepare("INSERT INTO lab_seats (id, agent_id, wallet, status, created, expires_at, city_operated, city_holder, city_cat, city_control) VALUES (?,?,?,?,?,?,1,?,?,?)").run(sid, agent, '0x' + agent.toString(16).padStart(40, '0'), 'active', now(), now() + 86400, HOLDER, cat, '0x' + 'cc'.repeat(32));
+  const sub = (lid, sid, h) => e.raw.prepare("INSERT INTO lab_submissions (id, seat_id, job, title, description, diff, diff_hash, status, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?)").run(lid, sid, '001', 't', '', 'd', h, 'queued', now(), now());
+  ins('S00000000000000f1', 941, 99); sub('L00000000000000f1', 'S00000000000000f1', '0xf1');
+  ins('S00000000000000f2', 942, 99); sub('L00000000000000f2', 'S00000000000000f2', '0xf2');
+  ins('S00000000000000f3', 943, 100); sub('L00000000000000f3', 'S00000000000000f3', '0xf3');
+  const w = '0x' + 'f9'.repeat(20); grantCat(e, {cat: 101, wallet: w, holder: HOLDER, agent: op.address});
+  const rpc = registry({944: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 101}}}, {[w]: HOLDER}, {[`${COLL_}:101`]: HOLDER}, {ok: true, calls: []});
+  const r = await cityEnter(e, op, 944, w, rpc); e.raw.prepare("UPDATE lab_seats SET status='active', expires_at=? WHERE id=?").run(now() + 86400, r.seat.id);
+  const diff = '--- a/tools/agent-gate/src/F.sol\n+++ b/tools/agent-gate/src/F.sol\n@@ -0,0 +1 @@\n+// f\n';
+  const f = await labSubmit(e, {seat: r.seat.id, job: '001', title: 'f', diff}, {rpc, fetcher: noCode});
+  assert.match(f.then, /City operator/, 'the hint names the City operator for a City seat');
+  assert.equal((await labSubmit(e, {seat: r.seat.id, job: '001', title: 'f', diff, at: f.at, signature: sign(op.priv, f.sign)}, {rpc, fetcher: noCode})).status, 'queued', 'two agents on one Cat take one slot');
+  // a paused flag: the holder's entry leaves the unpaid City seat alone
+  const kw = key(), wk = kw.address.toLowerCase(); grantCat(e, {cat: 102, wallet: wk, holder: HOLDER, agent: op.address});
+  const rpc2 = registry({945: {owner: BINDER_, wallet: kw.address, bound: {coll: COLL_, tok: 102}}}, {[wk]: HOLDER}, {[`${COLL_}:102`]: HOLDER}, {ok: true, calls: []});
+  const c = await cityEnter(e, op, 945, kw.address, rpc2); assert.equal(c.seat?.status, 'gated');
+  delete e.LAB_CITY_SEATS; e.LAB_CITY_SCHEMA = 'on';
+  const own = await cityEnter(e, op, 945, kw.address, rpc2, kw);
+  assert.equal(own.seat?.id, c.seat.id, 'paused: the same seat comes back'); assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(c.seat.id).status, 'gated');
 });
