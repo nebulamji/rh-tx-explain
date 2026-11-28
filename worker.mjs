@@ -82,7 +82,7 @@ import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {EVM,solRpc} from './chains.mjs';
-import {CITY_SOURCE,LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
+import {CITY_SOURCE,LANES,WORK_BOARD_MAX_AGE_MS,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
@@ -2484,7 +2484,8 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed && !initializing ? 0 : now; changed = true; } }
   if (changed && !initializing) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
   const result = projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
-  return initializing ? {...result, firstLook: {...result.firstLook, initializing}} : result;
+  return {...result, ...(initializing ? {firstLook: {...result.firstLook, initializing}} : {}),
+    ...(work?.refreshSources ? {refreshSources: work.refreshSources} : {})};
 }
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
@@ -2510,7 +2511,12 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
   try {
     const w = await gatherWork({sourceBudgetMs});
-    if (sourceBudgetMs) return w; // The regular jobs board refresh owns the shared cache.
+    if (sourceBudgetMs) {
+      // The regular jobs board refresh owns the shared cache. Mark the refresh separately if we fall back.
+      if (!w.sources.some(x => x.ok) && Date.now() - at <= WORK_BOARD_MAX_AGE_MS && c?.sources?.some(x => x.ok))
+        return {...c, refreshSources: w.sources.map(({name, ok}) => ({name, ok}))};
+      return w;
+    }
     if (!w.sources.some(x => x.ok)) return c;
     ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}));
     return w;

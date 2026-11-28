@@ -158,3 +158,13 @@ test('an unread board has a retry and an observed empty board has a zero count',
   assert.equal(empty.work.ok, true);
   assert.equal(empty.work.count, 0);
 });
+
+test('a confirmed identity with a pending full title has a longer-budget next call', async () => {
+  const pending = {schema: 'njc-agent-title-pending/v1', agentId: 7622, partial: true};
+  for (const payTo of [undefined, WALLET]) {
+    const result = await marketEntry({id: 7622, payTo}, deps({title: async () => pending}), {now: NOW});
+    assert.deepEqual(result.next.call, {tool: 'agent_title', arguments: {id: 7622}});
+    assert.equal(result.title.fresh, false);
+    if (payTo) assert.equal(result.payee.danger, true);
+  }
+});

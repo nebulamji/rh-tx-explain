@@ -39,7 +39,7 @@ export function titleView(t, now) {
   const ageMinutes = Number.isFinite(at) && (at <= now || live) ? Math.max(0, Math.round((now - at) / 60000)) : null;
   const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing && !t.partial && !t.freshness?.stale;
   const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
-  return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh,
+  return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh, ...(t.schema === 'njc-agent-title-pending/v1' ? {pending: true} : {}),
     note: fresh ? `Observed ${ageMinutes} min ago.` : `Snapshot from ${observedAt || 'an unknown time'}${ageMinutes != null ? ` (${ageMinutes} min old)` : ''}${refreshing ? ', and the source is refreshing it' : ''}: re-read before relying on it.`,
     agentId: agent, name: t.name ?? null, owner: t.owner ?? null, wallet: t.wallet ?? null, verdict: t.verdict ?? null, control: t.control ?? null,
     agents: Array.isArray(t.agents) ? t.agents.map(x => ({agentId: x.agentId, name: x.name ?? null})).slice(0, 20) : undefined, page: t.page ?? null};
@@ -69,7 +69,7 @@ export function workView(b, {limit = 5} = {}) {
   const take = jobs.filter(j => j.take).slice(0, limit).map(j => ({board: j.board, title: j.title, pay: j.pay, closes: j.closes ?? j.deadline ?? null, take: j.take, url: j.url,
     eligibility: j.eligibility ?? null, fundingVerified: !!j.fundingVerified, acceptanceVerified: !!j.acceptanceVerified, sourceState: j.sourceState ?? null}));
   return {ok: true, observedAt: b.observedAt || b.at || null, count: jobs.length, byBoard: by, coverage: b.coverage || null,
-    sources,
+    sources, ...(b.refreshSources ? {cachedAt: b.at, refreshSources: b.refreshSources} : {}),
     firstLook: b.firstLook ?? null, take, how: b.how || 'Source-reported work only; no listing proves payment or eligibility.'};
 }
 
@@ -82,6 +82,9 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
       : payee.status === 'mismatched-payee' ? 'The proposed payee differs from the agent wallet.'
       : payee.status === 'stale-title-match' ? 'The proposed payee matches only an old title snapshot; current control is unverified.'
       : 'No agent wallet was resolved from the title, so the proposed payee cannot be checked.';
+    if (title?.pending && payee.status === 'unverified-payee') return {why: 'payee safety',
+      do: 'Do not pay yet. Read the full title with agent_title, then rerun market_entry to check the payee.',
+      call: {tool: 'agent_title', arguments: subject}};
     if (payee.status === 'stale-title-match')
       return {why: 'payee safety', do: `Do not pay the proposed payee. ${reason} Retry market_entry and independently verify the full address before paying.`,
         call: {tool: 'market_entry', arguments: {...subject, payTo: payee.payTo.address}}};
@@ -94,6 +97,8 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
   if (title?.agents?.length) return {why: 'choose an agent ID',
     do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
     ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId}}} : {})};
+  if (title?.pending) return {why: 'full title pending', do: 'Call agent_title for the full title, then rerun market_entry before relying on the wallet or control.',
+    call: {tool: 'agent_title', arguments: subject}};
   if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry market_entry before relying on control, matching a payee, or taking work.',
     call: {tool: 'market_entry', arguments: subject}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
