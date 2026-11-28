@@ -41,16 +41,31 @@ test('with no city wallet configured, Base says the 402 names its receiver inste
   assert.match(w.resources[0].accepts.find(a => a.network === 'eip155:4663').payTo, EVM);
 });
 
-test('the served file matches a real 402 from the worker, network by network', async (t) => {
+// Every listed resource against its own real 402 (unpaid GET; read-only chain reads, as bazaar.test). A route that doesn't
+// answer 402 here (a live read down) is reported and skipped, never counted as a match; at least riff must match.
+const SAMPLE = {token: '0x1f243c6638a6becd787f326b240227687a3835bc', address: CITY, from: CITY, to: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e',
+  agent: '26026', agentId: '26026', vault: CITY, wallet: CITY, contract: '0x1f243c6638a6becd787f326b240227687a3835bc', account: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e',
+  chain: 'robinhood', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'AAPL', days: '7', pool: '', limit: '5'};
+const urlOf = template => { const u = new URL(template.replace(/[{}]/g, '')), q = new URLSearchParams();
+  for (const [k, v] of new URL(template).searchParams) { const x = /^\{\w+\}$/.test(v) ? (SAMPLE[v.slice(1, -1)] ?? (k === 'cat' ? '1' : '')) : v; if (x !== '') q.set(k, x); }
+  return u.origin + u.pathname + (String(q) ? '?' + q : ''); };
+test('the served file matches every real 402 from the worker, read by read, network by network', async (t) => {
   const env = {CITY_WALLET: CITY}, ctx = {waitUntil() {}};
   const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
   assert.equal(wk.resources.length, PAID_TOOLS.length);
-  const res = await worker.fetch(new Request(O + '/x402/riff?token=0x1f243c6638a6becd787f326b240227687a3835bc'), env, ctx);
-  if (res.status !== 402) return t.skip('live holder read unavailable (' + res.status + ')');
-  const v2 = b64json(res.headers.get('payment-required')), listed = wk.resources.find(r => r.resource.includes('/x402/riff?'));
-  for (const a of v2.accepts) {
-    const w = listed.accepts.find(x => x.network === a.network);
-    assert.ok(w, 'the 402 network ' + a.network + ' is listed');
-    assert.equal(w.payTo, a.payTo, a.network + ' receiver'); assert.equal(w.asset, a.asset, a.network + ' asset'); assert.equal(w.amount, a.amount, a.network + ' amount');
+  const matched = [], skipped = [];
+  for (const listed of [...wk.resources, ...wk.cityResources]) {
+    const url = urlOf(listed.resource), res = await worker.fetch(new Request(url), env, ctx);
+    if (res.status !== 402 || !res.headers.get('payment-required')) { skipped.push(`${url.slice(O.length)} → ${res.status}`); continue; }
+    const v2 = b64json(res.headers.get('payment-required'));
+    for (const a of v2.accepts) {
+      const w = listed.accepts.find(x => x.network === a.network);
+      assert.ok(w, `${url}: the 402 network ${a.network} is listed`);
+      assert.equal(w.payTo, a.payTo, `${url} ${a.network} receiver`); assert.equal(w.asset, a.asset, `${url} ${a.network} asset`); assert.equal(w.amount, a.amount, `${url} ${a.network} amount`);
+    }
+    for (const w of listed.accepts) assert.ok(v2.accepts.some(a => a.network === w.network), `${url}: listed network ${w.network} is in its 402`);
+    matched.push(url.slice(O.length).split('?')[0]);
   }
+  t.diagnostic(`matched ${matched.length}: ${matched.join(', ')}${skipped.length ? `; skipped ${skipped.join('; ')}` : ''}`);
+  if (!matched.includes('/x402/riff')) return t.skip('live holder read unavailable');
 });
