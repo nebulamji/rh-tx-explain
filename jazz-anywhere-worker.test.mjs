@@ -11,15 +11,15 @@ const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/relay-quote-${n}.jso
 const OLD = fx('base-usdc-jazz'), PERMIT = fx('base-usdc-permit'), ETH = fx('base-eth'), SUSDC = fx('sol-usdc');
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', T = '0xabababababababababababababababababababab', S = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
 const REC = '0x' + '1f243c6638a6becd787f326b240227687a3835bc'.padStart(64, '0') + '0'.repeat(64 * 7) + (330).toString(16).padStart(64, '0') + '0'.repeat(64 * 6);
-let quotes = [], pick = null;
+let quotes = [], pick = null; const SMART = '0x5555555555555555555555555555555555555555';
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
   if (u === 'https://api.relay.link/quote') { quotes.push(body); return new Response(JSON.stringify(pick(body)), {status: 200}); }
   if (Array.isArray(body)) return new Response(JSON.stringify(body.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? REC : '0x1'}))), {status: 200});
-  if (body?.method) return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: '0x'}), {status: 200});
+  if (body?.method) return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: body.method === 'eth_getCode' && body.params[0] === SMART ? '0x6080604052' : '0x'}), {status: 200});
   return new Response('offline', {status: 404});
 };
-const RealDate = Date.now; Date.now = () => (1795901245 - 600) * 1000;   // inside the saved authorization's window
+const RealDate = Date.now, VB = Number(PERMIT.steps[0].items[0].data.sign.value.validBefore); Date.now = () => (VB - 300) * 1000;   // inside the saved authorization's window
 const {default: worker} = await import('./worker.mjs');
 const env = {QDB: d1(new DatabaseSync(':memory:')), JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc'};
 const buy = args => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_jazz', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
@@ -54,6 +54,11 @@ test('steps 2, or a two-step answer to the one-step ask, keeps the two Base tran
   const fb = (await buy({from: 'base', usdc: '5', trader: CITY})).structuredContent;
   assert.deepEqual(fb.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(fb.stepCount, 2); assert.match(fb.why, /not one/);
   assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, null]);
+});
+
+test('a Base contract wallet must name its recipient on the two-step path too', async () => {
+  quotes = []; pick = () => OLD;
+  const r = await buy({from: 'base', usdc: '5', trader: SMART, steps: 2}); assert.equal(r.isError, true); assert.match(r.content[0].text, /contract: pass recipient/); assert.equal(quotes.length, 0);
 });
 
 test('a tampered one-step quote is an error, never a fallback', async () => {

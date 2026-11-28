@@ -12,6 +12,8 @@
 // 2026-11-28) before the plan is returned. What can't be checked or simulated here is said so in the plan.
 import {JAZZ, FACTORY} from './jazz-buy.mjs';
 import {BASE_USDC, parseUSDC} from './base-buy.mjs';
+import {orderId as relayOrderId} from './relay-order.mjs';
+import {getProgramDerivedAddress, getAddressEncoder} from '@solana/addresses';
 
 export const RELAY_API = 'https://api.relay.link';
 export const RELAY = {
@@ -21,7 +23,14 @@ export const RELAY = {
   solChainId: 792703809,
   solProgram: '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2',                        // Solana: protocol.v2.depository
   solVault: '7uTT8Xi5RWXzy7h9XL244GRgEycDYDhLjr3ZyNdXi8pZ',                          // Solana: protocol.v2.depositoryVault
+  // The depository program's own accounts (Relay's RelayDepository IDL in @relay-protocol/settlement-sdk; PDAs derived
+  // and checked 2026-11-28): relay_depository = PDA("relay_depository"), vault = PDA("vault"), the vault's USDC account.
+  solDepository: 'Dodg2HifwU8rmaVVyMyUZDGTRbqAJTyVYxXPwcbNpBKc',
+  solVaultUsdc: '4nvJ5zWdVspxJiNZzB127U6amPH98SFFkBx2JZrAduia',
 };
+const SPL_TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL', SYSTEM = '11111111111111111111111111111111';
+const solAddr = getAddressEncoder();
+async function ata(owner, mint) { return (await getProgramDerivedAddress({programAddress: ATA_PROGRAM, seeds: [solAddr.encode(owner), solAddr.encode(SPL_TOKEN), solAddr.encode(mint)]}))[0]; }
 export const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_NATIVE = '11111111111111111111111111111111';
 const SOL_DEPOSIT = {usdc: '0b9c60da27a3b413', sol: '0d9e0ddf5fd51c06'};   // Relay depository instruction discriminators (deposit token / native)
 const ETH_DEPOSIT_SELECTOR = '0x49290c1c';                                      // depository deposit(address depositor, bytes32 id), as quoted
@@ -77,7 +86,7 @@ export async function creatorTaxBps(rpc) {
   return Number(BigInt('0x' + w(8)));
 }
 
-function checkCommon(q, {pay, amount, recipient, trader}) {
+function checkCommon(q, {pay, amount, recipient, trader, slip, now}) {
   const d = q?.details; if (!q?.steps || !d) refuse('Relay returned no quote');
   const cin = d.currencyIn, cout = d.currencyOut, curIn = String(cin?.currency?.address || '');
   const sameIn = pay.chainId === RELAY.solChainId ? curIn === pay.currency : low(curIn) === low(pay.currency);
@@ -99,9 +108,17 @@ function checkCommon(q, {pay, amount, recipient, trader}) {
   const out = od.output || {}, op = out.payments || [];
   if (out.chainId !== 'robinhood' || op.length !== 1 || low(op[0].recipient) !== recipient || low(op[0].currency) !== JAZZ || String(op[0].minimumAmount) !== String(cout.minimumAmount)) refuse('the order\'s output is not the $JAZZ shown');
   if ((out.calls || []).length || (od.fees || []).length) refuse('the order carries extra calls or fee legs');
+  // The order id must commit to exactly these terms: recomputed as Relay's SDK does (EIP-712 hashStruct of the order).
+  let committed = null; try { committed = relayOrderId(od); } catch {}
+  if (committed !== orderId) refuse('the order id does not commit to the order shown');
+  if (String(op[0].expectedAmount) !== String(cout.amount)) refuse('the order\'s expected output is not the amount shown');
+  // The minimum must honour the slippage asked for (within integer rounding), and the order must still be open.
+  if (BigInt(cout.minimumAmount) * 10000n < BigInt(cout.amount) * BigInt(10000 - slip) - 10000n) refuse(`the minimum is below your ${slip} bps slippage`);
+  const deadline = Number(out.deadline);
+  if (!Number.isSafeInteger(deadline) || deadline <= Math.floor(now / 1000) + 60) refuse('the order has expired (or expires within a minute): ask again');
   const impact = Number(d.totalImpact?.percent);
   if (Number.isFinite(impact) && -impact > IMPACT_REFUSE_PCT) refuse(`price impact is ${-impact}% (over ${IMPACT_REFUSE_PCT}%): try a smaller amount`);
-  return {d, cin, cout, impact: Number.isFinite(impact) ? impact : null, orderId, requestId};
+  return {d, cin, cout, impact: Number.isFinite(impact) ? impact : null, orderId, requestId, deadline};
 }
 
 // base + usdc: one EIP-3009 ReceiveWithAuthorization for exactly the amount, to Relay's approval proxy.
@@ -149,27 +166,30 @@ function checkEthDeposit(step, {trader, amount, orderId}) {
     checks: ['on Base from the trader', 'to Relay\'s published Base depository', 'value is exactly the amount', 'calldata is deposit(trader, the quoted order id)']};
 }
 
-// solana: one transaction of Relay's depository program (plus compute-budget), trader the only signer.
-function checkSolDeposit(step, {trader, amount, payKey, orderId}) {
+// solana: one transaction of Relay's depository program, its accounts checked by position against Relay's IDL
+// (deposit_native: depository, sender, depositor, vault, system; deposit_token: depository, sender, depositor, vault, mint,
+// sender token account, vault token account, token program, associated token program, system), signer and writable flags
+// exact, the trader both sender and depositor, data = discriminator + amount (u64 LE) + the quoted order id.
+async function checkSolDeposit(step, {trader, amount, payKey, orderId}) {
   if (step.kind !== 'transaction' || (step.items || []).length !== 1) refuse('the one-step quote is not a single Solana transaction');
   const data = step.items[0].data || {}, ins = data.instructions;
-  if (!Array.isArray(ins) || !ins.length) refuse('the Solana step has no instructions');
+  if (!Array.isArray(ins) || ins.length !== 1) refuse('the Solana step is not exactly one Relay deposit instruction');
   // Only Relay's depository: a compute-budget (priority fee) instruction is never passed through; the trader pays it, so the wallet sets it.
-  for (const i of ins) if (i.programId !== RELAY.solProgram) refuse('an instruction calls a program other than Relay\'s depository (priority fees are your wallet\'s to set)');
-  const dep = ins.filter(i => i.programId === RELAY.solProgram); if (dep.length !== 1) refuse('there is not exactly one Relay deposit instruction');
-  const signers = new Set(ins.flatMap(i => (i.keys || []).filter(k => k.isSigner).map(k => k.pubkey)));
-  if (signers.size !== 1 || !signers.has(trader)) refuse('the trader is not the only signer');
-  const keys = dep[0].keys.map(k => k.pubkey);
-  if (!keys.includes(RELAY.solVault)) refuse('the deposit does not go to Relay\'s published depository vault');
-  if (payKey === 'usdc' && !keys.includes(SOL_USDC)) refuse('the token deposit is not for USDC');
-  const raw = /^[0-9a-f]+$/i.test(dep[0].data || '') ? dep[0].data.toLowerCase() : '';
-  if (raw.length < 32 || raw.slice(0, 16) !== SOL_DEPOSIT[payKey]) refuse('the deposit instruction is not Relay\'s deposit for this asset');
+  if (ins[0].programId !== RELAY.solProgram) refuse('an instruction calls a program other than Relay\'s depository (priority fees are your wallet\'s to set)');
+  const want = payKey === 'usdc'
+    ? [[RELAY.solDepository, 0, 0], [trader, 1, 1], [trader, 0, 0], [RELAY.solVault, 0, 0], [SOL_USDC, 0, 0], [await ata(trader, SOL_USDC), 0, 1], [RELAY.solVaultUsdc, 0, 1], [SPL_TOKEN, 0, 0], [ATA_PROGRAM, 0, 0], [SYSTEM, 0, 0]]
+    : [[RELAY.solDepository, 0, 0], [trader, 1, 1], [trader, 0, 0], [RELAY.solVault, 0, 1], [SYSTEM, 0, 0]];
+  const keys = ins[0].keys || [];
+  if (keys.length !== want.length || keys.some((k, i) => k.pubkey !== want[i][0] || !!k.isSigner !== !!want[i][1] || !!k.isWritable !== !!want[i][2])) refuse('the deposit accounts are not Relay\'s layout for this deposit (depository, your wallet, vault, token accounts)');
+  const raw = /^[0-9a-f]+$/i.test(ins[0].data || '') ? ins[0].data.toLowerCase() : '';
+  if (raw.length !== 96 || raw.slice(0, 16) !== SOL_DEPOSIT[payKey]) refuse('the deposit instruction is not Relay\'s deposit for this asset');
   const le = BigInt('0x' + raw.slice(16, 32).match(/../g).reverse().join(''));
   if (le !== amount) refuse('the deposit instruction is not for exactly this amount');
-  if (raw.length !== 96 || '0x' + raw.slice(32, 96) !== orderId) refuse('the deposit instruction is for a different order than the one quoted');
+  if ('0x' + raw.slice(32, 96) !== orderId) refuse('the deposit instruction is for a different order than the one quoted');
   return {kind: 'solanaTransaction', chainId: RELAY.solChainId, feePayer: trader, instructions: ins, addressLookupTableAddresses: data.addressLookupTableAddresses || [],
-    how: 'Build one versioned transaction from these instructions and lookup tables, with the trader as fee payer and a fresh blockhash (your wallet sets any priority fee); sign and send it from the trader wallet.',
-    checks: ['only Relay\'s depository program (no priority-fee instruction)', 'the trader is the only signer', 'to Relay\'s published depository vault', `deposit instruction for ${payKey === 'usdc' ? 'USDC' : 'native SOL'}`, 'amount in the instruction is exactly the amount', 'order id in the instruction is the quoted order']};
+    how: 'Build one versioned transaction from this instruction and the lookup tables, with the trader as fee payer and a fresh blockhash (your wallet sets any priority fee); sign and send it from the trader wallet.',
+    checks: ['only Relay\'s depository program (no priority-fee instruction)', 'accounts in Relay\'s layout: its depository, your wallet as sender and depositor, its vault' + (payKey === 'usdc' ? ', your USDC account, its USDC account' : ''),
+      `deposit instruction for ${payKey === 'usdc' ? 'USDC' : 'native SOL'}`, 'amount in the instruction is exactly the amount', 'order id in the instruction is the quoted order']};
 }
 
 // Base ETH deposit, simulated with eth_call and a balance override (nothing is sent; no wallet of ours is used).
@@ -180,6 +200,17 @@ async function simulateEth(tx, baseRpc) {
   catch (e) { return {ran: true, ok: false, error: String(e.message || e).slice(0, 160)}; }
 }
 
+// A Base smart wallet's address may not exist (or be controlled) on Robinhood Chain, and it may not sign EIP-3009; an
+// EIP-7702 delegated EOA (code 0xef0100…) is still an EOA. Used by the one-step and the two-step (steps 2) Base paths.
+export async function baseWalletCheck({trader, recipient, payKey = 'usdc'}, baseRpc) {
+  const code = await baseRpc('eth_getCode', [trader, 'latest']).catch(() => null);
+  if (typeof code !== 'string' && !recipient) throw new Error('could not check your Base wallet type right now: pass recipient, your 0x wallet on Robinhood Chain, or ask again');
+  const contract = typeof code === 'string' && code !== '0x' && !/^0xef0100[0-9a-fA-F]{40}$/.test(code);
+  if (contract && !recipient) throw new Error('your Base wallet is a contract: pass recipient, your 0x wallet on Robinhood Chain, explicitly');
+  if (contract && payKey === 'usdc') throw notOneStep('your Base wallet is a contract, which may not sign a USDC authorization: pay eth, or ask for steps 2 (approve + deposit)');
+  return {contract};
+}
+
 export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, baseRpc = null, rhRpc = null, clock = () => Date.now()} = {}) {
   const from = String(args.from || ''), payKey = String(args.pay || (args.eth != null ? 'eth' : args.sol != null ? 'sol' : 'usdc')).toLowerCase();
   const pay = PAY[`${from}:${payKey}`]; if (!pay) throw new Error('from must be "base" (pay usdc or eth) or "solana" (pay usdc or sol)');
@@ -187,15 +218,8 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
   if (from === 'solana' ? !isSol(trader) : !isAddr(trader)) throw new Error(from === 'solana' ? 'trader (your Solana wallet, base58) is required' : 'trader (the Base wallet that will sign) is required');
   let recipient = low(args.recipient || (from === 'base' ? trader : ''));
   if (!isAddr(recipient)) throw new Error(from === 'solana' ? 'recipient (your 0x wallet on Robinhood Chain, where $JAZZ arrives) is required' : 'recipient must be a 0x address');
-  if (from === 'base' && baseRpc) {
-    // A smart wallet's address may not exist (or be controlled) on Robinhood Chain, and it may not sign EIP-3009.
-    // An EIP-7702 delegated EOA (code 0xef0100…) is still an EOA.
-    const code = await baseRpc('eth_getCode', [trader, 'latest']).catch(() => null);
-    if (typeof code !== 'string' && !args.recipient) throw new Error('could not check your Base wallet type right now: pass recipient, your 0x wallet on Robinhood Chain, or ask again');
-    const contract = typeof code === 'string' && code !== '0x' && !/^0xef0100[0-9a-fA-F]{40}$/.test(code);
-    if (contract && !args.recipient) throw new Error('your Base wallet is a contract: pass recipient, your 0x wallet on Robinhood Chain, explicitly');
-    if (contract && payKey === 'usdc') throw notOneStep('your Base wallet is a contract, which may not sign a USDC authorization: pay eth, or ask for steps 2 (approve + deposit)');
-  }
+  if (from === 'base' && baseRpc) await baseWalletCheck({trader, recipient: args.recipient, payKey}, baseRpc);
+
   const given = ['usdc', 'eth', 'sol', 'usdg'].filter(k => args[k] != null);
   if (given.length !== 1 || given[0] !== pay.arg) throw new Error(`pass exactly one amount: ${pay.arg} (what you spend ${from === 'solana' ? 'on Solana' : 'on Base'})`);
   const amount = pay.parse(args[pay.arg]);
@@ -207,9 +231,9 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
   const q = await r.json().catch(() => null);
   if (!r.ok) throw new Error('Relay did not quote this route right now: ' + String(q?.message || r.status).slice(0, 160));
   if (q?.steps?.length !== 1) throw notOneStep(`Relay returned ${q?.steps?.length ?? 0} steps for this route right now, not one`);
-  const {d, cin, cout, impact, orderId, requestId} = checkCommon(q, {pay, amount, recipient, trader});
   const now = clock(), step = q.steps[0];
-  const one = from === 'solana' ? checkSolDeposit(step, {trader, amount, payKey, orderId}) : payKey === 'eth' ? checkEthDeposit(step, {trader, amount, orderId}) : checkPermit(step, {trader, amount, now, requestId});
+  const {d, cin, cout, impact, orderId, requestId, deadline} = checkCommon(q, {pay, amount, recipient, trader, slip, now});
+  const one = from === 'solana' ? await checkSolDeposit(step, {trader, amount, payKey, orderId}) : payKey === 'eth' ? checkEthDeposit(step, {trader, amount, orderId}) : checkPermit(step, {trader, amount, now, requestId});
   const simulation = one.kind === 'transaction' ? await simulateEth(one.transaction, baseRpc)
     : {ran: false, why: one.kind === 'signature' ? 'Relay submits the authorization after you sign; nothing to simulate before it' : 'Solana simulation needs a funded account and a fresh blockhash: your wallet simulates before it signs'};
   let tax = null; if (rhRpc) tax = await creatorTaxBps(rhRpc).catch(() => null);
@@ -221,8 +245,11 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
     fees: {relayerUsd: usd('relayer'), gasUsd: usd('gas'), appUsd: usd('app') ?? '0', creatorTaxBps: tax, creatorTax: taxText},
     priceImpactPct: impact, ...(impact != null && -impact > IMPACT_WARN_PCT ? {impactWarning: `Price impact is ${-impact}%: a smaller amount loses less.`} : {}),
     slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, requestId, orderId, status: `${RELAY_API}/intents/status?requestId=${requestId}`,
+    orderDeadline: new Date(deadline * 1000).toISOString(),
+    expiresAt: one.expiresAt && Date.parse(one.expiresAt) < deadline * 1000 ? one.expiresAt : new Date(deadline * 1000).toISOString(),
     step: one, ...(one.kind === 'transaction' ? {transactions: [one.transaction]} : {}), simulation,
-    notChecked: ['the fill on Robinhood Chain (Relay\'s solver delivers it; the minimum is the floor you are owed)', ...(one.kind === 'signature' ? ['the permit execution (Relay submits it)'] : [])],
+    notChecked: ['the fill on Robinhood Chain (Relay\'s solver delivers it; the minimum is the floor you are owed)',
+      ...(one.kind === 'signature' ? ['which order Relay funds with your authorization: it moves exactly this USDC to Relay\'s proxy (only that proxy can use it), and Relay ties it to the quoted request; the order shown is checked, but the link from request to order is Relay\'s. For an order bound on chain to your own transaction, pay eth or ask for steps 2'] : [])],
     custody: 'None: New Jazz City never holds your funds or keys and sends nothing. Your wallet signs one step; Relay fills it and $JAZZ arrives at the recipient on Robinhood Chain.',
     execution: false, signed: false, broadcast: false,
     warning: 'Unsigned plan. Check the amount, the recipient and the minimum in your wallet before you sign; prices move, so ask again if it expired.'};

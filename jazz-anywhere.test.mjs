@@ -4,11 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {jazzFromAnywhere, creatorTaxBps, parseUnits, RELAY} from './jazz-anywhere.mjs';
+import {orderId} from './relay-order.mjs';
 
 const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/relay-quote-${n}.json`, import.meta.url)));
 const Q = {permit: fx('base-usdc-permit'), eth: fx('base-eth'), susdc: fx('sol-usdc'), ssol: fx('sol-sol')};
 const T = '0xabababababababababababababababababababab', S = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
-const NOW = (1795901245 - 600) * 1000, clock = () => NOW;   // ten minutes before the fixture's authorization expires
+const VALID_BEFORE = Q_PERMIT_VALID_BEFORE(), NOW = (VALID_BEFORE - 300) * 1000, clock = () => NOW;   // inside the saved authorization's window
+function Q_PERMIT_VALID_BEFORE() { return Number(JSON.parse(readFileSync(new URL('./fixtures/relay-quote-base-usdc-permit.json', import.meta.url))).steps[0].items[0].data.sign.value.validBefore); }
 const ARGS = {permit: {from: 'base', usdc: '5', trader: T}, eth: {from: 'base', eth: '0.002', trader: T},
   susdc: {from: 'solana', usdc: '5', trader: S, recipient: T}, ssol: {from: 'solana', sol: '0.03', trader: S, recipient: T}};
 function relay(q, mut, seen = []) {
@@ -16,6 +18,13 @@ function relay(q, mut, seen = []) {
 }
 const run = (k, mut, deps = {}, args = ARGS[k]) => jazzFromAnywhere(args, {fetcher: relay(Q[k], mut), clock, ...deps});
 const item = q => q.steps[0].items[0];
+// After a deliberate change to the order terms: recompute the order id the way Relay does and carry it into the step,
+// so the test reaches the one check it is about (slippage, deadline) instead of the order-id commitment.
+function rebind(q) {
+  const id = orderId(q.protocol.v2.orderData); q.protocol.v2.orderId = id; const it = item(q).data;
+  if (typeof it.data === 'string' && it.data.startsWith('0x49290c1c')) it.data = it.data.slice(0, 74) + id.slice(2);
+  if (it.instructions) it.instructions[0].data = it.instructions[0].data.slice(0, 32) + id.slice(2);
+}
 
 test('each origin becomes ONE unsigned step, and only /quote is ever called', async () => {
   for (const [k, kind] of [['permit', 'signature'], ['eth', 'transaction'], ['susdc', 'solanaTransaction'], ['ssol', 'solanaTransaction']]) {
@@ -35,7 +44,8 @@ test('base + usdc: the one signature is a USDC ReceiveWithAuthorization to Relay
   assert.equal(r.step.sign.primaryType, 'ReceiveWithAuthorization'); assert.equal(r.step.sign.domain.verifyingContract, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
   assert.ok(RELAY.baseApprovalProxies.has(r.step.sign.message.to)); assert.equal(r.step.sign.message.value, '5000000');
   assert.match(r.step.submit.url, /^https:\/\/api\.relay\.link\/execute\/permits\?signature=/); assert.match(r.step.submit.how, /New Jazz City does not/);
-  assert.equal(r.step.expiresAt, new Date(1795901245 * 1000).toISOString()); assert.equal(r.transactions, undefined);
+  assert.equal(r.step.expiresAt, new Date(VALID_BEFORE * 1000).toISOString()); assert.equal(r.expiresAt, r.step.expiresAt); assert.equal(r.transactions, undefined);
+  assert.ok(r.notChecked.some(x => /link from request to order is Relay's/.test(x)));
   assert.match(r.step.status, /^https:\/\/api\.relay\.link\/intents\/status\?requestId=0x/);
 });
 
@@ -45,7 +55,7 @@ test('every tampered Base USDC authorization is refused', async () => {
     q => { s(q).primaryType = 'TransferWithAuthorization'; s(q).types.TransferWithAuthorization = s(q).types.ReceiveWithAuthorization; delete s(q).types.ReceiveWithAuthorization; },
     q => { s(q).types.Extra = [{name: 'x', type: 'uint256'}]; }, q => { s(q).types.ReceiveWithAuthorization[1].name = 'spender'; },
     q => { s(q).value.from = '0x' + '2'.repeat(40); }, q => { s(q).value.to = '0x' + '3'.repeat(40); }, q => { s(q).value.value = '5000001'; },
-    q => { s(q).value.nonce = '0x1234'; }, q => { s(q).value.validBefore = 1795901245 + 7200; }, q => { s(q).value.validBefore = NOW / 1000 - 1; },
+    q => { s(q).value.nonce = '0x1234'; }, q => { s(q).value.validBefore = VALID_BEFORE + 7200; }, q => { s(q).value.validBefore = NOW / 1000 - 1; },
     q => { s(q).value.validAfter = NOW / 1000 + 60; }, q => { item(q).data.post.endpoint = '/execute/anything'; }, q => { item(q).data.post.body.kind = 'permit2'; },
     q => { s(q).signatureKind = 'eip191'; }, q => { item(q).data.post.body.requestId = '0x' + 'e'.repeat(64); },
   ];
@@ -80,6 +90,12 @@ test('solana: only Relay\'s depository program, the trader the only signer, the 
     q => { ins(q).push(structuredClone(ins(q)[0])); },
     q => { ins(q)[0].data = ins(q)[0].data.slice(0, 32) + 'f'.repeat(64); },   // a deposit for another order
     q => { ins(q).unshift({programId: 'ComputeBudget111111111111111111111111111111', keys: [], data: '03' + 'ff'.repeat(8)}); },   // a priority fee the trader would pay
+    q => { ins(q)[0].keys[5].pubkey = 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe'; },   // someone else's token account as the source
+    q => { ins(q)[0].keys[6].pubkey = 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe'; },   // a destination that is not Relay's vault account
+    q => { ins(q)[0].keys[2].pubkey = 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe'; },   // credited to another depositor
+    q => { ins(q)[0].keys[0].pubkey = 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe'; },   // not Relay's depository account
+    q => { ins(q)[0].keys[6].isWritable = false; }, q => { ins(q)[0].keys[2].isSigner = true; },
+    q => { const k = ins(q)[0].keys; [k[3], k[4]] = [k[4], k[3]]; },   // right accounts, wrong order
   ];
   for (const [i, mut] of cases.entries()) await assert.rejects(run('susdc', mut), /refused/, 'case ' + i);
   // a SOL deposit instruction offered for a USDC plan (and back) is refused by its discriminator
@@ -115,6 +131,19 @@ test('the order Relay fills must be the one shown: payment, refunds, output, no 
   ];
   for (const k of Object.keys(Q)) for (const [i, mut] of cases.entries()) await assert.rejects(run(k, mut), /refused/, k + ' case ' + i);
   const r = await run('eth'); assert.equal(r.orderId, Q.eth.protocol.v2.orderId); assert.match(r.status, /requestId=0x/);
+  assert.equal(r.orderDeadline, new Date(Q.eth.protocol.v2.orderData.output.deadline * 1000).toISOString());
+});
+
+test('the order id must commit to the terms (recomputed as Relay does); minimum within slippage; order still open', async () => {
+  for (const k of Object.keys(Q)) {
+    assert.equal(orderId(Q[k].protocol.v2.orderData), Q[k].protocol.v2.orderId, k + ' fixture commits');
+    await assert.rejects(run(k, q => { q.protocol.v2.orderData.salt = '1'; }), /does not commit/, k);   // terms changed, id kept
+    await assert.rejects(run(k, q => { q.protocol.v2.orderData.output.payments[0].expectedAmount = '1'; rebind(q); }), /expected output/, k);
+    const low = q => { const m = (BigInt(q.details.currencyOut.amount) * 9000n / 10000n).toString(); q.details.currencyOut.minimumAmount = m; q.protocol.v2.orderData.output.payments[0].minimumAmount = m; rebind(q); };
+    await assert.rejects(run(k, low), /below your 200 bps slippage/, k);
+    await assert.rejects(run(k, q => { q.protocol.v2.orderData.output.deadline = Math.floor(NOW / 1000) + 30; rebind(q); }), /expired/, k);
+    assert.equal((await run(k, q => rebind(q))).oneStep, true, k + ' rebind alone changes nothing');
+  }
 });
 
 test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x recipient, a contract wallet must name one', async () => {
