@@ -10,11 +10,14 @@ function within(p, ms) {
   return Promise.race([p, new Promise(r => { t = setTimeout(() => r(SLOW), ms); })]).finally(() => clearTimeout(t));
 }
 
-async function one(start, giveBack, paidAs, {run, incomplete, budgetMs}) {
+async function one(start, giveBack, paidAs, {run, incomplete, budgetMs, waitUntil}) {
   const p = Promise.resolve().then(start).catch(() => null);
   const got = await within(p, budgetMs);
   if (got === SLOW) {
-    p.then(late => late ? giveBack(late) : null).catch(() => {});
+    // In a Worker, work left running after the response can be cancelled: the late check and its refund are registered
+    // with waitUntil so a read taken after PENDING is always given back.
+    const lateChain = p.then(late => late ? giveBack(late) : null).catch(() => {});
+    waitUntil?.(lateChain);
     return {pending: true};
   }
   if (!got) return null;
@@ -24,8 +27,8 @@ async function one(start, giveBack, paidAs, {run, incomplete, budgetMs}) {
   return {result: {...result, payment: paidAs(got)}};
 }
 
-export async function freeRead({guard, holder, run, incomplete = () => false, guardPaid, holderPaid, refundGuard, refundHolder, budgetMs = 8000}) {
-  const o = {run, incomplete, budgetMs};
+export async function freeRead({guard, holder, run, incomplete = () => false, guardPaid, holderPaid, refundGuard, refundHolder, budgetMs = 8000, waitUntil = null}) {
+  const o = {run, incomplete, budgetMs, waitUntil};
   if (guard) { const g = await one(guard, refundGuard, guardPaid, o); if (g) return g; }
   if (holder) { const h = await one(holder, refundHolder, holderPaid, o); if (h) return h; }
   return null;

@@ -3055,7 +3055,8 @@ async function routeRequest(req, env, ctx) {
       const free = await freeRead({guard: GUARD[pt.route] ? () => guardFor(pt.route, q) : null, holder: req.headers.get('x-jazz-holder') ? () => holderPass(req) : null,
         run: () => run[0](q, ctx), incomplete: incompleteRead, guardPaid,
         holderPaid: pass => ({paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}),
-        refundGuard: g => refundGuardRead(HOLDER_ENV, g.wallet, g.day), refundHolder: h => refundHolderRead(HOLDER_ENV, h.address, h.day)});
+        refundGuard: g => refundGuardRead(HOLDER_ENV, g.wallet, g.day), refundHolder: h => refundHolderRead(HOLDER_ENV, h.address, h.day),
+        waitUntil: ctx?.waitUntil ? p => ctx.waitUntil(p) : null});
       if (free?.result) return ok({content: [{type: 'text', text: JSON.stringify(free.result)}], structuredContent: free.result});
       if (free?.error) return ok({content: [{type: 'text', text: free.error + ' (your free read was given back)'}], isError: true});
       if (free?.incomplete) { const j = {error: incompleteText(free.incomplete), missing: missingParts(free.incomplete), freeReadReturned: true, note: 'Not counted: call again.'};

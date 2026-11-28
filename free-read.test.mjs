@@ -38,6 +38,13 @@ test('a slow check answers PENDING, and a read it takes after that is given back
   assert.deepEqual(await freeRead(b.opts), {pending: true});
   await later(null, 150); assert.deepEqual(b.back, [], 'nothing taken, nothing to give back');
 });
+test('Codex #268: the late check and its refund are registered with waitUntil (a Worker may stop after the response)', async () => {
+  const kept = [];
+  const a = base({holder: () => later({address: '0xh', day: 'd'}, 120), waitUntil: p => kept.push(p)});
+  assert.deepEqual(await freeRead(a.opts), {pending: true});
+  assert.equal(kept.length, 1, 'one promise registered'); assert.deepEqual(a.back, [], 'not yet given back when PENDING answers');
+  await kept[0]; assert.deepEqual(a.back, ['holder:0xh'], 'the registered promise covers the refund itself');
+});
 test('a check that throws is treated as no perk', async () => {
   const {opts} = base({guard: async () => { throw new Error('rpc'); }, holder: async () => { throw new Error('rpc'); }});
   assert.equal(await freeRead(opts), null);
