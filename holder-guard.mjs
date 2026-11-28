@@ -21,6 +21,8 @@ export async function guardPerk(address, rpc) {
 }
 // One free guard read for `address`, or null. The daily count shares the holder-key table under a "guard:" key, so it
 // never spends a holder's 20 free paid reads and needs no new schema.
+// tg-4d deep review §9.11: a free guard read that failed or came back incomplete is given back (never below zero).
+export const refundGuardRead = (env, wallet, day) => env?.QDB?.prepare ? env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>0').bind('guard:' + String(wallet).toLowerCase(), day).run().catch(() => null) : null;
 export async function guardPass(env, address, {rpc, clock = () => Date.now()} = {}) {
   if (!env?.QDB?.prepare || !rpc || !/^0x[0-9a-fA-F]{40}$/.test(address || '')) return null;
   try {
@@ -30,6 +32,6 @@ export async function guardPass(env, address, {rpc, clock = () => Date.now()} = 
     const used = await env.QDB.prepare(`INSERT INTO njc_holder_read_quota(wallet,day,used) VALUES (?,?,1)
      ON CONFLICT(wallet,day) DO UPDATE SET used=used+1 WHERE used < ? RETURNING used`).bind('guard:' + wallet, day, cap).first();
     if (!Number.isSafeInteger(used?.used) || used.used < 1 || used.used > cap) return null;
-    return {...perk, wallet, left: cap - used.used};
+    return {...perk, wallet, left: cap - used.used, day};
   } catch { return null; }
 }

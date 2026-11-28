@@ -10,7 +10,10 @@ test('every action name is a real tool, and every listed tool is annotated', asy
   const all = (await rpc(base, {method: 'tools/list', params: {}}, '?full=1&actions=on')).result.tools, names = new Set(all.map(t => t.name));
   for (const n of Object.keys(ACTIONS)) assert.ok(names.has(n), `ACTIONS names a tool that doesn't exist: ${n}`);
   for (const n of Object.keys(ACTION_MODES)) assert.ok(names.has(n), `ACTION_MODES names a tool that doesn't exist: ${n}`);
-  for (const t of all) { assert.equal(typeof t.annotations?.readOnlyHint, 'boolean', t.name); assert.equal(t.annotations.readOnlyHint, !isAction(t.name) && !ACTION_MODES[t.name] && t.name !== 'run_tool', t.name); }
+  // Tools that declare readOnlyHint false themselves (the Lab's writes, record_action) are actions without an ACTIONS entry.
+  const DECLARED = ['lab_enter', 'lab_submit', 'record_action'];
+  for (const n of DECLARED) assert.equal(all.find(t => t.name === n)?.annotations.readOnlyHint, false, n + ' declares itself an action');
+  for (const t of all) { assert.equal(typeof t.annotations?.readOnlyHint, 'boolean', t.name); assert.equal(t.annotations.readOnlyHint, !isAction(t.name) && !ACTION_MODES[t.name] && t.name !== 'run_tool' && !DECLARED.includes(t.name), t.name); }
   assert.equal(all.find(t => t.name === 'qhooks_trade').annotations.destructiveHint, true);
   assert.equal(all.find(t => t.name === 'take_job').annotations.destructiveHint, false);
   assert.equal(all.find(t => t.name === 'cat_self').annotations.readOnlyHint, true);
@@ -67,4 +70,17 @@ test('a tool that declares readOnlyHint false is an action; a declaration only m
   assert.equal(annotate(claimsRead).annotations.readOnlyHint, false, 'ACTIONS wins over a looser declaration');
   assert.equal(annotate(claimsRead).annotations.destructiveHint, true);
   assert.equal(isActionTool({name: 'lab_board', annotations: {readOnlyHint: true}}), false);
+});
+
+// Rebased onto main 11-28 (tools added after #242): bull_release prepares a Bull release (money moves once signed), so it
+// is a destructive action; the Lab tools and record_action declare readOnlyHint false themselves; city_map only reads.
+test('tools added after #242 are classified: bull_release is a destructive action, city_map reads', async () => {
+  const {default: worker, ACTIONS} = await import('./worker.mjs');
+  assert.equal(ACTIONS.bull_release, true);
+  const list = async q => (await (await worker.fetch(new Request('https://x.example/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), {}, {})).json()).result.tools;
+  const ro = await list('?full=1'), all = await list('?full=1&actions=on');
+  for (const n of ['bull_release', 'lab_enter', 'lab_submit', 'record_action']) assert.ok(!ro.some(t => t.name === n) && all.some(t => t.name === n), n + ' is listed only with actions on');
+  const br = all.find(t => t.name === 'bull_release');
+  assert.equal(br.annotations.readOnlyHint, false); assert.equal(br.annotations.destructiveHint, true);
+  for (const n of ['city_map', 'lab_status', 'lab_board']) { const t = ro.find(x => x.name === n); assert.ok(t, n + ' listed read-only'); assert.equal(t.annotations.readOnlyHint, true); }
 });
