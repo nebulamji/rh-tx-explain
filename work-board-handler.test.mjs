@@ -43,6 +43,6 @@ test('outside journey: City Job #3 shape (1 open, inside the first look): the MC
   QDB:{prepare:()=>({all:async()=>({results:[row]})})}};
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env3,ctx);
  const text=(await mcp.json()).result.content[0].text;
- assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders until ${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}, then listed for everyone\\.`));
+ assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders \\(the next one is listed for everyone at ${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}\\)\\.`));
  await Promise.all(effects);
 });

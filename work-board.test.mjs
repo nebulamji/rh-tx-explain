@@ -81,7 +81,17 @@ test('outside journey: a City Job inside the first look counts as open and held,
  const b=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen});
  assert.equal(b.count,0,'withheld from a non-holder');
  const c=b.sources.find(s=>s.name==='New Jazz City');
- assert.equal(c.rows,1);assert.equal(c.held,1);assert.equal(c.opensAt,new Date(seenAt+6*60*60_000).toISOString());
+ assert.equal(c.rows,1);assert.equal(c.held,1);assert.equal(c.nextOpensAt,new Date(seenAt+6*60*60_000).toISOString());
  const h=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen,holder:{tier:{name:'Member'}}});
  assert.equal(h.count,1);assert.equal(h.sources.find(s=>s.name==='New Jazz City').held,undefined,'a holder sees it: nothing held');
+});
+test('City source (Codex review): two held jobs report when the NEXT one opens; a lane filter changes neither rows nor held',()=>{
+ const a=r({board:'New Jazz City',title:'Job A',lane:'build'}),b=r({board:'New Jazz City',title:'Job B',lane:'qa'}),k=x=>JSON.stringify([x.board,x.url,x.title]);
+ const firstSeen={[k(a)]:now-60*60_000,[k(b)]:now-5*60*60_000};
+ const all=projectWorkBoard(null,{now,city:{status:'observed',jobs:[a,b]},firstSeen}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(all.held,2);assert.equal(all.nextOpensAt,new Date(now-5*60*60_000+6*60*60_000).toISOString(),'the earlier-seen job opens first');
+ const qa=projectWorkBoard(null,{now,city:{status:'observed',jobs:[a,b]},firstSeen,lane:'qa'});
+ const c=qa.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,2);assert.equal(c.held,2,'held counted over the same rows as rows, not the filtered listing');
+ assert.equal(qa.count,0);
 });
