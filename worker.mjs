@@ -2191,6 +2191,22 @@ const PAID_RUN = {
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
 const qs = t => Object.keys(t.inputSchema.properties).map(k => `${k}={${k}}`).join('&');
+// /.well-known/x402 (outside journey, 11-28): built from PAID_TOOLS, the list llms.txt and the 402s use, with each network's
+// receiver for house Cats exactly as the 402 names it, so the two can't drift. The hand-written list it replaces gave Base
+// payTo "Cat holder" (not an address), no Solana, and 13 of the 15 reads. A Cat's own reads (?cat=N) name their receiver
+// in their 402; with no city wallet configured, the Base receiver is the Cat #1 holder's own wallet, known only from the 402.
+export function wellKnownX402(origin, cityWallet = CITY_WALLET) {
+  const micro = usd => String(Math.round(Number(usd) * 1e6));
+  const accepts = usd => [
+    {network: 'eip155:' + CHAIN_ID, asset: USDG_CHECKSUM, symbol: 'USDG', amount: micro(usd), payTo: cityWallet || CAT1_WALLET},
+    {network: 'eip155:8453', asset: BASE_USDC, symbol: 'USDC', amount: micro(usd), payTo: cityWallet || null, ...(cityWallet ? {} : {payToFrom: '402'})},
+    {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), payTo: SOL_PAYTO, feePayer: SOL_FEEPAYER}];
+  return {x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged.',
+    resources: PAID_TOOLS.map(t => ({resource: `${origin}/x402/${t.route}?${qs(t)}`, priceUsd: t.price, title: t.title, accepts: accepts(t.price), perCat: `${origin}/x402/${t.route}?${qs(t)}&cat={catId}`, mcp: t.name})),
+    cityResources: [{resource: origin + '/x402/credit-certificate?cat={cat}', price: String(CERT_PRICE_MICRO / 1e6), accepts: accepts(CERT_PRICE_MICRO / 1e6)}],
+    quote: origin + '/quote?token={token}&usd={usd}&chain=robinhood'};
+}
 // Buy on the spot: any wallet (an agent's browser or a person's) picks a read, signs one USDG authorization, and gets the
 // read back in the same click. Same x402 endpoint, same price; nothing settles unless the read succeeds.
 // The page takes `read` only when it names a paid route, and prefills only the tools' own input names (each up to 200
@@ -2838,11 +2854,7 @@ async function routeRequest(req, env, ctx) {
       }
     }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
-    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
-      resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/send-check?from={from}&to={to}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
-        accepts: [{network: 'eip155:4663', asset: 'USDG', payTo: CITY_WALLET || CAT1_WALLET}, {network: 'eip155:8453', asset: 'USDC', payTo: 'Cat holder'}], perCat: url.origin + r.split('?')[0] + '?cat={catId}'})),
-      cityResources: [{resource: url.origin + '/x402/credit-certificate?cat={cat}', price: String(CERT_PRICE_MICRO / 1e6), accepts: ['eip155:4663 USDG', 'eip155:8453 USDC', 'solana USDC'], payTo: CITY_WALLET || CAT1_WALLET}],
-      quote: url.origin + '/quote?token={token}&usd={usd}&chain=robinhood'});
+    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json(wellKnownX402(url.origin));
     if (url.pathname === '/quote' && req.method === 'GET') { count(env, ctx, 'quote'); try { return json(await coinQuote(url.searchParams.get('token'), Number(url.searchParams.get('usd')), url.searchParams.get('chain') || 'robinhood')); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/base-verdict' && req.method === 'GET') return paid(req, url, () => baseVerdict(url.searchParams.get('token'), url.origin), baseVerdictReq);
     if (url.pathname === '/x402/base-trail' && req.method === 'GET') return paid(req, url, () => baseTrail(url.searchParams.get('token')), baseTrailReq);
