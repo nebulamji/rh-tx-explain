@@ -27,7 +27,7 @@ import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
@@ -2298,6 +2298,10 @@ async function routeRequest(req, env, ctx) {
         if (c[2] === '/enter' && req.method === 'POST') { const b = await req.json().catch(() => ({})); return json(await legTool('cat_portal', {cat: c[1], enter: {msg: b.msg, sig: b.sig}}, url.origin, env)); }
         return json({error: 'GET /cat/{N}/portal, GET /cat/{N}/portal/walk, POST /cat/{N}/portal/enter {msg, sig}', execution: false}, 405);
       } catch (e) { return json({error: e.message, execution: false}, 400); } } }
+    // spend-ledger.mjs: today's spend for a Cat under its current holder (Orbio and everything else) and its signed daily cap.
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/spend$/); if (c && req.method === 'GET') { count(env, ctx, 'spend');
+      const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
+      try { return out(await catSpend(c[1], orbioDeps(env))); } catch (e) { return out({error: e.message}, [503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };

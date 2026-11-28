@@ -8,6 +8,7 @@
 // tools run from an allowlist, each call is a sequenced receipt on the Cat's record, the session renews before it
 // expires, and the holder can buy CREDIT for their own balance as unsigned transactions (orbio-credit.mjs).
 import {siweText, NEVER} from './siwe-text.mjs';
+import {capFor, spendToday, spendView} from './spend-ledger.mjs';
 import {APP_FEE_BPS, BPS, MICRO, BUDGET_WINDOW_S, budgetMessage, budgetNow, budgetView, budgetRefusal, charged, credit, loadBalance, loadBudget,
   parseUsd, release, reserve, resolveBudget, saveBalance, saveBudget, settle, usd} from './orbio-budget.mjs';
 import {creditPlan} from './orbio-credit.mjs';
@@ -422,15 +423,20 @@ async function spendCall(cat, {kind, name, via, plan, send, done}, deps) {
   const row = live.row, ctl = {holder: row.holder, fingerprint: row.fingerprint, epoch: row.epoch}, now = sec(deps.clock());
   const budget = await budgetNow(deps.db, cat, ctl, now);
   if (budget.left <= 0) throw budgetRefusal(cat, budget);
+  // spend-ledger.mjs: the holder's signed daily cap covers Orbio and every other spend together.
+  const cap = await capFor(deps.db, cat, ctl), day = cap == null ? null : await spendToday(deps.db, cat, ctl, now); // fails closed
+  if (day && day.left <= 0) throw capRefusal(cat, day);
   const token = await accessFor(row, deps), key = await keyRead(cat, row.holder, token, deps);
   // The rate Orbio reports for this person is the rate it charges, 0 included (Orbio: "Your own account pays no fee through
   // your own app", so JazzCat #1 on the app owner's account pays none). Only a missing read falls back to the registered 10%.
   const fee = key?.feeBps ?? Number(deps.config.feeBps ?? APP_FEE_BPS);
   if (key?.available === 0) throw refusal(cat, {status: 402, j: null}, 0);
   let room = Math.floor(budget.left * BPS / (BPS + fee)); if (key?.available != null) room = Math.min(room, key.available);
+  if (day) room = Math.min(room, Math.floor(day.left * BPS / (BPS + fee)));
   const p = plan(room, budget);
-  const seq = await reserve(deps.db, {cat, holder: row.holder, kind, name, maxCost: p.maxCost, feeBps: fee, via, now, budget});
-  if (seq == null) throw budgetRefusal(cat, await budgetNow(deps.db, cat, ctl, now));
+  const seq = await reserve(deps.db, {cat, holder: row.holder, kind, name, maxCost: p.maxCost, feeBps: fee, via, now, budget, cap});
+  if (seq == null) { if (cap != null) { const t = await spendToday(deps.db, cat, ctl, now); if (t.total + charged(p.maxCost, fee) > cap) throw capRefusal(cat, t); }
+    throw budgetRefusal(cat, await budgetNow(deps.db, cat, ctl, now)); }
   let res; try { res = await withToken(row, token, deps, t => send(t, p)); }
   catch (e) { await release(deps.db, seq).catch(() => {}); throw e; } // the session could not be renewed: nothing reached Orbio
   if (!res.ok || !done(res)) { const e = refusal(cat, res, p.maxCost); await settle(deps.db, seq, {ok: 0, cost: res.ok ? costOf(res) : e.charged}); throw e; }
@@ -637,6 +643,14 @@ async function holderControl(cat, deps) {
   const [facts, ctl] = await Promise.all([deps.facts(cat), deps.control(cat)]);
   if (!ctl?.fingerprint) throw fail('Control of JazzCat #' + cat + ' could not be read just now. Try again.', 503);
   return {facts, ctl: {holder: facts.owner, fingerprint: ctl.fingerprint, epoch: facts.epoch}};
+}
+// The daily cap is used up (spend-ledger.mjs): it resets at 00:00 UTC, or the holder raises it.
+const capRefusal = (cat, t) => { const v = spendView(t); return fail(`JazzCat #${cat}'s daily cap ($${v.cap}, signed by its holder in its modes) is used up today: $${v.spent.total} spent. It resets at 00:00 UTC, or the holder raises it with cat_mode.`, 402, {cap: v}); };
+// GET /cat/N/spend: today's spend for the Cat under its current holder, across Orbio and everything else, and the cap.
+export async function catSpend(cat, deps) {
+  if (!deps.db?.prepare) throw Error('Spend storage unavailable.');
+  const {ctl} = await holderControl(cat, deps), now = sec(deps.clock());
+  return {schema: 'njc-cat-spend/v1', cat: Number(cat), holder: ctl.holder, fingerprint: ctl.fingerprint, ...spendView(await spendToday(deps.db, cat, ctl, now))};
 }
 export async function orbioBudgetText(cat, q = {}, deps) {
   if (!deps.db?.prepare) throw Error('Orbio connection storage unavailable.');

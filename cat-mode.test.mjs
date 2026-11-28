@@ -112,6 +112,17 @@ test('review round 1: a failed schedule read is never "no schedules"; a stop tha
   assert.deepEqual(sameOne.change.steps.map(s => s.id), ['modes'], 'the same set, cadence and args is already running');
 });
 
+test('P1-6: cat_mode signs the daily cap into the modes; out-of-range caps are refused; now shows the ledger', async () => {
+  assert.throws(() => cleanChange({mode: 'auto', cap: 26}), /cap is the daily cap/);
+  assert.throws(() => cleanChange({mode: 'auto', cap: -1}), /cap is the daily cap/);
+  const r = await catMode({cat: 1, mode: 'auto', cap: 2}, city({enrolled: true}).deps);
+  assert.equal(r.change.steps[0].post.body.params.maxSpendUsdgPerDay, 2); assert.match(r.change.steps[0].what, /Daily cap across every spend: \$2/);
+  const c = city(); const w = c.deps.worker;
+  c.deps.worker = async p => p === '/cat/1/spend' ? {day: '2026-11-28', cap: '2.00', spent: {orbio: '0.50', other: '0.25', total: '0.75'}, left: '1.25', rule: 'x'} : w(p);
+  const now = await catMode({cat: 1}, c.deps);
+  assert.deepEqual(now.now.spend.spent, {orbio: '0.50', other: '0.25', total: '0.75'}); assert.equal(now.now.spend.left, '1.25');
+});
+
 test('review round 2: the City link carries exactly what the page can sign (mode, lanes, cap); schedules or a budget get none', async () => {
   const a = await catMode({cat: 1, mode: 'auto', lanes: ['qa']}, city({enrolled: true}).deps);
   assert.equal(a.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=auto&lanes=qa&return=agent');
@@ -121,6 +132,11 @@ test('review round 2: the City link carries exactly what the page can sign (mode
   assert.equal(m.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=manual&return=agent');
   const s = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'x'}}]}, city({enrolled: true}).deps);
   assert.equal(s.next.link, null); assert.ok(!s.next.options.some(o => /City page/.test(o.do)));
+});
+
+test('P1-6 + round 2: a signed cap rides in the City link', async () => {
+  const a = await catMode({cat: 1, mode: 'auto', lanes: ['qa'], cap: 2}, city({enrolled: true}).deps);
+  assert.equal(a.next.link, 'https://newjazzcity.pages.dev/get/?need=grant&cat=1&mode=auto&lanes=qa&cap=2&return=agent');
 });
 
 test('review round 4: an unreadable enrollment list is unknown, never manual; schedules must fit under the limit or none is prepared', async () => {
