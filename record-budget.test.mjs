@@ -34,7 +34,7 @@ test('a failed source still fails the read (the caller answers the error)', asyn
 
 // The last good record (P0-2g): served only while the Cat's owner and Genesis ownership epoch read live are the ones it
 // was stored with, and only for a day; never across a sale or a buyback (a buyback raises the epoch).
-import {servableLastGood, LAST_GOOD_MAX_MIN} from './worker.mjs';
+import {servableLastGood, sameHands, LAST_GOOD_MAX_MIN} from './worker.mjs';
 test('last good: same owner and epoch within a day is served, labelled; any change, or older, is not', () => {
   const now = Date.parse('2026-11-28T02:00:00Z'), owner = '0x' + 'a'.repeat(40);
   const stored = {owner, epoch: '3', at: '2026-11-28T01:00:00Z', value: {schema: 'njc-cat-record/v1', paidWork: {rows: 2}}};
@@ -46,4 +46,13 @@ test('last good: same owner and epoch within a day is served, labelled; any chan
   assert.equal(servableLastGood(stored, {owner, epoch: '3'}, now + LAST_GOOD_MAX_MIN * 60000), null, 'older than a day');
   assert.equal(servableLastGood({...stored, at: 'junk'}, {owner, epoch: '3'}, now), null);
   assert.equal(servableLastGood(null, {owner, epoch: '3'}, now), null);
+});
+
+test('Codex #246: a record is stored only when owner and epoch before the read match those after it', () => {
+  const a = {owner: '0x' + 'a'.repeat(40), epoch: '3'};
+  assert.equal(sameHands(a, {...a, owner: a.owner.toUpperCase().replace('0X', '0x')}), true);
+  assert.equal(sameHands(a, {...a, epoch: '4'}), false, 'sold (or bought back) during the read');
+  assert.equal(sameHands(a, {owner: '0x' + 'b'.repeat(40), epoch: '3'}), false);
+  assert.equal(sameHands(null, a), false, 'the before read failed');
+  assert.equal(sameHands(a, null), false, 'the after read failed');
 });

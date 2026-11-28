@@ -1055,6 +1055,7 @@ export function servableLastGood(stored, facts, now = Date.now()) {
   return {...stored.value, lastGood: {observedAt: stored.at, ageMinutes: Math.max(0, Math.round(age)), ownershipEpoch: String(facts.epoch),
     note: 'The last whole read of this record. The Cat has not changed hands since (owner and ownership epoch read live just now); a fresh read is running.'}};
 }
+export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null && b.epoch != null && String(a.owner).toLowerCase() === String(b.owner).toLowerCase() && String(a.epoch) === String(b.epoch));
 async function ownerEpochOf(n) {
   const id = BigInt(n).toString(16).padStart(64, '0');
   const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
@@ -1064,18 +1065,22 @@ async function ownerEpochOf(n) {
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
+  const kv = budgetMs && env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
+  // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
+  const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
   const parts = recordParts(n, env), full = parts.then(x => x.full);
   if (!budgetMs) return full;
-  const kv = env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
   const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
-  const servedP = kv ? Promise.all([storedP, ownerEpochOf(n).catch(() => null)]).then(([st, f]) => servableLastGood(st, f)) : Promise.resolve(null);
+  const servedP = kv ? Promise.all([storedP, beforeP]).then(([st, f]) => servableLastGood(st, f)) : Promise.resolve(null);
   ctx?.waitUntil?.(full.then(async v => {
     if (v.pending?.length) return;
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
     if (!kv || !v.whole) return;
-    const st = await storedP, f = await ownerEpochOf(n);
-    const fresh = st && String(st.epoch) === f.epoch && st.owner === f.owner && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
-    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: f.owner, epoch: f.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
+    const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
+    if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
+    const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
+    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: after.owner, epoch: after.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
   }).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
   const v = await budgetedRecord(parts, budgetMs);
