@@ -75,6 +75,13 @@ export const PHRASES = [
   {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,
     tools: ['cat_graph', 'cat_texel', 'cat_self'],
     note: 'cat_graph({cat}) reads what a Cat made, posted, delivered and traded, each edge with its Robinhood Chain tx or URL (read-only, refreshed hourly). cat_texel makes a new piece.'},
+  // Places (P4-17): the map's own words.
+  {id: 'map', re: /\b(map|explore|places?|where can (i|my cat) go|what'?s in the city|districts?)\b/i, tools: ['city_map'],
+    note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
+  {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
+    note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  {id: 'gas', re: /\bgas( station)?\b/i, tools: ['city_map'],
+    note: 'The City\'s gas station isn\'t open to Cats yet: today a Cat\'s wallet pays its own gas, and unsigned plans are sent by its holder.'},
 ];
 
 // The first phrase that matches the ask, or null.

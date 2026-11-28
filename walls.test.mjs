@@ -110,10 +110,11 @@ test('review round 1: no-perk routes, the taker kept on retry, only real auth re
   assert.equal(withNext(pr(), {tool: 'poison_check', args: {address: '0x' + '8'.repeat(40)}, paid: {price: 0.9, route: 'poison-check'}}).structuredContent.next.then.arguments.address, '0x' + '8'.repeat(40));
 });
 
-test('review 11-28: over MCP the holder-key option points at the read\'s own URL, where the key works', () => {
+test('review 11-28 (§10.4): the holder key works on the MCP connection or on a GET of the read\'s own URL', () => {
   const r = withNext({content: [], structuredContent: {paymentRequired: {url: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger?address=0xabc'}, accepts: []}}, {tool: 'usdg_ledger', args: {}, paid: {price: 0.05, route: 'ledger'}});
   const opt = r.structuredContent.next.options.find(o => /Member/.test(o.do));
-  assert.match(opt.how, /GET this read's own URL \(https:\/\/njc-tx-explain\.departmentofjazz\.workers\.dev\/x402\/ledger\?address=0xabc\)/);
-  assert.match(opt.how, /an MCP call doesn't carry it/);
-  assert.match(nextFor('paid', {route: 'ledger'}).options.find(o => /Member/.test(o.do)).how, /GET the read's own URL/);
+  assert.match(opt.how, /on a GET of this read's own URL \(https:\/\/njc-tx-explain\.departmentofjazz\.workers\.dev\/x402\/ledger\?address=0xabc\)/);
+  assert.match(opt.how, /x-jazz-holder header: on your MCP connection/);
+  assert.doesNotMatch(opt.how, /an MCP call doesn't carry it/);
+  assert.match(nextFor('paid', {route: 'ledger'}).options.find(o => /Member/.test(o.do)).how, /on a GET of the read's own URL/);
 });
