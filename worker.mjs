@@ -1,3 +1,5 @@
+import {catArg, missingTradeFields} from './tool-input.mjs';
+import {readDeadline} from './read-deadline.mjs';
 import {agentFlowSummary, agentFlowFull, catFlowPass, refundCatFlow, FLOW_CAT_CAP} from './agent-flow.mjs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
@@ -12,7 +14,7 @@ import {jazzBuyFromBase} from './base-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
-import {tradeRefusal, checkQhooksPlan, isSolana} from './trade-guard.mjs';
+import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
 import {qproofGate, refusalText} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {catTrade} from './cat-trade.mjs';
@@ -2080,15 +2082,54 @@ const QHOOKS_TOOLS = [
     inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, token: {type: 'string'}, side: {type: 'string', enum: ['buy', 'sell']}, amountIn: {type: 'string', description: 'raw units'}, slippageBps: {type: 'integer'}}, required: ['cat', 'token', 'side', 'amountIn']}},
   {name: 'qhooks_launch', title: 'Launch a coin on QHooks', description: 'Free. Returns the QHooks launch link for a name and ticker, with New Jazz City as the referrer; the launching wallet completes it on qhooks.com.',
     inputSchema: {type: 'object', properties: {chain: {type: 'string', description: 'default 4663'}, name: {type: 'string'}, ticker: {type: 'string'}, style: {type: 'string'}}, required: ['name', 'ticker']}}];
+function qhooksMessage(text) {
+  // Some QHooks responses have a data line even without the event-stream content type.
+  for (const data of text.startsWith('{') ? [text] : text.split('\n').filter(x => x.startsWith('data:')).map(x => x.slice(5).trim())) {
+    try { const message = JSON.parse(data); if (message?.id === 1 && (message.result || message.error)) return message; } catch {}
+  }
+  return null;
+}
+async function qhooksSseResult(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let buffer = '', bytes = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return qhooksMessage(buffer + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > 262144) return null;
+      buffer += decoder.decode(value, {stream: true});
+      const lastLine = buffer.lastIndexOf('\n');
+      if (lastLine < 0) continue;
+      const answer = qhooksMessage(buffer.slice(0, lastLine));
+      if (answer) return answer;
+      buffer = buffer.slice(lastLine + 1);
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
 async function qhooksCall(name, args, timeoutMs = 30000) {
   try {
-    const r = await fetch(QHOOKS_MCP, {method: 'POST', signal: AbortSignal.timeout(timeoutMs), headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
-      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
-    const t = await r.text(), line = t.split('\n').map(x => x.replace(/^data: /, '').trim()).find(x => x.startsWith('{'));
-    const res = line ? JSON.parse(line).result : null;
-    if (res && typeof res === 'object') return res;
-  } catch {}
-  return {isError: true, content: [{type: 'text', text: 'QHooks did not answer; try again.'}]};
+    return await readDeadline(timeoutMs, async signal => {
+      const r = await fetch(QHOOKS_MCP, {method: 'POST', signal, headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+        body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})});
+      const message = r.headers.get('content-type')?.includes('text/event-stream')
+        ? await qhooksSseResult(r)
+        : qhooksMessage((await r.text()).trim());
+      if (message?.error && typeof message.error.message === 'string')
+        return {isError: true, content: [{type: 'text', text: message.error.message}]};
+      if (r.ok && message?.result && typeof message.result === 'object') return message.result;
+      return {isError: true, content: [{type: 'text', text: 'QHooks returned no usable reply. Try again.'}]};
+    });
+  } catch {
+    return {isError: true, content: [{type: 'text', text: 'QHooks did not answer in time. Try again.'}]};
+  }
+}
+function onboardingError(error, next, extra = {}) {
+  return {content: [{type: 'text', text: error + '\nNext: ' + next}], structuredContent: {error, next: {do: next}, ...extra}, isError: true};
 }
 // cat_trade's reads (cat-trade.mjs): the Cat's wallet, its direct holder, whether the holder is a contract, and the wallet's
 // ETH and token balance, all from Robinhood Chain.
@@ -2114,17 +2155,32 @@ async function cityReferrals(ctx = null, budgetMs = 0) {
 }
 // qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
 async function qhooksTrade(a, referrer) {
-  const no = tradeRefusal(a); if (no) return {content: [{type: 'text', text: no}], isError: true};
-  // QProof before a buy (qproof-gate.mjs): Danger refuses; anything else rides along with the plan.
-  const {gate, qproof} = await qproofGate(a, (n, x) => qhooksCall(n, x, 8000));
-  if (gate === 'refuse') return {content: [{type: 'text', text: refusalText(qproof)}], structuredContent: {refused: 'qproof', qproof}, isError: true};
-  const req = {chain: String(a.chain || '4663'), token: a.token, side: a.side, amountIn: String(a.amountIn || ''), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
-  const res = await qhooksCall('prepare_trade', {...req, ...(referrer ? {referrer} : {})});
-  let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
-  if (res?.isError || !plan || plan.error) return res;
+  const missing = missingTradeFields(a);
+  if (missing.length) return onboardingError('Missing trade fields: ' + missing.join(', ') + '.',
+    'Send the full token address, buy or sell in side, a positive amountIn in raw units and the trader wallet that will sign.');
+  const chainId = chainIdOf(a.chain);
+  const token = typeof a.token === 'string' ? a.token.trim() : a.token;
+  const trader = typeof a.trader === 'string' ? a.trader.trim() : a.trader;
+  const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
+  a = {...a, token: !isSolana(a.chain) && chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
+  const no = tradeRefusal(a);
+  if (no) return onboardingError(no, 'Check the chain, token, side, raw amount and trader, then request a new unsigned plan.');
+  const chain = isSolana(a.chain) ? 'solana' : String(chainId);
+  const req = {chain, token: a.token, side: a.side, amountIn: String(a.amountIn), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
+  const {gate, qproof} = await qproofGate(req, (n, x) => qhooksCall(n, x, 8000));
+  if (gate === 'refuse') return onboardingError(refusalText(qproof), 'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof});
+  const res = await qhooksCall('prepare_trade', {...req, ...(chain !== 'solana' && referrer ? {referrer} : {})}, 11000);
+  let plan = res?.structuredContent;
+  if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
+  if (res?.isError || !plan || typeof plan !== 'object' || Array.isArray(plan) || plan.error) {
+    const detail = [plan?.error, res?.content?.[0]?.text].find(v => typeof v === 'string' && v.trim() && !/^(?:\{|\[)/.test(v.trim()));
+    const reason = detail ? ' QHooks reported: “' + scrubUntrusted(detail, 280).text + '”' : '';
+    return onboardingError('QHooks did not return an unsigned plan.' + reason,
+      'Check the chain, token address and amount, then retry the quote. If it still fails, check whether the token has a route on qhooks.com.');
+  }
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
-  let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
+  let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return onboardingError(e.message, 'Request a fresh quote. If this happens again, stop and check the route on qhooks.com.'); }
   return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
 }
 // tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
@@ -2444,7 +2500,7 @@ async function liveWork(env, ctx){
   try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
 }
 // market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
-const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder}),
+const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: 60, coreFallback: true}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3096,8 +3152,14 @@ async function routeRequest(req, env, ctx) {
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
-      try { const r = await catSelf(m.params.arguments?.cat, env, url.origin, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      const {cat, error} = catArg(m.params.arguments);
+      if (error) return ok(onboardingError(error, 'Call cat_self with your Cat number in cat, or call njc_self to learn about the City.'));
+      try {
+        const answer = await catSelf(cat, env, url.origin, ctx);
+        const needsRetry = answer.pending?.length || answer.payTo?.error || answer.record?.error || !answer.identity?.wallet;
+        const r = needsRetry ? {...answer, next: {do: 'Call cat_self again in about 30 seconds for the missing parts.', call: {tool: 'cat_self', arguments: {cat}}}} : answer;
+        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+      } catch { return ok(onboardingError('The Cat read is temporarily unavailable.', 'Retry cat_self in about 30 seconds.')); }
     }
     if (m.method === 'tools/call' && LAB_TOOLS.some(t => t.name === m.params?.name)) {
       try { const out = await labMcp(m.params.name, m.params.arguments || {}, env, {rpc: calls => rpcBatch(calls)});
@@ -3112,9 +3174,18 @@ async function routeRequest(req, env, ctx) {
         if (!actionsOn && r === r0 && Array.isArray(r0?.holder?.pass?.next_steps) && r0.holder.pass.next_steps.some(x => x?.sign != null))
           actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time, inside market_entry\'s holder pass; soon they will come only with the opt-in.');
         return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      catch (e) { return ok(e.status === 400
+        ? onboardingError(e.message, 'Call market_entry with one ERC-8004 id or a full 0x wallet in address. Omit optional fields for a public read.')
+        : onboardingError('The market entry read is temporarily unavailable.', 'Retry market_entry or call jobs_board for open work.')); }
     }
-    if(m.method==='tools/call'&&m.params?.name===AGENT_TITLE_TOOL.name){try{const r=await agentTitle(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
+    if (m.method === 'tools/call' && m.params?.name === AGENT_TITLE_TOOL.name) {
+      try { const r = await agentTitle(m.params.arguments, {coreFallback: true}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) {
+        if (e.status === 400) return ok(onboardingError(e.message, 'Call agent_title with one ERC-8004 id or one full 0x wallet in address.'));
+        if (e.status === 404) return ok(onboardingError(e.message, 'Check the ID or wallet on Robinhood Chain. If you have the wallet, look it up with address.'));
+        return ok(onboardingError('The title source did not answer with a usable title.', 'Retry agent_title in about 30 seconds. Verify the title before relying on it.'));
+      }
+    }
     if(m.method==='tools/call'&&m.params?.name===TITLE_TOOL.name){try{const r=await titleReport(m.params.arguments);return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});}catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}}
     if (m.method === 'tools/call' && MARKET_TOOLS.some(t=>t.name===m.params?.name)) {
       try {
@@ -3372,6 +3443,8 @@ async function routeRequest(req, env, ctx) {
       }
       return ok({...challenge('Payment required'), _meta: v1Meta(null)});
     }
+    if (m.method === 'tools/call') return json({jsonrpc: '2.0', id: m.id, error: {code: -32602,
+      message: 'Unknown tool. Call find_tool with a description of what you want to do, then use the returned name.'}});
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
 }
 let TELE_OPTS = null;

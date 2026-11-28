@@ -76,7 +76,7 @@ test('an address lookup with no agents never certifies its own payee', async () 
   assert.equal(r.payee.wallet, null); assert.equal(r.payee.payTo.exactMatch, false);
   assert.equal(r.payee.status, 'unverified-payee'); assert.equal(r.next.why, 'payee safety');
   const withoutPayTo = await marketEntry({address: WALLET}, deps({title: async () => ({agents: [], stored: {observedAt: new Date(NOW).toISOString(), refreshing: false}})}), {now: NOW});
-  assert.equal(withoutPayTo.next.why, 'agent identity unresolved'); assert.equal(withoutPayTo.next.job, undefined);
+  assert.equal(withoutPayTo.next.why, 'no ERC-8004 agent found'); assert.equal(withoutPayTo.next.job, undefined);
 });
 
 test('a stale matching payee is not a verified current match', async () => {
@@ -92,9 +92,9 @@ test('a blocklisted agent wallet is flagged', async () => {
   assert.equal(r.next.call.tool, 'agent_title'); assert.equal(r.next.call.arguments.to, undefined);
 });
 
-test('no ERC-8004 agent: the next step is registering one; no title is invented', async () => {
+test('no ERC-8004 agent: the next step is checking the lookup; no title is invented', async () => {
   const r = await marketEntry({id: 99999999}, deps({title: async () => { throw Object.assign(Error('No such agent on Robinhood Chain.'), {status: 404}); }}), {now: NOW});
-  assert.equal(r.title.ok, false); assert.equal(r.title.status, 404); assert.equal(r.next.why, 'no ERC-8004 agent found'); assert.match(r.next.do, /0x8004A169FB4a3325136EB29fA0ceB6D2e539a432/);
+  assert.equal(r.title.ok, false); assert.equal(r.title.status, 404); assert.equal(r.next.why, 'no ERC-8004 agent found'); assert.match(r.next.do, /Check the agent ID or wallet address/);
 });
 
 test('holder perks only after a verified key; the pass is read for the VERIFIED address, never the claimed one', async () => {
@@ -107,9 +107,9 @@ test('holder perks only after a verified key; the pass is read for the VERIFIED 
   assert.equal(good.holder.verified, true); assert.equal(good.holder.tier, 'Player'); assert.deepEqual(seen, ['0xverified']); assert.deepEqual(boardHolder, {address: '0xverified', tier: 'Player'});
 });
 
-test('the board being down is reported, not papered over; the next step falls through to the holder key', async () => {
+test('the board being down is reported, not papered over; the next step retries the board', async () => {
   const r = await marketEntry({address: WALLET}, deps({board: async () => { throw Error('down'); }}), {now: NOW});
-  assert.equal(r.work.ok, false); assert.match(r.work.note, /nothing is claimed/); assert.equal(r.next.why, 'holder perks need proof'); assert.equal(r.next.call.tool, 'holder_pass');
+  assert.equal(r.work.ok, false); assert.match(r.work.note, /nothing is claimed/); assert.equal(r.next.why, 'jobs board unavailable'); assert.equal(r.next.call.tool, 'jobs_board');
 });
 
 test('worker: market_entry is listed on the MCP, /entry rejects bad input, llms.txt documents it', async () => {
@@ -122,4 +122,26 @@ test('worker: market_entry is listed on the MCP, /entry rejects bad input, llms.
   assert.equal(bad.status, 400); assert.match((await bad.json()).error, /exactly one/);
   const llms = await (await worker.fetch(new Request('https://x.example/llms.txt'), {}, {waitUntil() {}})).text();
   assert.match(llms, /market_entry\(\{id \| address/); assert.match(llms, /\/entry\?id=/);
+});
+
+test('a stalled title or board returns the available reads and a safe next step', async () => {
+  const stall = () => new Promise(() => {});
+  const options = {now: NOW, readMs: 20, holderMs: 10};
+  const noTitle = await marketEntry({agentId: '7622', payTo: WALLET}, deps({title: stall}), options);
+  assert.equal(noTitle.title.status, 504);
+  assert.equal(noTitle.work.ok, true);
+  assert.equal(noTitle.payee.danger, true);
+  assert.match(noTitle.next.do, /Do not pay/);
+  const noBoard = await marketEntry({id: 7622, holder: 'test'}, deps({board: stall, verifyHolder: stall}), options);
+  assert.equal(noBoard.work.ok, false);
+  assert.equal(noBoard.holder.verified, false);
+  assert.equal(noBoard.next.call.tool, 'jobs_board');
+});
+
+test('wallet-only results and incomplete titles give a usable next step', async () => {
+  const fromWallet = await marketEntry({wallet: WALLET}, deps({title: async () => ({agents: [{agentId: 7622}]})}), {now: NOW});
+  assert.deepEqual(fromWallet.next.call, {tool: 'market_entry', arguments: {id: 7622}});
+  const incomplete = await marketEntry({id: 7622, payTo: WALLET}, deps({title: async () => title({partial: true})}), {now: NOW});
+  assert.equal(incomplete.payee.status, 'stale-title-match');
+  assert.match(incomplete.next.do, /Do not pay/);
 });

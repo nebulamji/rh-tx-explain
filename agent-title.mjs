@@ -2,6 +2,8 @@
 // By id: the full title (holder, controller under Standard No. 1, holdings, open allowances, Priors credit, income, reviews).
 // By address: the agents that wallet holds or acts as, from the stored registry. No auth forwarding.
 import {brainchainRecordForAgent} from './brainchain.mjs';
+import {readDeadline} from './read-deadline.mjs';
+import {agentRef} from './tool-input.mjs';
 const SITE = 'https://newjazzcity.pages.dev';
 // Freshness (slime's review, P0-2d): a stored title older than this is read again live (?fresh=1) before it's served; if
 // that read fails, the stored one comes back marked stale with a warning, never passed off as current.
@@ -14,34 +16,45 @@ async function readCapped(r, cap = 131072) {
   const reader = r.body?.getReader(); if (!reader) throw Error('Empty title');
   let n = 0, s = ''; const d = new TextDecoder();
   try { for (;;) { const {done, value} = await reader.read(); if (done) break; n += value.length; if (n > cap) throw Error('Oversized title'); s += d.decode(value, {stream: true}); } s += d.decode(); }
-  finally { await reader.cancel().catch(() => {}); }
+  finally { void reader.cancel().catch(() => {}); }
   return JSON.parse(s);
 }
-export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a)} = {}) {
-  const keys = args && typeof args === 'object' && !Array.isArray(args) ? Object.keys(args) : [];
-  const byId = keys.length === 1 && keys[0] === 'id' && Number.isSafeInteger(args.id) && args.id >= 1;
-  const byAddr = keys.length === 1 && keys[0] === 'address' && /^0x[0-9a-fA-F]{40}$/.test(args.address || '');
-  if (!byId && !byAddr) throw Object.assign(Error('Pass exactly one of id (ERC-8004 agent id) or address (0x wallet).'), {status: 400});
-  const src = byId ? `${SITE}/api/public/agent?id=${args.id}` : `${SITE}/api/public/agents?address=${args.address}`;
-  const read = async url => {
-    const r = await fetcher(url, {redirect: 'manual', signal: AbortSignal.timeout(45000), headers: {accept: 'application/json'}});
-    if (r.status === 404) { const e = await readCapped(r).catch(() => ({})); throw Object.assign(Error(e.error || 'No such agent on Robinhood Chain.'), {status: 404}); }
+export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 7500, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false} = {}) {
+  const {id, address} = agentRef(args, {tool: 'agent_title'});
+  const byId = id != null, byAddr = address != null;
+  const src = byId ? `${SITE}/api/public/agent?id=${id}` : `${SITE}/api/public/agents?address=${address}`;
+  const read = url => readDeadline(timeoutMs, async signal => {
+    const r = await fetcher(url, {redirect: 'manual', signal, headers: {accept: 'application/json'}});
+    if (r.status === 404) throw Object.assign(Error(byId ? `No ERC-8004 agent ${id} on Robinhood Chain.` : 'No agent found for this wallet.'), {status: 404});
     if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) throw Error('Title source unavailable');
     const d = await readCapped(r);
-    if (d.chainId !== 4663) throw Error('Invalid title source');
-    if (byId && (d.schema !== 'njc-agent-title/v1' || d.agentId !== args.id)) throw Error('Invalid title source');
-    if (byAddr && (d.schema !== 'njc-agent-core/v1' || !Array.isArray(d.agents))) throw Error('Invalid title source');
+    if (d?.chainId !== 4663) throw Error('Invalid title source');
+    if (byId && (d.schema !== 'njc-agent-title/v1' || d.agentId !== id)) throw Error('Invalid title source');
+    if (byAddr && (d.schema !== 'njc-agent-core/v1' || !Array.isArray(d.agents) || d.agents.some(x => !x || typeof x !== 'object'))) throw Error('Invalid title source');
     return d;
-  };
-  let data = await read(src), freshness;
+  });
+  let data, freshness;
+  try { data = await read(src); } catch (error) {
+    if (!byId || !coreFallback || error.status === 404) throw error;
+    const core = await readDeadline(1800, async signal => {
+      const response = await fetcher(`${SITE}/api/public/agents?id=${id}`, {redirect: 'manual', signal, headers: {accept: 'application/json'}});
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
+      return readCapped(response);
+    }).catch(() => null);
+    if (core?.schema !== 'njc-agent-core/v1' || core.chainId !== 4663 || core.agentId !== id) throw error;
+    return {schema: 'njc-agent-title-pending/v1', chainId: 4663, agentId: id, partial: true, page: `${SITE}/title/${id}`,
+      next: {do: 'The registry has this agent. Retry agent_title in about 30 seconds for the full title before relying on its wallet or control.',
+        call: {tool: 'agent_title', arguments: {id}}}};
+  }
   const age = Number(data.stored?.ageMinutes);
-  if (byId && Number.isFinite(age) && age > TITLE_MAX_AGE_MIN) {
+  if (byId && Number.isFinite(age) && age > maxAgeMinutes) {
     const live = await read(src + '&fresh=1').catch(() => null);
     if (live) { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
     else freshness = {observedAt: data.stored.observedAt ?? null, ageMinutes: age, stale: true,
       warning: `This title is ${Math.round(age / 60)} hours old and a live read failed: recent changes (a sale, new allowances, payments) may be missing. Read it again before you rely on it.`};
   } else if (byId) freshness = {observedAt: data.stored?.observedAt ?? data.observedAt ?? null, ageMinutes: Number.isFinite(age) ? age : 0, refreshed: !data.stored};
   // A BrainChain worker's paid and refunded tasks, read from BrainChain itself; a failed read leaves the title as it is.
-  const brainchain = byId && data.card ? await brainchainRecordForAgent(args.id, data.card, fetcher).catch(() => null) : null;
-  return {...(freshness?.stale ? {stale: true, warning: freshness.warning} : {}), ...data, ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${SITE}/title/${args.id}` : `${SITE}/title/${args.address}`};
+  const brainchain = byId && data.card ? await readDeadline(1500, signal => brainchainRecordForAgent(id, data.card, (url, options) => fetcher(url, {...options, signal}))).catch(() => null) : null;
+  const incomplete = data.complete === false || data.verdict === 'INCOMPLETE';
+  return {...(freshness?.stale ? {stale: true, warning: freshness.warning, next: {do: 'Retry agent_title before relying on the stored title.'}} : {}), ...data, ...(incomplete ? {partial: true, next: {do: 'The title is incomplete. Retry agent_title before relying on its wallet or control.'}} : {}), ...(byAddr ? {next: data.agents.length ? {do: 'Choose an agent ID from the list and call agent_title with that id.'} : {do: 'Check the wallet address and chain. If you only need open work, call jobs_board.'}} : {}), ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${SITE}/title/${id}` : `${SITE}/title/${address}`};
 }

@@ -12,8 +12,29 @@ test('by id returns the full title with its page; by address the wallet\'s agent
   assert.deepEqual(w.agents, []);
 });
 test('rejects bad input, a mismatched source and a missing agent', async () => {
-  for (const bad of [{}, {id: 0}, {id: 1, address: '0x' + '1'.repeat(40)}, {address: 'nope'}, {id: 1, x: 2}, null, [1]]) await assert.rejects(agentTitle(bad, {fetcher: async () => res(200, {})}), /exactly one/);
+  for (const bad of [{}, {id: 0}, {id: 1, address: '0x' + '1'.repeat(40)}, {address: 'nope'}, {id: 1, x: 2}, null, [1]]) await assert.rejects(agentTitle(bad, {fetcher: async () => res(200, {})}), {status: 400});
   await assert.rejects(agentTitle({id: 5}, {fetcher: async () => res(200, {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 6})}), /Invalid/);
   await assert.rejects(agentTitle({id: 5}, {fetcher: async () => res(404, {error: 'No ERC-8004 agent 5 on Robinhood Chain.'})}), /No ERC-8004 agent 5/);
   assert.equal(AGENT_TITLE_TOOL.inputSchema.additionalProperties, false);
+});
+
+test('a slow cold title returns a pending answer only if the registry confirms the ID', async () => {
+  let sourceSignal;
+  const r = await agentTitle({agentId: '#164'}, {timeoutMs: 20, coreFallback: true, fetcher: async (url, {signal}) => {
+    if (url.includes('/agents?')) return res(200, {schema: 'njc-agent-core/v1', chainId: 4663, agentId: 164, wallet: 'unverified'});
+    sourceSignal = signal;
+    return new Response(new ReadableStream({start() {}}), {headers: {'content-type': 'application/json'}});
+  }});
+  assert.equal(sourceSignal.aborted, true);
+  assert.equal(r.partial, true);
+  assert.equal(r.wallet, undefined);
+  assert.deepEqual(r.next.call.arguments, {id: 164});
+});
+
+test('a stalled refresh returns the stored title with a stale marker and a retry', async () => {
+  const stored = {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, stored: {ageMinutes: 400}};
+  const r = await agentTitle({id: 164}, {timeoutMs: 20, fetcher: url => url.includes('fresh=1')
+    ? new Promise(() => {}) : res(200, stored)});
+  assert.equal(r.freshness.stale, true);
+  assert.match(r.next.do, /Retry agent_title/);
 });

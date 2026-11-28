@@ -1,3 +1,4 @@
+import {readDeadline} from './read-deadline.mjs';
 // Market entry: one free read for ANY agent or wallet on Robinhood Chain, not only JazzCats. Before an agent takes work
 // or a holder pays an agent, it answers five things from the City's existing reads, each with its own provenance:
 //   1. title and control (agent_title), with how old the snapshot is and whether it is still refreshing;
@@ -6,6 +7,7 @@
 //   4. holder benefits only with a verified holder key (holder_pass); otherwise the public tier and how to prove one;
 //   5. exactly one next step, prepared and unsigned.
 // Reads only: it signs, pays, posts and trades nothing. Freshness is reported, never assumed.
+import {agentRef} from './tool-input.mjs';
 export const FRESH_MINUTES = 60;
 const ADDR = /^0x[0-9a-fA-F]{40}$/, LANES = ['security', 'qa', 'monitor', 'build'];
 export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for any agent or wallet on Robinhood Chain: title, payee safety, work, holder perks, next step',
@@ -19,16 +21,11 @@ export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for
 
 const lc = a => String(a || '').toLowerCase();
 export function parseEntryArgs(a = {}) {
-  if (!a || typeof a !== 'object' || Array.isArray(a)) throw Object.assign(Error('Pass id (ERC-8004 agent id) or address (0x wallet).'), {status: 400});
-  const allowed = ['id', 'address', 'payTo', 'holder', 'lane'], extra = Object.keys(a).filter(k => !allowed.includes(k));
-  if (extra.length) throw Object.assign(Error('Unknown input: ' + extra.join(', ')), {status: 400});
-  const id = a.id == null || a.id === '' ? null : Number(a.id), address = a.address ? String(a.address) : null;
-  if ((id == null) === (address == null)) throw Object.assign(Error('Pass exactly one of id (ERC-8004 agent id) or address (0x wallet).'), {status: 400});
-  if (id != null && !(Number.isSafeInteger(id) && id >= 1)) throw Object.assign(Error('id is a positive ERC-8004 agent id.'), {status: 400});
-  if (address != null && !ADDR.test(address)) throw Object.assign(Error('address is a 0x wallet (40 hex characters).'), {status: 400});
-  if (a.payTo != null && !ADDR.test(String(a.payTo))) throw Object.assign(Error('payTo is a full 0x address (40 hex characters).'), {status: 400});
-  if (a.lane && !LANES.includes(a.lane)) throw Object.assign(Error('lane is ' + LANES.join(', ') + '.'), {status: 400});
-  return {id, address, payTo: a.payTo ? String(a.payTo) : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
+  const {id, address} = agentRef(a, {tool: 'market_entry', also: ['payTo', 'holder', 'lane']});
+  if (a.payTo != null && (typeof a.payTo !== 'string' || !ADDR.test(a.payTo.trim()))) throw Object.assign(Error('payTo is a full 0x address (40 hex characters).'), {status: 400});
+  if (a.holder != null && typeof a.holder !== 'string') throw Object.assign(Error('holder is a holder key string. Omit holder for the public read.'), {status: 400});
+  if (a.lane != null && a.lane !== '' && !LANES.includes(a.lane)) throw Object.assign(Error('lane is ' + LANES.join(', ') + '.'), {status: 400});
+  return {id, address, payTo: a.payTo ? a.payTo.trim() : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
 }
 
 // The title's own clock: when it was observed, how many minutes old that is, whether the source says it is refreshing.
@@ -40,7 +37,7 @@ export function titleView(t, now) {
   // after `now`, which was taken before the read: up to 10 minutes ahead counts as 0 minutes old (Codex #239).
   const live = t.freshness?.refreshed === true && Number.isFinite(at) && at > now && at - now <= 10 * 60000;
   const ageMinutes = Number.isFinite(at) && (at <= now || live) ? Math.max(0, Math.round((now - at) / 60000)) : null;
-  const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing;
+  const refreshing = t.stored?.refreshing === true, fresh = ageMinutes != null && ageMinutes <= FRESH_MINUTES && !refreshing && !t.partial && !t.freshness?.stale;
   const agent = t.agentId ?? (Array.isArray(t.agents) && t.agents.length === 1 ? t.agents[0]?.agentId ?? null : null);
   return {source: 'agent_title', observedAt, ageMinutes, refreshing, fresh,
     note: fresh ? `Observed ${ageMinutes} min ago.` : `Snapshot from ${observedAt || 'an unknown time'}${ageMinutes != null ? ` (${ageMinutes} min old)` : ''}${refreshing ? ', and the source is refreshing it' : ''}: re-read before relying on it.`,
@@ -86,12 +83,17 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
     return {why: 'payee safety', do: `Do not pay the proposed payee or use any blocklisted wallet. ${reason} Re-read the agent title and independently verify a safe full address before any send_check or payment.`,
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
-  if (titleError?.status === 404) return {why: 'no ERC-8004 agent found', do: 'Register an ERC-8004 identity on Robinhood Chain (registry eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432) so buyers and boards can read its title, then read this again.',
-    call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
-  if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Refresh and re-read agent_title before relying on control, matching a payee, or taking work.',
-    call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
-  if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'This wallet lookup did not resolve a unique agent ID and its wallet title. Choose an agent ID from the lookup and read agent_title by ID before taking work or paying.',
-    call: {tool: 'agent_title', arguments: title.agentId ? {id: title.agentId} : {address: subject.address}}};
+  if (titleError?.status === 404 || title?.agents?.length === 0) return {why: 'no ERC-8004 agent found',
+    do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, call jobs_board.',
+    call: {tool: 'jobs_board', arguments: {}}};
+  if (title?.agents?.length) return {why: 'choose an agent ID',
+    do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
+    ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId}}} : {})};
+  if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry agent_title before relying on control, matching a payee, or taking work.',
+    call: {tool: 'agent_title', arguments: subject}};
+  if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
+    call: {tool: 'agent_title', arguments: subject}};
+  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: {}}};
   const job = work?.take?.[0];
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
     job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
@@ -101,18 +103,23 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
   return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: {}}};
 }
 
-export async function marketEntry(args, deps, {now = Date.now()} = {}) {
+export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, holderMs = 2500} = {}) {
   const a = parseEntryArgs(args), subject = a.id != null ? {id: a.id} : {address: a.address};
-  const h = a.holder ? await deps.verifyHolder(a.holder).catch(() => null) : null; // proof first: perks and first look only for a verified key
-  const [t, b] = await Promise.all([deps.title(subject).then(x => ({x}), e => ({e})), deps.board({lane: a.lane, holder: h}).catch(() => null)]);
-  const title = t.x ? titleView(t.x, now) : null, titleError = t.e ? {status: t.e.status || 502, message: String(t.e.message || t.e)} : null;
+  const holderRead = a.holder ? readDeadline(holderMs, () => deps.verifyHolder(a.holder)).catch(() => null) : Promise.resolve(null);
+  const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
+  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(() => null);
+  const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
+  const [t, b, h, pass] = await Promise.all([titleRead, boardRead, holderRead, passRead]);
+  const title = t.x ? titleView(t.x, now) : null;
+  const titleError = t.e ? {status: t.e.status || (t.e.name === 'TimeoutError' ? 504 : 502),
+    message: t.e.status === 404 ? 'No agent found for this lookup.' : 'The title source did not return a usable title.'} : null;
   // A caller-supplied address is not proof that agent_title resolved a wallet.
   // Never make payTo look safe merely because it matches the user's own input.
   const wallet = title?.wallet || null;
   const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike, titleFresh: !!title?.fresh});
   const work = workView(b);
   let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free job posting) need a verified holder key.'};
-  if (h) { const pass = await deps.holderPass(h.address).catch(() => null); holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass}; }
+  if (h) holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass};
   return {schema: 'njc-market-entry/v1', observedAt: new Date(now).toISOString(), subject,
     title: title ? {ok: true, ...title} : {ok: false, error: titleError?.message, status: titleError?.status},
     payee, work, holder, next: nextStep({subject, title, titleError, payee, work, holder}),
