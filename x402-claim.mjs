@@ -30,11 +30,11 @@ function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes
 // HEY retest note: an EVM payment must carry exactly what EIP-3009 signs, checked before any facilitator sees it, so one
 // authorization can never be claimed under two spellings (a short nonce used to fall back to a hash of the header).
 export function payloadShapeError(payload) {
-  // A Solana payment is the signed transaction: it must carry one with a readable message (tg-4d review §9.1).
+  // A Solana payment is the signed transaction: it must carry one (tg-4d review §9.1). The facilitator verifies it;
+  // its EVM-style fields, if any, are never read.
   if (family(payload?.accepted?.network ?? payload?.network) === 'solana') {
-    const t = payload?.payload?.transaction;
-    let m = null; try { m = typeof t === 'string' && t ? solanaMessage(t) : null; } catch { m = null; }
-    return m ? null : 'Bad payment: a Solana payment must carry its signed transaction.';
+    const p = payload?.payload, t = typeof p === 'string' ? p : p?.transaction;
+    return typeof t === 'string' && t ? null : 'Bad payment: a Solana payment must carry its signed transaction.';
   }
   const a = payload?.payload?.authorization;
   if (!a || typeof a !== 'object') return 'Bad payment: no EIP-3009 authorization.';
