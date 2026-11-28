@@ -110,11 +110,11 @@ test('bull_deal decodes and pins Bull\'s steps: agreements contract, exact appro
     steps: [{transaction: {from: PAYER, to: USDG, data: '0x095ea7b3' + aw(evil) + MAX, value: '0'}}, {transaction: {from: PAYER, to: evil, data: '0xdeadbeef', value: '0x56bc75e2d63100000'}}]}));}}), /does not create the agreement/);
   await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[0].transaction.data = '0x095ea7b3' + aw(AGREEMENTS) + MAX; })}), /exactly the amount/);
   await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[0].transaction.data = '0x095ea7b3' + aw(evil) + w(5_000_000n); })}), /exactly the amount/);
-  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: evil, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1}); })}), /not this deal/);
-  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: evil}], fee: FEE, quoteExpiry: 1}); })}), /not the payer or the arbiter/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: evil, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1, sig: '0x' + 'cd'.repeat(65)}); })}), /not this deal/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: evil}], fee: FEE, quoteExpiry: 1, sig: '0x' + 'cd'.repeat(65)}); })}), /not the payer or the arbiter/);
   await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[1].transaction.value = '100000000000000000000'; })}), /quoted fee/);
   await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s.unshift({transaction: {from: PAYER, to: evil, data: '0x', value: '0'}}); })}), /extra steps/);
-  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 9 * 86400, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1}); })}), /expires/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 9 * 86400, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1, sig: '0x' + 'cd'.repeat(65)}); })}), /expires/);
   const ok = await bullDealPlan(args, {fetch: tamper(() => {})}); assert.equal(ok.steps.length, 2, 'the true deal still passes');
 });
 
@@ -127,4 +127,15 @@ test('Codex #256: a createAgreement with a shifted or out-of-range offset, or a 
   assert.throws(() => decodeCreateAgreement(sel + w(64 * 1000) + body.slice(64)), /bad offset/, 'offset past the end');
   const dirty = sel + body.slice(0, 128) + 'ff'.repeat(12) + body.slice(128 + 24);
   assert.throws(() => decodeCreateAgreement(dirty), /bad address/, 'payee word with high bits set');
+});
+
+test('Codex #256 (round 2): truncated calldata (no signature, or a condition cut short) is refused', async () => {
+  const {decodeCreateAgreement} = await import('./bull-deal.mjs');
+  const good = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: 1800000000, termsHash: hash('x'), conditions: [{kind: 1, by: PAYER, data: '0x' + 'ee'.repeat(40)}], fee: FEE, quoteExpiry: 1, sig: '0x' + 'cd'.repeat(65)});
+  assert.ok(decodeCreateAgreement(good));
+  const words = (good.length - 10) / 64, cut = k => good.slice(0, 10 + 64 * (words - k));
+  assert.throws(() => decodeCreateAgreement(cut(3)), /short quote signature|short createAgreement|bad offset/, 'the signature cut off');
+  assert.throws(() => decodeCreateAgreement(cut(4 + 3)), /short|bad offset/, 'cut right after quoteExpiry');
+  const noSig = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: 1800000000, termsHash: hash('x'), conditions: [], fee: FEE, quoteExpiry: 1, sig: '0x'});
+  assert.throws(() => decodeCreateAgreement(noSig), /no quote signature/);
 });

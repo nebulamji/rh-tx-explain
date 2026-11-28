@@ -54,7 +54,12 @@ export function decodeCreateAgreement(data) {
   const t1 = at(W(0)), t2 = at(W(1));
   const c0 = t1 + at(W(t1 + 5)), n = Number(W(c0)); if (n > 16) throw new Error('too many conditions');
   const conditions = [];
-  for (let i = 0; i < n; i++) { const e = c0 + 1 + at(W(c0 + 1 + i)); conditions.push({kind: Number(W(e)), by: addr(W(e + 1))}); }
+  // Codex #256: every dynamic part must be present and inside the calldata (each condition's data, the quote's signature),
+  // or the contract's own decoder would reject the call after the approve went through.
+  const bytesAt = (base, offWord, what) => { const start = base + at(W(offWord)), len = W(start);
+    if (len > 4096n || start + 1 + Number((len + 31n) / 32n) > words) throw new Error(`short ${what} in createAgreement`); return Number(len); };
+  for (let i = 0; i < n; i++) { const e = c0 + 1 + at(W(c0 + 1 + i)); W(e + 3); bytesAt(e, e + 2, 'condition data'); conditions.push({kind: Number(W(e)), by: addr(W(e + 1))}); }
+  if (bytesAt(t2, t2 + 2, 'quote signature') === 0) throw new Error('no quote signature in createAgreement');
   return {payee: addr(W(t1)), asset: addr(W(t1 + 1)), amount: W(t1 + 2), expiry: Number(W(t1 + 3)), termsHash: '0x' + W(t1 + 4).toString(16).padStart(64, '0'),
     conditions, fee: W(t2), quoteExpiry: Number(W(t2 + 1))};
 }
