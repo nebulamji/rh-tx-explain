@@ -112,3 +112,15 @@ test('worker: /orbio/callback sets the browser cookie and shows whose Cat; /orbi
   assert.match(await post({cookie, origin}), /runs on your Orbio balance/);
   assert.equal(db.prepare('SELECT wallet FROM njc_orbio_grants WHERE cat=7').get().wallet, VICTIM.toLowerCase());
 });
+
+test('cancelling a pending reconnect of the already-connected account does not revoke it (Codex #253)', async t => {
+  const f = fixture(t, {email: true}), s1 = await f.start();
+  const first = await orbioCallback({code: 'c1', state: s1}, f.deps, {cookie: 'browser-one-cookie-000001'});
+  await orbioConfirm({id: first.pending.id, cookie: 'browser-one-cookie-000001', accept: true}, f.deps);
+  assert.ok(f.grant(), 'connected with the email account');
+  const s2 = await f.start(), again = await orbioCallback({code: 'c2', state: s2}, f.deps, {cookie: 'browser-one-cookie-000001'});
+  const n = f.calls.filter(u => u === ORBIO.revoke).length;
+  await orbioConfirm({id: again.pending.id, cookie: 'browser-one-cookie-000001', accept: false}, f.deps);
+  assert.equal(f.calls.filter(u => u === ORBIO.revoke).length, n, 'same account (sub): no revoke');
+  assert.ok(f.grant(), 'the working connection stays');
+});

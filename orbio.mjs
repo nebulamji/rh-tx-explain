@@ -585,7 +585,13 @@ export async function orbioConfirm({id, cookie, accept} = {}, deps) {
   const took = await deps.db.prepare('DELETE FROM njc_orbio_pending WHERE id=? AND browser=?').bind(p.id, p.browser).run();
   if (!took?.meta?.changes) throw Error('That sign-in is unknown or already confirmed or cancelled.');
   const t = await unseal(p.sealed, c.tokenKey);
-  const revoke = () => deps.fetcher(ORBIO.revoke, {method: 'POST', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/x-www-form-urlencoded',
+  // Orbio's revoke ends the whole app connection for that Orbio account, so a pending reconnect of the account the Cat is
+  // already connected with (same sub or wallet) is dropped without a revoke, or it would cut the working connection too
+  // (Codex #253).
+  const old = await loadGrant(deps.db, p.cat).catch(() => null);
+  let oldSub = null; if (old) try { oldSub = (await deps.db.prepare('SELECT sub FROM njc_orbio_grants WHERE cat=?').bind(p.cat).first())?.sub ?? null; } catch {}
+  const sameAccount = !!old && ((!!oldSub && !!p.sub && oldSub === p.sub) || (!!old.wallet && !!p.wallet && lower(old.wallet) === lower(p.wallet)));
+  const revoke = () => sameAccount ? Promise.resolve(null) : deps.fetcher(ORBIO.revoke, {method: 'POST', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/x-www-form-urlencoded',
     authorization: 'Basic ' + btoa(c.clientId + ':' + c.clientSecret)}, body: new URLSearchParams({token: t.refresh, token_type_hint: 'refresh_token'}).toString()}).catch(() => null);
   if (!accept) { await revoke(); return {schema: 'njc-cat-orbio-cancelled/v1', cat: p.cat, connected: false, note: 'Cancelled: nothing was connected, and Orbio\'s access for this sign-in was revoked.'}; }
   if (p.exp < now) { await revoke(); throw Error('That confirmation took longer than 10 minutes, so nothing was connected. Start again from /cat/' + p.cat + '/orbio.'); }

@@ -98,3 +98,25 @@ test('settled, but the set fails: a one-time credit replays it free, for that se
   const twice = await buy({'x-set-credit': j.credit.id});
   assert.equal(twice.status, 409);
 });
+
+// Codex #253: a credit outlives a withdrawn offer, and replays only while the Cat is held under the sale's control.
+test('credits: a withdrawn offer doesn\'t void a paid credit; a sale of the Cat does', async () => {
+  log.length = 0; settleOk = true; orbioFails = true;
+  const j = await (await buy({'x-payment': pay()})).json();
+  assert.match(j.credit?.id || '', /^[0-9a-f]{32}$/);
+  sqlite.exec("DELETE FROM njc_orbio_offers WHERE cat=7");
+  orbioFails = false;
+  const again = await buy({'x-set-credit': j.credit.id});
+  assert.equal(again.status, 200, 'replayed without a live offer');
+  // the next credit, then the Cat changes hands: the row's seller no longer matches
+  const text = await (await worker.fetch(new Request(origin + '/cat/7/sets/offer?set=research&price=0.50'), env, {})).json();
+  const fp = /urn:njc:control:(0x[0-9a-f]{64})/.exec(text.sign)[1];
+  sqlite.prepare("INSERT INTO njc_orbio_offers(cat,name,holder,fingerprint,epoch,price,at) VALUES (7,'research',?,?,'3',500000,?)").run('0x' + HOLDER, fp, now());
+  orbioFails = true;
+  const k = await (await buy({'x-payment': pay()})).json();
+  sqlite.prepare("UPDATE njc_set_credits SET epoch='2' WHERE id=?").run(k.credit.id); // as if the sale was made under an earlier ownership
+  orbioFails = false; log.length = 0;
+  const sold = await buy({'x-set-credit': k.credit.id});
+  assert.equal(sold.status, 409); assert.match((await sold.json()).error, /changed hands/);
+  assert.equal(log.filter(x => x === 'orbio').length, 0, 'nothing played on the new holder\'s balance');
+});

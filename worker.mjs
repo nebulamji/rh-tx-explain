@@ -46,7 +46,7 @@ import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {flagHolding} from './fake-tokens.mjs';
-import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
+import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, creditArgs, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL, withTimeout} from './relay-check.mjs';
 import {RELAY_TOOLS, relayTool} from './relay-board.mjs';
@@ -2274,6 +2274,12 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/set' && req.method === 'GET') { count(env, ctx, 'x402-set');
       const cat = url.searchParams.get('cat') || '', name = url.searchParams.get('set') || '', deps = orbioDeps(env);
       if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
+      // A credit (a paid set that failed) replays before any offer check: withdrawing an offer stops new sales, not paid
+      // credits; the replay runs only while the Cat is held under the sale's control (set-credits.mjs, Codex #253).
+      const credit = req.headers.get('x-set-credit');
+      if (credit) return redeemSetCredit(env.QDB, credit, {cat, name}, {argsFor: holder => creditArgs(cat, name, Object.fromEntries(url.searchParams), holder),
+        current: async () => { const [f, c] = await Promise.all([deps.facts(cat), deps.control(cat)]); return {holder: f?.owner, fingerprint: c?.fingerprint, epoch: f?.epoch}; },
+        play: args => sellSet(cat, name, args, deps)});
       let terms; try { terms = await saleTerms(cat, name, Object.fromEntries(url.searchParams), deps); }
       catch (e) { return json({error: e.message, paid: false}, [400, 404, 409].includes(e.status) ? e.status : 503); }
       const setReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: String(terms.price), resource, description: terms.description, mimeType: 'application/json',
@@ -2281,10 +2287,8 @@ async function routeRequest(req, env, ctx) {
       // No holder perks or token payments here: a sold set spends the seller's Orbio balance, so only a verified USDG/USDC
       // payment runs it, and it plays only after that payment has settled (review 2026-11-28 #6). A set that fails after
       // its payment settled leaves the buyer a one-time credit for that same set (set-credits.mjs).
-      const credit = req.headers.get('x-set-credit');
-      if (credit) return redeemSetCredit(env.QDB, credit, {cat, name, args: terms.args}, () => sellSet(cat, name, terms.args, deps));
       const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
-      const failed = (payment, error) => issueSetCredit(env.QDB, {cat, name, args: terms.args, payment, error});
+      const failed = (payment, error) => issueSetCredit(env.QDB, {cat, name, args: terms.args, seller: terms.seller, payment, error});
       if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed});
       const payer = await salePayer(header);
       if (!await saleClaim(env.QDB, cat, payer, Math.floor(Date.now() / 1000))) return json({error: 'A sale to this payer from this Cat is already running; wait for it to finish. Nothing was charged.', paid: false}, 409);

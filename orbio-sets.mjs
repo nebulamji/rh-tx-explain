@@ -412,7 +412,14 @@ export async function saleTerms(cat, name, query, deps) {
   if (budget.left < need) throw fail(`JazzCat #${cat}'s Orbio budget cannot cover the ${name} set right now. Try again after its budget resets. Nothing was charged.`, 409);
   const bal = await loadBalance(deps.db, cat, offer.holder).catch(() => null);
   if (bal?.available != null && bal.available < set.cap) throw fail(`JazzCat #${cat}'s holder's Orbio balance cannot cover the ${name} set right now. Nothing was charged.`, 409);
-  return {price: offer.price, args, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance after your payment settles; if it then fails, you get a one-time credit to play it again free (X-SET-CREDIT). The seller keeps only a digest and the cost, never what you asked.`};
+  return {price: offer.price, args, seller: {holder: offer.holder, fingerprint: offer.fingerprint, epoch: String(offer.epoch)}, description: `JazzCat #${cat} plays its ${name} set: ${set.gives} Played on its holder's Orbio balance after your payment settles; if it then fails, you get a one-time credit to play it again free (X-SET-CREDIT). The seller keeps only a digest and the cost, never what you asked.`};
+}
+// A credit's replay (set-credits.mjs): the same arguments checked as the sale checked them, for the holder the sale was
+// made under, with or without a live offer (a paid credit outlives a withdrawn offer; Codex #253).
+export function creditArgs(cat, name, query, holder) {
+  const set = setOf(name);
+  if (name === 'wallet' && !query?.address) throw fail('address is required: the wallet you want briefed.', 400);
+  return set.check(query || {}, {holder: lower(holder), cat: Number(cat)});
 }
 // The work behind a sale, after the buyer's payment is verified and before it settles.
 export async function sellSet(cat, name, args, deps) {
