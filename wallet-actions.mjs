@@ -14,8 +14,9 @@ export const ESCROWS = {'0x7ab58faae65efcf0037635382caa546eac233da6': 'Bull agre
 // contract can emit a Transfer or Approval naming a Cat's wallet, so:
 //  - the Cat's own actions (trades, approvals, payments) count only when the transaction was sent TO the Cat's wallet (its
 //    holder's execute()) or to the pinned autoportfolio policy that executes through it inside the holder's grant;
-//  - a payout counts only when a pinned token emitted the Transfer from an escrow and the transaction was sent to that escrow,
-//    or Bull's agreements contract itself emitted Released(id, payee = the wallet) in a transaction sent to it.
+//  - a payout counts only when a pinned token (USDG, $JAZZ) emitted the Transfer out of a pinned escrow, or Bull's agreements
+//    contract itself emitted Released(id, payee = the wallet). Those emitters can't be faked, and release is permissionless, so
+//    who sent the transaction doesn't matter (Codex #235 r4: a payer or arbiter may release through a Safe or a Cat wallet).
 export const EXECUTORS = new Set(['0x6b08703b278fd9b0151fe9a49d867865c72a35bd']); // CatGuardedAutoportfolioPolicy (Robinhood Chain)
 export const PAY_TOKENS = new Set(['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc']); // USDG, $JAZZ
 export const BULL_RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392'; // Released(uint256 id, address payee) on Bull agreements
@@ -59,8 +60,8 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
       out.referrals.push({referrer: addr(t[1]), referrerIs: LABELS[addr(t[1])] || null, credit: amt(v, c)}); }
     else if (viaWallet && t[0] === TOPICS.approval && addr(t[1]) === w) out.approvals.push({token: a, spender: addr(t[2]), spenderIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
     else if (viaWallet && t[0] === TOPICS.transfer && t.length === 3 && addr(t[1]) === w) out.payments.push({token: a, to: addr(t[2]), toIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])] && sentTo === addr(t[1])) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (a === BULL_AGREEMENTS && sentTo === BULL_AGREEMENTS && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !out.received.some(r => r.from === BULL_AGREEMENTS)) out.received.push({from: BULL_AGREEMENTS, fromIs: ESCROWS[BULL_AGREEMENTS], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
+    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])]) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (a === BULL_AGREEMENTS && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !out.received.some(r => r.from === BULL_AGREEMENTS)) out.received.push({from: BULL_AGREEMENTS, fromIs: ESCROWS[BULL_AGREEMENTS], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
   }
   // a swap's own token legs (the wallet paying the router inside the trade) are the trade, not a separate payment
   if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER);

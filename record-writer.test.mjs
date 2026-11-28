@@ -61,7 +61,9 @@ test('one transaction on two Cats: the qHooks escrow pays Cat A and Cat B in one
 });
 test('Codex #235: forged events prove nothing; a real payout counts only from a pinned token, from the escrow that was called', async () => {
   const db = fresh(), c = chain();
-  for (const k of ['6', '7', '8']) await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H(k), rpc: c.rpc}), e => e.status === 422, 'forged ' + k);
+  for (const k of ['6', '7']) await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H(k), rpc: c.rpc}), e => e.status === 422, 'forged ' + k);
+  // Codex #235 r4: the real USDG Transfer out of Bull, released through some other contract (a Safe, a Cat wallet), is a real payout
+  const viaCaller = await recordAction({db, cat: 7, wallet: A, tx: H('8'), rpc: c.rpc}); assert.equal(viaCaller.kind, 'escrow-release');
   assert.deepEqual(decodeAction(A, RC.forgedApproval).approvals, []); assert.deepEqual(decodeAction(A, RC.forgedRelease).received, []);
   assert.deepEqual(decodeAction(A, {...RC.trade, to: ATTACKER}).trades, [], 'a router Swap naming the Cat counts only when the Cat wallet sent the transaction');
   const eth = await recordAction({db, cat: 7, wallet: A, tx: H('a'), rpc: c.rpc});
