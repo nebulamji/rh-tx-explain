@@ -1747,6 +1747,9 @@ export const ACTIONS = Object.freeze({award_job: true, buy_jazz: true, qhooks_tr
   take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false, relay_cancel: false, cat_call_post: false,
   cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_portal: false, cat_orbio: false, cat_call_plan: false, relay_message: false});
 export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, name);
+// holder_pass on a read-only connection under enforce (Codex #242): the pass without its signing texts.
+export const hasSignTexts = out => Array.isArray(out?.next_steps) && out.next_steps.some(x => x?.sign != null);
+export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.map(({sign, at, ...x}) => sign == null ? x : {...x, needsActions: 'connect with ?actions=on to get the text to sign here' + (x.signFrom ? ', or GET signFrom' : '')})});
 // Tools that read by default and act in one mode (Codex #242): listed on a read-only connection for their read, but a
 // call whose argument selects the acting mode goes through the same gate as an action tool.
 export const ACTION_MODES = Object.freeze({
@@ -2971,7 +2974,12 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === HOLDER_PASS_TOOL.name) {
-      try { const out = await holderPassFor(env, ctx, m.params.arguments?.address); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      // Codex #242: the holder key's text and the meow-link text are signature preparation. Under enforce, a read-only
+      // connection gets the pass without them (signFrom still points at the site); under warn they come with the notice.
+      try { const full = await holderPassFor(env, ctx, m.params.arguments?.address), signs = hasSignTexts(full);
+        const out = signs && !actionsOn && env.MCP_ACTIONS === 'enforce' ? holderPassReadOnly(full) : full;
+        if (signs && !actionsOn && out === full) actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time; soon they will come only with the opt-in.');
+        return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MEOW_TOOL.name) {

@@ -84,3 +84,16 @@ test('tools added after #242 are classified: bull_release is a destructive actio
   assert.equal(br.annotations.readOnlyHint, false); assert.equal(br.annotations.destructiveHint, true);
   for (const n of ['city_map', 'lab_status', 'lab_board']) { const t = ro.find(x => x.name === n); assert.ok(t, n + ' listed read-only'); assert.equal(t.annotations.readOnlyHint, true); }
 });
+
+// Codex #242 (02:37Z): holder_pass's holder-key text and meow-link text are signature preparation. On a read-only
+// connection under enforce they're left out (signFrom still points at the site); with the opt-in they're included.
+test('holder_pass: signing texts only with the opt-in under enforce; the read itself always works', async () => {
+  const {holderPassReadOnly, hasSignTexts} = await import('./worker.mjs');
+  const full = {tier: 'Member', next_steps: [{do: 'buy $JAZZ', call: {tool: 'buy_jazz'}}, {do: 'use the holder key', sign: 'text', at: 1, signFrom: 'https://s/api/city/holder?address=0xa', send: 'header'}, {do: 'get paid for meows', post: '/meows/link', sign: 'link'}]};
+  assert.equal(hasSignTexts(full), true);
+  const ro = holderPassReadOnly(full);
+  assert.equal(hasSignTexts(ro), false); assert.equal(ro.tier, 'Member');
+  assert.equal(ro.next_steps[1].signFrom, 'https://s/api/city/holder?address=0xa'); assert.match(ro.next_steps[1].needsActions, /actions=on.*signFrom/);
+  assert.equal(ro.next_steps[1].at, undefined); assert.deepEqual(ro.next_steps[0], full.next_steps[0]);
+  assert.equal(hasSignTexts({next_steps: [{do: 'x'}]}), false);
+});
