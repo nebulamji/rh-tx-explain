@@ -8,8 +8,11 @@
 // A Cat's modes (site-v2 /api/city/modes, signed by its holder and bound to its control epoch) limit which kinds of work it
 // takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay is enforced by spend-ledger.mjs before every spend the
 // City makes for a Cat (this round itself spends nothing); kittens is reported, not enforced, here.
+// Dues (plan P3-13, city-dues.mjs): a Cat takes new work only while its Cat Calls ON days are paid ($0.25 a day in $JAZZ,
+// burned); work it already took is still delivered after its days run out.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 import {tierOf} from './tiers.mjs';
+import {duesPaid, RULE as DUES_RULE, USD_PER_DAY as DUES_USD} from './city-dues.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
@@ -130,14 +133,21 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   const modes = await liveModes(db, live).catch(e => { report.errors.push({modes: e.message}); return new Map(); });
   if (modes.size) report.modes = [...modes].map(([cat, m]) => ({cat, ...(m.work ? {work: m.work} : {}), ...(m.maxSpendUsdgPerDay != null ? {maxSpendUsdgPerDay: m.maxSpendUsdgPerDay} : {}), ...(m.kittens ? {kittens: m.kittens} : {}), enforced: m.work ? ['work'] : []}));
 
+  // Dues: only Cats whose Cat Calls ON days are paid take new work this round. A failed read takes no new work (fail closed).
+  let paid = new Set();
+  try { paid = await duesPaid(db, live.map(c => c.cat), Math.floor(t0 / 1000)); } catch (e) { report.errors.push({dues: e.message}); }
+  report.dues = {rule: DUES_RULE, usdPerDay: DUES_USD, paid: [...paid].sort((a, b) => a - b), unpaid: live.map(c => c.cat).filter(c => !paid.has(c))};
+  if (live.length && !paid.size) report.dues.note = 'No Cat in the city has paid its dues, so none takes new work this round.';
+  const takers = live.filter(c => paid.has(c.cat));
+
   // 2. Take open jobs a Cat can do: one Cat per job, the least busy first.
-  if (live.length) {
-    const load = new Map(live.map(c => [c.cat, 0]));
+  if (takers.length) {
+    const load = new Map(takers.map(c => [c.cat, 0]));
     for (const r of (await db.prepare("SELECT b.cat, COUNT(*) n FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded') GROUP BY b.cat").all()).results)
       if (load.has(r.cat)) load.set(r.cat, r.n);
     const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE status='open' AND read IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL) ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
-    const byCat = new Map(live.map(c => [c.cat, c]));
+    const byCat = new Map(takers.map(c => [c.cat, c]));
     // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
     // Cat works one job at a time, so more jobs means more Cats. Read for the least busy MAX_TIER_READS Cats; others count as 0.
     // Skills (KB 11-24): a Cat with the job's skill equipped (and in one of its tier's slots) goes before one without.
@@ -151,7 +161,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
-      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat}]; continue; }
+      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
       if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
       const has = c => skill.get(c)?.has(j.read) ? 1 : 0;

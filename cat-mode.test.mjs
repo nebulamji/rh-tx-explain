@@ -102,6 +102,8 @@ test('review round 1: a failed schedule read is never "no schedules"; a stop tha
   assert.deepEqual(lanesOnly.change.steps.map(s => s.id), ['modes'], 'lanes only needs no schedule read');
   const read = await catMode({cat: 1}, city({setsFail: true}).deps);
   assert.equal(read.now.sets, null); assert.match(read.now.setsNote, /Could not read/);
+  assert.equal(read.now.mode, 'unknown', 'no lanes and unreadable schedules is unknown, never manual');
+  assert.equal((await catMode({cat: 1}, city({setsFail: true, enrolled: true, modes: {work: ['qa']}}).deps)).now.mode, 'auto', 'a lane on is auto either way');
   await assert.rejects(catMode({cat: 1, mode: 'manual'}, city({stopFail: true, schedules: [{id: 's1', set: 'pulse', every: 'daily', argsDigest: dig({query: 'a'})}]}).deps), /stop text/);
   const running = [{id: 's1', set: 'pulse', every: 'daily', argsDigest: dig({query: 'JAZZ'})}];
   const other = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'ETH'}}]}, city({enrolled: true, schedules: running}).deps);
