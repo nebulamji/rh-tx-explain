@@ -1045,7 +1045,7 @@ export const RECORD_TITLE_WAIT_MS = 3000;
 // A budgeted read that would answer "record pending" serves it instead, only while a live read shows the same owner and
 // epoch (never across a sale or a buyback) and it is at most a day old, labelled with when it was read. payTo is never
 // served from it: payout addresses are always read live.
-export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30;
+export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30, LAST_GOOD_CHECK_MS = 1500;
 const lastGoodKey = n => `record:lastgood:v1:${n}`;
 export function servableLastGood(stored, facts, now = Date.now()) {
   if (!stored?.value || !facts?.owner || facts.epoch == null) return null;
@@ -1095,7 +1095,8 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const parts = recordParts(n, env), full = parts.then(x => x.full);
   if (!budgetMs) return full;
   const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
-  const servedP = kv ? Promise.all([storedP, beforeP]).then(([st, f]) => servableLastGood(st, f)) : Promise.resolve(null);
+  // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
+  // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   ctx?.waitUntil?.(full.then(async v => {
     if (v.pending?.length) return;
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
@@ -1107,7 +1108,10 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   }).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
   const v = await budgetedRecord(parts, budgetMs);
-  if (v?.partial) { const lg = await within(servedP, 500, 'lastgood', []); if (lg && lg !== PENDING) return lg; }
+  if (v?.partial && kv) {
+    const lg = await within(Promise.all([storedP, ownerEpochOf(n).catch(() => null)]).then(([st, now]) => servableLastGood(st, now)), LAST_GOOD_CHECK_MS, 'lastgood', []);
+    if (lg && lg !== PENDING) return lg; // else: pending, as before
+  }
   return v;
 }
 // parts resolves to {rest, title, build, full}: the answer within budgetMs, waiting for the title only until titleWaitMs.
