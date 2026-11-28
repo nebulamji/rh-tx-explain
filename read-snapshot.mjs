@@ -8,7 +8,7 @@ const inFlight = new Map();
 export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_000, freshFor = cachedFor, retainIncompleteFor = 0,
   deadline = Date.now() + SNAPSHOT_RESPONSE_MS, clock = Date.now, cache = globalThis.caches?.default,
   validate = () => true, complete = () => true, staleView = value => value}) {
-  const cacheKey = 'https://njc-public-snapshot.cache/v1/' + key;
+  const cacheKey = 'https://njc-public-snapshot.cache/v1/' + key, partialKey = cacheKey + '/incomplete';
   const decorate = (value, at, state) => ({...value,
     freshness: {status: state, observedAt: new Date(at).toISOString(), ageSeconds: Math.max(0, (clock() - at) / 1000)},
     ...(state === 'stale' || state === 'incomplete' ? {next} : {})});
@@ -20,9 +20,9 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
         const value = await read();
         if (!validate(value)) throw Error('Snapshot did not match the requested scope.');
         const at = clock();
-        const ttl = complete(value) ? cachedFor : retainIncompleteFor;
+        const whole = complete(value), ttl = whole ? cachedFor : retainIncompleteFor;
         if (ttl > 0 && cache?.put) {
-          await readDeadline(500, () => cache.put(cacheKey, Response.json({value, at}, {
+          await readDeadline(500, () => cache.put(whole ? cacheKey : partialKey, Response.json({value, at}, {
             headers: {'cache-control': 'public, max-age=' + Math.ceil(ttl / 1000)},
           }))).catch(() => {});
         }
@@ -34,19 +34,19 @@ export async function readSnapshot({key, read, next, waitUntil, cachedFor = 60_0
     return flight;
   };
 
-  const stored = cache?.match ? await readDeadline(Math.min(300, Math.max(0, deadline - Date.now())),
-    async () => (await cache.match(cacheKey))?.json()).catch(() => null) : null;
+  const lookup = k => cache?.match ? readDeadline(Math.min(300, Math.max(0, deadline - Date.now())),
+    async () => (await cache.match(k))?.json()).catch(() => null) : null;
+  const [stored, partial] = await Promise.all([lookup(cacheKey), retainIncompleteFor ? lookup(partialKey) : null]);
   const age = clock() - stored?.at;
-  if (Number.isFinite(age) && age >= 0 && validate(stored.value)) {
-    if (!complete(stored.value) && age < retainIncompleteFor) {
-      if (waitUntil && age >= 5000) refresh().catch(() => {});
-      return decorate(stored.value, stored.at, 'incomplete');
-    }
-  }
   if (Number.isFinite(age) && age >= 0 && age <= cachedFor && validate(stored.value) && complete(stored.value)) {
     if (age <= freshFor) return decorate(stored.value, stored.at, 'cached');
     if (waitUntil) refresh().catch(() => {});
     return decorate(staleView(stored.value), stored.at, 'stale');
+  }
+  const partialAge = clock() - partial?.at;
+  if (Number.isFinite(partialAge) && partialAge >= 0 && partialAge < retainIncompleteFor && validate(partial.value)) {
+    if (waitUntil && partialAge >= 5000) refresh().catch(() => {});
+    return decorate(partial.value, partial.at, 'incomplete');
   }
 
   try {
