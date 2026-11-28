@@ -58,6 +58,7 @@ import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOO
 import {RELAY_TOOLS, relayTool} from './relay-board.mjs';
 import {SEALED_TOOL, sealedTool, sealedRoute} from './sealed-calls-mcp.mjs';
 import {readBurns, PRIZES as BURN_PRIZES, FORMULA as BURN_FORMULA} from './jazz-burns.mjs';
+import {jazzSupply} from './jazz-supply.mjs';
 import {catRevenue, recordOrbioClaim} from './cat-revenue.mjs';
 import {catDues} from './city-dues.mjs';
 import {partnerDoors} from './partner-doors.mjs';
@@ -794,6 +795,15 @@ const catPaid = c => ({paidWith: 'cat-holder', holder: c.address, perk: c.kind, 
 const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'Where $JAZZ creator fees go', description: 'Free. Read from Robinhood Chain at one block: the 3.3% creator tax every $JAZZ trade pays into the Pons fee escrow, and its route. Before 2026-11-24 05:39 UTC it was credited to the City wallet (and claimed); since then to StakeKit\'s splitter, whose permissionless harvest() sends 20% to the $JAZZ staking vault and 80% to its payee in one transaction. The vault keeps a 10% builder share and streams the rest to stakers. Per asset, raw amounts in USDG, every leg reconciled; plus curve trades and the live curve price. $JAZZ is a utility token (tiers and access). Any amount to stakers depends entirely on trading, is never promised, and may be zero. Not an investment.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
 // Cached five minutes at the edge: the fee history is a log scan.
+// One live supply read shared by /jazz/supply, /total and /circulating; cached 60 s at the edge. A failed read is never
+// cached (it throws), so a listing site never sees a stale or partial number as current.
+async function jazzSupplyCached(ctx) {
+  const cache = globalThis.caches?.default, key = new Request('https://jazz-supply.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  if (hit) return hit.json();
+  const v = await jazzSupply({rpc: calls => rpcBatch(calls, OFFICIAL)});
+  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=60'}})).catch(() => {}));
+  return v;
+}
 async function jazzFeesCached(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://jazz-fees.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
@@ -2698,6 +2708,16 @@ async function routeRequest(req, env, ctx) {
         if (url.searchParams.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html')) return burnsPage(r, kind);
         return json(kind === 'leaders' ? {schema: r.schema, observedAt: r.observedAt, block: r.block, season: r.season, leaders: r.leaders} : kind === 'flywheel' ? {schema: 'njc-jazz-flywheel/v1', observedAt: r.observedAt, block: r.block, totalBurned: r.totalBurned, supply: r.supply, burnRate7d: r.burnRate7d, season: r.season, flywheel: r.flywheel, top10: r.leaders.slice(0, 10), note: r.note} : r);
       } catch (e) { return json({error: e.message, execution: false}, 503); }
+    }
+    // $JAZZ supply for listing sites (CoinGecko, CoinMarketCap; KB 11-28): free, public, read live, cached about a minute.
+    if ((url.pathname === '/jazz/supply' || url.pathname === '/jazz/supply/total' || url.pathname === '/jazz/supply/circulating') && req.method === 'GET') {
+      count(env, ctx, 'jazz-supply');
+      let v;
+      try { v = await jazzSupplyCached(ctx); }
+      catch (e) { return url.pathname === '/jazz/supply' ? json({error: String(e?.message || e).slice(0, 200)}, 503)
+        : new Response('unavailable\n', {status: 503, headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store'}}); }
+      if (url.pathname === '/jazz/supply') return new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'}});
+      return new Response(url.pathname.endsWith('/total') ? v.totalSupply : v.circulatingSupply, {headers: {'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'}});
     }
     if (url.pathname === '/agent-flow' && req.method === 'GET') { count(env, ctx, 'agent-flow'); try { return json(await agentFlowSummary({}, {kv: env.USAGE})); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/agent-flow' && req.method === 'GET') return paid(req, url, () => agentFlowFull(flowArgs(url.searchParams), {kv: env.USAGE}), agentFlowReq);
