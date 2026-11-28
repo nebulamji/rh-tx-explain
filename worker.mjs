@@ -1521,7 +1521,8 @@ export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, na
 // call whose argument selects the acting mode goes through the same gate as an action tool.
 export const ACTION_MODES = Object.freeze({
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
-  cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'}});
+  cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
+  cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'}});
 export const isActionCall = (name, args) => isAction(name) || declaredActionNames().has(name) || !!ACTION_MODES[name]?.on(args?.[ACTION_MODES[name].arg]);
 // run_tool dispatches to any tool, so its hints are the conservative ones (Codex #242); find_tool only searches.
 // A tool may declare its own annotations (e.g. #247's lab tools): readOnlyHint false makes it an action like those listed in

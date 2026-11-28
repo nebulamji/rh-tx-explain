@@ -48,10 +48,11 @@ test('Codex #242: a tool whose argument selects an acting mode is gated on that 
   const refused = r => r.result?.isError === true && /read-only unless you connect with \?actions=on/.test(r.result.content[0].text);
   for (const action of ['register', 'message']) assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'sealed_calls', arguments: {action, wallet: '0x' + '1'.repeat(40)}}})), action);
   assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'cat_mode', arguments: {cat: 1, mode: 'auto'}}})));
+  assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'cat_intel', arguments: {cat: 4, price: 1}}})), 'cat_intel with a price prepares a sale offer (Codex #242)');
   assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'cat_mode', arguments: {cat: 1, mode: 'manual'}}}})), 'through run_tool too');
   const real = globalThis.fetch; globalThis.fetch = async () => Response.json({error: 'offline'});
   try {
-    for (const [name, args] of [['sealed_calls', {action: 'read'}], ['sealed_calls', {}], ['cat_mode', {cat: 1}]]) assert.ok(!refused(await rpc(enforce, {method: 'tools/call', params: {name, arguments: args}})), `${name} ${JSON.stringify(args)} reads`);
+    for (const [name, args] of [['sealed_calls', {action: 'read'}], ['sealed_calls', {}], ['cat_mode', {cat: 1}], ['cat_intel', {cat: 4}]]) assert.ok(!refused(await rpc(enforce, {method: 'tools/call', params: {name, arguments: args}})), `${name} ${JSON.stringify(args)} reads`);
     const found = (await rpc(base, {method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'sealed calls early access'}}})).result.structuredContent.tools;
     assert.match(found.find(t => t.name === 'sealed_calls')?.needsActions || '', /register.*needs \?actions=on; reading it doesn't/);
   } finally { globalThis.fetch = real; }
