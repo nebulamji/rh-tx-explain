@@ -15,7 +15,7 @@ import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs'
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
-import {qproofGate, refusalText} from './qproof-gate.mjs';
+import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {catTrade} from './cat-trade.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
@@ -2171,7 +2171,8 @@ async function qhooksTrade(a, referrer) {
   const chain = isSolana(a.chain) ? 'solana' : String(chainId);
   const req = {chain, token: a.token, side: a.side, amountIn: String(a.amountIn), trader: a.trader, ...(a.slippageBps != null ? {slippageBps: a.slippageBps} : {})};
   const {gate, qproof} = await qproofGate(req, (n, x) => qhooksCall(n, x, 8000));
-  if (gate === 'refuse') return onboardingError(refusalText(qproof), 'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof});
+  if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
+    'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
   const res = await qhooksCall('prepare_trade', {...req, ...(chain !== 'solana' && referrer ? {referrer} : {})}, 11000);
   let plan = res?.structuredContent;
   if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
@@ -2528,7 +2529,7 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
   } catch { return c; }
 }
 // market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
-const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES, coreFallback: true}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
+const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3207,7 +3208,7 @@ async function routeRequest(req, env, ctx) {
         : onboardingError('The market entry read is temporarily unavailable.', 'Retry market_entry or call jobs_board for open work.')); }
     }
     if (m.method === 'tools/call' && m.params?.name === AGENT_TITLE_TOOL.name) {
-      try { const r = await agentTitle(m.params.arguments, {timeoutMs: 7500, coreFallback: true}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await agentTitle(m.params.arguments, {timeoutMs: 7500, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) {
         if (e.status === 400) return ok(onboardingError(e.message, 'Call agent_title with one ERC-8004 id or one full 0x wallet in address.'));
         if (e.status === 404) return ok(onboardingError(e.message, 'Check the ID or wallet on Robinhood Chain. If you have the wallet, look it up with address.'));

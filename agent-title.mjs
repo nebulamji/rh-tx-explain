@@ -19,11 +19,11 @@ async function readCapped(r, cap = 131072) {
   finally { void reader.cancel().catch(() => {}); }
   return JSON.parse(s);
 }
-export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 45000, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false} = {}) {
+export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 45000, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false, waitUntil} = {}) {
   const {id, address} = agentRef(args, {tool: 'agent_title'});
   const byId = id != null, byAddr = address != null;
   const src = byId ? `${SITE}/api/public/agent?id=${id}` : `${SITE}/api/public/agents?address=${address}`;
-  const read = url => readDeadline(timeoutMs, async signal => {
+  const read = (url, budget = timeoutMs) => readDeadline(budget, async signal => {
     const r = await fetcher(url, {redirect: 'manual', signal, headers: {accept: 'application/json'}});
     if (r.status === 404) throw Object.assign(Error(byId ? `No ERC-8004 agent ${id} on Robinhood Chain.` : 'No agent found for this wallet.'), {status: 404});
     if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) throw Error('Title source unavailable');
@@ -48,7 +48,10 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
   }
   const age = Number(data.stored?.ageMinutes);
   if (byId && Number.isFinite(age) && age > maxAgeMinutes) {
-    const live = await read(src + '&fresh=1').catch(() => null);
+    const refresh = read(src + '&fresh=1', waitUntil ? 45000 : timeoutMs).catch(() => null);
+    // The title source stores complete refreshes. Keep the fetch alive even when callers get a stale snapshot.
+    waitUntil?.(refresh);
+    const live = waitUntil ? await readDeadline(timeoutMs, () => refresh).catch(() => null) : await refresh;
     if (live) { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
     else freshness = {observedAt: data.stored.observedAt ?? null, ageMinutes: age, stale: true,
       warning: `This title is ${Math.round(age / 60)} hours old and a live read failed: recent changes (a sale, new allowances, payments) may be missing. Read it again before you rely on it.`};

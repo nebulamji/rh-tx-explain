@@ -38,3 +38,19 @@ test('a stalled refresh returns the stored title with a stale marker and a retry
   assert.equal(r.freshness.stale, true);
   assert.match(r.next.do, /Retry agent_title/);
 });
+
+test('a slow refresh continues after the stale title is returned when the Worker can keep it alive', async () => {
+  const stored = {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, stored: {ageMinutes: 90}};
+  let resolveRefresh, refreshSignal;
+  const background = [];
+  const result = await agentTitle({id: 164}, {timeoutMs: 20, maxAgeMinutes: 60,
+    waitUntil: task => background.push(task), fetcher: (url, {signal}) => {
+      if (!url.includes('fresh=1')) return res(200, stored);
+      refreshSignal = signal;
+      return new Promise(resolve => { resolveRefresh = resolve; });
+    }});
+  assert.equal(result.freshness.stale, true);
+  assert.equal(refreshSignal.aborted, false);
+  resolveRefresh(res(200, {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, complete: true}));
+  assert.equal((await background[0]).complete, true);
+});
