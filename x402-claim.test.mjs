@@ -50,3 +50,22 @@ test('claimFor fails closed without a ledger or when the ledger errors, and says
   const a = await claimFor(db, evm(), 'h', '/p'), b = await claimFor(db, evm({note: 1}), 'h2', '/q');
   assert.equal(a.ok, true); assert.equal(b.ok, false); assert.equal(b.status, 409);
 });
+
+// tg-4d deep review §9.1: a Solana payment is keyed to its signed message only. An invented EVM-style authorization on a
+// Solana payload must not give each copy its own claim id (one Solana payment settled many answers).
+test('Solana: a decoy EVM authorization never makes a new claim id; one Solana payment buys one answer', async () => {
+  const msg = new Uint8Array(100).map((_, i) => i), tx = new Uint8Array(1 + 64 + msg.length); tx[0] = 1; tx.set(msg, 65);
+  const b64 = btoa(String.fromCharCode(...tx));
+  const base = {x402Version: 2, accepted: {network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'}, payload: {transaction: b64}};
+  const decoy = n => ({...base, payload: {...base.payload, authorization: {from: '0x' + '11'.repeat(20), nonce: '0x' + n.toString(16).padStart(64, '0'), validBefore: '1'}}});
+  const id = paymentId(base, 'h');
+  assert.match(id, /^solana:msg:[0-9a-f]{64}$/);
+  assert.equal(paymentId(decoy(1), 'h1'), id, 'the decoy authorization is ignored on Solana');
+  assert.equal(paymentId(decoy(2), 'h2'), id);
+  const db = d1(new DatabaseSync(':memory:'));
+  const claims = [await claimFor(db, decoy(1), 'h1', '/x402/riff'), await claimFor(db, decoy(2), 'h2', '/x402/riff'), await claimFor(db, base, 'h3', '/x402/riff')];
+  assert.deepEqual(claims.map(c => c.ok), [true, false, false], 'only the first copy is answered');
+  // a Solana payload without a readable transaction is refused before any claim
+  const bad = await claimFor(db, {x402Version: 2, accepted: {network: 'solana:x'}, payload: {authorization: {from: '0x' + '11'.repeat(20), nonce: '0x' + '22'.repeat(32), validBefore: '1'}}}, 'h4', '/x402/riff');
+  assert.equal(bad.ok, false); assert.equal(bad.status, 402);
+});

@@ -30,7 +30,12 @@ function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes
 // HEY retest note: an EVM payment must carry exactly what EIP-3009 signs, checked before any facilitator sees it, so one
 // authorization can never be claimed under two spellings (a short nonce used to fall back to a hash of the header).
 export function payloadShapeError(payload) {
-  if (family(payload?.accepted?.network ?? payload?.network) === 'solana') return null;
+  // A Solana payment is the signed transaction: it must carry one with a readable message (tg-4d review §9.1).
+  if (family(payload?.accepted?.network ?? payload?.network) === 'solana') {
+    const t = payload?.payload?.transaction;
+    let m = null; try { m = typeof t === 'string' && t ? solanaMessage(t) : null; } catch { m = null; }
+    return m ? null : 'Bad payment: a Solana payment must carry its signed transaction.';
+  }
   const a = payload?.payload?.authorization;
   if (!a || typeof a !== 'object') return 'Bad payment: no EIP-3009 authorization.';
   if (!/^0x[0-9a-fA-F]{40}$/.test(a.from || '')) return 'Bad payment: authorization.from must be a full 0x address.';
@@ -38,13 +43,21 @@ export function payloadShapeError(payload) {
   if (!/^\d{1,15}$/.test(String(a.validBefore ?? ''))) return 'Bad payment: authorization.validBefore must be whole seconds.';
   return null;
 }
-const validBeforeOf = payload => { const v = payload?.payload?.authorization?.validBefore; return /^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null; };
+// Only an EVM authorization has a validBefore; a decoy one on a Solana payload must not shorten the claim's takeover window.
+const validBeforeOf = payload => { if (family(payload?.accepted?.network ?? payload?.network) === 'solana') return null;
+  const v = payload?.payload?.authorization?.validBefore; return /^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null; };
 
+// The id is chosen by network family, never by which fields the payer sent (tg-4d review §9.1): a Solana payment is always
+// its signed message (an EVM-style authorization on it is ignored, so a decoy can't make each copy a new payment), and
+// an EVM payment is always its EIP-3009 authorization.
 export function paymentId(payload, header) {
   const p = payload?.payload, a = p?.authorization, net = family(payload?.accepted?.network ?? payload?.network);
+  if (net === 'solana') {
+    if (typeof p?.transaction === 'string' && p.transaction) { try { const m = solanaMessage(p.transaction); if (m) return `${net}:msg:${hash(m)}`; } catch {} }
+    return 'header:' + hash(new TextEncoder().encode(String(header)));
+  }
   if (a && /^0x[0-9a-fA-F]{40}$/.test(a.from || '') && /^0x[0-9a-fA-F]{64}$/.test(a.nonce || ''))
     return `${net}:${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`;
-  if (typeof p?.transaction === 'string' && p.transaction) { try { const m = solanaMessage(p.transaction); if (m) return `${net}:msg:${hash(m)}`; } catch {} }
   return 'header:' + hash(new TextEncoder().encode(String(header)));
 }
 
