@@ -156,6 +156,8 @@ test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x re
   const code = c => async m => m === 'eth_getCode' ? c : '0x';
   await assert.rejects(run('eth', null, {baseRpc: code('0x6080604052')}), /contract: pass recipient/);
   await assert.rejects(run('permit', null, {baseRpc: code('0x6080604052')}, {...ARGS.permit, recipient: T}), e => e.code === 'NOT_ONE_STEP');
+  // conflicting amounts are refused before the wallet check, so a contract wallet never falls back with them
+  await assert.rejects(run('permit', null, {baseRpc: code('0x6080604052')}, {...ARGS.permit, recipient: T, usdg: '5'}), e => e.code !== 'NOT_ONE_STEP' && /exactly one amount/.test(e.message));
   assert.equal((await run('permit', null, {baseRpc: code('0xef0100' + '9'.repeat(40))})).oneStep, true);   // EIP-7702 EOA
   const down = async () => { throw new Error('rpc down'); };   // an unknown wallet type never defaults the recipient
   await assert.rejects(run('eth', null, {baseRpc: down}), /could not check your Base wallet/);

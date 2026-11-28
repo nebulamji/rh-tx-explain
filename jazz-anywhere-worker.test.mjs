@@ -53,7 +53,16 @@ test('steps 2, or a two-step answer to the one-step ask, keeps the two Base tran
   quotes = [];
   const fb = (await buy({from: 'base', usdc: '5', trader: CITY})).structuredContent;
   assert.deepEqual(fb.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(fb.stepCount, 2); assert.match(fb.why, /not one/);
+  assert.equal(fb.fees.creatorTaxBps, 330); assert.equal(two.fees.creatorTaxBps, 330); assert.match(two.fees.creatorTax, /^3\.3% creator tax/);
   assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, null]);
+});
+
+test('steps 2 is only the USDC-on-Base plan: any other or extra amount is refused, never ignored', async () => {
+  quotes = []; pick = () => OLD;
+  for (const a of [{usdc: '5', usdg: '5'}, {usdc: '5', sol: '1'}, {eth: '0.002'}, {usdc: '5', eth: '0.002'}]) {
+    const r = await buy({from: 'base', trader: CITY, steps: 2, ...a}); assert.equal(r.isError, true, JSON.stringify(a)); assert.match(r.content[0].text, /pass usdc only/);
+  }
+  assert.equal(quotes.length, 0);
 });
 
 test('a Base contract wallet must name its recipient on the two-step path too', async () => {

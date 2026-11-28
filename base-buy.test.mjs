@@ -44,6 +44,12 @@ test('with an allowance already in place, Relay returns only the deposit: one tr
   const r = await buy({trader: T, usdc: '5'}, q => { q.steps.shift(); });
   assert.equal(r.transactions.length, 1); assert.equal(r.stepCount, 1); assert.equal(r.oneStep, true); assert.match(r.note, /allowance already covers it/);
 });
+test('the two-step plan carries the same disclosures and impact limits as one step', async () => {
+  const r = await buy({trader: T, usdc: '5'});
+  assert.equal(typeof r.priceImpactPct, 'number'); assert.match(r.custody, /never holds/); assert.equal(r.signed, false); assert.ok('relayerUsd' in r.fees);
+  assert.match((await buy({trader: T, usdc: '5'}, q => { q.details.totalImpact = {percent: '-12'}; })).impactWarning, /12%/);
+  await assert.rejects(buy({trader: T, usdc: '5'}, q => { q.details.totalImpact = {percent: '-30'}; }), /price impact is 30%/);
+});
 test('an expired order is refused', async () => {
   await assert.rejects(jazzBuyFromBase({trader: T, usdc: '5'}, {fetcher: fx(), clock: () => Q.protocol.v2.orderData.output.deadline * 1000}), /expired/);
 });

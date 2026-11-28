@@ -9,7 +9,7 @@ import {catMode, CAT_MODE_TOOL, SITE as MODE_SITE} from './cat-mode.mjs';
 import {withPhrase} from './find-phrases.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
-import {jazzFromAnywhere, baseWalletCheck, jsonRpc, BASE_RPCS} from './jazz-anywhere.mjs';
+import {jazzFromAnywhere, baseWalletCheck, creatorTaxNote, jsonRpc, BASE_RPCS} from './jazz-anywhere.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
@@ -3239,16 +3239,20 @@ async function routeRequest(req, env, ctx) {
         if (a.from === 'solana' || fromBase) {
           const {steps, ...b} = a, two = {from: 'base', ...b};
           const baseRpc = jsonRpc(BASE_RPCS);
-          if (fromBase && b.eth == null && Number(steps) === 2) {
+          const rhRpc = async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0];
+          if (fromBase && Number(steps) === 2) {
+            const amounts = ['usdc', 'eth', 'sol', 'usdg'].filter(k => b[k] != null);
+            if (amounts.length !== 1 || amounts[0] !== 'usdc') throw new Error('steps 2 is the USDC-on-Base plan: pass usdc only (ETH on Base is already one transaction)');
             // the same wallet check as one step: a contract wallet must name its Robinhood Chain recipient
             const t = String(b.trader || '').toLowerCase(); if (/^0x[0-9a-f]{40}$/.test(t)) await baseWalletCheck({trader: t, recipient: b.recipient, payKey: 'eth'}, baseRpc);
-            const rb = await jazzBuyFromBase(b); return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
+            const rb = await jazzBuyFromBase(b); Object.assign(rb.fees, await creatorTaxNote(rhRpc)); return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
           }
           let rb;
-          try { rb = await jazzFromAnywhere(fromBase ? two : b, {baseRpc, rhRpc: async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0]}); }
+          try { rb = await jazzFromAnywhere(fromBase ? two : b, {baseRpc, rhRpc}); }
           catch (e) {
             if (!(fromBase && b.eth == null && e.code === 'NOT_ONE_STEP')) throw e;
             rb = {...await jazzBuyFromBase(b), why: e.message};   // its own oneStep/stepCount: what Relay actually returned
+            Object.assign(rb.fees, await creatorTaxNote(rhRpc));
           }
           return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
         }

@@ -7,7 +7,7 @@
 //   - that contract is Relay's Base depository (pinned; also labeled as Relay in the usage ledger's address book);
 //   - the quote's output is official $JAZZ on 4663, to the recipient asked for, with a minimum amount.
 import {JAZZ} from './jazz-buy.mjs';
-import {checkOrder} from './relay-order.mjs';
+import {checkOrder, checkImpact} from './relay-order.mjs';
 export const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 export const RELAY_DEPOSITORS = new Set(['0x4cd00e387622c35bddb9b4c962c136462338bc31']);
 const RELAY = 'https://api.relay.link/quote';
@@ -40,6 +40,7 @@ export async function jazzBuyFromBase(args = {}, {fetcher = globalThis.fetch, cl
   if (!/^\d+$/.test(String(cout.minimumAmount || '')) || BigInt(cout.minimumAmount) <= 0n) throw new Error('Relay gave no minimum output; refused');
   const app = q.fees?.app; if (app && (String(app.amount || '0') !== '0' || Number(app.amountUsd || 0) !== 0)) throw new Error('the quote carries an app fee; refused');
   // The order Relay fills must be the one shown, its id must commit to it (relay-order.mjs), and the deposit must carry that id.
+  const imp = checkImpact(d);
   const {orderId, requestId, deadline} = checkOrder(q, {origin: 'base', currency: BASE_USDC, amount, trader, recipient, token: JAZZ, minimum: cout.minimumAmount, expected: cout.amount, slip, now: clock()});
   if (q.steps.some(s => s.kind !== 'transaction' || (s.items || []).length !== 1)) throw new Error('a Relay step is not a single Base transaction; refused');
   const txs = q.steps.flatMap(s => (s.items || []).map(it => ({step: s.id, ...it.data})));
@@ -64,6 +65,8 @@ export async function jazzBuyFromBase(args = {}, {fetcher = globalThis.fetch, cl
   return {route: 'relay', from: 'base', chainId: 8453, spend: {asset: 'USDC', amount: amount.toString(), formatted: cin.amountFormatted},
     receive: {asset: '$JAZZ', chainId: 4663, token: JAZZ, recipient, expected: cout.amount, expectedFormatted: cout.amountFormatted, minimum: cout.minimumAmount},
     slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, feesUsd: fee, requestId, orderId, orderDeadline: new Date(deadline * 1000).toISOString(),
+    fees: {relayerUsd: fee.relayer ?? null, gasUsd: fee.gas ?? null, appUsd: fee.app ?? '0'}, ...imp,
+    custody: 'None: New Jazz City never holds your funds or keys and sends nothing.', signed: false, broadcast: false,
     oneStep: txs.length === 1, stepCount: txs.length,
     transactions: txs.map(t => ({name: t.step, chainId: 8453, to: t.to, data: t.data, value: String(t.value || '0')})),
     note: (txs.length === 1 ? 'Unsigned. Sign the deposit on Base with the trader wallet (your USDC allowance already covers it).' : 'Unsigned. Sign each transaction on Base with the trader wallet, in order (approve, then deposit).') + ' Relay fills the order and $JAZZ arrives at the recipient on Robinhood Chain (chain 4663), usually within seconds. If it cannot fill, Relay refunds on Base. Check every step in your wallet before signing.'};

@@ -89,6 +89,7 @@ export function promptGet(name, args = {}) {
   if (p.name === 'make-art-of-my-cat' && !a.kind) a.kind = 'image';
   if (p.name === 'get-jazz' && a.usdc && a.from === 'robinhood') return {error: 'usdc is spent from base or solana; on Robinhood Chain pass eth.'};
   if (p.name === 'get-jazz' && a.usdc && a.eth) return {error: 'pass one amount: usdc or eth.'};
+  if (p.name === 'get-jazz' && a.eth && a.from === 'solana') return {error: 'from solana, spend usdc (or SOL, which the agent asks for); eth is for Robinhood Chain or Base.'};
   return {description: p.description, messages: [{role: 'user', content: {type: 'text', text: p.text(a)}}]};
 }
 

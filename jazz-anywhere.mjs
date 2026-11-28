@@ -12,7 +12,8 @@
 // 2026-11-28) before the plan is returned. What can't be checked or simulated here is said so in the plan.
 import {JAZZ, FACTORY} from './jazz-buy.mjs';
 import {BASE_USDC, parseUSDC} from './base-buy.mjs';
-import {checkOrder} from './relay-order.mjs';
+import {checkOrder, checkImpact, IMPACT_WARN_PCT, IMPACT_REFUSE_PCT} from './relay-order.mjs';
+export {IMPACT_WARN_PCT, IMPACT_REFUSE_PCT};
 import {getProgramDerivedAddress, getAddressEncoder} from '@solana/addresses';
 
 export const RELAY_API = 'https://api.relay.link';
@@ -35,7 +36,6 @@ export const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_NATI
 const SOL_DEPOSIT = {usdc: '0b9c60da27a3b413', sol: '0d9e0ddf5fd51c06'};   // Relay depository instruction discriminators (deposit token / native)
 const ETH_DEPOSIT_SELECTOR = '0x49290c1c';                                      // depository deposit(address depositor, bytes32 id), as quoted
 const ZERO = '0x0000000000000000000000000000000000000000';
-export const IMPACT_WARN_PCT = 10, IMPACT_REFUSE_PCT = 25;
 const RECEIVE_TYPES = [['from', 'address'], ['to', 'address'], ['value', 'uint256'], ['validAfter', 'uint256'], ['validBefore', 'uint256'], ['nonce', 'bytes32']];
 
 // One JSON-RPC call over a list of public nodes (errors carry the node's message, so a simulation failure is readable).
@@ -86,6 +86,12 @@ export async function creatorTaxBps(rpc) {
   return Number(BigInt('0x' + w(8)));
 }
 
+// The creator tax, read live and named on every plan (one step or two); a failed read says so.
+export async function creatorTaxNote(rhRpc) {
+  let tax = null; if (rhRpc) tax = await creatorTaxBps(rhRpc).catch(() => null);
+  return {creatorTaxBps: tax, creatorTax: `${tax != null ? `${tax / 100}% creator tax on every $JAZZ trade (read live from $JAZZ's launch record)` : 'The $JAZZ creator tax on every trade (3.3% at launch; the live read failed)'}: Relay's solver pays it when it buys on the $JAZZ pool, so it is already inside the expected and minimum amounts. Where it goes: jazz_fees.`};
+}
+
 function checkCommon(q, {pay, amount, recipient, trader, slip, now}) {
   const d = q?.details; if (!q?.steps || !d) refuse('Relay returned no quote');
   const cin = d.currencyIn, cout = d.currencyOut, curIn = String(cin?.currency?.address || '');
@@ -97,9 +103,8 @@ function checkCommon(q, {pay, amount, recipient, trader, slip, now}) {
   const app = q.fees?.app; if (app && (String(app.amount || '0') !== '0' || Number(app.amountUsd || 0) !== 0)) refuse('the quote carries an app fee');
   const origin = pay.chainId === RELAY.solChainId ? 'solana' : 'base';
   const {orderId, requestId, deadline} = checkOrder(q, {origin, currency: pay.currency, amount, trader, recipient, token: JAZZ, minimum: cout.minimumAmount, expected: cout.amount, slip, now});
-  const impact = Number(d.totalImpact?.percent);
-  if (Number.isFinite(impact) && -impact > IMPACT_REFUSE_PCT) refuse(`price impact is ${-impact}% (over ${IMPACT_REFUSE_PCT}%): try a smaller amount`);
-  return {d, cin, cout, impact: Number.isFinite(impact) ? impact : null, orderId, requestId, deadline};
+  const imp = checkImpact(d);
+  return {d, cin, cout, imp, orderId, requestId, deadline};
 }
 
 // base + usdc: one EIP-3009 ReceiveWithAuthorization for exactly the amount, to Relay's approval proxy.
@@ -199,11 +204,10 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
   if (from === 'solana' ? !isSol(trader) : !isAddr(trader)) throw new Error(from === 'solana' ? 'trader (your Solana wallet, base58) is required' : 'trader (the Base wallet that will sign) is required');
   let recipient = low(args.recipient || (from === 'base' ? trader : ''));
   if (!isAddr(recipient)) throw new Error(from === 'solana' ? 'recipient (your 0x wallet on Robinhood Chain, where $JAZZ arrives) is required' : 'recipient must be a 0x address');
-  if (from === 'base' && baseRpc) await baseWalletCheck({trader, recipient: args.recipient, payKey}, baseRpc);
-
   const given = ['usdc', 'eth', 'sol', 'usdg'].filter(k => args[k] != null);
   if (given.length !== 1 || given[0] !== pay.arg) throw new Error(`pass exactly one amount: ${pay.arg} (what you spend ${from === 'solana' ? 'on Solana' : 'on Base'})`);
   const amount = pay.parse(args[pay.arg]);
+  if (from === 'base' && baseRpc) await baseWalletCheck({trader, recipient: args.recipient, payKey}, baseRpc);
   const slip = args.slippageBps == null ? 200 : Number(args.slippageBps);
   if (!Number.isInteger(slip) || slip < 10 || slip > 500) throw new Error('slippageBps must be 10-500');
   const body = {user: trader, recipient, originChainId: pay.chainId, destinationChainId: 4663, originCurrency: pay.currency, destinationCurrency: JAZZ,
@@ -213,18 +217,17 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
   if (!r.ok) throw new Error('Relay did not quote this route right now: ' + String(q?.message || r.status).slice(0, 160));
   if (q?.steps?.length !== 1) throw notOneStep(`Relay returned ${q?.steps?.length ?? 0} steps for this route right now, not one`);
   const now = clock(), step = q.steps[0];
-  const {d, cin, cout, impact, orderId, requestId, deadline} = checkCommon(q, {pay, amount, recipient, trader, slip, now});
+  const {d, cin, cout, imp, orderId, requestId, deadline} = checkCommon(q, {pay, amount, recipient, trader, slip, now});
   const one = from === 'solana' ? await checkSolDeposit(step, {trader, amount, payKey, orderId}) : payKey === 'eth' ? checkEthDeposit(step, {trader, amount, orderId}) : checkPermit(step, {trader, amount, now, requestId});
   const simulation = one.kind === 'transaction' ? await simulateEth(one.transaction, baseRpc)
     : {ran: false, why: one.kind === 'signature' ? 'Relay submits the authorization after you sign; nothing to simulate before it' : 'Solana simulation needs a funded account and a fresh blockhash: your wallet simulates before it signs'};
-  let tax = null; if (rhRpc) tax = await creatorTaxBps(rhRpc).catch(() => null);
-  const taxText = `${tax != null ? `${tax / 100}% creator tax on every $JAZZ trade (read live from $JAZZ's launch record)` : 'The $JAZZ creator tax on every trade (3.3% at launch; the live read failed)'}: Relay's solver pays it when it buys on the $JAZZ pool, so it is already inside the expected and minimum amounts below. Where it goes: jazz_fees.`;
+  const {creatorTaxBps: tax, creatorTax: taxText} = await creatorTaxNote(rhRpc);
   const usd = k => q.fees?.[k]?.amountUsd ?? null;
   return {schema: 'njc-jazz-anywhere-plan/v1', route: 'relay', from, pay: payKey, oneStep: true, stepCount: 1,
     spend: {asset: pay.asset, chainId: pay.chainId, amount: amount.toString(), formatted: cin.amountFormatted},
     receive: {asset: '$JAZZ', chainId: 4663, token: JAZZ, recipient, expected: cout.amount, expectedFormatted: cout.amountFormatted, minimum: cout.minimumAmount},
     fees: {relayerUsd: usd('relayer'), gasUsd: usd('gas'), appUsd: usd('app') ?? '0', creatorTaxBps: tax, creatorTax: taxText},
-    priceImpactPct: impact, ...(impact != null && -impact > IMPACT_WARN_PCT ? {impactWarning: `Price impact is ${-impact}%: a smaller amount loses less.`} : {}),
+    ...imp,
     slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, requestId, orderId, status: `${RELAY_API}/intents/status?requestId=${requestId}`,
     orderDeadline: new Date(deadline * 1000).toISOString(),
     expiresAt: one.expiresAt && Date.parse(one.expiresAt) < deadline * 1000 ? one.expiresAt : new Date(deadline * 1000).toISOString(),

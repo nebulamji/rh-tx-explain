@@ -80,3 +80,11 @@ export function checkOrder(q, {origin, currency, amount, trader, recipient, toke
   if (!Number.isSafeInteger(deadline) || deadline <= Math.floor(now / 1000) + 60) refuse('the order has expired (or expires within a minute): ask again');
   return {orderId: id, requestId, deadline};
 }
+
+// Price impact: refused over 25%, warned over 10%. Used on the one-step and the two-step paths alike.
+export const IMPACT_WARN_PCT = 10, IMPACT_REFUSE_PCT = 25;
+export function checkImpact(d) {
+  const impact = Number(d?.totalImpact?.percent);
+  if (Number.isFinite(impact) && -impact > IMPACT_REFUSE_PCT) refuse(`price impact is ${-impact}% (over ${IMPACT_REFUSE_PCT}%): try a smaller amount`);
+  return {priceImpactPct: Number.isFinite(impact) ? impact : null, ...(Number.isFinite(impact) && -impact > IMPACT_WARN_PCT ? {impactWarning: `Price impact is ${-impact}%: a smaller amount loses less.`} : {})};
+}

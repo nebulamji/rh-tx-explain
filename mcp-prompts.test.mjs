@@ -85,4 +85,5 @@ test('get-jazz from Base or Solana: a lone usdc means Base, the amount is never 
   assert.match(base, /say how many steps it returned/); assert.doesNotMatch(base, /it is one step/); assert.match(base, /say so if its live read failed/);
   assert.match(promptGet('get-jazz', {from: 'robinhood', usdc: '5'}).error, /base or solana/); assert.match(promptGet('get-jazz', {usdc: '5', eth: '0.01'}).error, /one amount/);
   assert.match(promptGet('get-jazz', {from: 'mars'}).error, /robinhood, base or solana/);
+  assert.match(promptGet('get-jazz', {from: 'solana', eth: '0.01'}).error, /from solana, spend usdc/);
 });
