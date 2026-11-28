@@ -241,7 +241,7 @@ export async function setsStatus(cat, deps) {
   const rows = q => q.then(r => r.results || []).catch(e => { if (missing(e)) return []; throw e; });
   const [offers, played, schedules] = await Promise.all([liveOffers(cat, read).catch(e => { if (missing(e)) return []; throw e; }),
     rows(deps.db.prepare('SELECT id,name,at,via,charged,status,digest FROM njc_orbio_sets WHERE cat=? AND holder=? ORDER BY at DESC LIMIT ?').bind(Number(cat), holder, RECENT).all()),
-    rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? ORDER BY at').bind(Number(cat), holder).all())]);
+    rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? AND fingerprint=? AND epoch=? ORDER BY at').bind(Number(cat), holder, lower(control?.fingerprint || ''), String(facts.epoch)).all())]);
   // A schedule's arguments stay private; their digest (the same one its signed text carries) tells two schedules apart.
   const digests = await Promise.all(schedules.map(r => sha(r.args)));
   return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, fingerprint: control?.fingerprint ?? null, sets: catalog(),

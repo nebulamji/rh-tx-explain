@@ -3223,17 +3223,23 @@ async function routeRequest(req, env, ctx) {
         else {
           const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
           const next = 'Retry cat_mode in about 10 seconds for the current mode.';
-          const live = await readDeadline(SNAPSHOT_RESPONSE_MS, () => controlOfCat(n, calls => rpcBatch(calls, OFFICIAL))).catch(() => null);
-          const scope = live && {owner: live.root, epoch: live.fingerprint?.toLowerCase()};
-          r = !scope || !scope.owner || !scope.epoch ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${scope.owner.toLowerCase()}/${scope.epoch.toLowerCase()}`, deadline, next,
+          const modeScope = () => readDeadline(SNAPSHOT_RESPONSE_MS, async () => {
+            const [control, nft] = await Promise.all([controlOfCat(n, calls => rpcBatch(calls, OFFICIAL)), ownerEpochOf(n)]);
+            return {owner: control?.root, epoch: control?.fingerprint?.toLowerCase(), holder: nft.owner, ownershipEpoch: nft.epoch};
+          });
+          const scope = await modeScope().catch(error => {
+            if (error?.status === 404) throw error;
+            return null;
+          });
+          r = !scope || !scope.owner || !scope.epoch || !scope.holder ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${scope.owner.toLowerCase()}/${scope.epoch}/${scope.holder}/${scope.ownershipEpoch}`, deadline, next,
             waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
             read: async () => {
               const value = await catMode(args, {...deps, worker: async path => {
                 const part = await readDeadline(20_000, () => deps.worker(path));
-                return sameHands({owner: part?.holder, epoch: part?.fingerprint?.toLowerCase()}, scope) ? part : null;
+                return sameHands({owner: part?.holder, epoch: part?.fingerprint?.toLowerCase()}, {...scope, owner: scope.holder}) ? part : null;
               }});
-              const after = await readDeadline(SNAPSHOT_RESPONSE_MS, () => controlOfCat(n, calls => rpcBatch(calls, OFFICIAL)));
-              if (!sameHands({owner: after?.root, epoch: after?.fingerprint?.toLowerCase()}, scope))
+              const after = await modeScope();
+              if (!sameHands(after, scope) || !sameHands({owner: after.holder, epoch: after.ownershipEpoch}, {owner: scope.holder, epoch: scope.ownershipEpoch}))
                 throw Error('Cat control changed during the mode read.');
               return value;
             },

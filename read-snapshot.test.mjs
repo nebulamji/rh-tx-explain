@@ -82,15 +82,16 @@ test('mode snapshots use the resolver controller and bytes32 fingerprint, never 
   const save = globalThis.fetch, priorCache = globalThis.caches, cache = cacheFixture();
   globalThis.caches = {default: cache};
   const controller = '0x' + '3a'.repeat(20), fingerprint = '0x' + '4b'.repeat(32);
-  const key = 'https://njc-public-snapshot.cache/v1/cat-mode/1/' + controller + '/' + fingerprint;
+  const nftHolder = '0x' + '6d'.repeat(20);
+  const key = 'https://njc-public-snapshot.cache/v1/cat-mode/1/' + controller + '/' + fingerprint + '/' + nftHolder + '/7';
   const snapshot = {cat: 1, now: {mode: 'manual', holder: controller, epoch: fingerprint},
     readCoverage: {enrollments: true, schedules: true, budget: true, spend: true}};
   await cache.put(key, Response.json({value: snapshot, at: Date.now()}));
   globalThis.fetch = async (url, init) => {
     const requests = JSON.parse(init.body);
-    assert.equal(requests.length, 1);
     const result = '0x' + controller.slice(2).padStart(64, '0') + fingerprint.slice(2) + '0'.repeat(63) + '1' + '0'.repeat(63) + '1';
-    return Response.json(requests.map(request => ({jsonrpc: '2.0', id: request.id, result})));
+    return Response.json(requests.map((request, index) => ({jsonrpc: '2.0', id: request.id,
+      result: requests.length === 1 ? result : '0x' + (index === 0 ? nftHolder.slice(2) : '7').padStart(64, '0')})));
   };
   try {
     const result = (await mcp('cat_mode', {cat: 1})).structuredContent;
@@ -152,16 +153,17 @@ test('mode refresh refuses to publish if the controller changes during the read'
     if (String(url).includes('/api/city/modes')) return Response.json({holder, epoch, modes: {work: []}});
     if (String(url).includes('/api/city/cats')) return Response.json({cats: []});
     const requests = JSON.parse(init.body);
-    const fingerprint = ++controls === 1 ? epoch : nextEpoch;
+    const fingerprint = requests.length === 1 && ++controls === 1 ? epoch : nextEpoch;
     const result = '0x' + holder.slice(2).padStart(64, '0') + fingerprint.slice(2) + '0'.repeat(63) + '1' + '0'.repeat(63) + '1';
-    return Response.json(requests.map(request => ({jsonrpc: '2.0', id: request.id, result})));
+    return Response.json(requests.map((request, index) => ({jsonrpc: '2.0', id: request.id,
+      result: requests.length === 1 ? result : '0x' + (index === 0 ? holder.slice(2) : '7').padStart(64, '0')})));
   };
   try {
     const db = {prepare: () => ({bind() { return this; }, run: async () => ({}), first: async () => null, all: async () => ({results: []})})};
     const result = (await mcp('cat_mode', {cat}, {QDB: db})).structuredContent;
     assert.equal(result.pending, true);
     assert.equal(result.now, undefined);
-    assert.equal(await cache.match(`https://njc-public-snapshot.cache/v1/cat-mode/${cat}/${holder}/${epoch}`), undefined);
+    assert.equal(await cache.match(`https://njc-public-snapshot.cache/v1/cat-mode/${cat}/${holder}/${epoch}/${holder}/7`), undefined);
     assert.ok(controls >= 2);
   } finally { globalThis.fetch = savedFetch; globalThis.caches = savedCaches; }
 });
