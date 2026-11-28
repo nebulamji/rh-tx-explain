@@ -67,7 +67,7 @@ export function workView(b, {limit = 5} = {}) {
   const take = jobs.filter(j => j.take).slice(0, limit).map(j => ({board: j.board, title: j.title, pay: j.pay, closes: j.closes ?? j.deadline ?? null, take: j.take, url: j.url,
     eligibility: j.eligibility ?? null, fundingVerified: !!j.fundingVerified, acceptanceVerified: !!j.acceptanceVerified, sourceState: j.sourceState ?? null}));
   return {ok: true, observedAt: b.observedAt || b.at || null, count: jobs.length, byBoard: by, coverage: b.coverage || null,
-    sources: (b.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null})),
+    sources: (b.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null, ...(s.error === 'Read timed out' ? {error: s.error} : {})})),
     firstLook: b.firstLook ?? null, take, how: b.how || 'Source-reported work only; no listing proves payment or eligibility.'};
 }
 

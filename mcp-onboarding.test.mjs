@@ -11,12 +11,14 @@ async function call(name, args) {
 
 test('direct and wrapped onboarding calls explain invalid input in text and structured content', async () => {
   const cases = [['cat_self', {cat: [1]}], ['agent_title', {agentId: true}],
-    ['market_entry', {id: 42, payTo: '0x1234'}], ['qhooks_trade', {}]];
+    ['agent_title', {address: {toString: null}}], ['market_entry', {id: 42, chain: {toString: null}}], ['market_entry', {id: 42, payTo: '0x1234'}], ['qhooks_trade', {}],
+    ['qhooks_trade', {chain: {toString: null}, token: {toString: null}, side: 'sell', amountIn: '1', trader: '0x' + 'a'.repeat(40)}]];
   for (const [name, args] of cases) {
     for (const reply of [await call(name, args), await call('run_tool', {name, arguments: args})]) {
       assert.equal(reply.result.isError, true);
       assert.match(reply.result.content[0].text, /Next:/);
       assert.ok(reply.result.structuredContent.next.do);
+      assert.doesNotMatch(reply.result.content[0].text, /temporarily unavailable|did not answer/);
     }
   }
   const unknown = await call('run_tool', {name: 'agent_titles'});

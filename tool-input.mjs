@@ -22,14 +22,15 @@ export function agentRef(args, {tool, also = []} = {}) {
   const need = `${tool} needs one of: id, an ERC-8004 agent id on Robinhood Chain (for example {"id": 26026}), or address, a full 0x wallet address (0x and 40 hex characters).`;
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : null;
   if (!a) throw bad(need);
-  if (present(a, 'chain') && !ROBINHOOD.has(String(a.chain).trim().toLowerCase()))
-    throw bad(`${tool} reads agents on Robinhood Chain (4663) only, so chain "${echo(a.chain)}" is not answered here.`);
+  if (present(a, 'chain') && ((typeof a.chain !== 'string' && typeof a.chain !== 'number') || !ROBINHOOD.has(String(a.chain).trim().toLowerCase())))
+    throw bad(`${tool} reads agents on Robinhood Chain only. Use "robinhood" in chain or omit it.`);
   const idKeys = ID_KEYS.filter(k => present(a, k)), addrKeys = ADDRESS_KEYS.filter(k => present(a, k));
   const ids = [...new Set(idKeys.map(k => idOf(a[k])))];
   if (idKeys.length && ids.includes(null)) throw bad(`${idKeys.find(k => idOf(a[k]) == null)} is an ERC-8004 agent id: a positive whole number, for example {"id": 26026}.`);
   if (ids.length > 1) throw bad(`Two different agent ids came (${idKeys.join(', ')}); send one, for example {"id": 26026}.`);
-  const addrs = [...new Set(addrKeys.map(k => typeof a[k] === 'string' ? a[k].trim().toLowerCase() : ''))];
-  if (addrs.some(x => !ADDR.test(x))) throw bad(`${addrKeys.find(k => !ADDR.test(String(a[k]).trim()))} is a full 0x wallet address: 0x and 40 hex characters.`);
+  const invalidAddr = addrKeys.find(k => typeof a[k] !== 'string' || !ADDR.test(a[k].trim()));
+  if (invalidAddr) throw bad(`${invalidAddr} is a full 0x wallet address: 0x and 40 hex characters.`);
+  const addrs = [...new Set(addrKeys.map(k => a[k].trim().toLowerCase()))];
   if (addrs.length > 1) throw bad(`Two different addresses came (${addrKeys.join(', ')}); send one.`);
   const known = new Set([...ID_KEYS, ...ADDRESS_KEYS, 'chain', ...also]);
   const unknown = Object.keys(a).filter(k => !known.has(k));

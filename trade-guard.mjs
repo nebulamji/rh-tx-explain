@@ -44,10 +44,10 @@ export const REAL_USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 // Before QHooks is asked: a reason to refuse, or null.
 export function tradeRefusal(a = {}) {
   if (!a || typeof a !== 'object' || Array.isArray(a)) return 'Pass an object with token, side, amountIn and trader.';
-  const hit = listed(a.token);
+  const hit = typeof a.token === 'string' ? listed(a.token) : null;
   if (hit) return `No plan: ${a.token} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.symbolShown ? ', shows as ' + hit.symbolShown : ''}). The real USDG on Robinhood Chain is ${REAL_USDG}.`;
   if (!['buy', 'sell'].includes(a.side)) return 'side is buy or sell.';
-  if (!(typeof a.amountIn === 'string' || Number.isSafeInteger(a.amountIn)) || !/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? '')) || BigInt(a.amountIn) >= 1n << 256n) return 'amountIn is a positive whole number of raw units of the input currency.';
+  if (!(typeof a.amountIn === 'string' || Number.isSafeInteger(a.amountIn)) || !/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? '')) || BigInt(a.amountIn) >= (1n << 256n)) return 'amountIn is a positive whole number of raw units of the input currency.';
   if (a.slippageBps != null && !(Number.isInteger(a.slippageBps) && a.slippageBps >= 0 && a.slippageBps <= MAX_SLIP)) return `slippageBps is a whole number from 0 to ${MAX_SLIP}.`;
   if (isSolana(a.chain)) return typeof a.token === 'string' && isSolAddress(a.token) && typeof a.trader === 'string' && isSolAddress(a.trader)
     ? null : 'On Solana, pass the full base58 token mint as token and your full base58 wallet as trader.';

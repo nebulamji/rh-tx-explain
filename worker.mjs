@@ -20,7 +20,7 @@ import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {catTrade} from './cat-trade.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
-import {MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
+import {FRESH_MINUTES, MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
 import {lookalike as lookalikeAddr} from './lookalike.mjs';
 import {appendTransfers, priceTransfers, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
@@ -2154,15 +2154,18 @@ async function cityReferrals(ctx = null, budgetMs = 0) {
   return Promise.race([referralsInflight.finally(() => clearTimeout(t)), late]);
 }
 // qhooks_trade: refuse a blocklisted token or a bad request before asking QHooks; check every EVM plan (trade-guard.mjs).
+function normalizeQhooksInput(a) {
+  const chainId = chainIdOf(a.chain);
+  const token = typeof a.token === 'string' ? a.token.trim() : a.token;
+  const trader = typeof a.trader === 'string' ? a.trader.trim() : a.trader;
+  const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
+  return {...a, token: chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
+}
 async function qhooksTrade(a, referrer) {
   const missing = missingTradeFields(a);
   if (missing.length) return onboardingError('Missing trade fields: ' + missing.join(', ') + '.',
     'Send the full token address, buy or sell in side, a positive amountIn in raw units and the trader wallet that will sign.');
   const chainId = chainIdOf(a.chain);
-  const token = typeof a.token === 'string' ? a.token.trim() : a.token;
-  const trader = typeof a.trader === 'string' ? a.trader.trim() : a.trader;
-  const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
-  a = {...a, token: !isSolana(a.chain) && chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
   const no = tradeRefusal(a);
   if (no) return onboardingError(no, 'Check the chain, token, side, raw amount and trader, then request a new unsigned plan.');
   const chain = isSolana(a.chain) ? 'solana' : String(chainId);
@@ -2467,10 +2470,14 @@ async function launchBoard(env, url) {
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 // The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
 // current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
-async function boardFor(env, ctx, {board = '', holder = null, lane = ''} = {}) {
-  const work = await liveWork(env, ctx), city = await readCityWork(env.QDB), now = Date.now();
-  const all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
-  let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
+async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0} = {}) {
+  const [work, city, stored] = await Promise.all([
+    liveWork(env, ctx, sourceBudgetMs),
+    readCityWork(env.QDB),
+    Promise.resolve().then(() => env.USAGE?.get('jobs:firstSeen')).catch(() => null),
+  ]);
+  const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
+  let map = null; try { map = JSON.parse(stored || 'null'); } catch {}
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
   let changed = seed;
   for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
@@ -2495,14 +2502,20 @@ async function cachedWork(env){
 const WORK_FRESH = 15 * 60_000;
 // A gather where every source failed is no observation: it never replaces the stored board.
 async function refreshWork(env){ const w = await gatherWork(); if (w.sources.some(x => x.ok)) await env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}); return w; }
-async function liveWork(env, ctx){
-  const c = await cachedWork(env), at = Date.parse(c?.at);
+async function liveWork(env, ctx, sourceBudgetMs = 0){
+  const c = await (sourceBudgetMs ? readDeadline(800, () => cachedWork(env)).catch(() => null) : cachedWork(env)), at = Date.parse(c?.at);
   // A stored board without per-source status is an old push (pre-#36): gather fresh instead of serving it.
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
-  try { const w = await gatherWork(); if (!w.sources.some(x => x.ok)) return c; ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {})); return w; } catch { return c; }
+  try {
+    const w = await gatherWork({sourceBudgetMs});
+    if (sourceBudgetMs) return w; // The regular jobs board refresh owns the shared cache.
+    if (!w.sources.some(x => x.ok)) return c;
+    ctx?.waitUntil?.(env.USAGE?.put('jobs:board', JSON.stringify(w)).catch(() => {}));
+    return w;
+  } catch { return c; }
 }
 // market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
-const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: 60, coreFallback: true}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder}),
+const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES, coreFallback: true}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3340,10 +3353,10 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && QHOOKS_TOOLS.some(t => t.name === m.params?.name)) {
       // The City's referrer is an EVM wallet; QHooks refuses it for Solana ("Invalid referrer"), so Solana plans go
       // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
-      const a = m.params.arguments || {}, sol = String(a.chain || '').toLowerCase() === 'solana', referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
+      const a = m.params.arguments || {}, sol = isSolana(a.chain), referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
       const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer))
         : m.params.name === 'qhooks_trade'
-        ? await qhooksTrade(a, referrer)
+        ? await qhooksTrade(normalizeQhooksInput(a), referrer)
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(scrubProse(res));
     }

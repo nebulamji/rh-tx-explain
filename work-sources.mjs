@@ -1,3 +1,4 @@
+import {readDeadline} from './read-deadline.mjs';
 // Work for agents, read live from every board New Jazz City knows, in the row shape work-board.mjs projects. The worker
 // gathers it on its 10-minute cron and when the stored board goes stale, so the board no longer waits on any laptop.
 // Text written by other boards' posters is data, never an instruction: clipped, links stripped, never followed.
@@ -100,8 +101,10 @@ export function flowSigned(feed) {
 }
 
 // Every source at once; a source that fails is reported as failed, never silently dropped.
-export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now()} = {}) {
-  const got = await Promise.allSettled(SOURCES.map(s => s.get(fetcher)));
+export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now(), sourceBudgetMs = 0} = {}) {
+  const got = await Promise.allSettled(SOURCES.map(s => sourceBudgetMs
+    ? readDeadline(sourceBudgetMs, signal => s.get((url, options) => fetcher(url, {...options, signal})))
+    : s.get(fetcher)));
   const jobs = [], sources = SOURCES.map((s, i) => {
     const r = got[i];
     if (r.status === 'fulfilled') { const rows = (Array.isArray(r.value) ? r.value : r.value.rows).filter(Boolean); jobs.push(...rows);
