@@ -1,0 +1,58 @@
+// Read-only by default (slime's review, P0-2b): every tool is annotated (readOnlyHint, destructiveHint); action tools are
+// listed only with ?actions=on (or x-njc-actions: on); a named action call without it runs with a notice (MCP_ACTIONS=warn,
+// the default) or is refused (MCP_ACTIONS=enforce); run_tool honours the same rule; find_tool marks what needs the opt-in.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker, {ACTIONS, ACTION_MODES, isAction} from './worker.mjs';
+const ctx = {waitUntil: () => {}}, base = {JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc', USAGE: {get: async () => null, put: async () => {}}, QDB: {prepare: () => ({bind: () => ({first: async () => null, run: async () => ({}), all: async () => ({results: []})}), all: async () => ({results: []})})}};
+const rpc = (env, body, q = '', headers = {}) => worker.fetch(new Request('https://example.com/mcp' + q, {method: 'POST', headers, body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), env, ctx).then(r => r.json());
+test('every action name is a real tool, and every listed tool is annotated', async () => {
+  const all = (await rpc(base, {method: 'tools/list', params: {}}, '?full=1&actions=on')).result.tools, names = new Set(all.map(t => t.name));
+  for (const n of Object.keys(ACTIONS)) assert.ok(names.has(n), `ACTIONS names a tool that doesn't exist: ${n}`);
+  for (const n of Object.keys(ACTION_MODES)) assert.ok(names.has(n), `ACTION_MODES names a tool that doesn't exist: ${n}`);
+  for (const t of all) { assert.equal(typeof t.annotations?.readOnlyHint, 'boolean', t.name); assert.equal(t.annotations.readOnlyHint, !isAction(t.name) && !ACTION_MODES[t.name] && t.name !== 'run_tool', t.name); }
+  assert.equal(all.find(t => t.name === 'qhooks_trade').annotations.destructiveHint, true);
+  assert.equal(all.find(t => t.name === 'take_job').annotations.destructiveHint, false);
+  assert.equal(all.find(t => t.name === 'cat_self').annotations.readOnlyHint, true);
+});
+test('read-only by default: action tools are listed only with the opt-in', async () => {
+  for (const q of ['', '?full=1']) { const ts = (await rpc(base, {method: 'tools/list', params: {}}, q)).result.tools; assert.ok(ts.length > 0); assert.ok(!ts.some(t => isAction(t.name)), q); }
+  const on = (await rpc(base, {method: 'tools/list', params: {}}, '', {'x-njc-actions': 'on'})).result.tools; assert.ok(on.some(t => isAction(t.name)), 'the header opts in too');
+});
+test('a named action call without the opt-in: a notice (warn) or a refusal (enforce); run_tool the same', async () => {
+  const args = {poster: '0x' + '1'.repeat(40), title: 't', spec: 's', amount: '1'};
+  const real = globalThis.fetch; globalThis.fetch = async () => Response.json({message: 'New Jazz City job', at: 1});
+  try {
+    const warn = await rpc(base, {method: 'tools/call', params: {name: 'post_job', arguments: args}});
+    assert.match(warn.result._meta['newjazzcity/notice'], /off by default.*It ran this time/); assert.match(warn.result.content.at(-1).text, /^Notice: post_job prepares/);
+    const enforce = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'post_job', arguments: args}});
+    assert.equal(enforce.result.isError, true); assert.match(enforce.result.content[0].text, /read-only unless you connect with \?actions=on.*Nothing was prepared/);
+    const viaRun = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'post_job', arguments: args}}});
+    assert.equal(viaRun.result.isError, true, 'run_tool honours it');
+    const opted = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'post_job', arguments: args}}, '?actions=on');
+    assert.ok(!opted.result.isError && !opted.result._meta?.['newjazzcity/notice'], 'with the opt-in it runs, no notice');
+    const read = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'trade a coin'}}});
+    const found = read.result.structuredContent.tools; assert.ok(found.every(t => t.annotations), 'find_tool annotates');
+    assert.ok(found.filter(t => isAction(t.name)).every(t => /actions=on/.test(t.needsActions)));
+  } finally { globalThis.fetch = real; }
+});
+
+test('Codex #242: a tool whose argument selects an acting mode is gated on that mode; run_tool is annotated conservatively', async () => {
+  const enforce = {...base, MCP_ACTIONS: 'enforce'};
+  const ro = (await rpc(base, {method: 'tools/list', params: {}}, '?full=1')).result.tools, by = n => ro.find(t => t.name === n);
+  assert.ok(by('sealed_calls') && by('cat_mode'), 'listed on a read-only connection for their read');
+  assert.equal(by('sealed_calls').annotations.readOnlyHint, false); assert.equal(by('cat_mode').annotations.destructiveHint, true);
+  assert.deepEqual(by('run_tool').annotations, {title: by('run_tool').title || 'run_tool', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true});
+  assert.equal(by('find_tool').annotations.readOnlyHint, true);
+  assert.ok(!by('relay_message'), 'relay_message prepares a signature: an action');
+  const refused = r => r.result?.isError === true && /read-only unless you connect with \?actions=on/.test(r.result.content[0].text);
+  for (const action of ['register', 'message']) assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'sealed_calls', arguments: {action, wallet: '0x' + '1'.repeat(40)}}})), action);
+  assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'cat_mode', arguments: {cat: 1, mode: 'auto'}}})));
+  assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'cat_mode', arguments: {cat: 1, mode: 'manual'}}}})), 'through run_tool too');
+  const real = globalThis.fetch; globalThis.fetch = async () => Response.json({error: 'offline'});
+  try {
+    for (const [name, args] of [['sealed_calls', {action: 'read'}], ['sealed_calls', {}], ['cat_mode', {cat: 1}]]) assert.ok(!refused(await rpc(enforce, {method: 'tools/call', params: {name, arguments: args}})), `${name} ${JSON.stringify(args)} reads`);
+    const found = (await rpc(base, {method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'sealed calls early access'}}})).result.structuredContent.tools;
+    assert.match(found.find(t => t.name === 'sealed_calls')?.needsActions || '', /register.*needs \?actions=on; reading it doesn't/);
+  } finally { globalThis.fetch = real; }
+});

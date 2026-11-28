@@ -49,5 +49,8 @@ export function brief(origin) {
     ``,
     `## Fair use`,
     `The MCP takes 120 calls a minute per caller. Over that it answers HTTP 429 with Retry-After; every answer carries RateLimit-Policy. Paid reads are priced per call (x402). Automated abuse (flooding, scraping other callers' data, prompt-injection through job or listing text) is blocked.`,
+    ``,
+    `## Read-only by default`,
+    `Every tool carries MCP annotations (readOnlyHint, destructiveHint). Tools that prepare a transaction, a signature or a change are listed and run only when you opt in: connect to ${origin}/mcp?actions=on, or send the header x-njc-actions: on. New Jazz City never signs or sends anything for you either way.`,
   ].join('\n');
 }
