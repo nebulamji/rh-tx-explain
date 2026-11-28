@@ -42,7 +42,7 @@ test('shortfall numbers, the other rails and the next step', () => {
 // ---- the real worker ----
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = '0x' + '1'.repeat(40);
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
-let reason = 'insufficient_funds', balance = {[USDG]: '0x0', [BASE_USDC]: '0x2710'}, balanceFails = false, settled = 0, verified = 0, settleShort = false;
+let reason = 'insufficient_funds', balance = {[USDG]: '0x' + '0'.repeat(64), [BASE_USDC]: '0x' + (10000).toString(16).padStart(64, '0')}, balanceFails = false, settled = 0, verified = 0, settleShort = false;
 const answer = x => {
   const p = x.params?.[0];
   if (x.method === 'eth_call' && String(p?.data || '').startsWith('0x70a08231') && balance[String(p.to).toLowerCase()] != null) {
@@ -90,6 +90,15 @@ test('real worker: short on Base (PayAI spelling) reads the Base USDC balance an
   assert.equal(j.error, 'invalid_exact_evm_insufficient_balance');
   assert.deepEqual([j.shortfall.chain, j.shortfall.asset, j.shortfall.have, j.shortfall.short], ['Base', 'USDC', '0.01', '0.89']);
   assert.ok(j.shortfall.otherRails.some(x => x.network === 'eip155:4663' && x.v1Network === 'robinhood' && /acceptsRobinhood/.test(x.where)));
+});
+
+test('Codex 11-28: an empty or malformed balanceOf answer is unreadable (have null), never a confirmed zero', async () => {
+  reason = 'insufficient_funds'; balanceFails = false;
+  for (const bad of ['0x', '0x0', '0x' + '1'.repeat(63)]) {
+    const keep = balance[USDG]; balance[USDG] = bad;
+    const j = await (await read('robinhood')).json(); balance[USDG] = keep;
+    assert.equal(j.shortfall.have, null, bad); assert.ok(j.next.options.some(o => /^Check that/.test(o.do)) && !j.next.options.some(o => /^Add /.test(o.do)), bad);
+  }
 });
 
 test('real worker: an unreadable balance still answers (have null), and other refusals are unchanged', async () => {

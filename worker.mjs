@@ -1405,7 +1405,8 @@ async function usdBalance(chain, asset, owner) {
   const data = '0x70a08231' + owner.slice(2).toLowerCase().padStart(64, '0'), q = [{to: asset, data}, 'latest'];
   const read = chain === 'base' ? baseRpc('eth_call', q) : rpcBatch([['eth_call', q]], OFFICIAL).then(x => x[0]);
   let t; const slow = new Promise((_, no) => { t = setTimeout(() => no(Error('slow')), 4000); });
-  try { const h = await Promise.race([read, slow]); return /^0x[0-9a-fA-F]*$/.test(h || '') ? BigInt(h === '0x' ? 0 : h).toString() : null; } catch { return null; } finally { clearTimeout(t); }
+  // Only a full 32-byte ABI word is a balance; '0x' or anything malformed is unreadable, never a confirmed zero (Codex 11-28).
+  try { const h = await Promise.race([read, slow]); return /^0x[0-9a-fA-F]{64}$/.test(h || '') ? BigInt(h).toString() : null; } catch { return null; } finally { clearTimeout(t); }
 }
 // A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
 // fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
