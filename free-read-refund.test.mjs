@@ -13,5 +13,5 @@ test('a refund gives back exactly one free read for that wallet and day, never b
   await refundGuardRead({QDB: db}, '0xabc', '2026-11-28');
   await refundGuardRead({QDB: db}, '0xabc', '2026-11-28'); // already 0: stays 0
   const rows = Object.fromEntries(raw.prepare('SELECT wallet || \'|\' || day AS k, used FROM njc_holder_read_quota').all().map(r => [r.k, r.used]));
-  assert.deepEqual(rows, {'0xabc|2026-11-28': 2, 'guard:0xabc|2026-11-28': 0, '0xabc|2026-11-27': 5});
+  assert.deepEqual(rows, {'0xabc|2026-11-28': 2, '0xabc|2026-11-27': 5}); // the guard row at 1 is deleted (CHECK used >= 1), never left at 0
 });
