@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {LEGACY_V1_NETWORKS, bodyAccepts, v2Order} from './x402-order.mjs';
+import {LEGACY_V1_NETWORKS, bodyAccepts, v2Order, ROBINHOOD_USDG, ROBINHOOD_ANY_COIN} from './x402-order.mjs';
 
 // x402-fetch (legacy) at coinbase/x402 typescript/packages/legacy/x402-fetch/src/index.ts:73:
 //   accepts.map(x => PaymentRequirementsSchema.parse(x))  (legacy/x402/src/types/verify/x402Specs.ts:72)
@@ -27,7 +27,9 @@ const byName = j => [...(j.acceptsRobinhood || []), ...(j.accepts || [])].find(a
 
 test('helpers: the body keeps only names the legacy enum knows; Robinhood Chain moves aside; v2 is Base first', () => {
   const rh = {network: 'robinhood'}, rh2 = {network: 'eip155:4663'}, base = {network: 'base'}, sol = {network: 'solana'};
-  assert.deepEqual(bodyAccepts([rh, rh2, base, sol]), {accepts: [base, sol], acceptsRobinhood: [rh, rh2]});
+  assert.deepEqual(bodyAccepts([rh, rh2, base, sol]), {accepts: [base, sol], acceptsRobinhood: [rh, rh2], robinhoodChain: {usdg: ROBINHOOD_USDG}});
+  assert.equal(bodyAccepts([rh, base], {tokenPay: true}).robinhoodChain.anyCoin, ROBINHOOD_ANY_COIN, 'the X-PAY-TOKEN line only where the read takes tokens');
+  assert.match(ROBINHOOD_USDG, /still accepted.*acceptsRobinhood.*eip155:4663/); assert.match(ROBINHOOD_ANY_COIN, /X-PAY-TOKEN: <chain>:<token address>/);
   assert.deepEqual(bodyAccepts([rh, rh2]), {accepts: [rh, rh2]}, 'a Robinhood-only read keeps its entries in accepts');
   assert.deepEqual(bodyAccepts([sol, base]), {accepts: [sol, base]});
   assert.deepEqual(bodyAccepts([rh, sol, null, base]).accepts, [base, sol], 'Base first among the standard entries');
@@ -65,6 +67,9 @@ for (const path of ['/x402/income-read?agent=26063', '/x402/riff?token=0x1f243c6
     assert.equal(v2Select(v2.accepts, ['eip155:*']).network, 'eip155:8453');
     assert.equal(v2Select(v2.accepts, ['eip155:4663']).network, 'eip155:4663');
     if (!path.includes('credit-certificate')) assert.match(v2Select(v2.accepts, ['solana:*']).network, /^solana:/);
+    // laptop 11-28: the body says Robinhood Chain USDG is still accepted; the X-PAY-TOKEN line only on paid() reads (they serve it).
+    assert.equal(body.robinhoodChain.usdg, ROBINHOOD_USDG);
+    assert.equal(body.robinhoodChain.anyCoin, path.includes('credit-certificate') ? undefined : ROBINHOOD_ANY_COIN);
     // Our payer and the /buy page pick Robinhood Chain by name, from acceptsRobinhood.
     assert.equal(byName(body).network, 'robinhood'); assert.equal(byName(body).payTo.toLowerCase(), CITY);
   });
@@ -76,6 +81,13 @@ test('real worker: the MCP challenge lists the same v2 terms in the same order a
   assert.deepEqual(r.structuredContent.accepts.map(a => [a.network, a.payTo, a.amount]), v2.accepts.map(a => [a.network, a.payTo, a.amount]));
   // the v1 list in _meta is the body list a reference v1 client can parse
   legacyParse(r._meta['x402/payment-required'].accepts);
+});
+
+test('real worker: the X-PAY-TOKEN path is still served on a paid read (any-coin quote branch, not the USDG challenge)', async () => {
+  const r = await worker.fetch(new Request(origin + '/x402/riff?token=0x1f243c6638a6becd787f326b240227687a3835bc', {headers: {'x-pay-token': 'robinhood:0x1f243c6638a6becd787f326b240227687a3835bc'}}), env, {});
+  assert.equal(r.status, 402); const j = await r.json();
+  // Offline, the coin's own reads fail, so the any-coin branch answers with its own refusal: proof the header is routed there.
+  assert.equal(j.paid, false); assert.equal(j.accepts, undefined); assert.match(j.error, /offline|price|pool|ERC-20/i);
 });
 
 test('the /buy page finds the Robinhood Chain entry in acceptsRobinhood', () => {

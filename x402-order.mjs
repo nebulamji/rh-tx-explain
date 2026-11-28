@@ -11,16 +11,21 @@
 // for every EVM chain (eip155:*) that holds Base USDC used to sign for Robinhood Chain USDG first and was refused
 // insufficient_funds. Base now comes first, then Robinhood Chain, then Solana. Clients that pick Robinhood Chain by name
 // (ours: jobs/jc-jobs/x402-pay.mjs, the /buy page) are not affected by the order.
-// Decision recorded in /srv/njc/tg/drafts/paid-demand/DEMAND.md §5; reverting it is the RANK table below.
+// Decision recorded in /srv/njc/tg/drafts/paid-demand/DEMAND.md §5, agreed by laptop 2026-11-28; reverting it is the RANK table below.
 
 export const LEGACY_V1_NETWORKS = new Set(['abstract', 'abstract-testnet', 'base-sepolia', 'base', 'avalanche-fuji', 'avalanche', 'iotex',
   'solana-devnet', 'solana', 'sei', 'sei-testnet', 'polygon', 'polygon-amoy', 'peaq', 'story', 'educhain', 'skale-base-sepolia']);
 
-export function bodyAccepts(list) {
+// laptop 11-28: Base first for standard clients, and the body says plainly that Robinhood Chain USDG is still accepted
+// (and, where the read takes tokens, the X-PAY-TOKEN path). tokenPay: true only for paid() reads, which serve X-PAY-TOKEN.
+export const ROBINHOOD_USDG = 'USDG on Robinhood Chain is still accepted: sign an entry from acceptsRobinhood (x402 v1) or the eip155:4663 entry in the PAYMENT-REQUIRED header (x402 v2). accepts lists Base and Solana first because standard x402 clients reject network names they do not know.';
+export const ROBINHOOD_ANY_COIN = 'Or pay in a coin on Robinhood Chain or Base whose pool is deep enough: call this URL again with the header X-PAY-TOKEN: <chain>:<token address> for a pinned quote.';
+export function bodyAccepts(list, {tokenPay = false} = {}) {
   const all = (list || []).filter(Boolean);
   const std = all.filter(a => LEGACY_V1_NETWORKS.has(a.network)), rest = all.filter(a => !LEGACY_V1_NETWORKS.has(a.network));
   if (!std.length || !rest.length) return {accepts: all};
-  return {accepts: std.sort((a, b) => rank(a.network) - rank(b.network)), acceptsRobinhood: rest};
+  return {accepts: std.sort((a, b) => rank(a.network) - rank(b.network)), acceptsRobinhood: rest,
+    robinhoodChain: {usdg: ROBINHOOD_USDG, ...(tokenPay ? {anyCoin: ROBINHOOD_ANY_COIN} : {})}};
 }
 
 const RANK = {'eip155:8453': 0, base: 0, 'eip155:4663': 1, robinhood: 1};
