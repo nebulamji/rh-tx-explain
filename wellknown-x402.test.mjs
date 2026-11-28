@@ -1,6 +1,8 @@
 // /.well-known/x402, outside journey (11-28): the machine-readable list an x402 crawler or facilitator reads. It was a hand
 // list with Base payTo "Cat holder" (not an address), no Solana, and 13 of the 15 reads. Now it is built from PAID_TOOLS
-// with real receivers; the last test checks it against a real 402 from the worker (read-only chain reads, as bazaar.test).
+// with real receivers that follow who holds Cat #1, as the 402 does. The last tests check every listed read and the credit
+// certificate against the worker's own 402, with the chain stubbed (Cat #1 held by the City, then by an outside wallet), and
+// every listed route must answer 402: none is skipped (Codex review 11-28).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {PAID_TOOLS, wellKnownX402} from './worker.mjs';
@@ -10,7 +12,7 @@ const EVM = /^0x[0-9a-fA-F]{40}$/, SOL = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const b64json = h => JSON.parse(Buffer.from(h, 'base64').toString());
 
 test('every paid read is listed, riff and agent-flow included, at its llms.txt price', () => {
-  const w = wellKnownX402(O, CITY);
+  const w = wellKnownX402(O, {cityWallet: CITY, house: true});
   assert.equal(w.resources.length, PAID_TOOLS.length);
   for (const t of PAID_TOOLS) {
     const r = w.resources.find(x => x.resource.startsWith(`${O}/x402/${t.route}?`));
@@ -21,11 +23,12 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
 });
 
 test('every accept names a real receiver and asset on Robinhood Chain, Base and Solana; nothing like "Cat holder"', () => {
-  const w = wellKnownX402(O, CITY);
+  const w = wellKnownX402(O, {cityWallet: CITY, house: true, certificate: true});
+  assert.equal(w.cityResources.length, 1, 'the certificate is listed when it can be bought');
   for (const r of [...w.resources, ...w.cityResources]) {
     const by = Object.fromEntries(r.accepts.map(a => [a.network, a]));
     assert.deepEqual(Object.keys(by).sort(), ['eip155:4663', 'eip155:8453', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'].sort(), r.resource);
-    assert.equal(by['eip155:4663'].payTo, CITY); assert.equal(by['eip155:8453'].payTo, CITY);
+    assert.equal(by['eip155:4663'].payTo, CITY); assert.equal(by['eip155:8453'].payTo, CITY); assert.ok(!by['eip155:4663'].payToFrom);
     assert.match(by['solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'].payTo, SOL);
     assert.equal(by['eip155:4663'].asset, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168');
     assert.equal(by['eip155:8453'].asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
@@ -35,37 +38,65 @@ test('every accept names a real receiver and asset on Robinhood Chain, Base and 
   assert.doesNotMatch(JSON.stringify(w), /Cat holder/);
 });
 
-test('with no city wallet configured, Base says the 402 names its receiver instead of inventing one', () => {
-  const w = wellKnownX402(O, null), base = w.resources[0].accepts.find(a => a.network === 'eip155:8453');
-  assert.equal(base.payTo, null); assert.equal(base.payToFrom, '402');
-  assert.match(w.resources[0].accepts.find(a => a.network === 'eip155:4663').payTo, EVM);
+test('receivers follow who holds Cat #1, as the 402 does; unknown means every receiver is in the 402', () => {
+  const at = (w, n) => w.resources[0].accepts.find(a => a.network === n), CAT1 = '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e';
+  const noCity = wellKnownX402(O, {cityWallet: null, house: true});
+  assert.equal(at(noCity, 'eip155:4663').payTo, CAT1, 'no city wallet: Cat #1\'s own wallet');
+  assert.equal(at(noCity, 'eip155:8453').payTo, null); assert.equal(at(noCity, 'eip155:8453').payToFrom, '402');
+  assert.match(at(noCity, SOLN).payTo, SOL);
+  const out = wellKnownX402(O, {cityWallet: CITY, house: false});
+  assert.equal(at(out, 'eip155:4663').payTo, CAT1, 'held outside: never the city wallet');
+  assert.equal(at(out, 'eip155:8453').payToFrom, '402'); assert.equal(at(out, SOLN).payToFrom, '402'); assert.ok(at(out, SOLN).onlyIf, 'Solana only if bound');
+  assert.match(out.receivers, /held outside/);
+  const unknown = wellKnownX402(O, {cityWallet: CITY, house: null});
+  for (const a of unknown.resources[0].accepts) assert.equal(a.payToFrom, '402', a.network);
+  assert.ok(!JSON.stringify(out).includes(CITY) && !JSON.stringify(unknown).includes(CITY), 'no city wallet listed unless the City holds Cat #1');
+  assert.deepEqual(wellKnownX402(O, {cityWallet: CITY, house: true, certificate: false}).cityResources, [], 'no certificate listed when it can\'t be bought');
+  const cert = wellKnownX402(O, {cityWallet: null, house: true, certificate: true}).cityResources[0].accepts.find(a => a.network === 'eip155:4663');
+  assert.equal(cert.payTo, CITY, 'the certificate pays its own payee (the treasury) even with no city wallet');
 });
 
-// Every listed resource against its own real 402 (unpaid GET; read-only chain reads, as bazaar.test). A route that doesn't
-// answer 402 here (a live read down) is reported and skipped, never counted as a match; at least riff must match.
+// Every listed resource against its own real 402 (unpaid GET), with the chain stubbed: ownerOf(Cat #1) answers the holder,
+// every contract read 0, every address a plain wallet. Every route must answer 402 with a PAYMENT-REQUIRED header.
+const SOLN = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
 const SAMPLE = {token: '0x1f243c6638a6becd787f326b240227687a3835bc', address: CITY, from: CITY, to: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e',
   agent: '26026', agentId: '26026', vault: CITY, wallet: CITY, contract: '0x1f243c6638a6becd787f326b240227687a3835bc', account: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e',
-  chain: 'robinhood', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'AAPL', days: '7', pool: '', limit: '5'};
+  chain: 'robinhood', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'AAPL', days: '7', pool: '', limit: '5', cat: '1'};
 const urlOf = template => { const u = new URL(template.replace(/[{}]/g, '')), q = new URLSearchParams();
-  for (const [k, v] of new URL(template).searchParams) { const x = /^\{\w+\}$/.test(v) ? (SAMPLE[v.slice(1, -1)] ?? (k === 'cat' ? '1' : '')) : v; if (x !== '') q.set(k, x); }
+  for (const [k, v] of new URL(template).searchParams) { const x = /^\{\w+\}$/.test(v) ? (SAMPLE[v.slice(1, -1)] ?? '') : v; if (x !== '') q.set(k, x); }
   return u.origin + u.pathname + (String(q) ? '?' + q : ''); };
-test('the served file matches every real 402 from the worker, read by read, network by network', async (t) => {
-  const env = {CITY_WALLET: CITY}, ctx = {waitUntil() {}};
-  const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
-  assert.equal(wk.resources.length, PAID_TOOLS.length);
-  const matched = [], skipped = [];
-  for (const listed of [...wk.resources, ...wk.cityResources]) {
-    const url = urlOf(listed.resource), res = await worker.fetch(new Request(url), env, ctx);
-    if (res.status !== 402 || !res.headers.get('payment-required')) { skipped.push(`${url.slice(O.length)} → ${res.status}`); continue; }
-    const v2 = b64json(res.headers.get('payment-required'));
-    for (const a of v2.accepts) {
-      const w = listed.accepts.find(x => x.network === a.network);
-      assert.ok(w, `${url}: the 402 network ${a.network} is listed`);
-      assert.equal(w.payTo, a.payTo, `${url} ${a.network} receiver`); assert.equal(w.asset, a.asset, `${url} ${a.network} asset`); assert.equal(w.amount, a.amount, `${url} ${a.network} amount`);
-    }
-    for (const w of listed.accepts) assert.ok(v2.accepts.some(a => a.network === w.network), `${url}: listed network ${w.network} is in its 402`);
-    matched.push(url.slice(O.length).split('?')[0]);
-  }
-  t.diagnostic(`matched ${matched.length}: ${matched.join(', ')}${skipped.length ? `; skipped ${skipped.join('; ')}` : ''}`);
-  if (!matched.includes('/x402/riff')) return t.skip('live holder read unavailable');
-});
+const word = a => '0x' + a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+const chainStub = holder => async (u, init = {}) => {
+  let body = null; try { body = JSON.parse(typeof init.body === 'string' ? init.body : 'null'); } catch {}
+  const one = c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? (String(c.params?.[0]?.data || '').startsWith('0x6352211e') ? word(holder) : '0x' + '0'.repeat(64))
+    : c.method === 'eth_getCode' ? '0x' : c.method === 'eth_getLogs' ? [] : c.method === 'eth_chainId' ? '0x1237'
+    : c.method === 'eth_getBlockByNumber' ? {number: '0x10', timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16), hash: '0x' + 'ab'.repeat(32)} : '0x1'});
+  if (Array.isArray(body)) return Response.json(body.map(one));
+  if (body?.jsonrpc) return Response.json(one(body));
+  return new Response('{}', {status: 404});
+};
+for (const [who, holder] of [['the City', CITY], ['an outside wallet', '0x00000000000000000000000000000000000a11ce']]) {
+  test(`the served file matches every real 402 from the worker, read by read, network by network (Cat #1 held by ${who})`, async () => {
+    const realFetch = globalThis.fetch; globalThis.fetch = chainStub(holder);
+    try {
+      const env = {CITY_WALLET: CITY, CERT_KEY: '0x' + '11'.repeat(32)}, ctx = {waitUntil() {}};
+      const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
+      assert.equal(wk.resources.length, PAID_TOOLS.length); assert.equal(wk.cityResources.length, 1, 'CERT_KEY set: the certificate is listed');
+      assert.match(wk.receivers, holder === CITY ? /^house/ : /^holder/);
+      const failed = [];
+      for (const listed of [...wk.resources, ...wk.cityResources]) {
+        const url = urlOf(listed.resource), res = await worker.fetch(new Request(url), env, ctx);
+        if (res.status !== 402 || !res.headers.get('payment-required')) { failed.push(`${url.slice(O.length)} → ${res.status} ${(await res.text()).slice(0, 120)}`); continue; }
+        const v2 = b64json(res.headers.get('payment-required'));
+        for (const a of v2.accepts) {
+          const w = listed.accepts.find(x => x.network === a.network);
+          assert.ok(w, `${url}: the 402 network ${a.network} is listed`);
+          if (w.payTo !== null) assert.equal(w.payTo, a.payTo, `${url} ${a.network} receiver`); else assert.equal(w.payToFrom, '402');
+          assert.equal(w.asset, a.asset, `${url} ${a.network} asset`); assert.equal(w.amount, a.amount, `${url} ${a.network} amount`);
+        }
+        for (const w of listed.accepts) if (!w.onlyIf) assert.ok(v2.accepts.some(a => a.network === w.network), `${url}: listed network ${w.network} is in its 402`);
+      }
+      assert.deepEqual(failed, [], 'every listed route answers 402');
+    } finally { globalThis.fetch = realFetch; }
+  });
+}
