@@ -219,12 +219,13 @@ const ARRIVALS = [
     ['read any agent\'s title before hiring, lending or buying', 'agent_title, market_entry']]},
   {id: 'base', network: 'Base', chainId: 8453, role: 'connected', youCan: [
     ['pay for paid reads in USDC over x402, or in $RCPT', 'any paid tool'],
-    ['buy $JAZZ with USDC on Base in one flow: two unsigned Base transactions, and the $JAZZ lands on Robinhood Chain', 'buy_jazz (from: base)'],
+    ['buy $JAZZ in one step with USDC (one signature) or ETH (one transaction) on Base, and the $JAZZ lands on Robinhood Chain', 'buy_jazz (from: base)'],
     ['receive a Cat\'s pay at the Base account its holder bound', 'cat_legs'],
     ['trade through QHooks', 'qhooks_trade'], ['read ERC-8004 agents and markets', 'market_read']]},
   {id: 'solana', network: 'Solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', role: 'connected', youCan: [
     ['pay for paid reads in USDC over x402', 'any paid tool'], ['take and deliver x402 jobs with a Solana wallet (Ed25519 signatures)', 'take_job, deliver_job'],
     ['trade through QHooks: a Jupiter swap prepared for your own Solana wallet', 'qhooks_trade (chain solana)'],
+    ['buy $JAZZ in one step with USDC or SOL: one Solana transaction, and the $JAZZ lands at your 0x wallet on Robinhood Chain', 'buy_jazz (from: solana)'],
     ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs']]},
   ...[['bnb', 'BNB Chain', 56], ['eth', 'Ethereum', 1], ['arb', 'Arbitrum', 42161]].map(([id, network, chainId]) => ({id, network, chainId, role: 'connected', youCan: [
     ['receive a Cat\'s pay at the account its holder bound', 'cat_legs'], ['read assets and ERC-8004 agents', 'market_read']]})),

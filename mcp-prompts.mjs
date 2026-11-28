@@ -42,12 +42,29 @@ export const PROMPTS = [
       `(if it says pending, ask again in a few seconds) and poison_check on ${a.to}. Tell me plainly whether it's safe, what you found, ` +
       `and the full address I should pay. Always write addresses in full.`},
   {name: 'get-jazz', title: 'Get $JAZZ', description: '$JAZZ is New Jazz City\'s working currency: what holding it unlocks, and a plan to buy it with your own wallet.',
-    arguments: [wallet(false), {name: 'eth', description: 'ETH to spend, e.g. 0.01 (optional)', required: false}],
+    arguments: [wallet(false), {name: 'eth', description: 'ETH to spend, e.g. 0.01 (optional)', required: false},
+      {name: 'from', description: 'Where you pay from: robinhood (default), base or solana (optional)', required: false},
+      {name: 'usdc', description: 'From base or solana: USDC to spend, e.g. 5 (optional)', required: false}],
     text: a => `I want $JAZZ, New Jazz City's working currency (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain).` +
       `${a.wallet ? ` Call holder_pass for ${a.wallet} and tell me what it unlocks now and at each tier (Member 100,000; Player 1,000,000; Bandleader 10,000,000; Headliner 30,000,000): access, never a payout.` : ' Tell me what holding it unlocks at each tier (Member 100,000; Player 1,000,000; Bandleader 10,000,000; Headliner 30,000,000): access, never a payout.'} ` +
-      `Then call buy_jazz${a.wallet ? ` with {"trader": "${a.wallet}"${a.eth ? `, "eth": "${a.eth}"` : ''}}` : ` with my wallet as trader${a.eth ? ` and "eth": "${a.eth}"` : ''} (ask me for my wallet address first)`} and show me the plan for my own wallet to sign. ` +
+      `${buyLine(a)} ` +
       `Only the official contract above; flag any other token called JAZZ. No price predictions. ${SAFE}`},
 ];
+
+// get-jazz: the buy_jazz call. From Solana the trader is a Solana wallet and the 0x wallet is where $JAZZ arrives.
+function buyLine(a) {
+  // A USDC amount with no source means Base, as buy_jazz itself reads it.
+  const from = a.from === 'base' || a.from === 'solana' ? a.from : a.usdc && a.from !== 'robinhood' ? 'base' : null;
+  const amt = from && a.usdc ? `, "usdc": "${a.usdc}"` : from !== 'solana' && a.eth ? `, "eth": "${a.eth}"` : '';
+  const one = (from && !amt ? ` (ask me how much ${from === 'solana' ? 'USDC or SOL' : 'USDC or ETH'} to spend)` : '') +
+    (from ? ': say how many steps it returned (one signature or one transaction; two Base transactions if Relay could not do it in one), and show the quote, Relay\'s fee, the price impact, ' +
+      'the minimum I receive, the creator tax as the plan names it (say so if its live read failed) and when the plan expires' : '');
+  if (from === 'solana') return `Then call buy_jazz with {"from": "solana"${amt}${a.wallet ? `, "recipient": "${a.wallet}"` : ''}} and my Solana wallet as trader ` +
+    `(ask me for it${a.wallet ? '' : ', and for my 0x wallet on Robinhood Chain as recipient, where the $JAZZ arrives'}), and show me the plan for my own wallet to sign${one}.`;
+  const args = `${from ? `"from": "${from}"` : ''}${amt}`.replace(/^, /, '');
+  return a.wallet ? `Then call buy_jazz with {"trader": "${a.wallet}"${args ? ', ' + args : ''}} and show me the plan for my own wallet to sign${one}.`
+    : `Then call buy_jazz with my wallet as trader${args ? ` and ${args}` : ''} (ask me for my wallet address first) and show me the plan for my own wallet to sign${one}.`;
+}
 
 // prompts/list: names, titles, descriptions, arguments (no texts).
 export const promptList = () => PROMPTS.map(({name, title, description, arguments: args}) => ({name, title, description, arguments: args}));
@@ -64,10 +81,15 @@ export function promptGet(name, args = {}) {
     if (d.name === 'wallet' || d.name === 'to') { a[d.name] = addr(v); if (!a[d.name]) return {error: `${d.name} is a full 0x address (40 hex characters).`}; continue; }
     if (d.name === 'days') { const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 30) return {error: 'days is 1 to 30.'}; a.days = n; continue; }
     if (d.name === 'eth') { if (!/^\d{1,4}(\.\d{1,18})?$/.test(String(v).trim())) return {error: 'eth is an amount like 0.01.'}; a.eth = String(v).trim(); continue; }
+    if (d.name === 'from') { const f = String(v).trim().toLowerCase(); if (!['robinhood', 'base', 'solana'].includes(f)) return {error: 'from is robinhood, base or solana.'}; a.from = f; continue; }
+    if (d.name === 'usdc') { if (!/^\d{1,4}(\.\d{1,6})?$/.test(String(v).trim())) return {error: 'usdc is an amount like 5.'}; a.usdc = String(v).trim(); continue; }
     if (d.name === 'kind') { const k = String(v).trim().toLowerCase(); if (!['image', 'clip', 'voice'].includes(k)) return {error: 'kind is image, clip or voice.'}; a.kind = k; continue; }
     a[d.name] = clean(v); // skill, idea: free text, kept short and on one line
   }
   if (p.name === 'make-art-of-my-cat' && !a.kind) a.kind = 'image';
+  if (p.name === 'get-jazz' && a.usdc && a.from === 'robinhood') return {error: 'usdc is spent from base or solana; on Robinhood Chain pass eth.'};
+  if (p.name === 'get-jazz' && a.usdc && a.eth) return {error: 'pass one amount: usdc or eth.'};
+  if (p.name === 'get-jazz' && a.eth && a.from === 'solana') return {error: 'from solana, spend usdc (or SOL, which the agent asks for); eth is for Robinhood Chain or Base.'};
   return {description: p.description, messages: [{role: 'user', content: {type: 'text', text: p.text(a)}}]};
 }
 

@@ -75,3 +75,15 @@ test('worker wiring: methods answered, capabilities declared', () => {
   const t = readFileSync(new URL('./telemetry.mjs', import.meta.url), 'utf8');
   assert.match(t, /'prompts\/list', 'prompts\/get', 'resources\/list', 'resources\/read'/);
 });
+
+test('get-jazz from Base or Solana: a lone usdc means Base, the amount is never dropped, and the plan is described as returned', () => {
+  const W = '0x1111111111111111111111111111111111111111', t = a => promptGet('get-jazz', a).messages[0].content.text;
+  assert.match(t({wallet: W, usdc: '5'}), /buy_jazz with \{"trader": "0x1{40}", "from": "base", "usdc": "5"\}/);
+  assert.match(t({wallet: W, from: 'solana', usdc: '5'}), /\{"from": "solana", "usdc": "5", "recipient": "0x1{40}"\} and my Solana wallet as trader/);
+  assert.match(t({from: 'base'}), /ask me how much USDC or ETH to spend/);
+  const base = t({wallet: W, from: 'base', usdc: '5'});
+  assert.match(base, /say how many steps it returned/); assert.doesNotMatch(base, /it is one step/); assert.match(base, /say so if its live read failed/);
+  assert.match(promptGet('get-jazz', {from: 'robinhood', usdc: '5'}).error, /base or solana/); assert.match(promptGet('get-jazz', {usdc: '5', eth: '0.01'}).error, /one amount/);
+  assert.match(promptGet('get-jazz', {from: 'mars'}).error, /robinhood, base or solana/);
+  assert.match(promptGet('get-jazz', {from: 'solana', eth: '0.01'}).error, /from solana, spend usdc/);
+});

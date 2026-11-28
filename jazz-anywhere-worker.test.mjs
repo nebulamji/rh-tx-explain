@@ -1,0 +1,76 @@
+// buy_jazz through the real worker: from "solana" and from "base" answer with ONE checked Relay step; steps 2, or a Base
+// USDC quote that comes back as two steps, keeps the two-transaction plan. Network is faked: Relay answers from saved
+// quotes, the chains answer the few reads the plan makes. Nothing is signed or sent.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {d1} from './test-d1.mjs';
+
+const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/relay-quote-${n}.json`, import.meta.url)));
+const OLD = fx('base-usdc-jazz'), PERMIT = fx('base-usdc-permit'), ETH = fx('base-eth'), SUSDC = fx('sol-usdc');
+const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', T = '0xabababababababababababababababababababab', S = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+const REC = '0x' + '1f243c6638a6becd787f326b240227687a3835bc'.padStart(64, '0') + '0'.repeat(64 * 7) + (330).toString(16).padStart(64, '0') + '0'.repeat(64 * 6);
+let quotes = [], pick = null; const SMART = '0x5555555555555555555555555555555555555555';
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url), body = init.body ? JSON.parse(init.body) : null;
+  if (u === 'https://api.relay.link/quote') { quotes.push(body); return new Response(JSON.stringify(pick(body)), {status: 200}); }
+  if (Array.isArray(body)) return new Response(JSON.stringify(body.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? REC : '0x1'}))), {status: 200});
+  if (body?.method) return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: body.method === 'eth_getCode' && body.params[0] === SMART ? '0x6080604052' : '0x'}), {status: 200});
+  return new Response('offline', {status: 404});
+};
+const RealDate = Date.now, VB = Number(PERMIT.steps[0].items[0].data.sign.value.validBefore); Date.now = () => (VB - 300) * 1000;   // inside the saved authorization's window
+const {default: worker} = await import('./worker.mjs');
+const env = {QDB: d1(new DatabaseSync(':memory:')), JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc'};
+const buy = args => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_jazz', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
+test.after(() => { Date.now = RealDate; });
+
+test('buy_jazz (an action tool: listed with ?actions=on) lists solana and steps, and names the one step and the creator tax', async () => {
+  const r = await worker.fetch(new Request('https://fixture.example/mcp?actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
+  const t = r.result.tools.find(x => x.name === 'buy_jazz');
+  assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
+  assert.match(t.description, /one step/i); assert.match(t.description, /creator tax as read live for that plan/); assert.doesNotMatch(t.description, /3\.3%/);
+});
+
+test('from solana: one Solana transaction, the tax read live', async () => {
+  quotes = []; pick = () => SUSDC;
+  const r = (await buy({from: 'solana', usdc: '5', trader: S, recipient: T})).structuredContent;
+  assert.equal(r.step.kind, 'solanaTransaction'); assert.equal(r.fees.creatorTaxBps, 330); assert.equal(quotes.length, 1); assert.equal(quotes[0].originChainId, 792703809);
+});
+
+test('from base: usdc is one signature (usePermit), eth one transaction; a usdc amount alone still means Base', async () => {
+  quotes = []; pick = b => b.originCurrency === '0x0000000000000000000000000000000000000000' ? ETH : PERMIT;
+  assert.equal((await buy({from: 'base', usdc: '5', trader: T})).structuredContent.step.kind, 'signature');
+  assert.equal((await buy({usdc: '5', trader: T})).structuredContent.step.kind, 'signature');
+  const e = (await buy({from: 'base', eth: '0.002', trader: T})).structuredContent; assert.equal(e.step.kind, 'transaction'); assert.equal(e.transactions.length, 1);
+  assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, true, null]);
+});
+
+test('steps 2, or a two-step answer to the one-step ask, keeps the two Base transactions', async () => {
+  quotes = []; pick = () => OLD;
+  const two = (await buy({from: 'base', usdc: '5', trader: CITY, steps: 2})).structuredContent;
+  assert.deepEqual(two.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(two.oneStep, false); assert.equal(quotes.length, 1); assert.equal(quotes[0].usePermit, undefined);
+  quotes = [];
+  const fb = (await buy({from: 'base', usdc: '5', trader: CITY})).structuredContent;
+  assert.deepEqual(fb.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(fb.stepCount, 2); assert.match(fb.why, /not one/);
+  assert.equal(fb.fees.creatorTaxBps, 330); assert.equal(two.fees.creatorTaxBps, 330); assert.match(two.fees.creatorTax, /^3\.3% creator tax/);
+  assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, null]);
+});
+
+test('steps 2 is only the USDC-on-Base plan: any other or extra amount is refused, never ignored', async () => {
+  quotes = []; pick = () => OLD;
+  for (const a of [{usdc: '5', usdg: '5'}, {usdc: '5', sol: '1'}, {eth: '0.002'}, {usdc: '5', eth: '0.002'}]) {
+    const r = await buy({from: 'base', trader: CITY, steps: 2, ...a}); assert.equal(r.isError, true, JSON.stringify(a)); assert.match(r.content[0].text, /pass usdc only/);
+  }
+  assert.equal(quotes.length, 0);
+});
+
+test('a Base contract wallet must name its recipient on the two-step path too', async () => {
+  quotes = []; pick = () => OLD;
+  const r = await buy({from: 'base', usdc: '5', trader: SMART, steps: 2}); assert.equal(r.isError, true); assert.match(r.content[0].text, /contract: pass recipient/); assert.equal(quotes.length, 0);
+});
+
+test('a tampered one-step quote is an error, never a fallback', async () => {
+  pick = () => { const q = structuredClone(SUSDC); q.steps[0].items[0].data.instructions[0].programId = '11111111111111111111111111111111'; return q; };
+  const r = await buy({from: 'solana', usdc: '5', trader: S, recipient: T}); assert.equal(r.isError, true); assert.match(r.content[0].text, /refused/);
+});
