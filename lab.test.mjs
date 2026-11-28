@@ -428,3 +428,46 @@ test('City-operated seat (DARK): its fee is charged only while the flag is on an
   assert.equal((await labPay(new Request(url), url, e, {x402Charge, rpc})).status, 403, 'flag off: refused before any charge');
   assert.equal(charged, 0);
 });
+
+test('City-operated seat (DARK), Codex round 2: the grant names the signer; a sale ends the seat; Cats not seats; reclaim; the label', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20), BUYER = '0x' + '6b'.repeat(20);
+  // the grant must name the operator that signs: a bridge-named grant is refused
+  { const {e, op} = envCity(); e.CITY_BRIDGE = '0x' + 'b1'.repeat(20); await openLab(e); const w = '0x' + 'a1'.repeat(20);
+    grantCat(e, {cat: 50, wallet: w, holder: HOLDER, agent: e.CITY_BRIDGE});
+    const rpc = registry({800: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 50}}}, {[w]: HOLDER}, {[`${COLL_}:50`]: HOLDER}, {ok: true, calls: []});
+    assert.equal((await cityEnter(e, op, 800, w, rpc)).status, 401, 'a bridge-named grant does not authorize the operator'); }
+  const {e, op} = envCity(); await openLab(e); e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 80 * 3600, '001');
+  const mk = async (cat, agent, w, holder = HOLDER) => { grantCat(e, {cat, wallet: w, holder, agent: op.address});
+    const holders = {[w]: holder}, nfts = {[`${COLL_}:${cat}`]: holder};
+    const rpc = registry({[agent]: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: cat}}}, holders, nfts, {ok: true, calls: []});
+    const r = await cityEnter(e, op, agent, w, rpc); return {r, rpc, holders, nfts, w}; };
+  const submit = async (seatId, rpc, n) => { const diff = `--- a/tools/agent-gate/src/Y${n}.sol\n+++ b/tools/agent-gate/src/Y${n}.sol\n@@ -0,0 +1 @@\n+// ${n}\n`;
+    const f = await labSubmit(e, {seat: seatId, job: '001', title: 'y' + n, diff}, {rpc, fetcher: noCode});
+    return labSubmit(e, {seat: seatId, job: '001', title: 'y' + n, diff, at: f.at, signature: sign(op.priv, f.sign)}, {rpc, fetcher: noCode}); };
+  const activate = id => e.raw.prepare("UPDATE lab_seats SET status='active', expires_at=? WHERE id=?").run(now() + 86400, id);
+  // a sale: the buyer's new grant never inherits the seller's seat
+  const A = await mk(60, 900, '0x' + 'c1'.repeat(20)); assert.equal(A.r.seat?.status, 'gated'); activate(A.r.seat.id);
+  e.raw.prepare('UPDATE city_guard_grants SET holder=?, grant_json=json_set(grant_json, \'$.holder\', ?) WHERE cat=60').run(BUYER, BUYER);
+  e.raw.prepare('UPDATE cat_modes SET holder=? WHERE cat=60').run(BUYER);
+  assert.equal((await submit(A.r.seat.id, A.rpc, 1)).status, 403, 'a sale ended the seller\'s City seat');
+  // the cap counts Cats (agent ids), not seats: a Cat with a live submission on an old seat keeps its slot on a new seat
+  const B = await mk(61, 901, '0x' + 'c2'.repeat(20)); activate(B.r.seat.id); assert.equal((await submit(B.r.seat.id, B.rpc, 2)).status, 'queued');
+  const C = await mk(62, 902, '0x' + 'c3'.repeat(20)); activate(C.r.seat.id); assert.equal((await submit(C.r.seat.id, C.rpc, 3)).status, 'queued');
+  const D = await mk(63, 903, '0x' + 'c4'.repeat(20)); activate(D.r.seat.id); assert.equal((await submit(D.r.seat.id, D.rpc, 4)).status, 'queued');
+  e.raw.prepare("UPDATE lab_seats SET status='expired' WHERE id=?").run(B.r.seat.id);
+  const B2 = await cityEnter(e, op, 901, '0x' + 'c2'.repeat(20), B.rpc); activate(B2.seat.id);
+  assert.equal((await submit(B2.seat.id, B.rpc, 5)).status, 'queued', 'the same Cat on a new seat keeps its slot');
+  // the label shows on the public board
+  const board = await labBoard(e); assert.ok(board.submissions.filter(x => x.operated === CITY_SEATS.label).length >= 3, JSON.stringify(board.submissions).slice(0, 200));
+  // reclaim: the holder withdraws the lab lane and takes back an UNPAID City seat with their own signed entry
+  const kw = key(); grantCat(e, {cat: 70, wallet: kw.address.toLowerCase(), holder: HOLDER, agent: op.address});
+  const rpc7 = registry({910: {owner: BINDER_, wallet: kw.address, bound: {coll: COLL_, tok: 70}}}, {[kw.address.toLowerCase()]: HOLDER}, {[`${COLL_}:70`]: HOLDER}, {ok: true, calls: []});
+  const cs = await cityEnter(e, op, 910, kw.address, rpc7); assert.equal(cs.seat?.operated, CITY_SEATS.label);
+  e.raw.prepare('UPDATE cat_modes SET params=? WHERE cat=70').run(JSON.stringify({work: ['qa']}));
+  const own = await cityEnter(e, op, 910, kw.address, rpc7, kw);
+  assert.equal(own.seat?.status, 'gated'); assert.notEqual(own.seat.id, cs.seat.id); assert.equal(own.seat.operated, undefined, 'a plain seat now');
+  assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(cs.seat.id).status, 'expired');
+  // a job that is not open refuses a City submission
+  await runner(e, [{op: 'job', id: '001', title: 'agent-gate', tool: 'agent-gate', status: 'closed'}], nextAt());
+  assert.equal((await submit(D.r.seat.id, D.rpc, 6)).status, 409);
+});
