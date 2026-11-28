@@ -108,9 +108,11 @@ export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   if (rc.status !== '0x1' || !proves(facts)) throw fail(`This transaction doesn't show JazzCat #${n}'s own wallet ${wallet} acting (a qHooks trade, an approval or a payment it sent) or being paid by a known escrow (${Object.values(ESCROWS).join('; ')}). Nothing was written.`, 422);
   const block = Number(BigInt(rc.blockNumber)), [blk] = await rpc([['eth_getBlockByNumber', [rc.blockNumber, false]]]);
   const at = blk?.timestamp ? Number(BigInt(blk.timestamp)) : Math.floor(Date.now() / 1000), kind = kindFor(facts), where = p || placeFor(facts);
-  await db.prepare("INSERT OR IGNORE INTO njc_cat_actions (tx, cat, kind, note, at, place, block, facts, via) VALUES (?,?,?,?,?,?,?,?,'verified')")
+  const ins = await db.prepare("INSERT OR IGNORE INTO njc_cat_actions (tx, cat, kind, note, at, place, block, facts, via) VALUES (?,?,?,?,?,?,?,?,'verified')")
     .bind(h, n, kind, null, at, where, block, JSON.stringify(facts)).run()
     .catch(unmigrated);
+  // Codex #235: concurrent writes of the same new tx all pass the check above; only the one whose insert changed a row wrote it.
+  if (!(Number(ins?.meta?.changes) > 0)) return {recorded: false, already: true, cat: n, tx: h, kind, place: where, block};
   return {recorded: true, cat: n, tx: h, kind, place: where, block, at, facts};
 }
 export const RECORD_ACTION_TOOL = {name: 'record_action', title: "Put a transaction on a JazzCat's public record (checked on chain)",

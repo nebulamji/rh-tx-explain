@@ -53,3 +53,12 @@ test('Codex #235: 61 concurrent writes for one Cat: 60 are written and one gets 
   assert.equal(codes.filter(c => c === 200).length, 60); assert.equal(codes.filter(c => c === 429).length, 1);
   const again = await post(43, {tx: hx(0xb001)}); assert.equal(again.status, 429, 'the hour is full');
 });
+test('Codex #235: 20 concurrent writes of the same new tx: one row, one recorded, 19 already; the slots come back', async () => {
+  const hx = '0x' + 'e7'.repeat(32);
+  receipts[hx] = {status: '0x1', to: BULL, blockNumber: '0xb0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(7)}]};
+  const js = await Promise.all(Array.from({length: 20}, () => post(44, {tx: hx}).then(r => r.json())));
+  assert.equal(js.filter(j => j.recorded === true).length, 1); assert.equal(js.filter(j => j.already === true).length, 19);
+  for (let i = 0; i < 59; i++) receipts['0x' + (0xd000 + i).toString(16).padStart(64, '0')] = {status: '0x1', to: BULL, blockNumber: '0xb1', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i + 1)}]};
+  const more = await Promise.all(Array.from({length: 59}, (_, i) => post(44, {tx: '0x' + (0xd000 + i).toString(16).padStart(64, '0')}).then(r => r.status)));
+  assert.equal(more.filter(c => c === 200).length, 59, 'the 19 duplicates did not use up the hour (1 + 59 = 60 writes)');
+});
