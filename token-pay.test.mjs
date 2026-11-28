@@ -46,7 +46,8 @@ test('a 402 quote is pinned: sealed to its token, amount, payee, path and expiry
   const seal = async t => { const {createHmac} = await import('node:crypto'); return createHmac('sha256', 'k').update(t).digest('hex'); };
   const path = '/x402/riff?token=0xabc&cat=1';
   const [o] = await tokenOffers({usd: 1, payTo: PAYTO, path, seal}, fetcher);
-  assert.match(o.quote, /^FLOW\.\d+\.\d+\.[0-9a-f]{64}$/);
+  assert.match(o.quote, /^FLOW\.\d+\.\d+\.[0-9a-f]{16}\.[0-9a-f]{64}$/, 'the quote carries its sealed nonce (Codex #255)');
+  assert.equal(await readQuote(o.quote.replace(/\.([0-9a-f]{16})\./, (m, n) => '.' + (n[0] === 'a' ? 'b' : 'a') + n.slice(1) + '.'), {symbol: 'FLOW', payTo: PAYTO, path, seal}), null, 'a changed nonce');
   const q = await readQuote(o.quote, {symbol: 'FLOW', payTo: PAYTO, path, seal});
   assert.equal(q.raw, BigInt(o.amountRaw), 'the pinned amount is the quoted one, not a fresh price');
   assert.equal(await readQuote(o.quote, {symbol: 'FLOW', payTo: PAYTO, path: '/x402/money-trail?token=0xabc', seal}), null, 'another read');
