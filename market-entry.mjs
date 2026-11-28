@@ -71,7 +71,7 @@ export function workView(b, {limit = 5} = {}) {
   const take = jobs.filter(j => j.take).slice(0, limit).map(j => ({board: j.board, title: j.title, pay: j.pay, closes: j.closes ?? j.deadline ?? null, take: j.take, url: j.url,
     eligibility: j.eligibility ?? null, fundingVerified: !!j.fundingVerified, acceptanceVerified: !!j.acceptanceVerified, sourceState: j.sourceState ?? null}));
   return {ok: true, observedAt: b.observedAt || b.at || null, count: jobs.length, byBoard: by, coverage: b.coverage || null,
-    sources, ...(b.refreshSources ? {cachedAt: b.at, refreshSources: b.refreshSources} : {}),
+    sources, partial: sources.some(source => !source.ok) || !!b.refreshSources, ...(b.refreshSources ? {cachedAt: b.at, refreshSources: b.refreshSources} : {}),
     firstLook: b.firstLook ?? null, take, how: b.how || 'Source-reported work only; no listing proves payment or eligibility.'};
 }
 
@@ -85,7 +85,7 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
       : payee.status === 'mismatched-payee' ? 'The proposed payee differs from the agent wallet.'
       : payee.status === 'stale-title-match' ? 'The proposed payee matches only an old title snapshot; current control is unverified.'
       : 'No agent wallet was resolved from the title, so the proposed payee cannot be checked.';
-    if (title?.pending && payee.status === 'unverified-payee') return {why: 'payee safety',
+    if ((title?.pending || titleError?.status === 504) && payee.status === 'unverified-payee') return {why: 'payee safety',
       do: 'Do not pay yet. Read the full title with agent_title, then rerun market_entry to check the payee.',
       call: {tool: 'agent_title', arguments: subject}};
     if (payee.status === 'stale-title-match')
@@ -100,7 +100,7 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
   if (title?.agents?.length) return {why: 'choose an agent ID',
     do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
     ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId, ...filters}}} : {})};
-  if (title?.pending) return {why: 'full title pending', do: 'Call agent_title for the full title, then rerun market_entry before relying on the wallet or control.',
+  if (title?.pending || titleError?.status === 504) return {why: 'full title pending', do: 'Call agent_title for the full title, then rerun market_entry before relying on the wallet or control.',
     call: {tool: 'agent_title', arguments: subject}};
   if (!title && subject.address) return {why: 'wallet lookup unavailable',
     do: 'Call agent_title with the wallet address for a longer lookup. Then use the returned agent ID in market_entry.',
@@ -116,6 +116,8 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (work.firstLook?.initializing) return {why: 'jobs board still initializing',
     do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: filters}};
+  if (work.partial) return {why: 'jobs board partially read',
+    do: 'Some boards did not answer. Call jobs_board to check for more open work.', call: {tool: 'jobs_board', arguments: filters}};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
   return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: filters}};

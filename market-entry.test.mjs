@@ -131,6 +131,7 @@ test('a stalled title or board returns the available reads and a safe next step'
   assert.equal(noTitle.title.status, 504);
   assert.equal(noTitle.work.ok, true);
   assert.equal(noTitle.payee.danger, true);
+  assert.equal(noTitle.next.call.tool, 'agent_title');
   assert.match(noTitle.next.do, /Do not pay/);
   const noBoard = await marketEntry({id: 7622, holder: 'test'}, deps({board: stall, verifyHolder: stall}), options);
   assert.equal(noBoard.work.ok, false);
@@ -157,6 +158,8 @@ test('an unread board has a retry and an observed empty board has a zero count',
   const empty = await read([{name: 'New Jazz City', ok: true, rows: 0}, ...failedSources]);
   assert.equal(empty.work.ok, true);
   assert.equal(empty.work.count, 0);
+  assert.equal(empty.work.partial, true);
+  assert.equal(empty.next.call.tool, 'jobs_board');
 });
 
 test('a confirmed identity with a pending full title has a longer-budget next call', async () => {
