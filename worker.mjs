@@ -1132,9 +1132,11 @@ const placeCache = new Map();
 async function catPlace(n, env) {
   const hit = placeCache.get(n); if (hit && Date.now() - hit.t < 60000) return hit.v;
   const db = env?.QDB, safe = p => Promise.resolve(p).catch(() => null);
-  const acts = db?.prepare ? await safe(db.prepare('SELECT tx, kind, at, place, block FROM njc_cat_actions WHERE cat=? AND place IS NOT NULL ORDER BY at DESC LIMIT 20').bind(Number(n)).all().then(r => r?.results || [])) : null;
+  const acts = db?.prepare ? await safe(db.prepare('SELECT tx, kind, at, place, block, facts FROM njc_cat_actions WHERE cat=? AND place IS NOT NULL ORDER BY at DESC LIMIT 20').bind(Number(n)).all().then(r => r?.results || [])) : null;
   const [compute, works, dues] = db?.prepare ? await Promise.all([safe(spendLedger(db, n)), safe(worksLedger(db, n)), safe(catDues(db, n))]) : [null, null, null];
-  let lastPlace = lastPlaceOf({walletActions: (acts || []).map(a => ({...a, at: a.at})), compute, works, dues});
+  // Codex round 2: only the block time recordAction stored (facts.blockTime) places an action; a write-time fallback never moves the pin
+  const bt = a => { try { const t = JSON.parse(a.facts || 'null')?.blockTime; return typeof t === 'string' ? t : null; } catch { return null; } };
+  let lastPlace = lastPlaceOf({walletActions: (acts || []).map(a => ({tx: a.tx, kind: a.kind, place: a.place, block: a.block, at: bt(a)})), compute, works, dues});
   const rec = recordCache.get(n)?.value?.lastPlace;
   if (rec && (!lastPlace || rec.at > lastPlace.at)) lastPlace = rec;
   const v = {schema: 'njc-cat-place/v1', cat: Number(n), lastPlace, observedAt: new Date().toISOString(),

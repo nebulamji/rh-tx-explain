@@ -57,7 +57,8 @@ export function dailyOf({rows = [], walletActions = [], compute = null, works = 
   for (const a of walletActions || []) { const d = day(a.at); if (!d) continue;
     for (const p of a.payments || []) { const t = String(p.token || '').toLowerCase(), amt = Number(p.amount || 0); if (!(amt > 0)) continue;
       const s = of(d).spentFromCatWallet; if (t === USDG) s.usdg += amt; else if (t === JAZZ) s.jazz += amt; else s.other.push({token: t, amount: String(p.amount), symbol: p.symbol || null}); } }
-  const walletTx = new Set((walletActions || []).map(a => String(a.tx || '').toLowerCase()).filter(Boolean));
+  // Codex round 2: a dues payment is dropped only when the same transaction's $JAZZ payment was counted above (inside the window)
+  const walletTx = new Set((walletActions || []).filter(a => day(a.at) && (a.payments || []).some(p => String(p.token || '').toLowerCase() === JAZZ && Number(p.amount) > 0)).map(a => String(a.tx || '').toLowerCase()).filter(Boolean));
   for (const p of dues?.payments || []) { const d = day(p.at); if (!d || (w && String(p.payer || '').toLowerCase() !== w) || walletTx.has(String(p.tx || '').toLowerCase())) continue; of(d).spentFromCatWallet.jazz += Number(p.jazz || 0); } // Codex: a dues transfer already in walletActions counts once
   for (const r of compute?.receipts || []) { const d = day(r.at); if (!d) continue; of(d).spentByHolder.computeUsd += Number(r.charged ?? r.cost ?? 0); }
   for (const p of works?.pieces || []) { if (!p.payTx || !p.paidAt) continue; const d = day(p.paidAt); if (!d) continue; of(d).spentByHolder.worksUsdg += Number(p.usdg || 0); } // Codex: the Texel ledger's own rule: a checked payment, by paidAt
