@@ -85,9 +85,20 @@ async function agentControllers(rpc, agentId) {
 // party. So New Jazz City's own Cats (held by a house wallet) never take a seat, whichever of the Cat's wallets signs
 // (before, only Cat #1's wallet was listed; Cats #2 and #3 could have entered). An EOA or a wallet without owner()
 // answers nothing, and only an unreadable chain fails the entry (nothing is charged).
-export async function holderOf(rpc, wallet) {
-  const [o] = await rpc([['eth_call', [{to: wallet, data: '0x8da5cb5b'}, 'latest']]]);
-  return typeof o === 'string' && o.length >= 66 && !/^0x0*$/.test(o) ? '0x' + o.slice(-40).toLowerCase() : null;
+// Follows owner() up to 3 levels (Cats held by Cats), as income.mjs does. A revert or empty answer ends the chain (an EOA or
+// a wallet without owner()); a missing reply or a transport failure FAILS the read, so the house check never passes unread.
+export const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18'; // owns every Cat's ERC-8004 agent: a registry, not a holder
+export async function holderChain(rpc, wallet, max = 3) {
+  const out = []; let cur = lower(wallet);
+  for (let i = 0; i < max; i++) {
+    const r = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]);
+    if (!Array.isArray(r) || r[0] === undefined) throw Error('no reply for owner()');
+    const o = r[0];
+    if (typeof o !== 'string' || o.length < 66 || /^0x0*$/.test(o)) break;
+    const h = '0x' + o.slice(-40).toLowerCase(); if (h === cur || out.includes(h)) break;
+    out.push(h); cur = h;
+  }
+  return out;
 }
 
 // ---- entry ----
@@ -110,10 +121,14 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   if (wallet !== ctl.owner && wallet !== ctl.wallet) return fail(`That wallet doesn't control agent #${agentId} (its owner is ${ctl.owner}${ctl.wallet ? `, its agent wallet ${ctl.wallet}` : ''}).`, 403);
   if (OURS.has(ctl.owner)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
   if (ctl.owner === JUDGE_HOUSE.owner || ctl.wallet === JUDGE_HOUSE.owner) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
-  let holders; try { holders = await Promise.all([...new Set([wallet, ctl.wallet].filter(Boolean))].map(w => holderOf(rpc, w))); }
+  // Whoever holds the agent, through any of its wallets: the signer, the agent wallet, and the registry owner (unless that
+  // owner is the binder, a registry rather than a holder), each followed up the holder chain.
+  if (ctl.wallet && OURS.has(ctl.wallet)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
+  const starts = [...new Set([wallet, ctl.wallet, ctl.owner === BINDER ? null : ctl.owner].filter(Boolean))];
+  let holders; try { holders = (await Promise.all(starts.map(w => holderChain(rpc, w)))).flat(); }
   catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
-  if (holders.some(h => h && OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
-  if (holders.some(h => h && h === JUDGE_HOUSE.owner)) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
+  if (holders.some(h => OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
+  if (holders.some(h => h === JUDGE_HOUSE.owner)) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
   await db.prepare("UPDATE lab_seats SET status='expired' WHERE agent_id=? AND status='active' AND expires_at <= ?").bind(agentId, now()).run();
   const liveSeat = () => db.prepare(`SELECT * FROM lab_seats WHERE agent_id=? AND status IN (${SEAT_LIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`).bind(agentId, ...SEAT_LIVE).first();
   const live = await liveSeat();

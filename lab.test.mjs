@@ -290,6 +290,23 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
   const w3 = key(); const out3 = await enter(93, w3, {[w3.address.toLowerCase()]: OUTSIDE});
   assert.notEqual(out3.status, 403, 'a Cat held by an outside wallet enters');
   const k94 = key();
+  // nested: the Cat's wallet is held by a parent Cat's wallet, which a house wallet holds
+  const kid = key(), parent = '0x' + '3c'.repeat(20);
+  assert.equal((await enter(95, kid, {[kid.address.toLowerCase()]: parent, [parent]: HOUSE})).status, 403, 'a Cat held by a house-held Cat is refused');
+  // a separate signer: the registry owner is a house-held account (not the binder); the agent wallet signs
+  const sig = key(), tba = '0x' + '4d'.repeat(20), seen = [];
+  const sep = await (async () => { const at = now(), fields = {agentId: 96, wallet: sig.address, x: null};
+    const base = registry({96: {owner: tba, wallet: sig.address}}, {[tba]: HOUSE});
+    return labEnter(e, {...fields, at, signature: sign(sig.priv, MESSAGES.enter({...fields, at}))}, {rpc: async c => { seen.push(...c); return base(c); }, fetcher: noCode}); })();
+  assert.equal(sep.status, 403, 'the holder behind the registry owner is checked too');
+  // the binder is never asked for its owner(): it's a registry, not a holder
+  const kb = key(), calls = [];
+  const viaBinder = registry({97: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: kb.address}}, {});
+  await enter(97, kb, {}, async c => { calls.push(...c); return viaBinder(c); });
+  assert.ok(!calls.some(([, [{to, data}]]) => data === '0x8da5cb5b' && String(to).toLowerCase() === '0x000000009d62675362a58911e3f32fecf46f5e18'));
+  // a missing owner() reply fails closed
+  const k98 = key(), r98 = registry({98: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k98.address}}, {});
+  assert.equal((await enter(98, k98, {}, async c => c.some(([, [{data}]]) => data === '0x8da5cb5b') ? [] : r98(c))).status, 503, 'a missing reply is a failed read, not "no holder"');
   const down = await enter(94, k94, {}, async calls => { if (calls.some(([, [{data}]]) => data === '0x8da5cb5b')) throw Error('rpc down'); return registry({94: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k94.address}})(calls); });
   assert.equal(down.status, 503, 'an unreadable holder fails closed, nothing charged');
 });
