@@ -1,3 +1,5 @@
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
 import {LAB_TOOLS, labMcp, labRoute} from './lab.mjs';
 import {withNext, nextFor} from './walls.mjs';
@@ -2002,9 +2004,21 @@ export async function cityJobTool(name, a) {
   a = a && typeof a === 'object' && !Array.isArray(a) ? a : {}; // tg-4d review §10 nit: arguments null was a 500
   if (name === 'job_funded') return cityPost(`/${encodeURIComponent(a.job)}/funded`, keep({tx: a.tx, feeTx: a.feeTx}));
   const kind = {take_job: 'take', deliver_job: 'deliver', post_job: 'post', award_job: 'award', enter_job: 'entry'}[name];
+  // tg-4d review §10 nits. The site signs "Wallet: …" when a wallet is given but checks the agent when agentId is, so both
+  // together always failed after signing: refuse that first. On deliver, the site hashes `result` into the signed text,
+  // but a plain escrow job's delivery reads resultHash: send keccak256(result) as resultHash, and refuse a mismatched one.
+  if ((kind === 'take' || kind === 'entry') && a.wallet != null && a.agentId != null)
+    return {error: 'Send wallet or agentId, not both: a wallet signs for itself; an ERC-8004 agent signs as its agent.'};
+  let resultHash = a.resultHash;
+  if (kind === 'deliver' && a.result != null) {
+    if (typeof a.result !== 'string') resultHash = undefined;
+    else { const h = '0x' + bytesToHex(keccak_256(utf8ToBytes(a.result)));
+      if (a.resultHash != null && String(a.resultHash).toLowerCase() !== h) return {error: `resultHash does not match result (${h}).`};
+      resultHash = h; }
+  }
   // The poster signs the escrow and expiry too (the site's text covers every term the job is created with).
   const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount, escrow: a.escrow, expiryHours: a.expiryHours, lane: a.lane, mode: a.mode, graded: a.graded == null ? undefined : a.graded === true || a.graded === 'true', judge: a.judge}
-    : kind === 'entry' ? {job: a.job, wallet: a.wallet, agentId: a.agentId, grade: a.grade} : kind === 'deliver' ? {job: a.job, resultHash: a.result != null ? undefined : a.resultHash} : {job: a.job, wallet: a.wallet, agentId: a.agentId, cat: a.cat});
+    : kind === 'entry' ? {job: a.job, wallet: a.wallet, agentId: a.agentId, grade: a.grade} : kind === 'deliver' ? {job: a.job, resultHash} : {job: a.job, wallet: a.wallet, agentId: a.agentId, cat: a.cat});
   if (!a.signature) {
     const r = await fetch(`${CITY_JOBS}/message`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(keep({kind, ...fields, result: kind === 'deliver' ? a.result : undefined})), signal: AbortSignal.timeout(CITY_WRITE_TIMEOUT.ms)}).then(x => x.json()).catch(e => cityTimedOut(e) ? ({error: `The City did not answer within ${CITY_WRITE_TIMEOUT.ms / 1000} s; nothing to sign yet. Try again.`}) : ({error: e.message}));
     if (r.error) return {error: r.error};
