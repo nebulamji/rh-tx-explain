@@ -61,13 +61,15 @@ export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true})
 }
 
 export function workView(b, {limit = 5} = {}) {
-  if (!b) return {ok: false, note: 'The jobs board did not answer; nothing is claimed about open work.'};
+  const sources = (b?.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null,
+    ...(s.error === 'Read timed out' ? {error: s.error} : {})}));
+  if (!b || !sources.some(source => source.ok)) return {ok: false, sources, note: 'The jobs board did not answer; nothing is claimed about open work.'};
   const jobs = b.jobs || [], by = {};
   for (const j of jobs) by[j.board] = (by[j.board] || 0) + 1;
   const take = jobs.filter(j => j.take).slice(0, limit).map(j => ({board: j.board, title: j.title, pay: j.pay, closes: j.closes ?? j.deadline ?? null, take: j.take, url: j.url,
     eligibility: j.eligibility ?? null, fundingVerified: !!j.fundingVerified, acceptanceVerified: !!j.acceptanceVerified, sourceState: j.sourceState ?? null}));
   return {ok: true, observedAt: b.observedAt || b.at || null, count: jobs.length, byBoard: by, coverage: b.coverage || null,
-    sources: (b.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null, ...(s.error === 'Read timed out' ? {error: s.error} : {})})),
+    sources,
     firstLook: b.firstLook ?? null, take, how: b.how || 'Source-reported work only; no listing proves payment or eligibility.'};
 }
 
@@ -80,6 +82,9 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
       : payee.status === 'mismatched-payee' ? 'The proposed payee differs from the agent wallet.'
       : payee.status === 'stale-title-match' ? 'The proposed payee matches only an old title snapshot; current control is unverified.'
       : 'No agent wallet was resolved from the title, so the proposed payee cannot be checked.';
+    if (payee.status === 'stale-title-match')
+      return {why: 'payee safety', do: `Do not pay the proposed payee. ${reason} Retry market_entry and independently verify the full address before paying.`,
+        call: {tool: 'market_entry', arguments: {...subject, payTo: payee.payTo.address}}};
     return {why: 'payee safety', do: `Do not pay the proposed payee or use any blocklisted wallet. ${reason} Re-read the agent title and independently verify a safe full address before any send_check or payment.`,
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
@@ -89,8 +94,8 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
   if (title?.agents?.length) return {why: 'choose an agent ID',
     do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
     ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId}}} : {})};
-  if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry agent_title before relying on control, matching a payee, or taking work.',
-    call: {tool: 'agent_title', arguments: subject}};
+  if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry market_entry before relying on control, matching a payee, or taking work.',
+    call: {tool: 'market_entry', arguments: subject}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
     call: {tool: 'agent_title', arguments: subject}};
   if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: {}}};

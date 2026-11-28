@@ -2473,7 +2473,7 @@ async function launchBoard(env, url) {
 async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0} = {}) {
   const [work, city, stored] = await Promise.all([
     liveWork(env, ctx, sourceBudgetMs),
-    readCityWork(env.QDB),
+    sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
     Promise.resolve().then(() => env.USAGE?.get('jobs:firstSeen')).catch(() => null),
   ]);
   const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
@@ -2481,7 +2481,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
   let changed = seed;
   for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
-  if (changed) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
+  if (changed && !(seed && sourceBudgetMs)) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
   return projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
 }
 async function jobsBoard(env, url, req, ctx) {

@@ -46,7 +46,7 @@ test('a two-day-old snapshot the source is still refreshing is reported as stale
 
 test('stale title never recommends taking a job, even when the board has one', async () => {
   const r = await marketEntry({id: 7622}, deps({title: async () => title({stored: {observedAt: '2026-11-24T07:00:00Z', ageMinutes: 1, refreshing: false}})}), {now: NOW});
-  assert.equal(r.title.fresh, false); assert.equal(r.next.why, 'title not fresh'); assert.equal(r.next.call.tool, 'agent_title');
+  assert.equal(r.title.fresh, false); assert.equal(r.next.why, 'title not fresh'); assert.equal(r.next.call.tool, 'market_entry');
 });
 
 test('a missing title cannot make a caller-supplied wallet an exact safe payee', async () => {
@@ -144,4 +144,17 @@ test('wallet-only results and incomplete titles give a usable next step', async 
   const incomplete = await marketEntry({id: 7622, payTo: WALLET}, deps({title: async () => title({partial: true})}), {now: NOW});
   assert.equal(incomplete.payee.status, 'stale-title-match');
   assert.match(incomplete.next.do, /Do not pay/);
+  assert.deepEqual(incomplete.next.call, {tool: 'market_entry', arguments: {id: 7622, payTo: WALLET}});
+});
+
+test('an unread board has a retry and an observed empty board has a zero count', async () => {
+  const failedSources = [{name: 'Tokyo Futuro', ok: false, error: 'Read timed out'}];
+  const read = sources => marketEntry({id: 7622}, deps({board: async () => ({jobs: [], sources})}), {now: NOW});
+  const failed = await read(failedSources);
+  assert.equal(failed.work.ok, false);
+  assert.equal(failed.work.sources[0].error, 'Read timed out');
+  assert.equal(failed.next.call.tool, 'jobs_board');
+  const empty = await read([{name: 'New Jazz City', ok: true, rows: 0}, ...failedSources]);
+  assert.equal(empty.work.ok, true);
+  assert.equal(empty.work.count, 0);
 });
