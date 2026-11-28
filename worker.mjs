@@ -39,7 +39,7 @@ button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;borde
 <button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
 <p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
 }
-import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
+import {consumeHolderRead, refundHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
@@ -85,7 +85,7 @@ import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
-import {guardPass, GUARD_CAPS} from './holder-guard.mjs';
+import {guardPass, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
 import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
@@ -1253,10 +1253,13 @@ const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk:
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(url.pathname.replace('/x402/', ''), url.searchParams) : null;
-  if (perk) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
+  // tg-4d deep review §9.11: a free read that throws or comes back incomplete is given back, as a paid read isn't charged.
+  if (perk) { let result; try { result = await work(); } catch (e) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: e.message, freeReadReturned: true}, 400); }
+    if (incompleteRead(result)) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: guardPaid(perk)}), {headers: H402}); }
   const pass = perks ? await holderPass(req).catch(() => null) : null;
-  if (pass) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
+  if (pass) { let result; try { result = await work(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
+    if (incompleteRead(result)) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
   let terms;
   try { terms = await paidTerms(url, reqOf); }
