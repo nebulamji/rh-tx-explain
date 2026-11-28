@@ -291,9 +291,9 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
   const house = await enter(91, catWallet, {[catWallet.address.toLowerCase()]: HOUSE});
   assert.equal(house.status, 403); assert.match(house.error, /New Jazz City's own Cats/);
   const outside = await enter(92, key(), {});
-  assert.notEqual(outside.status, 403, 'an outside holder still enters');
+  assert.equal(outside.seat?.status, 'gated', 'an outside holder gets a seat: ' + JSON.stringify(outside).slice(0, 120));
   const w3 = key(); const out3 = await enter(93, w3, {[w3.address.toLowerCase()]: OUTSIDE});
-  assert.notEqual(out3.status, 403, 'a Cat held by an outside wallet enters');
+  assert.equal(out3.seat?.status, 'gated', 'a Cat held by an outside wallet gets a seat');
   const k94 = key();
   // nested: the Cat's wallet is held by a parent Cat's wallet, which a house wallet holds
   const kid = key(), parent = '0x' + '3c'.repeat(20);
@@ -319,7 +319,9 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
   const s2 = key(), tba2 = '0x' + '6e'.repeat(20), bnd2 = registry({100: {owner: BINDER, wallet: s2.address, bound: {coll: COLL, tok: 3}}}, {[tba2]: HOUSE}, {[`${COLL}:3`]: tba2});
   assert.equal((await enter(100, s2, {}, bnd2)).status, 403, 'a bound NFT held by a house-held Cat is refused');
   const s3 = key(), bnd3 = registry({101: {owner: BINDER, wallet: s3.address, bound: {coll: COLL, tok: 4}}}, {}, {[`${COLL}:4`]: OUTSIDE});
-  assert.notEqual((await enter(101, s3, {}, bnd3)).status, 403, 'a bound NFT held by an outside wallet enters');
+  assert.equal((await enter(101, s3, {}, bnd3)).seat?.status, 'gated', 'a bound NFT held by an outside wallet gets a seat');
+  const s6 = key(), bnd6 = registry({104: {owner: BINDER, wallet: s6.address, bound: {coll: COLL, tok: 5}}}, {}, {}); // ownerOf reverts (null)
+  assert.equal((await enter(104, s6, {}, bnd6)).status, 503, "a confirmed binding whose token owner can't be read fails closed");
   const s4 = key(), bnd4 = registry({102: {owner: BINDER, wallet: s4.address}}, {});
   assert.equal((await enter(102, s4, {}, async c => c.some(([, [{data}]]) => data.startsWith('0x4d69ebc2')) ? [] : bnd4(c))).status, 503, 'a missing binder reply fails closed');
   const s5 = key(), bnd5 = registry({103: {owner: BINDER, wallet: s5.address}}, {});

@@ -100,7 +100,9 @@ export async function boundHolder(rpc, agentId) {
   const coll = '0x' + b.slice(90, 130), tok = b.slice(130, 194);
   const o = await rpc([['eth_call', [{to: coll, data: '0x6352211e' + tok}, 'latest']]]);
   if (!Array.isArray(o) || o[0] === undefined) throw Error('no reply for the bound token');
-  return typeof o[0] === 'string' && o[0].length >= 66 && !/^0x0*$/.test(o[0]) ? '0x' + o[0].slice(-40).toLowerCase() : null;
+  // A confirmed binding must name a real owner: a revert, an empty answer or the zero address fails the entry (never "unbound").
+  if (!(typeof o[0] === 'string' && o[0].length >= 66 && !/^0x0*$/.test(o[0]))) throw Error('the bound token has no readable owner');
+  return '0x' + o[0].slice(-40).toLowerCase();
 }
 export async function holderChain(rpc, wallet, max = 3) {
   const out = []; let cur = lower(wallet);
