@@ -26,6 +26,36 @@ export const KINDS = ['optimistic', 'payer_release', 'arbiter_escrow'];
 export const bullRef = env => /^0x[0-9a-fA-F]{40}$/.test(env?.BULL_REF || '') ? env.BULL_REF.toLowerCase() : BULL_REF_DEFAULT;
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
+// tg-4d deep review §9.2: Bull's answer is decoded and pinned, never trusted. Bull's agreements contract and USDG on
+// Robinhood Chain are fixed here; createAgreement is
+// createAgreement((payee, asset, amount, expiry, termsHash, (kind, by, data, x)[] conditions), (fee, quoteExpiry, sig)),
+// payable with value = Bull's fee (in ETH) for a USDG deal (read from a live createAgreement, 0x26777a6d…).
+export const BULL_AGREEMENTS = '0x7ab58faae65efcf0037635382caa546eac233da6';
+export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+export const CREATE_AGREEMENT = '0x8952f925', APPROVE = '0x095ea7b3';
+export const MAX_FEE_WEI = 5n * 10n ** 16n; // 0.05 ETH: far above Bull's fee on a 10,000 USDG deal
+const word = n => BigInt(n).toString(16).padStart(64, '0'), addrWord = a => String(a).toLowerCase().slice(2).padStart(64, '0');
+const padBytes = h => { const x = String(h || '0x').slice(2); return word(x.length / 2) + x.padEnd(Math.ceil(x.length / 64) * 64, '0'); };
+export function encodeCreateAgreement({payee, asset, amount, expiry, termsHash, conditions = [], fee, quoteExpiry, sig = '0x'}) {
+  const cond = conditions.map(c => word(c.kind) + addrWord(c.by || '0x0000000000000000000000000000000000000000') + word(128) + word(c.x || 0) + padBytes(c.data || '0x'));
+  const arr = word(cond.length) + cond.map((_, i) => word(32 * cond.length + cond.slice(0, i).reduce((a, c) => a + c.length / 2, 0))).join('') + cond.join('');
+  const t1 = addrWord(payee) + addrWord(asset) + word(amount) + word(expiry) + String(termsHash).slice(2) + word(192) + arr;
+  const t2 = word(fee) + word(quoteExpiry) + word(96) + padBytes(sig);
+  return CREATE_AGREEMENT + word(64) + word(64 + t1.length / 2) + t1 + t2;
+}
+export function decodeCreateAgreement(data) {
+  const d = String(data || '').toLowerCase();
+  if (!d.startsWith(CREATE_AGREEMENT) || (d.length - 10) % 64) throw new Error('not a createAgreement call');
+  const b = d.slice(10), W = i => { const w = b.slice(i * 64, i * 64 + 64); if (w.length !== 64) throw new Error('short createAgreement'); return BigInt('0x' + w); };
+  const at = o => Number(o / 32n), addr = v => '0x' + v.toString(16).padStart(40, '0').slice(-40);
+  const t1 = at(W(0)), t2 = at(W(1));
+  const c0 = t1 + at(W(t1 + 5)), n = Number(W(c0)); if (n > 16) throw new Error('too many conditions');
+  const conditions = [];
+  for (let i = 0; i < n; i++) { const e = c0 + 1 + at(W(c0 + 1 + i)); conditions.push({kind: Number(W(e)), by: addr(W(e + 1))}); }
+  return {payee: addr(W(t1)), asset: addr(W(t1 + 1)), amount: W(t1 + 2), expiry: Number(W(t1 + 3)), termsHash: '0x' + W(t1 + 4).toString(16).padStart(64, '0'),
+    conditions, fee: W(t2), quoteExpiry: Number(W(t2 + 1))};
+}
+const units = a => { const [w, f = ''] = String(a).split('.'); return BigInt(w) * 1_000_000n + BigInt((f + '000000').slice(0, 6)); };
 const termsHash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
 const low = a => String(a || '').toLowerCase();
 
@@ -78,12 +108,28 @@ export function checkDealArgs(a = {}) {
 
 // Bull's answer is relayed only if it is the deal that was asked for: the same terms hash, every step from the payer, and
 // the last step creating the agreement on Bull's agreements contract.
-export function checkBullSteps(deal, {payer, terms}) {
+export function checkBullSteps(deal, {payer, payee, arbiter = null, amount, terms, hours}, now = Date.now()) {
   if (!deal || !Array.isArray(deal.steps) || !deal.steps.length) throw new Error('Bull did not build the agreement' + (deal?.error ? `: ${deal.error}` : '.'));
   if (low(deal.termsHash) !== termsHash(terms)) throw new Error('Bull returned different terms; nothing to sign.');
-  if (!ADDR.test(deal.agreement || '') || low(deal.steps.at(-1)?.transaction?.to) !== low(deal.agreement)) throw new Error('Bull\'s last step does not create the agreement on its agreements contract.');
+  if (low(deal.agreement) !== BULL_AGREEMENTS || low(deal.steps.at(-1)?.transaction?.to) !== BULL_AGREEMENTS) throw new Error('Bull\'s last step does not create the agreement on its agreements contract.');
   if (deal.steps.some(s => s?.transaction?.from && low(s.transaction.from) !== low(payer))) throw new Error('Bull\'s steps are not all from the payer.');
   if (deal.chainId != null && Number(deal.chainId) !== 4663) throw new Error('Bull built the deal on another chain.');
+  // §9.2: exactly [approve USDG to the agreements contract for the amount] then [createAgreement for this deal], decoded.
+  const want = units(amount), steps = deal.steps;
+  if (steps.length > 2) throw new Error('Bull returned extra steps; nothing to sign.');
+  if (steps.length === 2) {
+    const t = steps[0]?.transaction || {}, d = String(t.data || '').toLowerCase();
+    if (low(t.to) !== USDG || d.length !== 138 || !d.startsWith(APPROVE) || BigInt(t.value || 0) !== 0n) throw new Error('Bull\'s first step is not a plain USDG approve.');
+    if ('0x' + d.slice(34, 74) !== BULL_AGREEMENTS || BigInt('0x' + d.slice(74)) !== want) throw new Error('Bull\'s approve is not exactly the amount to its agreements contract.');
+  }
+  const last = steps.at(-1).transaction;
+  let c; try { c = decodeCreateAgreement(last.data); } catch (e) { throw new Error('Bull\'s createAgreement could not be read: ' + e.message); }
+  if (c.payee !== low(payee) || c.asset !== USDG || c.amount !== want || low(c.termsHash) !== termsHash(terms)) throw new Error('Bull\'s createAgreement is not this deal (payee, USDG, amount and terms must match).');
+  if (Math.abs(c.expiry - (Math.floor(now / 1000) + hours * 3600)) > 3600) throw new Error('Bull\'s createAgreement expires at a different time than asked.');
+  const allowed = new Set(['0x0000000000000000000000000000000000000000', low(payer), arbiter ? low(arbiter) : null].filter(Boolean));
+  if (c.conditions.some(x => !allowed.has(x.by))) throw new Error('Bull\'s createAgreement names a party who is not the payer or the arbiter.');
+  const value = BigInt(last.value || 0);
+  if (value !== c.fee || value > MAX_FEE_WEI) throw new Error('Bull\'s createAgreement value is not its quoted fee, or the fee is out of range.');
   return deal;
 }
 

@@ -3,16 +3,21 @@ import assert from 'node:assert/strict';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import worker from './worker.mjs';
-import {bullDealPlan, bullRef, checkDealArgs, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
+import {bullDealPlan, bullRef, checkDealArgs, encodeCreateAgreement, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
 
 const PAYER = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', PAYEE = '0x505ab3fc875aae304da9468349ffcc8e066c6a30', ARBITER = '0x2222222222222222222222222222222222222222';
 const AGREEMENTS = '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6', USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 const hash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
-// Bull's answer, shaped like a live POST /api/v1/agreements (11-26).
+// Bull's answer, shaped like a live POST /api/v1/agreements (11-26), with real calldata (a live createAgreement's layout).
+const FEE = 29610678795201n, w = n => BigInt(n).toString(16).padStart(64, '0'), aw = a => a.toLowerCase().slice(2).padStart(64, '0');
+const unitsOf = a => { const [x, f = ''] = String(a).split('.'); return BigInt(x) * 1_000_000n + BigInt((f + '000000').slice(0, 6)); };
+const steps = body => [{name: 'approve', transaction: {from: body.payer, to: USDG, value: '0', data: '0x095ea7b3' + aw(AGREEMENTS) + w(unitsOf(body.amount))}},
+  {name: 'createAgreement', transaction: {from: body.payer, to: AGREEMENTS, value: FEE.toString(), data: encodeCreateAgreement({payee: body.payee, asset: USDG, amount: unitsOf(body.amount),
+    expiry: Math.floor(Date.now() / 1000) + body.expiryHours * 3600, termsHash: hash(body.terms), conditions: [{kind: 1, by: body.arbiter || body.payer}], fee: FEE, quoteExpiry: Math.floor(Date.now() / 1000) + 3600, sig: '0x' + 'cd'.repeat(65)})}}];
 const bull = (over = {}) => { const calls = [];
   const f = async (url, init) => { const body = JSON.parse(init.body); calls.push({url: String(url), body});
     return new Response(JSON.stringify({chain: 'Robinhood Chain', chainId: 4663, agreement: AGREEMENTS, feeUsd: 0.05, expiresAt: 1, quoteExpiresAt: 1, termsHash: hash(body.terms),
-      steps: [{name: 'approve', transaction: {from: body.payer, to: USDG, value: '0', data: '0x095ea7b3'}}, {name: 'createAgreement', transaction: {from: body.payer, to: AGREEMENTS, value: '29610678795201', data: '0x8952f925'}}],
+      steps: steps(body),
       next: 'Send the steps from the payer wallet, in order, within 1 hour.', ...over}), {headers: {'content-type': 'application/json'}}); };
   return {f, calls}; };
 
@@ -92,4 +97,23 @@ test('bull_deal is on the open MCP: find_tool finds it, run_tool and a direct ca
   assert.ok(llms.includes('bull_deal(') && llms.includes('https://newjazzcity.pages.dev/bull/'));
   const md = await (await worker.fetch(new Request('https://fixture.example/njc.md'), {}, {})).text();
   assert.ok(md.includes('bull_deal') && md.includes('https://newjazzcity.pages.dev/bull/'));
+});
+
+// tg-4d deep review §9.2: a tampered or buggy Bull answer is refused, never labelled checked.
+test('bull_deal decodes and pins Bull\'s steps: agreements contract, exact approve, payee, amount, terms, expiry, parties and fee', async () => {
+  const args = {payer: PAYER, payee: PAYEE, amountUsdg: '5', terms: 'deliver a report'};
+  const evil = '0x9999999999999999999999999999999999999999', MAX = 'f'.repeat(64);
+  const tamper = edit => async (url, init) => { const body = JSON.parse(init.body); const s = steps(body); edit(s, body);
+    return new Response(JSON.stringify({chainId: 4663, agreement: AGREEMENTS, termsHash: hash(body.terms), steps: s}), {headers: {'content-type': 'application/json'}}); };
+  // tg-4d's repro: another agreements contract, an unlimited approve to it, and 100 ETH on the last step
+  await assert.rejects(bullDealPlan(args, {fetch: async (u, i) => { const body = JSON.parse(i.body); return new Response(JSON.stringify({termsHash: hash(body.terms), agreement: evil, chainId: 4663,
+    steps: [{transaction: {from: PAYER, to: USDG, data: '0x095ea7b3' + aw(evil) + MAX, value: '0'}}, {transaction: {from: PAYER, to: evil, data: '0xdeadbeef', value: '0x56bc75e2d63100000'}}]}));}}), /does not create the agreement/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[0].transaction.data = '0x095ea7b3' + aw(AGREEMENTS) + MAX; })}), /exactly the amount/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[0].transaction.data = '0x095ea7b3' + aw(evil) + w(5_000_000n); })}), /exactly the amount/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: evil, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1}); })}), /not this deal/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 72 * 3600, termsHash: hash(b.terms), conditions: [{kind: 1, by: evil}], fee: FEE, quoteExpiry: 1}); })}), /not the payer or the arbiter/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s[1].transaction.value = '100000000000000000000'; })}), /quoted fee/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper(s => { s.unshift({transaction: {from: PAYER, to: evil, data: '0x', value: '0'}}); })}), /extra steps/);
+  await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 9 * 86400, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1}); })}), /expires/);
+  const ok = await bullDealPlan(args, {fetch: tamper(() => {})}); assert.equal(ok.steps.length, 2, 'the true deal still passes');
 });
