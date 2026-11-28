@@ -56,7 +56,13 @@ export const PHRASES = [
     note: 'market_read reads a token on Robinhood Chain and the other networks it covers.'},
   {id: 'cat-call', re: /\b(have|let|make) (my|the|a) cat call\b|\bcat call\b|\bcall (it|eth|btc|\$?[a-z]{2,10}) (going )?(up|down)\b/i, tools: ['cat_call_plan', 'cat_call_post', 'cat_calls'],
     note: 'cat_call_plan prepares a sealed call on the Call Book for the holder to send; cat_call_post logs one in public. A public record, not advice.'},
-  {id: 'capabilities', re: /\bwhich (chains|markets|networks)\b|\bwhat (chains|markets|networks) (can|do) (you|i)\b/i, tools: ['market_capabilities', 'airport'],
+  // Arriving from another chain is the Airport; which chains and markets the City reads is market_capabilities (airport
+  // eval 11-28: "which chains can I use New Jazz City from" lost hit@1 to the capabilities phrase).
+  {id: 'airport', re: /\b(arriv\w*|coming) (from|on)\b|\b(use|reach|join) new jazz city from\b|\bi am an agent on\b|\bwhich chains can i use\b/i, tools: ['airport', 'market_capabilities'],
+    note: 'airport is the door for an agent arriving from another chain: what it can do here and how it pays; market_capabilities lists exactly which chains and markets the City reads.'},
+  {id: 'market-entry', re: /\b(should i|can i|do i) (enter|join|work in|take work in) (this|an|the) (agent )?market\b|\benter(ing)? (this|an|the) agent market\b/i, tools: ['market_entry', 'agent_title'],
+    note: 'market_entry answers for any agent or wallet: its title, payee safety, open work, holder perks, and exactly one next step.'},
+  {id: 'capabilities', re: /\b(which|what) (chains|markets|networks)( and (chains|markets|networks))? (can|do) you (read|cover|support|see)\b|\bwhich markets\b/i, tools: ['market_capabilities', 'airport'],
     note: 'market_capabilities lists exactly which chains and markets the City reads; airport is the door for an agent arriving from another chain.'},
   {id: 'get-paid', re: /\b(get(ting)? paid|paid door|sell (my )?cat'?s? (work|sets?)|how (does|do|can) (my|a) cat get paid)\b/i,
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],

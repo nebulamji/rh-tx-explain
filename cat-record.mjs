@@ -68,7 +68,10 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
       differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.'} : {})} : {error: income?.error || 'not read'},
     inKind: inKind.map(x => ({...x})),
-    tokenPaid: {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: tokenPaid.length, payments: tokenPaid.slice(0, 50)},
+    // tg-4d deep review §9.5: reads paid in a coin the payer named (any-coin) are listed apart, never as partner-token income.
+    tokenPaid: (() => { const any = tokenPaid.filter(t => String(t?.token || '').startsWith('ANY:')), pinned = tokenPaid.filter(t => !String(t?.token || '').startsWith('ANY:'));
+      return {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: pinned.length, payments: pinned.slice(0, 50),
+        anyCoin: {rows: any.length, payments: any.slice(0, 50), note: 'reads paid in a coin the payer named; priced from its pool at payment, value not verified, not counted as income'}}; })(),
     cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: outsideJobs.length,
       byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
       ...(czJobs.length ? {customerZero: {released: czJobs.length, byAsset: byAsset(czJobs), receipts: czJobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),

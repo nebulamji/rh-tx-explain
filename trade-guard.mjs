@@ -24,6 +24,12 @@ const CHAIN_IDS = {robinhood: 4663, 4663: 4663, base: 8453, 8453: 8453, ethereum
 export const chainIdOf = c => CHAIN_IDS[String(c ?? '4663').trim().toLowerCase()] ?? null;
 export const isSolana = c => String(c ?? '').trim().toLowerCase() === 'solana';
 const ZERO = '0x' + '0'.repeat(40), SWAP_VIA = '0xa1dfd5d8', SWAP = '0xf5ec7c4b', MAX_SLIP = 1000;
+// tg-4d deep review §9.3: swapVia's target is 0x's AllowanceHolder (the same address on every chain here; read from live
+// plans 11-26/27), the router fee is at most QHooks' 1%, the direct route trades on Robinhood Chain's v4 PoolManager, and a
+// deadline is at most an hour out.
+export const ZEROX_ALLOWANCE_HOLDER = '0x0000000000001ff3684f28c67538d4d072c22734';
+export const MAX_ROUTER_FEE_BPS = 100n, MAX_DEADLINE_SECONDS = 3600;
+export const V4_MANAGERS = {4663: '0x8366a39cc670b4001a1121b8f6a443a643e40951'};
 /// The wrapped native coin that quotes qHooks' own V4 launch pools, per chain where the direct swap route is checked.
 export const WRAPPED = {4663: '0x0bd7d308f8e1639fab988df18a8011f41eacad73'};
 const addr = a => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) ? a.toLowerCase() : null;
@@ -87,11 +93,16 @@ export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) 
     if (approve) checkApproval(approve, token, router, amountIn, fail);
     pays = {currency: token, amount: amountIn};
   }
-  const minOut = r.minOut, net = big(plan.quote?.netAmountOut), slip = BigInt(plan.slippageBps ?? req.slippageBps ?? 100);
+  // §9.3: the slippage is the caller's (default 100 bps), never the plan's; a plan asking for more is refused, and a plan
+  // without a quote can't be checked, so it isn't handed out.
+  const minOut = r.minOut, net = big(plan.quote?.netAmountOut), slip = BigInt(req.slippageBps ?? 100);
   if (!minOut) fail('it has no minimum output');
-  if (net && minOut * 10000n < net * (10000n - slip - 10n)) fail('its minimum output is below the quote less slippage');
+  if (plan.slippageBps != null && !(Number(plan.slippageBps) <= Number(slip))) fail('the plan allows more slippage than asked');
+  if (!net || net <= 0n) fail('it has no quote to check its minimum output against');
+  if (minOut * 10000n < net * (10000n - slip - 10n)) fail('its minimum output is below the quote less slippage');
   const deadline = Number(r.deadline);
   if (!(deadline > now)) fail('its deadline has passed');
+  if (deadline > now + MAX_DEADLINE_SECONDS) fail('its deadline is more than an hour out');
   if (r.poolId && plan.quote?.poolId != null && String(plan.quote.poolId).toLowerCase() !== r.poolId) fail('its pool is not the pool qHooks quoted');
   if (plan.batch != null) {
     const p = plan.batch?.params;
@@ -120,7 +131,9 @@ function routerCall(data, chainId, fail) {
   const n = (d.length - 10) / 64, w = i => BigInt('0x' + d.slice(10 + i * 64, 74 + i * 64)), wa = i => '0x' + d.slice(34 + i * 64, 74 + i * 64);
   const isAddr = i => d.slice(10 + i * 64, 34 + i * 64) === '0'.repeat(24), bool = i => { const v = w(i); if (v > 1n) fail('the router call is not a QHooks trade'); return v === 1n; };
   if (d.startsWith(SWAP_VIA)) {
-    if (n < 9 || ![2, 3].every(isAddr)) fail('the router call is not a QHooks trade');
+    if (n < 9 || ![0, 2, 3].every(isAddr)) fail('the router call is not a QHooks trade');
+    if (wa(0) !== ZEROX_ALLOWANCE_HOLDER) fail('the router call does not go through the 0x target QHooks uses');
+    bool(6); if (w(7) > MAX_ROUTER_FEE_BPS) fail('its router fee is above 1%');
     return {route: 'swapVia', tokenIn: wa(2), tokenOut: wa(3), amountIn: w(4), minOut: w(5), deadline: w(8), referrer: n >= 10 && isAddr(9) ? wa(9) : null, wrapNative: null, poolId: null};
   }
   if (!d.startsWith(SWAP) || !WRAPPED[chainId]) fail('the router call is not a QHooks trade');
@@ -129,6 +142,8 @@ function routerCall(data, chainId, fail) {
     fail('the router call is not a one-pool QHooks trade');
   const hookLen = w(18);
   if (hookLen > 4096n || n !== 19 + Number((hookLen + 31n) / 32n)) fail('the router call is not a one-pool QHooks trade');
+  if (wa(0) !== V4_MANAGERS[chainId]) fail('the router call does not trade on the PoolManager');
+  if (w(6) > MAX_ROUTER_FEE_BPS) fail('its router fee is above 1%');
   bool(5); const zeroForOne = bool(16), c0 = wa(11), c1 = wa(12);
   const key = d.slice(10 + 11 * 64, 10 + 16 * 64), bytes = Uint8Array.from(key.match(/../g), h => parseInt(h, 16));
   const poolId = '0x' + Array.from(keccak_256(bytes), b => b.toString(16).padStart(2, '0')).join('');

@@ -91,7 +91,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, claimQuote, releaseQuote, anyCoinPaidToday, reserveAnyCoinRead, releaseAnyCoinRead, ANY_DAILY_READS, quoteNonce, quoteHeader, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 // The token-quote seal: HMAC-SHA256 keyed from the worker's secret, domain-separated. No secret, no pinned quotes (the
 // retry is then checked against a fresh quote with 5% slack, as before).
 async function quoteSeal(text) {
@@ -1043,14 +1043,79 @@ const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
 // The title only feeds the reputation, so that answer says reputation is pending. The full read, title included, keeps
 // going and fills the 10-minute cache, so the next call is whole. The record route (no budget) still waits for everything.
 export const RECORD_TITLE_WAIT_MS = 3000;
+// Last good record (P0-2g): cold reads are bound by the official RPC's rate limit (it and our proxy answer 429 to bursts).
+// The last whole record a full read produced is kept in KV, with the Cat's owner and Genesis ownership epoch at that time.
+// A budgeted read that would answer "record pending" serves it instead, only while a live read shows the same owner and
+// epoch (never across a sale or a buyback) and it is at most a day old, labelled with when it was read. payTo is never
+// served from it: payout addresses are always read live.
+export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30, LAST_GOOD_CHECK_MS = 1500;
+const lastGoodKey = n => `record:lastgood:v1:${n}`;
+export function servableLastGood(stored, facts, now = Date.now()) {
+  if (!stored?.value || !facts?.owner || facts.epoch == null) return null;
+  if (String(stored.owner).toLowerCase() !== String(facts.owner).toLowerCase() || String(stored.epoch) !== String(facts.epoch)) return null;
+  const at = Date.parse(stored.at), age = (now - at) / 60000;
+  if (!Number.isFinite(at) || age < -1 || age > LAST_GOOD_MAX_MIN) return null;
+  return {...stored.value, lastGood: {observedAt: stored.at, ageMinutes: Math.max(0, Math.round(age)), ownershipEpoch: String(facts.epoch),
+    note: 'The last whole read of this record. The Cat has not changed hands since (owner and ownership epoch read live just now); a fresh read is running.'}};
+}
+// A record is whole only when every source answered in full (Codex #246): the title; income with no error and no partial
+// sections (unread senders or log windows); the City Jobs receipts; the wallet's own actions with on-chain discovery read;
+// Rheilon without an error; and, where the City's database is bound, the compute, works and dues ledgers. Only a whole
+// record may become the last good copy.
+export function recordWhole([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title, hasDb = true) {
+  if (!title || !Array.isArray(rows) || !income || income.error || (Array.isArray(income.partial) && income.partial.length)) return false;
+  if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid) || tokenPaid.failed) return false;
+  if (hasDb && (compute == null || works == null || dues == null || walletActions == null || walletActions.discovery === 'unavailable')) return false;
+  return true;
+}
+export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null && b.epoch != null && String(a.owner).toLowerCase() === String(b.owner).toLowerCase() && String(a.epoch) === String(b.epoch));
+async function ownerEpochOf(n) {
+  const id = BigInt(n).toString(16).padStart(64, '0');
+  const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
+  if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
+  return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
+}
+// The record route: a live read; if it fails (the RPC rate limit, a timeout), the last good copy, only while the Cat's
+// owner and epoch read live match it, labelled with the live error. A rate-limited RPC is a 503, not a missing Cat.
+export async function recordOrLastGood(n, env) {
+  try { return {body: await catRecordRead(n, env)}; } catch (e) {
+    const kv = env?.USAGE?.get ? env.USAGE : null;
+    if (kv) {
+      const [st, f] = await Promise.all([kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null), ownerEpochOf(n).catch(() => null)]);
+      const lg = servableLastGood(st, f);
+      if (lg) return {body: {...lg, liveRead: {error: String(e.message || e)}}};
+    }
+    return {body: {error: e.message}, status: /RPC|timeout|aborted/i.test(String(e.message)) ? 503 : 404};
+  }
+}
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
+  const kv = budgetMs && env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
+  // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
+  const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
   const parts = recordParts(n, env), full = parts.then(x => x.full);
   if (!budgetMs) return full;
-  ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
+  const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
+  // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
+  // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
+  ctx?.waitUntil?.(full.then(async v => {
+    if (v.pending?.length) return;
+    await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
+    if (!kv || !v.whole) return;
+    const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
+    if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
+    const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
+    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: after.owner, epoch: after.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
+  }).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
-  return budgetedRecord(parts, budgetMs);
+  const v = await budgetedRecord(parts, budgetMs);
+  if (v?.partial && kv) {
+    const lg = await within(Promise.all([storedP, ownerEpochOf(n).catch(() => null)]).then(([st, now]) => servableLastGood(st, now)), LAST_GOOD_CHECK_MS, 'lastgood', []);
+    if (lg && lg !== PENDING) return lg; // else: pending, as before
+  }
+  return v;
 }
 // parts resolves to {rest, title, build, full}: the answer within budgetMs, waiting for the title only until titleWaitMs.
 export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITLE_WAIT_MS} = {}) {
@@ -1066,7 +1131,7 @@ async function recordParts(n, env) {
   const titleOf = () => siteTitle(n).then(j => j?.data || j || null).catch(() => null); // shared with catAgentOf; a cold title read takes ~11 s
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
-    return (results || []).filter(r => mine(r.path)); } catch { return []; } };
+    return (results || []).filter(r => mine(r.path)); } catch { return Object.defineProperty([], 'failed', {value: true, enumerable: false}); } }; // a failed query is never an empty one (Codex #246)
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
@@ -1087,6 +1152,7 @@ async function recordParts(n, env) {
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3];
+    Object.defineProperty(value, 'whole', {value: recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
     recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
@@ -1235,8 +1301,11 @@ const tokenRpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[
 async function anyCoinOffer(url, {usd, payToken, payTo}) {
   if (!payTo) return json({error: `This Cat has no ${payToken.chain} payee; pay in USDG over x402.`}, 402);
   let coin; try { coin = await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: e.message, paid: false}, 402); }
-  const raw = quoteRaw(usd, coin.priceUsd, coin.decimals), expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS, path = url.pathname + url.search;
-  const quote = `ANY.${raw}.${expires}.${await SEAL()(quoteText({symbol: coin.id, raw: raw.toString(), to: payTo, path, expires}))}`;
+  // Codex #255: no quote, and no instruction to pay, once the coin has used its reads for today.
+  const qdb = HOLDER_ENV?.QDB;
+  if (qdb?.prepare && await anyCoinPaidToday(qdb, coin.id).catch(() => 0) >= ANY_DAILY_READS) return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402);
+  const raw = quoteRaw(usd, coin.priceUsd, coin.decimals), expires = Math.floor(Date.now() / 1000) + QUOTE_SECONDS, path = url.pathname + url.search, nonce = quoteNonce();
+  const quote = await quoteHeader({prefix: 'ANY', raw, expires, nonce, seal: SEAL(), text: quoteText({symbol: coin.id, raw: raw.toString(), to: payTo, path, expires, nonce})});
   return json({x402Version: 1, error: 'Payment required', alternatives: [{token: coin.symbol, contract: coin.address, chain: coin.chain, chainId: coin.chainId, payTo, amountRaw: raw.toString(), priceUsd: coin.priceUsd,
     poolLiquidityUsd: coin.liquidityUsd, usd, validSeconds: QUOTE_SECONDS, quote, how: `Transfer at least amountRaw of this token to payTo on ${coin.chain}, then call this URL again with X-PAY-TOKEN (the same), X-PAYMENT-QUOTE: <quote>, X-PAYMENT-TX: ${coin.chain}:<tx hash> and X-PAYMENT-SIG: the sending wallet's personal_sign of "New Jazz City read ${coin.chain}:<tx hash> ${path}".`}]}, 402);
 }
@@ -1253,6 +1322,12 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   if (quote && !pinned) return json({error: 'That quote is not valid for this read, payee or token, or it expired; request a fresh 402.', paid: false}, 402);
   let need = pinned?.raw;
   if (need == null) { try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); } }
+  // tg-4d deep review §9.5: an any-coin token's pool is checked again now (a pool pulled after the quote pays nothing),
+  // and a coin pays at most ANY_DAILY_READS reads a day.
+  if (any) {
+    try { await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: 'This coin no longer qualifies to pay a read: ' + e.message, paid: false}, 402); }
+    if (await anyCoinPaidToday(db, symbol) >= ANY_DAILY_READS) return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402); // fast path
+  }
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
   const v = await verifyTokenPayment(payTx, {symbol, token: any?.token, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
@@ -1261,13 +1336,20 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   const message = tokenPayMessage(payTx, url.pathname + url.search);
   if (!await signedBy(payTx.chain === 'base' ? 'base' : 'rh', v.payer, message, String(sig || '')))
     return json({error: `Sign this with the wallet that sent the transfer (${v.payer}) and send it as X-PAYMENT-SIG: ${message}`, paid: false}, 402);
+  // One quote, one transfer (§9.5): a second transfer sent against the same sealed quote buys nothing.
+  if (pinned && !await claimQuote(db, pinned.mac, v.tx)) return json({error: 'This quote already paid for a read; request a fresh 402.', paid: false}, 409);
+  const reservedAt = Date.now();
+  // the day's allowance for an any-coin token, reserved atomically now (Codex #255); given back if the read doesn't run
+  if (any && !await reserveAnyCoinRead(db, symbol, reservedAt)) { if (pinned) await releaseQuote(db, pinned.mac, v.tx);
+    return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402); }
+  const unquote = async () => { if (pinned) await releaseQuote(db, pinned.mac, v.tx); if (any) await releaseAnyCoinRead(db, symbol, reservedAt); };
   await db.prepare(TOKEN_PAYMENTS).run();
   const claim = await db.prepare('INSERT OR IGNORE INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind(v.tx, symbol, v.payer, v.value, url.pathname + url.search, Date.now()).run();
-  if (!claim.meta?.changes) return json({error: 'This payment transaction was already used for a read.', paid: false}, 409);
+  if (!claim.meta?.changes) { if (any) await releaseAnyCoinRead(db, symbol, reservedAt); return json({error: 'This payment transaction was already used for a read.', paid: false}, 409); }
   let result; try { result = await work(); } catch (e) {
-    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 400); }
-  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: incompleteText(result), missing: missingParts(result), paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 503); }
   return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }
@@ -1601,7 +1683,7 @@ async function catSelf(cat, env, origin, ctx = null) {
     identity: {collection: GENESIS, wallet: catWalletOf, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
-    record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
+    record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
       tokenPaidReads: record.tokenPaid.rows,
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
@@ -1811,8 +1893,14 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
-  const extra = qproof ? {cityCheck, qproof} : {cityCheck};
-  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify(extra)}], structuredContent: {...plan, ...extra}};
+  return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
+}
+// tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
+// its raw text are dropped; `steps` is exactly the checked `transactions`.
+export function checkedTradeResult(plan, extra) {
+  const {steps: _unchecked, ...rest} = plan || {};
+  const out = {...rest, steps: rest.transactions, ...extra};
+  return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a New Jazz City job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
@@ -2498,7 +2586,7 @@ async function routeRequest(req, env, ctx) {
         if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); try { return json(await catRecordRead(c[1], env)); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const r = await recordOrLastGood(c[1], env); return json(r.body, r.status || 200); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');

@@ -135,44 +135,56 @@ function housePost(input, cat) {
 // One X post, one id: leading zeros dropped, so "0123" and "123" are the same post for the never-twice rule (review 11-28 §6).
 function postIdOf(v) { return String(v).match(/(\d{1,20})$/)[1].replace(/^0+(?=\d)/, ''); }
 const isoS = s => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
-async function reserveQuote(db, cat, quoteOf, now) {
+// ONE clock for @JAZZCATSOL (laptop 11-28, tg-4d's review; AGENTS.md: replies >= 5 min apart): every house post (a reply, a quote, a
+// URL post or a plain own post, from any house Cat, since they all publish on the City's one X account) takes a slot here, at least
+// SHARED_GAP_S after the last one. On top of that clock: replies at most REPLY_PACE.perDay in 24 hours (account-wide); quotes, URL
+// posts and own posts share QUOTE_PACE (per Cat); plain own posts also PLAIN_PACE; a quote/URL/mention never twice for one target.
+// Every limit is checked in ONE INSERT, so two posts at once can't both pass. When the INSERT is refused, the reason comes from ONE
+// read of every measure (tg-4d nit: a reread could claim "daily cap" after a racing slot was handed back); if that read shows no
+// limit reached, the answer is "another post took the slot just now: try again" (409), never a false cap.
+export const SHARED_GAP_S = 300;
+export const REPLY_PACE = Object.freeze({perDay: 50});
+async function reservePost(db, cat, touch, now) {
   await db.prepare(QUOTES_SQL).run();
-  const token = random(12), c = Number(cat);
+  const token = random(12), c = Number(cat), kind = touch.kind;
+  const target = kind === 'reply' ? 'reply:' + random(8) : touch.target;
+  const isReply = kind === 'reply', isPlain = kind === 'plain', dedupe = !isReply && !isPlain;
   const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
-    WHERE (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND at > ?) < ?
-    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ?), 0) <= ?
-    AND NOT EXISTS (SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?)`)
-    .bind(token, c, quoteOf, now, c, now - 86400, QUOTE_PACE.perDay, c, now - QUOTE_PACE.gapS, c, quoteOf).run();
+    WHERE COALESCE((SELECT MAX(at) FROM njc_orbio_quotes), 0) <= ?
+    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) < ?)
+    AND (? = 1 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) < ?)
+    AND (? = 1 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%'), 0) <= ?)
+    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) < ?)
+    AND (? = 0 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'), 0) <= ?)
+    AND (? = 0 OR NOT EXISTS (SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?))`)
+    .bind(token, c, target, now, now - SHARED_GAP_S,
+      isReply ? 1 : 0, now - 86400, REPLY_PACE.perDay,
+      isReply ? 1 : 0, c, now - 86400, QUOTE_PACE.perDay,
+      isReply ? 1 : 0, c, now - QUOTE_PACE.gapS,
+      isPlain ? 1 : 0, c, now - 86400, PLAIN_PACE.perDay,
+      isPlain ? 1 : 0, c, now - PLAIN_PACE.gapS,
+      dedupe ? 1 : 0, c, target).run();
   if (r?.meta?.changes) return token;
-  if (await db.prepare('SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?').bind(c, quoteOf).first())
-    throw fail(String(quoteOf).startsWith('@') ? `JazzCat #${cat} already sent its cold mention to ${quoteOf}; nothing was called.`
-      : `JazzCat #${cat} already quoted that post; nothing was called.`, 409);
-  const last = await db.prepare('SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ?').bind(c).first();
-  if (last?.at && now - last.at < QUOTE_PACE.gapS)
-    throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
-  const oldest = await db.prepare('SELECT MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND at > ?').bind(c, now - 86400).first();
-  throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(Number(oldest?.at || now) + 86400)}. Nothing was called.`, 429);
-}
-
-// A plain own post's slot: the shared QUOTE_PACE and PLAIN_PACE, checked in one INSERT (two posts at once can't both pass).
-async function reservePlain(db, cat, target, now) {
-  await db.prepare(QUOTES_SQL).run();
-  const token = random(12), c = Number(cat);
-  const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
-    WHERE (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND at > ?) < ?
-    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ?), 0) <= ?
-    AND (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) < ?
-    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'), 0) <= ?`)
-    .bind(token, c, target, now, c, now - 86400, QUOTE_PACE.perDay, c, now - QUOTE_PACE.gapS, c, now - 86400, PLAIN_PACE.perDay, c, now - PLAIN_PACE.gapS).run();
-  if (r?.meta?.changes) return token;
-  const lastPlain = await db.prepare("SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'").bind(c).first();
-  if (lastPlain?.at && now - lastPlain.at < PLAIN_PACE.gapS)
-    throw fail(`JazzCat #1's own posts go at least ${PLAIN_PACE.gapS / 3600} hours apart: the next can go at ${isoS(lastPlain.at + PLAIN_PACE.gapS)}. Nothing was called.`, 429);
-  const nPlain = await db.prepare("SELECT COUNT(*) AS n, MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?").bind(c, now - 86400).first();
-  if (Number(nPlain?.n) >= PLAIN_PACE.perDay) throw fail(`${PLAIN_PACE.perDay} own posts in 24 hours is the most: the next can go at ${isoS(Number(nPlain.at) + 86400)}. Nothing was called.`, 429);
-  const last = await db.prepare('SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ?').bind(c).first();
-  if (last?.at && now - last.at < QUOTE_PACE.gapS) throw fail(`Posts go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
-  throw fail(`${QUOTE_PACE.perDay} quotes and own posts in 24 hours is the most. Nothing was called.`, 429);
+  const m = await db.prepare(`SELECT (SELECT MAX(at) FROM njc_orbio_quotes) AS lastAny,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS nReply, (SELECT MIN(at) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS oldReply,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS nQuote, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS oldQuote,
+    (SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%') AS lastQuote,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS nPlain, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS oldPlain,
+    (SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%') AS lastPlain,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?) AS dup`)
+    .bind(now - 86400, now - 86400, c, now - 86400, c, now - 86400, c, c, now - 86400, c, now - 86400, c, c, target).first() || {};
+  const n = v => Number(v || 0);
+  if (dedupe && n(m.dup)) throw fail(String(target).startsWith('@') ? `JazzCat #${cat} already sent its cold mention to ${target}; nothing was called.` : `JazzCat #${cat} already quoted that post; nothing was called.`, 409);
+  if (isPlain && m.lastPlain && now - n(m.lastPlain) < PLAIN_PACE.gapS)
+    throw fail(`JazzCat #1's own posts go at least ${PLAIN_PACE.gapS / 3600} hours apart: the next can go at ${isoS(n(m.lastPlain) + PLAIN_PACE.gapS)}. Nothing was called.`, 429);
+  if (isPlain && n(m.nPlain) >= PLAIN_PACE.perDay) throw fail(`${PLAIN_PACE.perDay} own posts in 24 hours is the most: the next can go at ${isoS(n(m.oldPlain) + 86400)}. Nothing was called.`, 429);
+  if (!isReply && m.lastQuote && now - n(m.lastQuote) < QUOTE_PACE.gapS)
+    throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(n(m.lastQuote) + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
+  if (!isReply && n(m.nQuote) >= QUOTE_PACE.perDay) throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(n(m.oldQuote) + 86400)}. Nothing was called.`, 429);
+  if (isReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCATSOL in 24 hours is the most: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
+  if (m.lastAny && now - n(m.lastAny) < SHARED_GAP_S)
+    throw fail(`@JAZZCATSOL posts go at least ${SHARED_GAP_S / 60} minutes apart (replies, quotes and own posts share one clock): the next can go at ${isoS(n(m.lastAny) + SHARED_GAP_S)}. Nothing was called.`, 429);
+  throw fail('Another @JAZZCATSOL post took the slot just now; nothing was called. Try again in a moment.', 409);
 }
 
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never
@@ -699,7 +711,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
   // never with success. A lost or timed-out answer, or a 5xx, may hide a published post, so the slot stays.
-  const quoteSlot = touch && touch.kind !== 'reply' ? await (touch.kind === 'plain' ? reservePlain : reserveQuote)(deps.db, cat, touch.target, sec(deps.clock())) : null;
+  const quoteSlot = touch ? await reservePost(deps.db, cat, touch, sec(deps.clock())) : null; // one clock for every @JAZZCATSOL post
   let published = false, refused = false, sent = false;
   let called;
   try { called = await spendCall(cat, {kind: 'tool', name, via,
