@@ -132,7 +132,8 @@ function housePost(input, cat) {
 }
 // A slot for one house quote, taken before Orbio is called and given back if the call fails. The limits are checked in the
 // same INSERT, so two quotes at once can't both pass.
-function postIdOf(v) { return String(v).match(/(\d{1,20})$/)[1]; }
+// One X post, one id: leading zeros dropped, so "0123" and "123" are the same post for the never-twice rule (review 11-28 §6).
+function postIdOf(v) { return String(v).match(/(\d{1,20})$/)[1].replace(/^0+(?=\d)/, ''); }
 const isoS = s => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 async function reserveQuote(db, cat, quoteOf, now) {
   await db.prepare(QUOTES_SQL).run();
@@ -699,10 +700,12 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     plan: room => { const maxCost = Math.min(cap, room, ceiling ?? Infinity); if (!(maxCost >= 1)) throw tooMuch(cat, 'This tool call'); return {maxCost}; },
     // a signed post is spent just before Orbio is called (once, even when an expired token makes the call go twice)
     send: async (token, p) => { if (post && !post.used) { await usePost(cat, post, deps); post.used = true; }
-      sent = true;
+      // Each attempt is judged on its own answer (review 2026-11-28 §6): a 401 then a lost or 5xx retry is uncertain.
+      sent = true; refused = false; published = false;
       const r = await orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
         headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.kind === 'url' ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
       if (r?.status >= 200 && r.status < 300) published = true; else if (r?.status >= 400 && r.status < 500) refused = true;
+      // (a 401 here is retried once by withToken; the retry's own answer decides)
       return r; },
     done: () => true}, deps); }
   catch (e) { if (quoteSlot && !published && (!sent || refused)) await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {}); throw e; }

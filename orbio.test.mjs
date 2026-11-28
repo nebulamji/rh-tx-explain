@@ -958,3 +958,47 @@ test('KB 11-28: JazzCat #1 makes plain own posts (text only, no link, no @mentio
   f.state.clock += 7201 * 1000;
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('A seventh idea in 24 hours.')}, f.deps, {runtime: true}), e => e.status === 429 && /6 own posts in 24 hours/.test(e.message));
 });
+
+// Review 2026-11-28 §6: a 401 on the first try (nothing ran) and then a timeout or a 5xx on the retry (it may have
+// posted) must keep the quote's slot, or the same post can be quoted twice. Each attempt is judged on its own answer.
+test('house quotes: a 401 then a lost or 5xx retry keeps the slot (the post may be live)', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const quote = id => ({text: 'Agents paying agents, live on Robinhood Chain.', platforms: ['twitter'], quote: id});
+  const real = f.deps.fetcher;
+  for (const second of ['throws', 503]) {
+    f.state.clock += 601 * 1000; const qid = second === 'throws' ? '2126116520992375001' : '2126116520992375002';
+    let n = 0;
+    f.deps.fetcher = async (url, init) => {
+      if (String(url).startsWith(ORBIO.gateway + '/tools/')) { n++;
+        if (n === 1) return Response.json({error: {code: 'UNAUTHORIZED', message: 'token expired'}}, {status: 401});
+        if (second === 'throws') throw new TypeError('network lost');
+        return Response.json({error: {message: 'upstream'}}, {status: 503}); }
+      return real(url, init); };
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote(qid)}, f.deps, {runtime: true}));
+    assert.equal(n, 2, 'the 401 was retried once');
+    f.deps.fetcher = real; f.state.clock += 601 * 1000;
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote(qid)}, f.deps, {runtime: true}), /already quoted/, `401 then ${second}: uncertain, so the slot stays`);
+  }
+  // a 401 on both tries: nothing ran, the slot comes back
+  f.state.clock += 601 * 1000; let m = 0;
+  f.deps.fetcher = async (url, init) => String(url).startsWith(ORBIO.gateway + '/tools/') ? (m++, Response.json({error: {message: 'no'}}, {status: 401})) : real(url, init);
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('2126116520992375003')}, f.deps, {runtime: true}));
+  f.deps.fetcher = real;
+  assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992375003')}, f.deps, {runtime: true})).tool, 'social.post', 'two 401s: nothing went out, slot given back');
+});
+
+test('house quotes: the same post with leading zeros is still the same post (review 11-28 §6)', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const quote = id => ({text: 'Agents paying agents, live on Robinhood Chain.', platforms: ['twitter'], quote: id});
+  await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992376001')}, f.deps, {runtime: true});
+  f.state.clock += 601 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: quote('02126116520992376001')}, f.deps, {runtime: true}), /already quoted/);
+});
