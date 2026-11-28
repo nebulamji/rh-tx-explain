@@ -8,7 +8,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {d1} from './test-d1.mjs';
 import {personalHash} from './legs.mjs';
-import {LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS, LAB_APP_MANIFEST, appSetup, appCreated, sealToRunner} from './lab.mjs';
+import {LAB, MESSAGES, sha256, labEnter, labPay, labSubmit, labStatus, labBoard, labReceipts, runnerUpdate, runnerQueue, LAB_TOOLS, LAB_APP_MANIFEST, appSetup, appCreated, sealToRunner, labRoute} from './lab.mjs';
 import nodeCrypto from 'node:crypto';
 
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -209,4 +209,43 @@ test('the Lab bot setup: only inside the armed window; the one-time code is stor
   assert.equal((await runnerQueue(e, q, {runner: R.address})).appCode.scheme, 'ecies-secp256k1-sha256-aes256gcm');
   await runner(e, [{op: 'app-code-used'}], nextAt());
   assert.equal((await runnerQueue(e, q, {runner: R.address})).appCode, undefined);
+});
+
+test('HTTP: domain statuses stay in the body; only errors set the HTTP code (Codex #247 P1)', async () => {
+  const e = env(); await openLab(e);
+  const k = key(), seat = await activeSeat(e, k, 61), diff = diffOf(1), at = now(), diffHash = await sha256(diff);
+  const board = await labRoute(new Request('https://x/lab/board'), new URL('https://x/lab/board'), e, {});
+  assert.equal(board.status, 200); assert.equal((await board.json()).status, 'open');
+  const body = {seat, job: '001', title: 't', diff, at, signature: sign(k.priv, MESSAGES.submit({seat, job: '001', diffHash, at}))};
+  const res = await labRoute(new Request('https://x/lab/submit', {method: 'POST', body: JSON.stringify(body)}), new URL('https://x/lab/submit'), e, {fetcher: noCode});
+  assert.equal(res.status, 200); assert.equal((await res.json()).status, 'queued');
+  const again = await labRoute(new Request('https://x/lab/submit', {method: 'POST', body: JSON.stringify(body)}), new URL('https://x/lab/submit'), e, {fetcher: noCode});
+  assert.equal(again.status, 409);
+  const st = await labRoute(new Request('https://x/lab/status?seat=' + seat), new URL('https://x/lab/status?seat=' + seat), e, {});
+  assert.equal(st.status, 200);
+  assert.equal((await labRoute(new Request('https://x/lab/nope'), new URL('https://x/lab/nope'), e, {})).status, 404);
+});
+
+test('concurrency: parallel submissions never exceed the limits; parallel entries make one seat; a parallel replay runs once (Codex #247)', async () => {
+  const e = env(); await openLab(e);
+  const k = key(), seat = await activeSeat(e, k, 71);
+  const outs = await Promise.all([1, 2, 3, 4, 5].map(n => submit(e, k, seat, diffOf(100 + n))));
+  assert.equal(outs.filter(o => o.status === 'queued').length, 3, JSON.stringify(outs.map(o => o.status)));
+  const k2 = key(), rpc = registry({72: {owner: k2.address}});
+  const seats = await Promise.all([1, 2, 3].map(() => enter(e, k2, 72, rpc)));
+  assert.equal(new Set(seats.map(x => x.seat.id)).size, 1, 'one live seat per agent');
+  assert.equal(e.raw.prepare("SELECT COUNT(*) AS n FROM lab_seats WHERE agent_id=72").get().n, 1);
+  assert.throws(() => e.raw.prepare("INSERT INTO lab_seats (id, agent_id, wallet, status, created) VALUES ('Sx', 72, '0x', 'gated', 1)").run(), /UNIQUE/, 'the database enforces it');
+  const body = JSON.stringify({ops: [{op: 'event', kind: 'note', ref: 'x'}]}), at = nextAt(), signed = {at, signature: sign(R.priv, MESSAGES.runner({bodyHash: await sha256(body), at})), body};
+  const both = await Promise.all([runnerUpdate(e, signed, {runner: R.address}), runnerUpdate(e, signed, {runner: R.address})]);
+  assert.deepEqual(both.map(b => b.ok === true ? 'ok' : b.status).sort(), [409, 'ok']);
+});
+
+test('an expired seat makes way for a new one', async () => {
+  const e = env(); await openLab(e);
+  const k = key(), seat = await activeSeat(e, k, 81);
+  e.raw.prepare('UPDATE lab_seats SET expires_at=? WHERE id=?').run(now() - 10, seat);
+  const r = await enter(e, k, 81, registry({81: {owner: k.address}}));
+  assert.notEqual(r.seat.id, seat); assert.equal(r.seat.status, 'gated');
+  assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(seat).status, 'expired');
 });

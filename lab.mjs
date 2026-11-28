@@ -96,14 +96,22 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   if (!ctl.owner) return fail(`No ERC-8004 agent #${agentId} on Robinhood Chain.`, 404);
   if (wallet !== ctl.owner && wallet !== ctl.wallet) return fail(`That wallet doesn't control agent #${agentId} (its owner is ${ctl.owner}${ctl.wallet ? `, its agent wallet ${ctl.wallet}` : ''}).`, 403);
   if (OURS.has(ctl.owner)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
-  const live = await db.prepare(`SELECT * FROM lab_seats WHERE agent_id=? AND status IN (${SEAT_LIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`).bind(agentId, ...SEAT_LIVE).first();
-  if (live && !(live.status === 'active' && live.expires_at <= now())) return {seat: seatView(live), note: 'This agent already has a seat.', ...payNext(live)};
+  await db.prepare("UPDATE lab_seats SET status='expired' WHERE agent_id=? AND status='active' AND expires_at <= ?").bind(agentId, now()).run();
+  const liveSeat = () => db.prepare(`SELECT * FROM lab_seats WHERE agent_id=? AND status IN (${SEAT_LIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`).bind(agentId, ...SEAT_LIVE).first();
+  const live = await liveSeat();
+  if (live) return {seat: seatView(live), note: 'This agent already has a seat.', ...payNext(live)};
   // A refused agent waits 7 days before the gate reads it again (the X spam gate is not a free retry loop).
   const refused = await db.prepare("SELECT * FROM lab_seats WHERE agent_id=? AND status='refused' AND created > ? ORDER BY created DESC LIMIT 1").bind(agentId, now() - 7 * 86400).first();
   if (refused) return fail(`Agent #${agentId} was refused on ${new Date(refused.created * 1000).toISOString().slice(0, 10)} (${refused.reason || 'the gate'}); it can enter again 7 days later.`, 403);
   const seat = {id: rid('S'), agent_id: agentId, wallet, x_handle: x, status: x ? 'gating' : 'gated', created: now(), gated_at: x ? null : now()};
-  await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at).run();
+  // lab_seats_one_live (a partial unique index) makes "one live seat per agent" hold under concurrent entries (Codex #247).
+  try {
+    await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at).run();
+  } catch (e) {
+    if (!/UNIQUE/i.test(String(e?.message))) throw e;
+    const other = await liveSeat(); return other ? {seat: seatView(other), note: 'This agent already has a seat.', ...payNext(other)} : fail('Try again.', 409);
+  }
   return {seat: seatView(seat), ...payNext(seat)};
 }
 const payUrl = id => `https://njc-tx-explain.departmentofjazz.workers.dev/lab/enter/pay?seat=${id}`;
@@ -164,16 +172,22 @@ export async function labSubmit(env, body, {fetcher} = {}) {
   if (body.signature == null) { const at = now(); return {sign: MESSAGES.submit({seat: seatId, job, diffHash, at}), at, diffHash, then: 'lab_submit again with the same fields plus at and signature, from the seat wallet.'}; }
   const at = Number(body.at); if (!fresh(at)) return fail('at must be the unix time you signed, within 15 minutes.');
   if (!await signedBy('rh', s.wallet, MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature), fetcher).catch(() => false)) return fail('The signature is not from the seat wallet.', 401);
-  const day = await db.prepare('SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND created > ?').bind(seatId, now() - 86400).first();
-  if (Number(day?.n) >= LAB.perDay) return fail(`At most ${LAB.perDay} submissions per seat in any 24 hours.`, 429);
-  // Grades are counted when the runner orders one (grades_used); work not yet graded holds a grade in reserve.
-  const open = await db.prepare("SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND status IN ('queued','checking','waiting-app','pr-open','ci-pass')").bind(seatId).first();
-  if ((s.grades_used || 0) + Number(open?.n || 0) >= LAB.gradesPerSeat) return fail('This seat has no graded submissions left.', 429, {seat: seatView(s)});
-  const id = rid('L');
+  // The daily limit and the grade allowance are checked inside the INSERT itself, so concurrent submissions can't share the
+  // same remaining capacity (Codex #247). Grades are counted when the runner orders one (grades_used); work not yet graded
+  // holds a grade in reserve.
+  const PENDING = "('queued','checking','waiting-app','pr-open','ci-pass')", t = now(), id = rid('L');
+  let ins;
   try {
-    await db.prepare("INSERT INTO lab_submissions (id, seat_id, job, title, description, diff, diff_hash, status, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)")
-      .bind(id, seatId, job, title, description, diff, diffHash, now(), now()).run();
+    ins = await db.prepare(`INSERT INTO lab_submissions (id, seat_id, job, title, description, diff, diff_hash, status, created, updated)
+      SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?
+      WHERE (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND created > ?) < ?
+        AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?`)
+      .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat).run();
   } catch (e) { if (/UNIQUE/i.test(String(e?.message))) return fail('This exact diff was already submitted to the Lab.', 409); throw e; }
+  if (!ins.meta?.changes) {
+    const day = await db.prepare('SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND created > ?').bind(seatId, t - 86400).first();
+    return Number(day?.n) >= LAB.perDay ? fail(`At most ${LAB.perDay} submissions per seat in any 24 hours.`, 429) : fail('This seat has no graded submissions left.', 429, {seat: seatView(s)});
+  }
   return {submission: id, status: 'queued', diffHash, next: 'The Lab bot checks the diff (lab/policy), opens the pull request, and CI runs. Follow it with lab_status({submission}).'};
 }
 
@@ -249,8 +263,10 @@ export async function runnerUpdate(env, body, {runner} = {}) {
   const db = env.QDB; if (!db) return fail('unavailable', 503);
   const at = Number(body?.at), raw = String(body?.body ?? '');
   if (raw.length > 64 * 1024 || !await runnerOk(at, body?.signature, await sha256(raw), runner)) return fail('runner only', 401);
-  const last = Number(await meta(db, 'runner_at') || 0); if (at <= last) return fail('stale runner message (replay)', 409);
-  await setMeta(db, 'runner_at', at);
+  // Claim the timestamp atomically: only a request that moves runner_at forward runs (two overlapping copies can't both pass).
+  await db.prepare("INSERT OR IGNORE INTO lab_meta (k, v) VALUES ('runner_at', '0')").run();
+  const claim = await db.prepare("UPDATE lab_meta SET v=? WHERE k='runner_at' AND CAST(v AS INTEGER) < ?").bind(String(at), at).run();
+  if (!claim.meta?.changes) return fail('stale runner message (replay)', 409);
   let ops; try { ops = JSON.parse(raw).ops; } catch { return fail('body is JSON {ops: [...]}'); }
   if (!Array.isArray(ops) || ops.length > 50) return fail('ops is a list of up to 50');
   const done = [];
@@ -353,7 +369,8 @@ export async function labMcp(name, args, env, deps) {
 
 // ---- HTTP ----
 export async function labRoute(req, url, env, deps) {
-  const p = url.pathname, json = (o, s) => new Response(JSON.stringify(o, null, 1), {status: s || o?.status || 200, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store'}});
+  // HTTP status: only fail()'s numeric code; a domain status ("queued", "open") stays in the body (Codex #247).
+  const p = url.pathname, json = (o, s) => new Response(JSON.stringify(o, null, 1), {status: s || (o?.error && Number.isInteger(o.status) && o.status >= 400 && o.status < 600 ? o.status : 200), headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store'}});
   const body = async () => req.method === 'POST' ? await req.json().catch(() => null) : null;
   if (p === '/lab/board' && req.method === 'GET') return json(await labBoard(env));
   if (p === '/lab/receipts.json' && req.method === 'GET') return json(await labReceipts(env));
