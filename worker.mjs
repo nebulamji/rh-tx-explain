@@ -2175,8 +2175,10 @@ async function qhooksTrade(a, referrer) {
   if (res?.isError || !plan || typeof plan !== 'object' || Array.isArray(plan) || plan.error) {
     const detail = [plan?.error, res?.content?.[0]?.text].find(v => typeof v === 'string' && v.trim() && !/^(?:\{|\[)/.test(v.trim()));
     const reason = detail ? ' QHooks reported: “' + scrubUntrusted(detail, 280).text + '”' : '';
-    return onboardingError('QHooks did not return an unsigned plan.' + reason,
-      'Check the chain, token address and amount, then retry the quote. If it still fails, check whether the token has a route on qhooks.com.');
+    const next = /not enough tokens for this sell/i.test(detail || '')
+      ? 'Check the trader wallet’s token balance on the selected chain. Request a new sell quote with an amount within that balance, in raw units.'
+      : 'Check the chain, token address and amount, then retry the quote. If it still fails, check whether the token has a route on qhooks.com.';
+    return onboardingError('QHooks did not return an unsigned plan.' + reason, next);
   }
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
