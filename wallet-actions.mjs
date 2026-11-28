@@ -10,6 +10,16 @@ export const ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS njc_cat_actions (tx TEXT 
 // wallet proves nothing about the Cat (anyone can send dust), so it is never recorded.
 export const ESCROWS = {'0x7ab58faae65efcf0037635382caa546eac233da6': 'Bull agreements (escrow release)', '0xd961ca37e339e14e0d3478383a252e218fe7aa4a': 'Bull escrow',
   '0x9b6e579dd876c364bf232d2958d7cc45937809bf': 'qHooks agreements escrow (City Jobs paid in $JAZZ)'};
+// Codex #235 (P1): an event is only evidence when the right contract emitted it in a transaction the right party sent. Any
+// contract can emit a Transfer or Approval naming a Cat's wallet, so:
+//  - the Cat's own actions (trades, approvals, payments) count only when the transaction was sent TO the Cat's wallet (its
+//    holder's execute()) or to the pinned autoportfolio policy that executes through it inside the holder's grant;
+//  - a payout counts only when a pinned token emitted the Transfer from an escrow and the transaction was sent to that escrow,
+//    or Bull's agreements contract itself emitted Released(id, payee = the wallet) in a transaction sent to it.
+export const EXECUTORS = new Set(['0x6b08703b278fd9b0151fe9a49d867865c72a35bd']); // CatGuardedAutoportfolioPolicy (Robinhood Chain)
+export const PAY_TOKENS = new Set(['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc']); // USDG, $JAZZ
+export const BULL_RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392'; // Released(uint256 id, address payee) on Bull agreements
+const BULL_AGREEMENTS = '0x7ab58faae65efcf0037635382caa546eac233da6';
 export const QHOOKS_ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd';
 export const TOPICS = {
   swap: '0x245fac6408e23570093e5026dd349414cea3ea645cc618c1d7c70d234be90c21', referral: '0xae582a2741eed619b85ec546f81095661588f3106b666990c55e7e574bfb662e',
@@ -25,15 +35,17 @@ const amt = (raw, token) => { const t = TOKENS[token] || {symbol: token, decimal
 export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap} = {}) {
   const w = String(wallet).toLowerCase(), out = {trades: [], referrals: [], approvals: [], payments: [], received: []};
   if (!rc || rc.status !== '0x1') return out;
+  const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo);
   for (const l of rc.logs || []) {
     const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
-    if (a === QHOOKS_ROUTER && t[0] === swapTopic && addr(t[1]) === w) { const [i, o, , fee] = words(l.data), tin = addr(t[2]), tout = addr(t[3]);
+    if (viaWallet && a === QHOOKS_ROUTER && t[0] === swapTopic && addr(t[1]) === w) { const [i, o, , fee] = words(l.data), tin = addr(t[2]), tout = addr(t[3]);
       out.trades.push({via: 'qHooks', router: QHOOKS_ROUTER, sold: amt(i, tin), bought: amt(o, tout), routerFee: amt(fee ?? 0n, '0x0000000000000000000000000000000000000000')}); }
-    else if (a === QHOOKS_ROUTER && t[0] === TOPICS.referral && addr(t[2]) === w) { const [cur, v] = words(l.data), c = addr('0x' + cur.toString(16).padStart(40, '0'));
+    else if (viaWallet && a === QHOOKS_ROUTER && t[0] === TOPICS.referral && addr(t[2]) === w) { const [cur, v] = words(l.data), c = addr('0x' + cur.toString(16).padStart(40, '0'));
       out.referrals.push({referrer: addr(t[1]), referrerIs: LABELS[addr(t[1])] || null, credit: amt(v, c)}); }
-    else if (t[0] === TOPICS.approval && addr(t[1]) === w) out.approvals.push({token: a, spender: addr(t[2]), spenderIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[1]) === w) out.payments.push({token: a, to: addr(t[2]), toIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && ESCROWS[addr(t[1])]) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (viaWallet && t[0] === TOPICS.approval && addr(t[1]) === w) out.approvals.push({token: a, spender: addr(t[2]), spenderIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (viaWallet && t[0] === TOPICS.transfer && t.length === 3 && addr(t[1]) === w) out.payments.push({token: a, to: addr(t[2]), toIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])] && sentTo === addr(t[1])) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (a === BULL_AGREEMENTS && sentTo === BULL_AGREEMENTS && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !out.received.some(r => r.from === BULL_AGREEMENTS)) out.received.push({from: BULL_AGREEMENTS, fromIs: ESCROWS[BULL_AGREEMENTS], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
   }
   // a swap's own token legs (the wallet paying the router inside the trade) are the trade, not a separate payment
   if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER);

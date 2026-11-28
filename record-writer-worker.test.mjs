@@ -9,8 +9,8 @@ const word = n => BigInt(n).toString(16).padStart(64, '0'), pad = a => '0x' + a.
 const ACCT = '0x' + '4c'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', BULL = '0x7ab58faae65efcf0037635382caa546eac233da6';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const H = k => '0x' + k.repeat(64).slice(0, 64);
-const receipts = {[H('1')]: {status: '0x1', blockNumber: '0x99', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(5_000_000)}]},
-  [H('2')]: {status: '0x1', blockNumber: '0x9a', logs: [{address: USDG, topics: [TRANSFER, pad('0x' + '77'.repeat(20)), pad(ACCT)], data: '0x' + word(1)}]}};
+const receipts = {[H('1')]: {status: '0x1', to: BULL, blockNumber: '0x99', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(5_000_000)}]},
+  [H('2')]: {status: '0x1', to: '0x' + '77'.repeat(20), blockNumber: '0x9a', logs: [{address: USDG, topics: [TRANSFER, pad('0x' + '77'.repeat(20)), pad(ACCT)], data: '0x' + word(1)}]}};
 globalThis.fetch = async (input, init) => {
   if (!String(init?.body || '').includes('jsonrpc')) return new Response('offline', {status: 404});
   const body = JSON.parse(init.body), one = x => ({jsonrpc: '2.0', id: x.id, result:
@@ -44,4 +44,12 @@ test('POST writes a Bull release into Cat #42\'s wallet once; a stranger\'s dust
   assert.equal(list.actions.length, 1); assert.equal(list.actions[0].verified, true);
   const call = await mcp({method: 'tools/call', params: {name: 'record_action', arguments: {cat: 42, tx: H('2')}}});
   assert.equal(call.result.isError, true); assert.match(call.result.content[0].text, /Nothing was written/);
+});
+test('Codex #235: 61 concurrent writes for one Cat: 60 are written and one gets 429 (the slot is reserved before any await)', async () => {
+  const hx = i => '0x' + i.toString(16).padStart(64, '0');
+  for (let i = 1; i <= 61; i++) receipts[hx(0xb000 + i)] = {status: '0x1', to: BULL, blockNumber: '0xa0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i)}]};
+  const rs = await Promise.all(Array.from({length: 61}, (_, i) => post(43, {tx: hx(0xb001 + i)})));
+  const codes = rs.map(r => r.status);
+  assert.equal(codes.filter(c => c === 200).length, 60); assert.equal(codes.filter(c => c === 429).length, 1);
+  const again = await post(43, {tx: hx(0xb001)}); assert.equal(again.status, 429, 'the hour is full');
 });

@@ -846,12 +846,17 @@ async function portalCall(n, a) {
 const recordWrites = new Map();
 async function recordActionCall(n, a, origin, env) {
   if (!env?.QDB?.prepare) throw Object.assign(new Error('The City record store is not available here.'), {status: 503});
-  const key = String(n), now = Date.now(), hits = (recordWrites.get(key) || []).filter(t => now - t < 3600e3);
+  // Codex #235: the slot is reserved before the first await (concurrent calls see it), and handed back unless a row was written.
+  const key = String(n), now = Date.now(), hits = (recordWrites.get(key) || []).filter(h => now - h.t < 3600e3);
   if (hits.length >= 60) throw Object.assign(new Error('Too many record writes for this Cat this hour; try again later.'), {status: 429});
-  const wallet = await catWallet(key);
-  const r = await recordAction({db: env.QDB, cat: key, wallet, tx: a.tx, place: a.place, rpc: calls => rpcBatch(calls, OFFICIAL)});
-  if (r.recorded) { hits.push(now); if (recordWrites.size > 2000) recordWrites.clear(); recordWrites.set(key, hits);
-    recordCache.delete(key); await globalThis.caches?.default?.delete(recordKey(key)).catch(() => {}); }
+  if (recordWrites.size > 2000) recordWrites.clear();
+  const slot = {t: now}; hits.push(slot); recordWrites.set(key, hits);
+  const giveBack = () => { const h = recordWrites.get(key); const i = h ? h.indexOf(slot) : -1; if (i >= 0) h.splice(i, 1); };
+  let r, wallet;
+  try { wallet = await catWallet(key); r = await recordAction({db: env.QDB, cat: key, wallet, tx: a.tx, place: a.place, rpc: calls => rpcBatch(calls, OFFICIAL)}); }
+  catch (e) { giveBack(); throw e; }
+  if (!r.recorded) giveBack();
+  else { recordCache.delete(key); await globalThis.caches?.default?.delete(recordKey(key)).catch(() => {}); }
   return {...r, wallet, record: `${origin}/cat/${key}/record`};
 }
 async function legTool(name, a, origin, env, runtime = false) {
