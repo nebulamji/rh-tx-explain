@@ -72,7 +72,9 @@ export async function catMode(args = {}, deps) {
   const setsKnown = !!sets && !sets.error && Array.isArray(sets.autoplay);
   const schedules = setsKnown ? sets.autoplay.map(s => ({id: s.id, set: s.set, every: s.every, argsDigest: s.argsDigest ?? null})) : [];
   const jobsOn = enrolled && (lanes == null || lanes.length > 0);
-  const now = {mode: jobsOn || schedules.length ? 'auto' : 'manual', holder, epoch: modesNow.epoch,
+  // Unknown, not manual, when the schedules could not be read and no lane is on: a schedule may still be running.
+  const mode = jobsOn || schedules.length ? 'auto' : setsKnown ? 'manual' : 'unknown';
+  const now = {mode, holder, epoch: modesNow.epoch,
     jobs: {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})},
     sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null};
   const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
