@@ -1432,17 +1432,21 @@ async function paidJob(req, url, env, id, fac = {}) {
 }
 // The city's fee on an x402 job, paid by the poster when it awards a taker: its own x402 payment to New Jazz City (agent
 // #26221), as BrainChain is paid per grade. The taker delivers once it settles. Not charged on jobs the city posts itself.
+// tg-4d deep review §9.8: a 'pending' fee claim left by a request that died mid-flight is taken over after this long, so it
+// can't block the fee (and the delivery) forever.
+export const FEE_PENDING_STALE_MS = 10 * 60 * 1000;
+export const FEE_CLAIM_SQL = "UPDATE city_jobs SET fee_tx='pending', updated=? WHERE id=? AND (fee_tx IS NULL OR (fee_tx='pending' AND updated < ?))";
 async function paidAward(req, url, env, id, fac = {}) {
   const j = env.QDB && await env.QDB.prepare('SELECT * FROM city_jobs WHERE id=?').bind(id).first();
   if (!j || j.escrow !== 'x402') return json({error: 'No x402 job with that id.'}, 404);
   if (!j.fee) return json({error: 'This job carries no city fee.', job: id}, 409);
-  if (j.fee_tx === 'pending') return json({error: 'The city fee is being paid by another request.', job: id}, 409);
-  if (j.fee_tx) return json({error: 'The city fee is paid.', job: id, feeTx: j.fee_tx}, 409);
+  if (j.fee_tx === 'pending' && Date.now() - Number(j.updated || 0) < FEE_PENDING_STALE_MS) return json({error: 'The city fee is being paid by another request.', job: id}, 409);
+  if (j.fee_tx && j.fee_tx !== 'pending') return json({error: 'The city fee is paid.', job: id, feeTx: j.fee_tx}, 409);
   if (!['awarded', 'delivered'].includes(j.status)) return json({error: `Award a taker first: the job is ${j.status}.`, job: id}, 409);
   const city = CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
   const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
   if (paying) { // one fee payment per job: claim it before settling
-    const claim = await env.QDB.prepare("UPDATE city_jobs SET fee_tx='pending', updated=? WHERE id=? AND fee_tx IS NULL").bind(Date.now(), id).run();
+    const now = Date.now(), claim = await env.QDB.prepare(FEE_CLAIM_SQL).bind(now, id, now - FEE_PENDING_STALE_MS).run();
     if (!claim?.meta?.changes) return json({error: 'The city fee is being paid by another request. Nothing was charged.', job: id}, 409);
   }
   let paid;
