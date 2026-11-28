@@ -1040,14 +1040,79 @@ const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
 // The title only feeds the reputation, so that answer says reputation is pending. The full read, title included, keeps
 // going and fills the 10-minute cache, so the next call is whole. The record route (no budget) still waits for everything.
 export const RECORD_TITLE_WAIT_MS = 3000;
+// Last good record (P0-2g): cold reads are bound by the official RPC's rate limit (it and our proxy answer 429 to bursts).
+// The last whole record a full read produced is kept in KV, with the Cat's owner and Genesis ownership epoch at that time.
+// A budgeted read that would answer "record pending" serves it instead, only while a live read shows the same owner and
+// epoch (never across a sale or a buyback) and it is at most a day old, labelled with when it was read. payTo is never
+// served from it: payout addresses are always read live.
+export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30, LAST_GOOD_CHECK_MS = 1500;
+const lastGoodKey = n => `record:lastgood:v1:${n}`;
+export function servableLastGood(stored, facts, now = Date.now()) {
+  if (!stored?.value || !facts?.owner || facts.epoch == null) return null;
+  if (String(stored.owner).toLowerCase() !== String(facts.owner).toLowerCase() || String(stored.epoch) !== String(facts.epoch)) return null;
+  const at = Date.parse(stored.at), age = (now - at) / 60000;
+  if (!Number.isFinite(at) || age < -1 || age > LAST_GOOD_MAX_MIN) return null;
+  return {...stored.value, lastGood: {observedAt: stored.at, ageMinutes: Math.max(0, Math.round(age)), ownershipEpoch: String(facts.epoch),
+    note: 'The last whole read of this record. The Cat has not changed hands since (owner and ownership epoch read live just now); a fresh read is running.'}};
+}
+// A record is whole only when every source answered in full (Codex #246): the title; income with no error and no partial
+// sections (unread senders or log windows); the City Jobs receipts; the wallet's own actions with on-chain discovery read;
+// Rheilon without an error; and, where the City's database is bound, the compute, works and dues ledgers. Only a whole
+// record may become the last good copy.
+export function recordWhole([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title, hasDb = true) {
+  if (!title || !Array.isArray(rows) || !income || income.error || (Array.isArray(income.partial) && income.partial.length)) return false;
+  if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid) || tokenPaid.failed) return false;
+  if (hasDb && (compute == null || works == null || dues == null || walletActions == null || walletActions.discovery === 'unavailable')) return false;
+  return true;
+}
+export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null && b.epoch != null && String(a.owner).toLowerCase() === String(b.owner).toLowerCase() && String(a.epoch) === String(b.epoch));
+async function ownerEpochOf(n) {
+  const id = BigInt(n).toString(16).padStart(64, '0');
+  const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
+  if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
+  return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
+}
+// The record route: a live read; if it fails (the RPC rate limit, a timeout), the last good copy, only while the Cat's
+// owner and epoch read live match it, labelled with the live error. A rate-limited RPC is a 503, not a missing Cat.
+export async function recordOrLastGood(n, env) {
+  try { return {body: await catRecordRead(n, env)}; } catch (e) {
+    const kv = env?.USAGE?.get ? env.USAGE : null;
+    if (kv) {
+      const [st, f] = await Promise.all([kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null), ownerEpochOf(n).catch(() => null)]);
+      const lg = servableLastGood(st, f);
+      if (lg) return {body: {...lg, liveRead: {error: String(e.message || e)}}};
+    }
+    return {body: {error: e.message}, status: /RPC|timeout|aborted/i.test(String(e.message)) ? 503 : 404};
+  }
+}
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
+  const kv = budgetMs && env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
+  // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
+  const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
   const parts = recordParts(n, env), full = parts.then(x => x.full);
   if (!budgetMs) return full;
-  ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
+  const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
+  // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
+  // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
+  ctx?.waitUntil?.(full.then(async v => {
+    if (v.pending?.length) return;
+    await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
+    if (!kv || !v.whole) return;
+    const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
+    if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
+    const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
+    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: after.owner, epoch: after.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
+  }).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
-  return budgetedRecord(parts, budgetMs);
+  const v = await budgetedRecord(parts, budgetMs);
+  if (v?.partial && kv) {
+    const lg = await within(Promise.all([storedP, ownerEpochOf(n).catch(() => null)]).then(([st, now]) => servableLastGood(st, now)), LAST_GOOD_CHECK_MS, 'lastgood', []);
+    if (lg && lg !== PENDING) return lg; // else: pending, as before
+  }
+  return v;
 }
 // parts resolves to {rest, title, build, full}: the answer within budgetMs, waiting for the title only until titleWaitMs.
 export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITLE_WAIT_MS} = {}) {
@@ -1063,7 +1128,7 @@ async function recordParts(n, env) {
   const titleOf = () => siteTitle(n).then(j => j?.data || j || null).catch(() => null); // shared with catAgentOf; a cold title read takes ~11 s
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
-    return (results || []).filter(r => mine(r.path)); } catch { return []; } };
+    return (results || []).filter(r => mine(r.path)); } catch { return Object.defineProperty([], 'failed', {value: true, enumerable: false}); } }; // a failed query is never an empty one (Codex #246)
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
@@ -1084,6 +1149,7 @@ async function recordParts(n, env) {
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3];
+    Object.defineProperty(value, 'whole', {value: recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
     recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
@@ -1614,7 +1680,7 @@ async function catSelf(cat, env, origin, ctx = null) {
     identity: {collection: GENESIS, wallet: catWalletOf, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
-    record: record.error ? {error: record.error} : {paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
+    record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
       tokenPaidReads: record.tokenPaid.rows,
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
@@ -2510,7 +2576,7 @@ async function routeRequest(req, env, ctx) {
         if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); try { return json(await catRecordRead(c[1], env)); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const r = await recordOrLastGood(c[1], env); return json(r.body, r.status || 200); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
