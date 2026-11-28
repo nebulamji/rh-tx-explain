@@ -847,11 +847,16 @@ const recordWrites = new Map();
 async function recordActionCall(n, a, origin, env) {
   if (!env?.QDB?.prepare) throw Object.assign(new Error('The City record store is not available here.'), {status: 503});
   // Codex #235: the slot is reserved before the first await (concurrent calls see it), and handed back unless a row was written.
-  const key = String(n), now = Date.now(), hits = (recordWrites.get(key) || []).filter(h => now - h.t < 3600e3);
+  // Round 3: the Cat number is checked before anything is reserved; empty entries are dropped and only expired counters pruned,
+  // so a flood of bad requests can never reset another Cat's allowance.
+  const key = String(n);
+  if (!/^[1-9]\d{0,3}$/.test(key) || Number(key) > 5678) throw Object.assign(new Error('cat is a JazzCat number, 1 to 5678.'), {status: 400});
+  const now = Date.now(), hits = (recordWrites.get(key) || []).filter(h => now - h.t < 3600e3);
   if (hits.length >= 60) throw Object.assign(new Error('Too many record writes for this Cat this hour; try again later.'), {status: 429});
-  if (recordWrites.size > 2000) recordWrites.clear();
+  if (recordWrites.size > 2000) for (const [k, v] of recordWrites) { const live = v.filter(h => now - h.t < 3600e3); if (live.length) recordWrites.set(k, live); else recordWrites.delete(k); }
+  if (recordWrites.size > 2000 && !recordWrites.has(key)) throw Object.assign(new Error('The City is busy recording; try again in a few minutes.'), {status: 429});
   const slot = {t: now}; hits.push(slot); recordWrites.set(key, hits);
-  const giveBack = () => { const h = recordWrites.get(key); const i = h ? h.indexOf(slot) : -1; if (i >= 0) h.splice(i, 1); };
+  const giveBack = () => { const h = recordWrites.get(key); const i = h ? h.indexOf(slot) : -1; if (i >= 0) h.splice(i, 1); if (h && !h.length) recordWrites.delete(key); };
   let r, wallet;
   try { wallet = await catWallet(key); r = await recordAction({db: env.QDB, cat: key, wallet, tx: a.tx, place: a.place, rpc: calls => rpcBatch(calls, OFFICIAL)}); }
   catch (e) { giveBack(); throw e; }

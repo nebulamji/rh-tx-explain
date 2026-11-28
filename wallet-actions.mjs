@@ -32,10 +32,25 @@ const addr = w => '0x' + String(w).slice(-40).toLowerCase(), words = d => (Strin
 const amt = (raw, token) => { const t = TOKENS[token] || {symbol: token, decimals: 18}; const s = raw.toString().padStart(t.decimals + 1, '0');
   return {raw: raw.toString(), amount: (s.slice(0, -t.decimals) + '.' + s.slice(-t.decimals)).replace(/\.?0+$/, ''), symbol: t.symbol}; };
 // One receipt -> the facts it proves about `wallet`. Swap(trader, tokenIn, tokenOut; amountIn, amountOut, _, routerFee in ETH).
-export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap} = {}) {
+// Codex #235 round 3: a Cat held by a Safe or by another Cat's wallet trades through its holder, so the transaction's top-level
+// `to` is the holder. The holders who could have sent it (the wallet's owner() at that block, then that owner's owner, up to 3
+// levels, for Cats held by Cats) count as the wallet acting. An owner that can't be read at that block adds nothing (unverified).
+export const OWNER_SEL = '0x8da5cb5b'; // owner() on a Tokenbound v3 account = ownerOf(the Cat)
+export async function holdersAt(rpc, wallet, blockHex) {
+  const out = new Set(); let cur = String(wallet).toLowerCase();
+  for (let i = 0; i < 3; i++) {
+    let r; try { [r] = await rpc([['eth_call', [{to: cur, data: OWNER_SEL}, blockHex]]]); } catch { break; }
+    if (typeof r !== 'string' || r.length < 66) break;
+    const h = '0x' + r.slice(-40).toLowerCase(); if (/^0x0{40}$/.test(h) || out.has(h)) break;
+    out.add(h); cur = h;
+  }
+  return out;
+}
+const needsHolders = (wallet, rc) => rc && rc.status === '0x1' && rc.to && String(rc.to).toLowerCase() !== String(wallet).toLowerCase() && !EXECUTORS.has(String(rc.to).toLowerCase());
+export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = null} = {}) {
   const w = String(wallet).toLowerCase(), out = {trades: [], referrals: [], approvals: [], payments: [], received: []};
   if (!rc || rc.status !== '0x1') return out;
-  const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo);
+  const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo) || !!senders?.has(sentTo);
   for (const l of rc.logs || []) {
     const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
     if (viaWallet && a === QHOOKS_ROUTER && t[0] === swapTopic && addr(t[1]) === w) { const [i, o, , fee] = words(l.data), tin = addr(t[2]), tout = addr(t[3]);
@@ -78,9 +93,10 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
   const stored = r => { if (!r.facts) return null; try { return JSON.parse(r.facts); } catch { return null; } };
   const need = rows.filter(r => !stored(r)), rcs = need.length ? await rpc(need.map(r => ['eth_getTransactionReceipt', [r.tx]])) : [];
   const rcOf = new Map(need.map((r, i) => [r, rcs[i]]));
+  const sendersOf = new Map(); for (const r of need) { const rc = rcOf.get(r); if (needsHolders(wallet, rc)) sendersOf.set(r, await holdersAt(rpc, wallet, rc.blockNumber)); }
   const out = rows.map(r => { const f = stored(r);
     if (f) return {tx: r.tx, kind: r.kind, note: r.note || null, place: r.place || placeFor(f), block: r.block ?? null, verified: true, verifiedWhen: 'written', ...f};
-    const rc = rcOf.get(r), facts = decodeAction(wallet, rc, {swapTopic}), verified = !!rc && rc.status === '0x1' && proves(facts);
+    const rc = rcOf.get(r), facts = decodeAction(wallet, rc, {swapTopic, senders: sendersOf.get(r)}), verified = !!rc && rc.status === '0x1' && proves(facts);
     return {tx: r.tx, kind: r.kind, note: r.note || null, place: r.place || (verified ? placeFor(facts) : null), block: rc?.blockNumber ? Number(BigInt(rc.blockNumber)) : null, verified, ...(verified ? facts : {})}; });
   out.sort((a, b) => (a.block ?? Infinity) - (b.block ?? Infinity));
   return tag(out);
@@ -104,7 +120,7 @@ export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   if (had) return {recorded: false, already: true, cat: n, tx: h, kind: had.kind, place: had.place || null, block: had.block ?? null};
   const [rc] = await rpc([['eth_getTransactionReceipt', [h]]]);
   if (!rc) throw fail('Robinhood Chain has no receipt for this transaction yet (or the node did not answer). Nothing was written; try again in a minute.', 404);
-  const facts = decodeAction(wallet, rc);
+  const facts = decodeAction(wallet, rc, {senders: needsHolders(wallet, rc) ? await holdersAt(rpc, wallet, rc.blockNumber) : null});
   if (rc.status !== '0x1' || !proves(facts)) throw fail(`This transaction doesn't show JazzCat #${n}'s own wallet ${wallet} acting (a qHooks trade, an approval or a payment it sent) or being paid by a known escrow (${Object.values(ESCROWS).join('; ')}). Nothing was written.`, 422);
   const block = Number(BigInt(rc.blockNumber)), [blk] = await rpc([['eth_getBlockByNumber', [rc.blockNumber, false]]]);
   const at = blk?.timestamp ? Number(BigInt(blk.timestamp)) : Math.floor(Date.now() / 1000), kind = kindFor(facts), where = p || placeFor(facts);

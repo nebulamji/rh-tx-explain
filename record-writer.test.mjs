@@ -91,3 +91,16 @@ test('migration 0010 keeps every existing row and makes (tx, cat) the key; reads
   const r = await recordAction({db, cat: 8, wallet: A, tx: H('1'), rpc: chain().rpc}); assert.equal(r.recorded, true, 'the same tx on a second Cat after the rebuild');
   assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM njc_cat_actions').get().n, 2);
 });
+test('Codex #235 r3: a Cat held by a Safe (or by another Cat) trades through its holder; the holder chain counts, a stranger never', async () => {
+  const SAFE = '0x' + 'a5'.repeat(20), CATB = '0x' + 'cb'.repeat(20), X = '0x' + 'e0'.repeat(20);
+  const swapLog = {address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(A), pad(USDG), pad('0x' + '0'.repeat(40))], data: '0x' + [1_000_000, 5n * 10n ** 14n, 0, 10n ** 12n].map(word).join('')};
+  const viaSafe = {status: '0x1', to: SAFE, blockNumber: '0x70', logs: [swapLog]}, viaCatB = {status: '0x1', to: CATB, blockNumber: '0x71', logs: [swapLog]}, viaStranger = {status: '0x1', to: STRANGER, blockNumber: '0x72', logs: [swapLog]};
+  const owners = {[A]: SAFE}, nested = {[A]: CATB, [CATB]: X};
+  const rpcWith = (rcs, own) => async cs => cs.map(([m, p]) => m === 'eth_getTransactionReceipt' ? rcs[p[0]] || null : m === 'eth_getBlockByNumber' ? {timestamp: '0x6b000000'}
+    : m === 'eth_call' && p[0].data === '0x8da5cb5b' ? (own[p[0].to] ? '0x' + '0'.repeat(24) + own[p[0].to].slice(2) : null) : m === 'eth_getLogs' ? [] : null);
+  const db = fresh();
+  const s = await recordAction({db, cat: 7, wallet: A, tx: H('b'), rpc: rpcWith({[H('b')]: viaSafe}, owners)}); assert.equal(s.kind, 'qhooks-trade', 'held by a Safe');
+  const n = await recordAction({db, cat: 7, wallet: A, tx: H('c'), rpc: rpcWith({[H('c')]: viaCatB}, nested)}); assert.equal(n.kind, 'qhooks-trade', 'held by another Cat');
+  await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H('d'), rpc: rpcWith({[H('d')]: viaStranger}, owners)}), e => e.status === 422, 'a stranger sent it');
+  await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H('e'), rpc: rpcWith({[H('e')]: viaSafe}, {})}), e => e.status === 422, 'an owner that cannot be read adds nothing');
+});

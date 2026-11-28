@@ -62,3 +62,11 @@ test('Codex #235: 20 concurrent writes of the same new tx: one row, one recorded
   const more = await Promise.all(Array.from({length: 59}, (_, i) => post(44, {tx: '0x' + (0xd000 + i).toString(16).padStart(64, '0')}).then(r => r.status)));
   assert.equal(more.filter(c => c === 200).length, 59, 'the 19 duplicates did not use up the hour (1 + 59 = 60 writes)');
 });
+test('Codex #235 r3: a flood of bad Cat numbers never resets a full Cat\'s hour', async () => {
+  const hx = i => '0x' + (0xf000 + i).toString(16).padStart(64, '0');
+  for (let i = 0; i < 61; i++) receipts[hx(i)] = {status: '0x1', to: BULL, blockNumber: '0xc0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i + 1)}]};
+  const first = await Promise.all(Array.from({length: 60}, (_, i) => post(46, {tx: hx(i)}).then(r => r.status)));
+  assert.equal(first.filter(c => c === 200).length, 60);
+  for (const bad of [0, 5679, 99999, -1, 'x']) for (let k = 0; k < 450; k++) await mcp({method: 'tools/call', params: {name: 'record_action', arguments: {cat: bad, tx: hx(k % 60)}}});
+  assert.equal((await post(46, {tx: hx(60)})).status, 429, 'still full after 2,250 bad requests');
+});
