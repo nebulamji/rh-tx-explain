@@ -3,7 +3,7 @@
 // the default) or is refused (MCP_ACTIONS=enforce); run_tool honours the same rule; find_tool marks what needs the opt-in.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {ACTIONS, ACTION_MODES, isAction} from './worker.mjs';
+import worker, {ACTIONS, ACTION_MODES, isAction, annotate, isActionTool} from './worker.mjs';
 const ctx = {waitUntil: () => {}}, base = {JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc', USAGE: {get: async () => null, put: async () => {}}, QDB: {prepare: () => ({bind: () => ({first: async () => null, run: async () => ({}), all: async () => ({results: []})}), all: async () => ({results: []})})}};
 const rpc = (env, body, q = '', headers = {}) => worker.fetch(new Request('https://example.com/mcp' + q, {method: 'POST', headers, body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), env, ctx).then(r => r.json());
 test('every action name is a real tool, and every listed tool is annotated', async () => {
@@ -55,4 +55,15 @@ test('Codex #242: a tool whose argument selects an acting mode is gated on that 
     const found = (await rpc(base, {method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'sealed calls early access'}}})).result.structuredContent.tools;
     assert.match(found.find(t => t.name === 'sealed_calls')?.needsActions || '', /register.*needs \?actions=on; reading it doesn't/);
   } finally { globalThis.fetch = real; }
+});
+
+test('a tool that declares readOnlyHint false is an action; a declaration only makes a tool stricter', () => {
+  const lab = {name: 'lab_enter', title: 'Enter the Lab', annotations: {readOnlyHint: false, destructiveHint: false}};
+  assert.equal(isActionTool(lab), true); assert.equal(annotate(lab).annotations.readOnlyHint, false);
+  const spender = {name: 'x_spend', annotations: {readOnlyHint: false, destructiveHint: true}};
+  assert.equal(annotate(spender).annotations.destructiveHint, true);
+  const claimsRead = {name: 'qhooks_trade', annotations: {readOnlyHint: true, destructiveHint: false}};
+  assert.equal(annotate(claimsRead).annotations.readOnlyHint, false, 'ACTIONS wins over a looser declaration');
+  assert.equal(annotate(claimsRead).annotations.destructiveHint, true);
+  assert.equal(isActionTool({name: 'lab_board', annotations: {readOnlyHint: true}}), false);
 });

@@ -1522,14 +1522,21 @@ export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, na
 export const ACTION_MODES = Object.freeze({
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
   cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'}});
-export const isActionCall = (name, args) => isAction(name) || !!ACTION_MODES[name]?.on(args?.[ACTION_MODES[name].arg]);
+export const isActionCall = (name, args) => isAction(name) || declaredActionNames().has(name) || !!ACTION_MODES[name]?.on(args?.[ACTION_MODES[name].arg]);
 // run_tool dispatches to any tool, so its hints are the conservative ones (Codex #242); find_tool only searches.
+// A tool may declare its own annotations (e.g. #247's lab tools): readOnlyHint false makes it an action like those listed in
+// ACTIONS, and destructiveHint true makes it destructive. A declaration can only make a tool stricter, never looser.
+export const declaresAction = t => t?.annotations?.readOnlyHint === false;
+export const isActionTool = t => isAction(t?.name) || declaresAction(t);
 export const annotate = t => {
-  const mode = ACTION_MODES[t.name], dispatch = t.name === 'run_tool', readOnly = !isAction(t.name) && !mode && !dispatch;
-  return {...t, annotations: {title: t.title || t.name, readOnlyHint: readOnly, destructiveHint: (isAction(t.name) && ACTIONS[t.name] === true) || !!mode?.destructive || dispatch,
+  const mode = ACTION_MODES[t.name], dispatch = t.name === 'run_tool', readOnly = !isActionTool(t) && !mode && !dispatch;
+  return {...t, annotations: {title: t.title || t.name, readOnlyHint: readOnly,
+    destructiveHint: (isAction(t.name) && ACTIONS[t.name] === true) || t.annotations?.destructiveHint === true || !!mode?.destructive || dispatch,
     idempotentHint: readOnly, openWorldHint: true}};
 };
-const needsActions = name => isAction(name) ? {needsActions: 'connect with ?actions=on to run it'} : ACTION_MODES[name] ? {needsActions: `its ${ACTION_MODES[name].says} needs ?actions=on; reading it doesn't`} : {};
+let declaredCache = null;
+const declaredActionNames = () => declaredCache ||= new Set(mcpTools().filter(declaresAction).map(t => t.name));
+const needsActions = name => isAction(name) || declaredActionNames().has(name) ? {needsActions: 'connect with ?actions=on to run it'} : ACTION_MODES[name] ? {needsActions: `its ${ACTION_MODES[name].says} needs ?actions=on; reading it doesn't`} : {};
 export const actionsOptedIn = (req, url) => url.searchParams.get('actions') === 'on' || req.headers.get('x-njc-actions') === 'on';
 const actionText = (name, origin) => `${name} prepares a transaction, a signature or a change, so it is off by default: New Jazz City's MCP is read-only unless you connect with ?actions=on (${origin}/mcp?actions=on) or send x-njc-actions: on. Nothing was prepared.`;
 const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
@@ -2561,7 +2568,7 @@ async function routeRequest(req, env, ctx) {
     const noticed = r => actionNotice && r && typeof r === 'object' ? {...r, content: [...(r.content || []), {type: 'text', text: 'Notice: ' + actionNotice}], _meta: {...(r._meta || {}), 'newjazzcity/notice': actionNotice}} : r;
     const ok = result => json({jsonrpc: '2.0', id: m.id, result: noticed(call ? withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}) : plansNamed(result))});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
-    if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isAction(t.name)).map(annotate)});
+    if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(annotate)});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
     // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
     if (m.method === 'prompts/list') return ok({prompts: promptList()});
