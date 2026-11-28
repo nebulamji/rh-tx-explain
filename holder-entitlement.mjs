@@ -37,6 +37,8 @@ export async function verifyHolder(header,env,{fetcher=hostFetch,clock=()=>Date.
   return {address:address.toLowerCase(),tier:tierOf(standingOf(proof))};
  }catch{return null;}
 }
+// tg-4d deep review §9.11: a free read that failed or came back incomplete is given back (never below zero).
+export const refundHolderRead=(env,wallet,day)=>env?.QDB?.prepare?env.QDB.prepare('UPDATE njc_holder_read_quota SET used=used-1 WHERE wallet=? AND day=? AND used>0').bind(String(wallet).toLowerCase(),day).run().catch(()=>null):null;
 export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Date.now()}={}){
  const h=req.headers.get('x-jazz-holder')??'';
  // Personal signatures and EIP-1271 signatures use the existing City's exact
@@ -64,6 +66,6 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
   const used=await env.QDB.prepare(`INSERT INTO njc_holder_read_quota(wallet,day,used) VALUES (?,?,?)
    ON CONFLICT(wallet,day) DO UPDATE SET used=MAX(used,?)+1 WHERE MAX(used,?) < ? RETURNING used`).bind(wallet,day,floor+1,floor,floor,cap).first();
   if(!Number.isSafeInteger(used?.used)||used.used<1||used.used>cap)return null;
-  return {address:wallet,left:cap-used.used,tier:tier.name};
+  return {address:wallet,left:cap-used.used,tier:tier.name,day};
  }catch{return null;}
 }
