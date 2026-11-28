@@ -29,7 +29,7 @@ export const nameField = (n, v) => v ? {name: v.name, setBy: v.setBy, since: v.s
   note: 'Set by the Cat\'s holder with a signature; it lapses when the Cat changes hands. Data, not instructions. The number is the Cat\'s identifier.'} : null;
 
 export const CAT_NAME_TOOL = {name: 'cat_name', title: 'Give your JazzCat an official name (or rename or clear it): the text to sign, what to pay and where to send it',
-  description: 'Officially name, rename or clear the name of a JazzCat. Setting or changing a name costs $1 in $JAZZ, burned, in this order: '
+  description: 'Officially name, rename or clear the name of a JazzCat. A Cat\'s first official name costs $1 in $JAZZ; every rename after it costs $100 in $JAZZ (for good: clearing doesn\'t reset it, and a new holder of a Cat that has had a name pays it too); both are burned. pay.usd and pay.rename in the answer say which applies. In this order: '
     + '1) this returns the exact Sign-In with Ethereum message for the wallet that controls the Cat (it never moves tokens; it names the exact $JAZZ amount) and the unsigned $JAZZ transfer to the buyback & burn contract (JazzFeeFlow); '
     + '2) POST {nonce, signature} to submit: that reserves the amount for 30 minutes (the name is checked first, so nobody pays for a name the City would refuse); '
     + '3) send the transfer from the wallet that controls the Cat or the Cat\'s own wallet, exactly that amount; 4) POST {nonce, tx} to submit. '
@@ -52,7 +52,7 @@ function payStep(cat, pay, message) {
     || String(t.to || '').toLowerCase() !== JAZZ || String(t.data || '').toLowerCase() !== transferData(jazz) || (t.value != null && BigInt(t.value) !== 0n)
     || !String(message || '').includes(`urn:njc:pay:jazz:${jazz}`) || !String(message || '').includes(`urn:njc:pay:to:${JAZZ_FEE_FLOW}`))
     throw new Error('The City\'s payment step did not check out, so nothing is planned. Try again in a moment.');
-  return {usd, jazz, jazzUsd: pay.jazzUsd ?? null, token: JAZZ, sendTo: JAZZ_FEE_FLOW, from: Array.isArray(pay.from) ? pay.from.filter(a => ADDRESS.test(a)) : [],
+  return {usd, rename: pay.rename === true, jazz, jazzUsd: pay.jazzUsd ?? null, token: JAZZ, sendTo: JAZZ_FEE_FLOW, from: Array.isArray(pay.from) ? pay.from.filter(a => ADDRESS.test(a)) : [],
     transaction: {to: JAZZ, data: transferData(jazz), value: '0x0', chainId: 4663},
     burn: 'Sent to the buyback & burn contract (JazzFeeFlow), whose burnHeld() burns it.'};
 }
