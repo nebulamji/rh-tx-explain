@@ -17,10 +17,10 @@ test('each plain ask picks its phrase', () => {
     'manual mode': 'manual-mode', "I'll drive my cat myself": 'manual-mode',
     'research and trade': 'research-trade', 'trade after some research': 'research-trade',
     'how does my cat get paid': 'get-paid', 'get paid': 'get-paid',
-    'settle a deal': 'settle-deal', 'sign in with my cat': 'sign-in'};
+    'settle a deal': 'settle-deal', 'sign in with my cat': 'sign-in', 'buy JAZZ': 'get-jazz', 'how do I get JAZZ': 'get-jazz', 'buy a JazzCat': 'buy-cat'};
   for (const [q, id] of Object.entries(cases)) assert.equal(phraseFor(q)?.id, id, q);
   // StakeKit keeps its own asks, and unrelated asks get no phrase.
-  for (const q of ['staking status for a coin', 'stake kit setup', 'harvest staking fees', 'buy JAZZ', 'trade from my Cat', 'read a JazzCat'])
+  for (const q of ['staking status for a coin', 'stake kit setup', 'harvest staking fees', 'trade from my Cat', 'read a JazzCat'])
     assert.equal(phraseFor(q), null, q);
 });
 
@@ -33,7 +33,9 @@ test('phrase tools come first, unknown tools are skipped, the ranker fills the r
   const {ids, phrase} = withPhrase('auto mode', [{id: 'jobs_board'}, {id: 'bull_deal'}, {id: 'cat_sets'}], new Set(['cat_sets', 'cat_orbio', 'jobs_board', 'take_job', 'bull_deal']));
   assert.deepEqual(ids, ['cat_sets', 'cat_orbio', 'jobs_board', 'take_job', 'bull_deal']);
   assert.equal(phrase.id, 'auto-mode');
-  assert.deepEqual(withPhrase('buy JAZZ', [{id: 'buy_jazz'}], new Set(['buy_jazz'])), {ids: ['buy_jazz'], phrase: null});
+  // 11-28: "buy JAZZ" has its own phrase (live, the ranker put cat_intel above buy_jazz); tools this server doesn't list are skipped.
+  const bj = withPhrase('buy JAZZ', [{id: 'cat_intel'}, {id: 'buy_jazz'}], new Set(['buy_jazz', 'cat_intel']));
+  assert.deepEqual(bj.ids, ['buy_jazz', 'cat_intel']); assert.equal(bj.phrase.id, 'get-jazz');
 });
 
 test('through the MCP: auto mode, put my cat to work and next N days lead with the Cat\'s own tools and the note', async () => {

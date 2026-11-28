@@ -1,7 +1,8 @@
 // telemetry.mjs: privacy-preserving MCP usage counts (security audit 2026-11-27 step 5; spec in /srv/njc/tg/STATUS.md 15:0xZ).
 // Answers "how many agents are connected" honestly, from daily aggregates only:
 //   init    clientInfo name/version from initialize (sanitized)
-//   method  initialize | tools/list | tools/call | ping | batch | other
+//   method  initialize | tools/list | tools/call | ping | prompts/* | resources/* | completion/complete | logging/setLevel |
+//           notifications/initialized | batch | other
 //   tool    the tool called (only names we serve; run_tool unwrapped to its inner tool)
 //   pay     paid (x402 settled in-band) | challenge (we asked for payment) | holder-free | free
 //   error   rpc:<code> | tool:<name> (an isError result) | http:5xx
@@ -35,7 +36,9 @@ export function classify(msg, status, body, opts = {}) {
   const ev = [];
   if (Array.isArray(msg)) { ev.push(['method', 'batch']); return ev; }
   if (!msg || typeof msg !== 'object') { ev.push(['method', 'other']); if (status >= 400) ev.push(['error', status >= 500 ? 'http:5xx' : 'rpc:-32700']); return ev; }
-  const method = ['initialize', 'tools/list', 'tools/call', 'ping'].includes(msg.method) ? msg.method : 'other';
+  // The MCP methods are named (a fixed list, so the key count stays bounded); anything else is 'other'.
+  const method = ['initialize', 'tools/list', 'tools/call', 'ping', 'prompts/list', 'prompts/get', 'resources/list', 'resources/read', 'resources/templates/list',
+    'completion/complete', 'logging/setLevel', 'notifications/initialized'].includes(msg.method) ? msg.method : 'other';
   ev.push(['method', method]);
   if (method === 'initialize') ev.push(['init', clientKey(msg.params?.clientInfo)]);
   if (status >= 500) ev.push(['error', 'http:5xx']);
