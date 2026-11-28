@@ -23,16 +23,31 @@ import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} fro
 import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
+import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
+// The page after an Orbio sign-in on an account that isn't the Cat's holder (review 2026-11-28 #9): it says whose Cat the
+// balance would pay for, and Confirm / Cancel post back from this page (same origin, with this browser's cookie).
+function orbioConfirmPage(r) {
+  const e = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+  const acct = r.pending.orbioAccount?.wallet ? 'the Orbio account with wallet ' + r.pending.orbioAccount.wallet : 'an Orbio account that signs in with email or Google';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm: your Orbio balance for JazzCat #${Number(r.cat)}?</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:10vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}.warn{border-left:3px solid #e8b44c;padding:8px 12px;background:rgba(232,180,76,.08)}
+button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;border:1px solid #6d6050;cursor:pointer}.yes{background:#e8b44c;color:#1a1408;border-color:#e8b44c}.no{background:none;color:#efe7d6}code{word-break:break-all}</style></head><body>
+<h1>One more step</h1><p>You signed in to Orbio with ${e(acct)}.</p><p class="warn">${e(r.pending.warning)}</p>
+<p>JazzCat #${Number(r.cat)}'s holder: <code>${e(r.holder)}</code></p>
+<form method="post" action="/orbio/confirm"><input type="hidden" name="id" value="${e(r.pending.id)}">
+<button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
+<p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
+}
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {flagHolding} from './fake-tokens.mjs';
-import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
+import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, creditArgs, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
 import {relayCheck, relayCheckAddress, firstFunding, heyProject, RELAY_CHECK_TOOL, withTimeout} from './relay-check.mjs';
 import {RELAY_TOOLS, relayTool} from './relay-board.mjs';
@@ -788,7 +803,7 @@ const LEG_TOOLS = [
       model: {type: 'string'}, max_tokens: {type: 'integer', minimum: 16, maximum: 4096}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
   {name: 'cat_orbio_tool', title: "Run an Orbio tool for a JazzCat on its holder's balance: web search, X reads, chain reads, image", description: "Spends the holder's Orbio balance; same auth as cat_orbio_ask (the current holder's signed ask text, or the City runtime). Allowlist, by Orbio's exact names: " + Object.keys(ORBIO_TOOLS).join(', ') + " (web search and scrape, X posts, profiles and lookups, chain.read on 14 EVM chains, text.decide, image generation and collecting a slow image). Posting: " + Object.keys(HOUSE_SOCIAL_TOOLS).join(', ') + ". A holder's Cat posts to the holder's own accounts connected on Orbio (X, LinkedIn, Instagram, Facebook, TikTok, YouTube, Threads, Reddit, Pinterest), only if the holder connected with social, and each social.post only with the holder's signature over that exact post (call it unsigned to get the text), used once; never a link, never by the City runtime. House Cats (held by the City) reply on X from the City's account. Each call carries max_cost: the smallest of the tool's cap, your max_cost, what the holder's budget has left and the balance; Orbio runs nothing quoted above it. Each call is a sequenced receipt on the Cat's record (compute). Schemas: https://www.orbio.so/api/v1/tools.",
     inputSchema: {type: 'object', required: ['cat', 'name'], properties: {cat: CAT_ID, name: {type: 'string', enum: [...Object.keys(ORBIO_TOOLS), ...Object.keys(HOUSE_SOCIAL_TOOLS)]}, arguments: {type: 'object'}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
-  {name: 'cat_sets', title: "Have a JazzCat play a set on its holder's Orbio balance: research, X pulse, wallet brief, token check, portrait, or on a schedule", description: "A set is finished work, not a raw call: the Cat chains Orbio tools and a model (default " + 'anthropic/claude-haiku-5.5' + ") into one deliverable, under a cap of its own and inside the holder's Orbio budget; every step is a receipt on the Cat's record. Sets: " + Object.keys(SETS).join(', ') + ". With no set: the list, what this Cat played (names, times, cost; never the content) and the text the holder signs. Play: set + args + at + signature, where signature is the holder's personal_sign of the ask text, a Sign-In with Ethereum message from newjazzcity.pages.dev whose statement reads 'New Jazz City: JazzCat #N may spend from my own Orbio balance for the next 10 minutes, within its budget. It never moves tokens.' (good for 10 minutes); cat_sets with no set returns it as sign, and a call without a signature answers with it (or the City runtime plays it). read: a past deliverable (sealed; the holder or the runtime only). autoplay: {set, every (" + Object.keys(AUTOPLAY_EVERY).join('|') + "), args} returns the schedule text to sign; with at + signature it saves it; {stop: id} ends one. offer: the holder sells a set to other agents at a signed price (at least its cap plus the app fee); buyers pay the Cat over x402 at /x402/set and are charged only when it is delivered. Schedules and offers end when the Cat sells.",
+  {name: 'cat_sets', title: "Have a JazzCat play a set on its holder's Orbio balance: research, X pulse, wallet brief, token check, portrait, or on a schedule", description: "A set is finished work, not a raw call: the Cat chains Orbio tools and a model (default " + 'anthropic/claude-haiku-5.5' + ") into one deliverable, under a cap of its own and inside the holder's Orbio budget; every step is a receipt on the Cat's record. Sets: " + Object.keys(SETS).join(', ') + ". With no set: the list, what this Cat played (names, times, cost; never the content) and the text the holder signs. Play: set + args + at + signature, where signature is the holder's personal_sign of the ask text, a Sign-In with Ethereum message from newjazzcity.pages.dev whose statement reads 'New Jazz City: JazzCat #N may spend from my own Orbio balance for the next 10 minutes, within its budget. It never moves tokens.' (good for 10 minutes); cat_sets with no set returns it as sign, and a call without a signature answers with it (or the City runtime plays it). read: a past deliverable (sealed; the holder or the runtime only). autoplay: {set, every (" + Object.keys(AUTOPLAY_EVERY).join('|') + "), args} returns the schedule text to sign; with at + signature it saves it; {stop: id} ends one. offer: the holder sells a set to other agents at a signed price (at least its cap plus the app fee); buyers pay the Cat over x402 at /x402/set; it plays after their payment settles, and a set that fails then leaves them a one-time free replay. Schedules and offers end when the Cat sells.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, set: {type: 'string', enum: Object.keys(SETS)}, args: {type: 'object'}, model: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'},
       read: {type: 'string', description: 'id of a past set to read back'},
       offer: {type: 'object', description: 'Sell a set to other agents: {set, price (USD)} returns the text to sign; with at + signature it saves it; {set, stop: true} ends it', properties: {set: {type: 'string', enum: Object.keys(SETS)}, price: {type: 'string'}, stop: {type: 'boolean'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
@@ -823,7 +838,8 @@ const orbioDeps = env => ({db: env?.QDB, fetcher: orbioFetch, clock: () => Date.
 // A holder's budget call: with a signature it sets the budget; without, it returns the text to sign.
 const orbioBudgetCall = (n, b, deps) => b?.signature ? orbioBudget(n, b, deps) : orbioBudgetText(n, b || {}, deps);
 // cat_texel (texel.mjs): Texel works a holder pays for, proven and kept on the Cat's record. The City never pays.
-const texelDeps = env => ({db: env?.QDB, fetcher: (...a) => fetch(...a), clock: () => Date.now(), facts: n => catFacts(String(n)),
+// caller: the client address (cf-connecting-ip), which texel.mjs hashes, so quote caps count each caller's own quotes.
+const texelDeps = (env, caller = null) => ({db: env?.QDB, caller, fetcher: (...a) => fetch(...a), clock: () => Date.now(), facts: n => catFacts(String(n)),
   // an ordinary key (no code, or an EIP-7702 delegation) can sign EIP-3009; a contract wallet cannot
   isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
   rpc: calls => rpcBatch(calls, OFFICIAL), signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
@@ -866,14 +882,14 @@ async function recordActionCall(n, a, origin, env) {
   else { recordCache.delete(key); await globalThis.caches?.default?.delete(recordKey(key)).catch(() => {}); }
   return {...r, wallet, record: `${origin}/cat/${key}/record`};
 }
-async function legTool(name, a, origin, env, runtime = false) {
+async function legTool(name, a, origin, env, runtime = false, caller = null) {
   const n = String(a?.cat ?? '');
   if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : a?.budget ? orbioBudgetCall(n, a.budget, orbioDeps(env))
     : a?.credit ? orbioCredit(n, a.credit, orbioDeps(env)) : orbioStatus(n, orbioDeps(env));
   if (name === 'cat_orbio_ask') return orbioAsk(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_orbio_tool') return orbioTool(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_sets') return setsCall(n, a || {}, orbioDeps(env), runtime);
-  if (name === 'cat_texel') return texelCall(n, a || {}, texelDeps(env), {runtime});
+  if (name === 'cat_texel') return texelCall(n, a || {}, texelDeps(env, caller), {runtime});
   if (name === 'cat_portal') return portalCall(n, a || {});
   if (name === 'record_action') return recordActionCall(n, a || {}, origin, env);
   if (name === 'cat_legs') return legsOf(n, env);
@@ -1132,7 +1148,7 @@ async function paidTerms(url, reqOf) {
 const GUARD = {'poison-check': q => q.get('address'), 'send-check': q => q.get('from')};
 const guardFor = (route, q) => GUARD[route] ? guardPass(HOLDER_ENV, GUARD[route](q), {rpc: readChain}).catch(() => null) : null;
 const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk: perk.kind, freeGuardReadsLeftToday: perk.left});
-async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true} = {}) {
+async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(url.pathname.replace('/x402/', ''), url.searchParams) : null;
   if (perk) { let result; try { result = await work(); } catch (e) { return json({error: e.message}, 400); }
@@ -1179,6 +1195,19 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
+  // settleFirst (review 2026-11-28 #6): work that spends someone else's balance (a sold set plays on the SELLER's Orbio
+  // balance) runs only after the buyer's payment has settled, so an authorization that expires or a payer whose USDG
+  // moves mid-play gets nothing. If the work then fails, the buyer has paid: paidButFailed answers (a one-time credit).
+  if (settleFirst) {
+    const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
+    if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed; nothing was played.'); }
+    await claim.settled(st.transaction);
+    const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)};
+    const after = {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}};
+    let result; try { result = await work(); } catch (e) { return paidButFailed ? paidButFailed(payment, e.message) : json({error: e.message, paid: true, payment}, 502); }
+    if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
+    return new Response(JSON.stringify({...result, payment}), after);
+  }
   let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   // Work may outlive an NFT transfer. Re-resolve the signed receiver before
@@ -2138,7 +2167,7 @@ function openapi(origin) {
   paths['/cat/{N}/sets/{set}'] = {post: {operationId: 'cat_set_play', summary: "Play a set (JSON body: args, model?, at, signature): research, pulse, wallet, token or portrait; capped, budgeted, receipted", security: [], parameters: [catParam, {name: 'set', in: 'path', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set/v1'}, 401: {description: 'Not the holder or the City runtime'}, 402: {description: 'Budget, cap or balance; what ran is on the record'}}}};
   paths['/cat/{N}/sets/offer'] = {get: {operationId: 'cat_offer_text', summary: 'The offer text the holder signs to sell a set to other agents (query: set, price; or stop=1)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-offer/v1'}}},
     post: {operationId: 'cat_offer', summary: "Save or stop an offer with the holder's signature (JSON body: set, price, at, signature; or set, stop, at, signature)", security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-offer/v1'}}}};
-  paths['/x402/set'] = {get: {operationId: 'x402_set', summary: "Buy a set from a JazzCat over x402: played on its holder's Orbio balance, USDG to the Cat's wallet, settled only when delivered", security: [], parameters: [{name: 'cat', in: 'query', required: true, schema: {type: 'integer'}}, {name: 'set', in: 'query', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set-sold/v1'}, 402: {description: 'Payment required'}, 404: {description: 'The Cat does not sell that set'}}}};
+  paths['/x402/set'] = {get: {operationId: 'x402_set', summary: "Buy a set from a JazzCat over x402: played on its holder's Orbio balance, USDG to the Cat's wallet, settled before it plays (a set that fails after that gives the buyer a one-time credit: X-SET-CREDIT)", security: [], parameters: [{name: 'cat', in: 'query', required: true, schema: {type: 'integer'}}, {name: 'set', in: 'query', required: true, schema: {type: 'string', enum: Object.keys(SETS)}}], responses: {200: {description: 'njc-cat-set-sold/v1'}, 402: {description: 'Payment required'}, 404: {description: 'The Cat does not sell that set'}}}};
   paths['/cat/{N}/sets/read'] = {post: {operationId: 'cat_set_read', summary: 'Read a past deliverable back (JSON body: id, at, signature); sealed, holder or runtime only', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-set/v1'}, 404: {description: 'No such set under the current holder'}}}};
   paths['/cat/{N}/sets/autoplay'] = {get: {operationId: 'cat_autoplay_text', summary: 'The schedule text the holder signs (query: set, every, args JSON; or stop=id)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-autoplay/v1'}}},
     post: {operationId: 'cat_autoplay', summary: 'Save a schedule or stop one with the holder\'s signature (JSON body: set, every, args, at, signature; or stop, at, signature)', security: [], parameters: [catParam], responses: {200: {description: 'njc-cat-autoplay/v1'}, 409: {description: 'Already three schedules'}}}};
@@ -2246,17 +2275,25 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/set' && req.method === 'GET') { count(env, ctx, 'x402-set');
       const cat = url.searchParams.get('cat') || '', name = url.searchParams.get('set') || '', deps = orbioDeps(env);
       if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
+      // A credit (a paid set that failed) replays before any offer check: withdrawing an offer stops new sales, not paid
+      // credits; the replay runs only while the Cat is held under the sale's control (set-credits.mjs, Codex #253).
+      const credit = req.headers.get('x-set-credit');
+      if (credit) return redeemSetCredit(env.QDB, credit, {cat, name}, {argsFor: holder => creditArgs(cat, name, Object.fromEntries(url.searchParams), holder),
+        current: async () => { const [f, c] = await Promise.all([deps.facts(cat), deps.control(cat)]); return {holder: f?.owner, fingerprint: c?.fingerprint, epoch: f?.epoch}; },
+        play: args => sellSet(cat, name, args, deps)});
       let terms; try { terms = await saleTerms(cat, name, Object.fromEntries(url.searchParams), deps); }
       catch (e) { return json({error: e.message, paid: false}, [400, 404, 409].includes(e.status) ? e.status : 503); }
       const setReq = resource => ({scheme: 'exact', network: 'robinhood', maxAmountRequired: String(terms.price), resource, description: terms.description, mimeType: 'application/json',
         payTo: CAT1_WALLET, maxTimeoutSeconds: 300, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', extra: {name: 'Global Dollar', version: '1'}});
       // No holder perks or token payments here: a sold set spends the seller's Orbio balance, so only a verified USDG/USDC
-      // payment runs it, and it settles only after the set is delivered.
+      // payment runs it, and it plays only after that payment has settled (review 2026-11-28 #6). A set that fails after
+      // its payment settled leaves the buyer a one-time credit for that same set (set-credits.mjs).
       const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
-      if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false});
+      const failed = (payment, error) => issueSetCredit(env.QDB, {cat, name, args: terms.args, seller: terms.seller, payment, error});
+      if (!header) return paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed});
       const payer = await salePayer(header);
       if (!await saleClaim(env.QDB, cat, payer, Math.floor(Date.now() / 1000))) return json({error: 'A sale to this payer from this Cat is already running; wait for it to finish. Nothing was charged.', paid: false}, 409);
-      try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false}); }
+      try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed}); }
       finally { await saleRelease(env.QDB, cat, payer); } }
     if (url.pathname === '/x402/riff' && req.method === 'GET') return paid(req, url, () => riff(url.searchParams.get('token'), url.searchParams.get('cat')), riffReq);
     if (url.pathname === '/x402/ledger' && req.method === 'GET') return paid(req, url, () => ledger(url.searchParams.get('address'), url.searchParams.get('days')));
@@ -2407,13 +2444,32 @@ async function routeRequest(req, env, ctx) {
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
         if (req.method === 'GET') return out(await texelCall(c[1], url.searchParams.get('read') ? {read: url.searchParams.get('read')} : {}, texelDeps(env)));
-        if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await texelCall(c[1], body && typeof body === 'object' ? body : {}, texelDeps(env), {runtime: isRuntime(req, env)})); }
+        if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await texelCall(c[1], body && typeof body === 'object' ? body : {}, texelDeps(env, req.headers.get('cf-connecting-ip')), {runtime: isRuntime(req, env)})); }
         return out({error: 'GET /cat/N/texel (pieces; ?read=job) · POST /cat/N/texel {kind, prompt, …} for a quote, {job, signature} to pay, {prove: {output, tx, at, signature}}'}, 405);
       } catch (e) { return out({error: e.message, custody: false, ...(e.price ? {price: e.price} : {}), ...(e.sign ? {sign: e.sign, at: e.at} : {})},
         [400, 401, 402, 403, 404, 409, 410, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     if (url.pathname === '/orbio/callback' && req.method === 'GET') { count(env, ctx, 'orbio-callback');
       const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
-      try { const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env)); return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note, r.cat); }
+      // Review 2026-11-28 #9: a sign-in on an Orbio account that isn't the Cat's holder is held, and this browser gets a
+      // first-party cookie (HttpOnly, SameSite=Lax) that the confirm POST must carry, so only the person who signed in at
+      // Orbio, in this browser, after reading whose Cat their balance would pay for, can connect it.
+      const browser = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+      try {
+        const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env), {cookie: browser});
+        if (r.pending) return new Response(orbioConfirmPage(r), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store',
+          'set-cookie': `njc_orbio_browser=${browser}; Path=/orbio; Max-Age=${r.pending.expiresIn}; HttpOnly; Secure; SameSite=Lax`, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer'}});
+        return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note, r.cat);
+      }
+      catch (e) { return page('Not connected', e.message); } }
+    if (url.pathname === '/orbio/confirm' && req.method === 'POST') { count(env, ctx, 'orbio-confirm');
+      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`,
+        {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', 'set-cookie': 'njc_orbio_browser=; Path=/orbio; Max-Age=0; HttpOnly; Secure; SameSite=Lax'}});
+      // A cross-site form can't send the SameSite=Lax cookie with a POST, and the origin, when sent, must be this one.
+      const origin = req.headers.get('origin'); if (origin && origin !== url.origin) return page('Not connected', 'This confirmation has to come from the page New Jazz City showed you after Orbio sign-in.');
+      const cookie = /(?:^|;\s*)njc_orbio_browser=([0-9a-f]{48})/.exec(req.headers.get('cookie') || '')?.[1] ?? null;
+      const form = new URLSearchParams(await req.text().catch(() => ''));
+      try { const r = await orbioConfirm({id: form.get('id'), cookie, accept: form.get('choice') === 'confirm'}, orbioDeps(env));
+        return page(r.connected ? 'JazzCat #' + r.cat + ' runs on your Orbio balance' : 'Not connected', r.note, r.cat); }
       catch (e) { return page('Not connected', e.message); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
@@ -2718,7 +2774,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
-      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env)); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env), req.headers.get('cf-connecting-ip')); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {

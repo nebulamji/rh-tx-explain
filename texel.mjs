@@ -35,6 +35,7 @@ export const PLAN_S = 120;           // Texel's maxTimeoutSeconds: the authoriza
 export const RELAY_MARGIN_S = 8;     // a signature that arrives this close to the end is not relayed
 export const OPEN_QUOTES = 10;       // unpaid quotes a Cat may hold in 10 minutes
 export const CITY_QUOTES = 300;      // unpaid quotes all Cats together may hold in 10 minutes (quoting asks Texel each time)
+export const CALLER_QUOTES = 30;     // unpaid quotes one caller may hold across all Cats in 10 minutes (review 2026-11-28)
 export const TIE_DAYS = 2;           // how long the cron keeps trying to tie a payment to its output
 export const FINISH_LIMIT = 3;       // works finished per cron round
 export const TIE_TRIES = 12;         // proof attempts that fail without a verdict (Texel or the chain not answering) before the last answer is kept
@@ -97,7 +98,17 @@ export function terms(header) {
 }
 
 // ---- storage ------------------------------------------------------------------------------------------------------------
-async function tables(db) { for (const q of [WORKS_SQL, WORKS_INDEX_SQL, WORKS_OUTPUT_SQL]) await db.prepare(q).run(); }
+async function tables(db) {
+  for (const q of [WORKS_SQL, WORKS_INDEX_SQL, WORKS_OUTPUT_SQL]) await db.prepare(q).run();
+  try { await db.prepare('ALTER TABLE njc_texel_works ADD COLUMN caller TEXT').run(); } catch {} // already there
+}
+// Who asked for a quote, as a short hash (never the address itself): the caps below count each caller's own quotes, so a
+// stranger's unsigned quotes can't use up a holder's (review 2026-11-28). The City runtime is one caller of its own.
+async function callerKey(caller, runtime) {
+  if (runtime) return 'runtime';
+  const raw = String(caller || 'unknown');
+  return 'c:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('njc-texel-caller:' + raw)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 async function load(db, id) { return db.prepare('SELECT * FROM njc_texel_works WHERE id=?').bind(id).first(); }
 async function set(db, id, from, fields) {
   const keys = Object.keys(fields), r = await db.prepare(`UPDATE njc_texel_works SET ${keys.map(x => x + '=?').join(',')} WHERE id=? AND status=?`)
@@ -163,8 +174,13 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
   if (!checked.ok) throw fail('Texel would not make this as asked: ' + checked.problems.join(' '), 400);
   await tables(deps.db);
   const now = sec(deps.clock());
-  const open = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE cat=? AND status='quoted' AND at>?").bind(Number(cat), now - 600).first();
+  const who = await callerKey(deps.caller, runtime);
+  const open = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE cat=? AND status='quoted' AND at>? AND COALESCE(caller,'')=?").bind(Number(cat), now - 600, who).first();
   if (Number(open?.n || 0) >= OPEN_QUOTES) throw fail(`JazzCat #${cat} already has ${OPEN_QUOTES} unpaid quotes from the last 10 minutes. Sign one of them or wait.`, 429);
+  if (who !== 'runtime') {
+    const mine = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE status='quoted' AND at>? AND caller=?").bind(now - 600, who).first();
+    if (Number(mine?.n || 0) >= CALLER_QUOTES) throw fail(`You already have ${CALLER_QUOTES} unpaid quotes open from the last 10 minutes. Sign one of them or wait.`, 429);
+  }
   const city = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE status='quoted' AND at>?").bind(now - 600).first();
   if (Number(city?.n || 0) >= CITY_QUOTES) throw fail('New Jazz City has too many unpaid Texel quotes open right now. Try again in a few minutes.', 429);
   const res = await deps.fetcher(OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
@@ -175,9 +191,9 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
   const validAfter = now - 60, validBefore = now + PLAN_S, nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
   const authorization = {from: checksum(holder), to: checksum(CREDITS), value: String(t.amount), validAfter: String(validAfter), validBefore: String(validBefore), nonce};
   const id = newId();
-  await deps.db.prepare('INSERT INTO njc_texel_works(id,cat,holder,epoch,kind,model,body,terms,amount,auth,status,via,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  await deps.db.prepare('INSERT INTO njc_texel_works(id,cat,holder,epoch,kind,model,body,terms,amount,auth,status,via,at,caller) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, Number(cat), holder, String(facts.epoch), kind, model, JSON.stringify(body), JSON.stringify({required: t.required, accepted: t.accepted}),
-      Number(t.amount), JSON.stringify(authorization), 'quoted', runtime ? (typeof runtime === 'string' ? runtime : 'runtime') : 'holder', now).run();
+      Number(t.amount), JSON.stringify(authorization), 'quoted', runtime ? (typeof runtime === 'string' ? runtime : 'runtime') : 'holder', now, who).run();
   return {schema: 'njc-cat-texel/v1', cat: Number(cat), job: id, status: 'quoted', kind, model, prompt, ...(brief ? {brief: {by: `JazzCat #${cat} on its holder's Orbio balance`, receipt: brief.receipt, charged: brief.charged}} : {}),
     price: {usdg: usdg(t.amount), cap: usdg(cap), basis: checked.price?.basis ?? null},
     payer: holder, payTo: CREDITS,
