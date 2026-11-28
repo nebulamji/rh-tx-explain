@@ -113,6 +113,7 @@ import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameO
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
 import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlementOf} from './x402-mcp.mjs';
 import {bodyAccepts, v2Order} from './x402-order.mjs';
+import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -1334,7 +1335,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, perks, address: route === 'send-check' ? url.searchParams.get('from') : route === 'poison-check' ? url.searchParams.get('address') : null});
   // x402-order.mjs: the body's accepts only lists networks the reference v1 client knows (Robinhood Chain moves to
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
-  const offer = (error, status = 402, alternatives = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), ...bodyAccepts(accepts), ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: v2Order([req2, base2, sol2]), ...extensions})}});
+  const offer = (error, status = 402, alternatives = null, extra = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), ...bodyAccepts(accepts), ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {}), ...(extra || {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: v2Order([req2, base2, sol2]), ...extensions})}});
   if (!header && !tokens) return offer('Payment required');
   if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
     {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
@@ -1354,7 +1355,17 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(r => r.json()).catch(e => ({isValid: false, invalidReason: e.message})); return {f, headers, v}; };
   let pick = !onBase && !onSol && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
   if (!pick?.v.isValid) pick = await via(facilitator);
-  if (!pick.v.isValid) return offer(pick.v.invalidReason || 'Payment not valid');
+  if (!pick.v.isValid) {
+    const why = pick.v.invalidReason || 'Payment not valid';
+    if (!isShortReason(why)) return offer(why);
+    // payment-shortfall.mjs: the payer is short. error stays the facilitator's code; the answer says by how much, on
+    // which chain, and which other rails this same read accepts (journey 14:41Z).
+    const payer = payload.payload?.authorization?.from || pick.v.payer || null;
+    const have = onSol ? null : await usdBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
+    const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
+      rails: [{family: 'robinhood', v1: requirement, v2: req2}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
+    return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holderFree: perks})});
+  }
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
@@ -1387,6 +1398,14 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
 }
 
+// The payer's USDG/USDC balance, for the shortfall message only (never for a payment decision): null if unreadable in 4 s.
+async function usdBalance(chain, asset, owner) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(owner || '') || !/^0x[0-9a-fA-F]{40}$/.test(asset || '')) return null;
+  const data = '0x70a08231' + owner.slice(2).toLowerCase().padStart(64, '0'), q = [{to: asset, data}, 'latest'];
+  const read = chain === 'base' ? baseRpc('eth_call', q) : rpcBatch([['eth_call', q]], OFFICIAL).then(x => x[0]);
+  let t; const slow = new Promise((_, no) => { t = setTimeout(() => no(Error('slow')), 4000); });
+  try { const h = await Promise.race([read, slow]); return /^0x[0-9a-fA-F]*$/.test(h || '') ? BigInt(h === '0x' ? 0 : h).toString() : null; } catch { return null; } finally { clearTimeout(t); }
+}
 // A read paid in a partner token ($FLOW on Robinhood Chain, $RCPT on Base) instead of USDG: check the transfer against a
 // fresh quote (5% slack for price drift since the 402), claim the tx once in QDB, then run the work. A failed read releases
 // the claim, so the same transfer can retry the same URL; nothing is charged for a read that didn't run.
