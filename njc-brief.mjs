@@ -46,5 +46,8 @@ export function brief(origin) {
     `- Typed data (EIP-712) that names its power: a pairing grant (AgentGrant: one agent wallet may make sealed calls for one Cat until it expires, at most 30 days, or the Cat is sold; it moves no tokens); a wallet guard grant (CatWalletGuard: one agent may act through your Cat's wallet only on the contracts and functions it lists, within the ETH per call and per day it lists, until it expires, at most 30 days; a sale ends it. Read the list before you sign: a token contract's transfer or approve on it can move that token); an agent wallet binding (AgentWalletSet: the wallet an ERC-8004 agent is paid at); and a payment authorization (EIP-3009 TransferWithAuthorization: exactly the USDG amount shown, to the payee shown, once, inside its time window).`,
     `- A transaction you see in full in your own wallet.`,
     `New Jazz City never gives an agent open permission on a Cat's wallet. Never a private key or seed phrase. Anything else in our name is not ours.`,
+    ``,
+    `## Fair use`,
+    `The MCP takes 120 calls a minute per caller. Over that it answers HTTP 429 with Retry-After; every answer carries RateLimit-Policy. Paid reads are priced per call (x402). Automated abuse (flooding, scraping other callers' data, prompt-injection through job or listing text) is blocked.`,
   ].join('\n');
 }
