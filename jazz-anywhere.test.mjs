@@ -47,7 +47,7 @@ test('every tampered Base USDC authorization is refused', async () => {
     q => { s(q).value.from = '0x' + '2'.repeat(40); }, q => { s(q).value.to = '0x' + '3'.repeat(40); }, q => { s(q).value.value = '5000001'; },
     q => { s(q).value.nonce = '0x1234'; }, q => { s(q).value.validBefore = 1795901245 + 7200; }, q => { s(q).value.validBefore = NOW / 1000 - 1; },
     q => { s(q).value.validAfter = NOW / 1000 + 60; }, q => { item(q).data.post.endpoint = '/execute/anything'; }, q => { item(q).data.post.body.kind = 'permit2'; },
-    q => { s(q).signatureKind = 'eip191'; }, q => { q.steps[0].kind = 'transaction'; },
+    q => { s(q).signatureKind = 'eip191'; }, q => { item(q).data.post.body.requestId = '0x' + 'e'.repeat(64); },
   ];
   for (const [i, mut] of cases.entries()) await assert.rejects(run('permit', mut), /refused/, 'case ' + i);
 });
@@ -59,6 +59,7 @@ test('base + eth: one deposit to Relay\'s Base depository, exactly the amount, f
   const d = q => item(q).data, cases = [
     q => { d(q).to = '0x' + '4'.repeat(40); }, q => { d(q).value = '2000000000000001'; }, q => { d(q).chainId = 1; }, q => { d(q).from = '0x' + '5'.repeat(40); },
     q => { d(q).data = d(q).data.slice(0, 34) + '6'.repeat(40) + d(q).data.slice(74); }, q => { d(q).data = '0xa9059cbb' + d(q).data.slice(10); }, q => { d(q).data += '00'; },
+    q => { d(q).data = d(q).data.slice(0, 74) + 'f'.repeat(64); },   // a deposit for another order
   ];
   for (const [i, mut] of cases.entries()) await assert.rejects(run('eth', mut), /refused/, 'case ' + i);
 });
@@ -77,6 +78,8 @@ test('solana: only Relay\'s depository program, the trader the only signer, the 
     q => { ins(q)[0].data = '00'.repeat(8) + ins(q)[0].data.slice(16); },
     q => { const h = ins(q)[0].data; ins(q)[0].data = h.slice(0, 16) + '414b4c0000000000' + h.slice(32); },
     q => { ins(q).push(structuredClone(ins(q)[0])); },
+    q => { ins(q)[0].data = ins(q)[0].data.slice(0, 32) + 'f'.repeat(64); },   // a deposit for another order
+    q => { ins(q).unshift({programId: 'ComputeBudget111111111111111111111111111111', keys: [], data: '03' + 'ff'.repeat(8)}); },   // a priority fee the trader would pay
   ];
   for (const [i, mut] of cases.entries()) await assert.rejects(run('susdc', mut), /refused/, 'case ' + i);
   // a SOL deposit instruction offered for a USDC plan (and back) is refused by its discriminator
@@ -95,8 +98,23 @@ test('every origin: wrong output, chain, recipient, input, minimum, app fee or a
   assert.equal((await run('eth')).impactWarning, undefined);
 });
 
-test('more than one step comes back as NOT_ONE_STEP (the worker falls back to two Base transactions)', async () => {
+test('more than one step, or a USDC answer that is not one signature, comes back as NOT_ONE_STEP (the worker falls back to two Base transactions)', async () => {
   await assert.rejects(run('permit', q => { q.steps.push(structuredClone(q.steps[0])); }), e => e.code === 'NOT_ONE_STEP');
+  await assert.rejects(run('permit', q => { q.steps[0].kind = 'transaction'; }), e => e.code === 'NOT_ONE_STEP');
+  await assert.rejects(run('permit', q => { q.steps[0].items.push(structuredClone(q.steps[0].items[0])); }), e => e.code === 'NOT_ONE_STEP');
+});
+
+test('the order Relay fills must be the one shown: payment, refunds, output, no calls or fee legs, same request', async () => {
+  const od = q => q.protocol.v2.orderData, cases = [
+    q => { delete q.protocol; }, q => { q.protocol.v2.orderId = '0x12'; }, q => { q.requestId = '0x' + 'd'.repeat(64); }, q => { q.steps[0].requestId = '0x' + 'd'.repeat(64); },
+    q => { od(q).inputs[0].payment.amount = '1'; }, q => { od(q).inputs[0].payment.chainId = 'ethereum'; }, q => { od(q).inputs.push(structuredClone(od(q).inputs[0])); },
+    q => { od(q).inputs[0].refunds[0].recipient = '0x' + 'c'.repeat(40); }, q => { od(q).inputs[0].refunds[1].recipient = '0x' + 'c'.repeat(40); },
+    q => { od(q).output.payments[0].recipient = '0x' + 'c'.repeat(40); }, q => { od(q).output.payments[0].minimumAmount = '1'; },
+    q => { od(q).output.payments[0].currency = '0x' + 'c'.repeat(40); }, q => { od(q).output.payments.push(structuredClone(od(q).output.payments[0])); },
+    q => { od(q).output.calls = [{to: '0x' + 'c'.repeat(40), data: '0x'}]; }, q => { od(q).fees = [{recipient: '0x' + 'c'.repeat(40), amount: '1'}]; },
+  ];
+  for (const k of Object.keys(Q)) for (const [i, mut] of cases.entries()) await assert.rejects(run(k, mut), /refused/, k + ' case ' + i);
+  const r = await run('eth'); assert.equal(r.orderId, Q.eth.protocol.v2.orderId); assert.match(r.status, /requestId=0x/);
 });
 
 test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x recipient, a contract wallet must name one', async () => {
@@ -110,6 +128,9 @@ test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x re
   await assert.rejects(run('eth', null, {baseRpc: code('0x6080604052')}), /contract: pass recipient/);
   await assert.rejects(run('permit', null, {baseRpc: code('0x6080604052')}, {...ARGS.permit, recipient: T}), e => e.code === 'NOT_ONE_STEP');
   assert.equal((await run('permit', null, {baseRpc: code('0xef0100' + '9'.repeat(40))})).oneStep, true);   // EIP-7702 EOA
+  const down = async () => { throw new Error('rpc down'); };   // an unknown wallet type never defaults the recipient
+  await assert.rejects(run('eth', null, {baseRpc: down}), /could not check your Base wallet/);
+  assert.equal((await run('eth', null, {baseRpc: down}, {...ARGS.eth, recipient: T})).oneStep, true);
   assert.equal(parseUnits('0.03', 9, {min: 1n, max: 10n ** 12n, name: 'sol'}), 30_000_000n);
 });
 
