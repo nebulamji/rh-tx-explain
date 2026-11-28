@@ -21,7 +21,7 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
     // Codex review round 5: only required inputs in the template; optional ones are listed, never sent empty.
     const req = t.inputSchema.required || [], opt = Object.keys(t.inputSchema.properties).filter(k => !req.includes(k));
     assert.deepEqual([...new URL(r.resource.replace(/[{}]/g, '')).searchParams.keys()], req, t.route + ' template has its required inputs only');
-    assert.deepEqual(r.optional ?? [], opt, t.route + ' optional inputs listed'); if (opt.length) assert.match(r.optionalRule, /only with a value/);
+    assert.deepEqual(r.optional ?? [], opt, t.route + ' optional inputs listed'); if (opt.length) assert.match(r.optionalRule, /\? before the first, & before the rest.*only with a value/);
     assert.equal(r.perCatTerms, 'in that URL\'s own 402', 'accepts are the default URL\'s; a per-Cat URL\'s terms are in its 402');
   }
   for (const route of ['riff', 'agent-flow']) assert.ok(w.resources.some(r => r.resource.split('?')[0].endsWith(`/x402/${route}`)), route);
@@ -107,6 +107,9 @@ for (const [who, holder, contract, kind] of [['the City', CITY, false, /^house/]
         }
         for (const w of listed.accepts) if (!w.onlyIf) assert.ok(v2.accepts.some(a => a.network === w.network), `${url}: listed network ${w.network} is in its 402`);
       }
+      // Following optionalRule (Codex review round 6): agent-flow with one optional input, added as a query parameter, still 402s.
+      const flow = wk.resources.find(r => r.resource.endsWith('/x402/agent-flow')), u = new URL(flow.resource); u.searchParams.set(flow.optional.at(-1), '5');
+      const fr = await worker.fetch(new Request(u), env, ctx); if (fr.status !== 402) failed.push(`${u.pathname}${u.search} → ${fr.status}`);
       assert.deepEqual(failed, [], 'every listed route answers 402');
     } finally { globalThis.fetch = realFetch; }
   });

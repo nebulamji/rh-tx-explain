@@ -2226,7 +2226,7 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
     // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
     // pool=&wallet=); optional inputs are listed, to append only with a value.
     resources: PAID_TOOLS.map(t => { const req = t.inputSchema.required || [], opt = Object.keys(t.inputSchema.properties).filter(k => !req.includes(k)), base = `${origin}/x402/${t.route}` + (req.length ? '?' + req.map(k => `${k}={${k}}`).join('&') : '');
-      return {resource: base, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base_, sol]), ...(opt.length ? {optional: opt, optionalRule: 'append &name=value only with a value; leave it out for the default'} : {}),
+      return {resource: base, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base_, sol]), ...(opt.length ? {optional: opt, optionalRule: 'add each as a query parameter (? before the first, & before the rest; URLSearchParams does this), only with a value; leave it out for the default'} : {}),
         perCat: base + (req.length ? '&' : '?') + 'cat={catId}', perCatTerms: 'in that URL\'s own 402', mcp: t.name}; }),
     cityResources: certificate ? [{resource: origin + '/x402/credit-certificate?cat={cat}', price: String(certPrice),
       accepts: accepts(certPrice, [{payTo: cert}, {payTo: cert, onlyIf: 'the 402 lists it'}, {payTo: SOL_PAYTO}])}] : [],
