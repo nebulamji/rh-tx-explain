@@ -103,6 +103,8 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
     job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
+  if (work.firstLook?.initializing) return {why: 'jobs board still initializing',
+    do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: {}}};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
   return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: {}}};

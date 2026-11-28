@@ -2471,18 +2471,20 @@ async function launchBoard(env, url) {
 // The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
 // current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
 async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0} = {}) {
-  const [work, city, stored] = await Promise.all([
+  const [work, city] = await Promise.all([
     liveWork(env, ctx, sourceBudgetMs),
     sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
-    Promise.resolve().then(() => env.USAGE?.get('jobs:firstSeen')).catch(() => null),
   ]);
   const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
-  let map = null; try { map = JSON.parse(stored || 'null'); } catch {}
+  let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
+  // Only the regular board initializes the baseline. Treat listings as holder-first until it does.
+  const initializing = seed && !!sourceBudgetMs;
   let changed = seed;
-  for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed ? 0 : now; changed = true; } }
-  if (changed && !(seed && sourceBudgetMs)) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
-  return projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
+  for (const r of all) { const k = workKey(r); if (!(k in map)) { map[k] = seed && !initializing ? 0 : now; changed = true; } }
+  if (changed && !initializing) { const keep = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 3000); ctx?.waitUntil?.(env.USAGE?.put('jobs:firstSeen', JSON.stringify(Object.fromEntries(keep))).catch(() => {})); }
+  const result = projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
+  return initializing ? {...result, firstLook: {...result.firstLook, initializing}} : result;
 }
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
@@ -3194,7 +3196,7 @@ async function routeRequest(req, env, ctx) {
         : onboardingError('The market entry read is temporarily unavailable.', 'Retry market_entry or call jobs_board for open work.')); }
     }
     if (m.method === 'tools/call' && m.params?.name === AGENT_TITLE_TOOL.name) {
-      try { const r = await agentTitle(m.params.arguments, {coreFallback: true}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await agentTitle(m.params.arguments, {timeoutMs: 7500, coreFallback: true}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) {
         if (e.status === 400) return ok(onboardingError(e.message, 'Call agent_title with one ERC-8004 id or one full 0x wallet in address.'));
         if (e.status === 404) return ok(onboardingError(e.message, 'Check the ID or wallet on Robinhood Chain. If you have the wallet, look it up with address.'));

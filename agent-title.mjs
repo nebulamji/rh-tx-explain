@@ -19,7 +19,7 @@ async function readCapped(r, cap = 131072) {
   finally { void reader.cancel().catch(() => {}); }
   return JSON.parse(s);
 }
-export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 7500, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false} = {}) {
+export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 45000, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false} = {}) {
   const {id, address} = agentRef(args, {tool: 'agent_title'});
   const byId = id != null, byAddr = address != null;
   const src = byId ? `${SITE}/api/public/agent?id=${id}` : `${SITE}/api/public/agents?address=${address}`;
@@ -54,7 +54,10 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
       warning: `This title is ${Math.round(age / 60)} hours old and a live read failed: recent changes (a sale, new allowances, payments) may be missing. Read it again before you rely on it.`};
   } else if (byId) freshness = {observedAt: data.stored?.observedAt ?? data.observedAt ?? null, ageMinutes: Number.isFinite(age) ? age : 0, refreshed: !data.stored};
   // A BrainChain worker's paid and refunded tasks, read from BrainChain itself; a failed read leaves the title as it is.
-  const brainchain = byId && data.card ? await readDeadline(1500, signal => brainchainRecordForAgent(id, data.card, (url, options) => fetcher(url, {...options, signal}))).catch(() => null) : null;
+  const readBrainchain = () => coreFallback
+    ? readDeadline(1500, signal => brainchainRecordForAgent(id, data.card, (url, options) => fetcher(url, {...options, signal})))
+    : brainchainRecordForAgent(id, data.card, fetcher);
+  const brainchain = byId && data.card ? await readBrainchain().catch(() => null) : null;
   const incomplete = data.complete === false || data.verdict === 'INCOMPLETE';
   return {...(freshness?.stale ? {stale: true, warning: freshness.warning, next: {do: 'Retry agent_title before relying on the stored title.'}} : {}), ...data, ...(incomplete ? {partial: true, next: {do: 'The title is incomplete. Retry agent_title before relying on its wallet or control.'}} : {}), ...(byAddr ? {next: data.agents.length ? {do: 'Choose an agent ID from the list and call agent_title with that id.'} : {do: 'Check the wallet address and chain. If you only need open work, call jobs_board.'}} : {}), ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${SITE}/title/${id}` : `${SITE}/title/${address}`};
 }
