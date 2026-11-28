@@ -43,6 +43,11 @@ export const QUOTE_CATS = Object.freeze([1]);
 // share one pace (QUOTE_PACE: 25 in 24 hours, 10 minutes apart), never the same post twice.
 export const HOUSE_URL_POST_CAP = 300_000;
 export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
+// JazzCat #1's own big-idea posts (KB 11-28 via laptop: "jazzcat#1 should post super high level shit too... theses, painting
+// pictures... every few hours"): a PLAIN own post, text only, with no link, no @mention and no media, at most PLAIN_PACE.perDay in
+// any 24 hours and PLAIN_PACE.gapS apart (on top of the shared QUOTE_PACE). Its caller (jc-jobs cat1/tg-market/thesis.mjs) does
+// the research and the checks first: numbers read live, no buy/sell calls, no $JAZZ talk, no partner names.
+export const PLAIN_PACE = Object.freeze({perDay: 6, gapS: 7200});
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -83,7 +88,7 @@ const LINKISH = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]
 const MEDIA = /^(?:https:\/\/\S+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+)$/;
 // What a house Cat may publish: one X reply, to the post it names, with at most 4 images or one video, and no link. House
 // Cat #1 may also quote a post, or make its own post as a mention or a URL post (the cold touches above). Returns what it
-// is: {kind: reply | quote | mention | url, target} (target: the post id, or @handle for a mention, for the shared pace).
+// is: {kind: reply | quote | mention | url | plain, target} (target: the post id, @handle for a mention, plain:<id>, for the shared pace).
 // The link ends cleanly (no query string or fragment), so nothing can hide inside it (Codex, #223).
 const STATUS_URL = /https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})(?=\s|$)/gi;
 function housePost(input, cat) {
@@ -100,6 +105,10 @@ function housePost(input, cat) {
   if (kind === 'own') {
     // Mentions are read from the text outside the link, never from inside it (Codex, #223).
     const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.replace(STATUS_URL, ' ').match(/@[A-Za-z0-9_]{1,15}/g) || [];
+    if (!urls.length && !handles.length && !LINKISH.test(input.text)) { // a plain own post (PLAIN_PACE)
+      if (input.media != null) throw fail('JazzCat #1\'s plain own post is text only.', 400);
+      return {kind: 'plain', target: 'plain:' + random(8)};
+    }
     if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
     if (urls.length !== 1) throw fail('JazzCat #1\'s own post is a URL post: exactly one x.com/<handle>/status/<id> link of the post it answers, and an @mention of that handle.', 400);
     const author = urls[0][1];
@@ -135,6 +144,27 @@ async function reserveQuote(db, cat, quoteOf, now) {
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
   const oldest = await db.prepare('SELECT MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND at > ?').bind(c, now - 86400).first();
   throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(Number(oldest?.at || now) + 86400)}. Nothing was called.`, 429);
+}
+
+// A plain own post's slot: the shared QUOTE_PACE and PLAIN_PACE, checked in one INSERT (two posts at once can't both pass).
+async function reservePlain(db, cat, target, now) {
+  await db.prepare(QUOTES_SQL).run();
+  const token = random(12), c = Number(cat);
+  const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
+    WHERE (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND at > ?) < ?
+    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ?), 0) <= ?
+    AND (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) < ?
+    AND COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'), 0) <= ?`)
+    .bind(token, c, target, now, c, now - 86400, QUOTE_PACE.perDay, c, now - QUOTE_PACE.gapS, c, now - 86400, PLAIN_PACE.perDay, c, now - PLAIN_PACE.gapS).run();
+  if (r?.meta?.changes) return token;
+  const lastPlain = await db.prepare("SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'").bind(c).first();
+  if (lastPlain?.at && now - lastPlain.at < PLAIN_PACE.gapS)
+    throw fail(`JazzCat #1's own posts go at least ${PLAIN_PACE.gapS / 3600} hours apart: the next can go at ${isoS(lastPlain.at + PLAIN_PACE.gapS)}. Nothing was called.`, 429);
+  const nPlain = await db.prepare("SELECT COUNT(*) AS n, MIN(at) AS at FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?").bind(c, now - 86400).first();
+  if (Number(nPlain?.n) >= PLAIN_PACE.perDay) throw fail(`${PLAIN_PACE.perDay} own posts in 24 hours is the most: the next can go at ${isoS(Number(nPlain.at) + 86400)}. Nothing was called.`, 429);
+  const last = await db.prepare('SELECT MAX(at) AS at FROM njc_orbio_quotes WHERE cat = ?').bind(c).first();
+  if (last?.at && now - last.at < QUOTE_PACE.gapS) throw fail(`Posts go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(last.at + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
+  throw fail(`${QUOTE_PACE.perDay} quotes and own posts in 24 hours is the most. Nothing was called.`, 429);
 }
 
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never
@@ -612,7 +642,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
   // never with success. A lost or timed-out answer, or a 5xx, may hide a published post, so the slot stays.
-  const quoteSlot = touch && touch.kind !== 'reply' ? await reserveQuote(deps.db, cat, touch.target, sec(deps.clock())) : null;
+  const quoteSlot = touch && touch.kind !== 'reply' ? await (touch.kind === 'plain' ? reservePlain : reserveQuote)(deps.db, cat, touch.target, sec(deps.clock())) : null;
   let published = false, refused = false, sent = false;
   let called;
   try { called = await spendCall(cat, {kind: 'tool', name, via,
