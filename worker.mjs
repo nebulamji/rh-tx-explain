@@ -1,4 +1,5 @@
 import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
+import {LAB_TOOLS, labMcp, labRoute} from './lab.mjs';
 import {withNext, nextFor} from './walls.mjs';
 import {catMode, CAT_MODE_TOOL, SITE as MODE_SITE} from './cat-mode.mjs';
 import {withPhrase} from './find-phrases.mjs';
@@ -1580,7 +1581,7 @@ async function catSelf(cat, env, origin, ctx = null) {
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.'],
     ...(pend.length ? {pending: pend, retryAfter: 30, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in about 30 seconds for the whole answer.'} : {})};
 }
-const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -2563,6 +2564,8 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/halt-check' && req.method === 'GET') return paid(req, url, () => haltCheck(url.searchParams.get('symbol')), haltReq);
     if (url.pathname === '/x402/line-read' && req.method === 'GET') return paid(req, url, () => lineRead(url.searchParams.get('agentId'), url.searchParams.get('vault'), url.searchParams.get('wallet')), lineReq);
     if(url.pathname==='/title'&&req.method==='GET'){try{const keys=[...url.searchParams.keys()];if(keys.length!==1||keys[0]!=='cat'||!/^([1-9][0-9]{0,3})$/.test(url.searchParams.get('cat')??''))throw Object.assign(Error('One exact cat parameter required'),{status:400});return json(await titleReport({id:Number(url.searchParams.get('cat'))}));}catch(e){return json({error:e.message,execution:false},e.status??400);}}
+    // Group Lab (lab.mjs): seats, submissions, the board, and the Lab runner's signed updates.
+    if (url.pathname.startsWith('/lab/')) { count(env, ctx, 'lab'); return labRoute(req, url, env, {rpc: calls => rpcBatch(calls), x402Charge, erc8004: NJC_8004()}); }
     if (url.pathname !== '/mcp' || req.method !== 'POST') return json({error: 'POST /mcp (MCP JSON-RPC), GET /?tx=0x… (free), or GET /x402/ledger?address=0x… (0.05 USDG via x402)'}, 404);
     const m = await req.json().catch(() => null); if (!m) return json({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}, 400);
     if (m.id === undefined) return new Response(null, {status: 202});
@@ -2618,6 +2621,11 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
       try { const r = await catSelf(m.params.arguments?.cat, env, url.origin, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && LAB_TOOLS.some(t => t.name === m.params?.name)) {
+      try { const out = await labMcp(m.params.name, m.params.arguments || {}, env, {rpc: calls => rpcBatch(calls)});
+        return ok(out?.error ? {content: [{type: 'text', text: out.error}], structuredContent: out, isError: true} : {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
       try { const r = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
