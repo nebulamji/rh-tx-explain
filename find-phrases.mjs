@@ -66,6 +66,9 @@ export const PHRASES = [
     note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
+  {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,
+    tools: ['cat_graph', 'cat_texel', 'cat_self'],
+    note: 'cat_graph({cat}) reads what a Cat made, posted, delivered and traded, each edge with its Robinhood Chain tx or URL (read-only, refreshed hourly). cat_texel makes a new piece.'},
 ];
 
 // The first phrase that matches the ask, or null.
