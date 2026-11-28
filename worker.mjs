@@ -1789,6 +1789,49 @@ const FIND_TOOL = {name: 'find_tool', title: 'Find the tool for what you want to
 const RUN_TOOL = {name: 'run_tool', title: 'Run any New Jazz City tool by name', description: 'Free to call; the tool itself may be paid (its 402 says so). Same checks as calling the tool directly.',
   inputSchema: {type: 'object', properties: {name: {type: 'string'}, arguments: {type: 'object'}}, required: ['name']}};
 const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_check', 'agent_title', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
+// Read-only by default (slime's review, P0-2b). An action tool prepares a transaction or a signature, or changes something
+// (it never signs or sends itself). It's listed, and run, only for a caller that opts in with ?actions=on (or the header
+// x-njc-actions: on). destructive = what it prepares can move or redirect money once signed, or it spends a balance.
+// Until the box's own scripts opt in, MCP_ACTIONS=warn lets a named action call through with a notice; MCP_ACTIONS=enforce refuses it.
+// cat_name has no read: every call prepares a naming or clearing signature and an unsigned $JAZZ burn (Codex on #242).
+export const ACTIONS = Object.freeze({cat_name: true, award_job: true, buy_jazz: true, qhooks_trade: true, cat_trade: true, qhooks_launch: true, bull_deal: true, montra_launch: true,
+  pump_launch: true, pons_launch: true, stake_kit_setup: true, stake_kit_tx: true, bull_release: true, cat_bind_leg: true, cat_orbio_ask: true, cat_orbio_tool: true, cat_orbio: true, cat_sets: true, cat_texel: true,
+  take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false, relay_cancel: false, cat_call_post: false,
+  cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_call_plan: false, relay_message: false});
+export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, name);
+// holder_pass on a read-only connection under enforce (Codex #242): the pass without its signing texts.
+export const hasSignTexts = out => Array.isArray(out?.next_steps) && out.next_steps.some(x => x?.sign != null);
+export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.map(({sign, at, ...x}) => sign == null ? x : {...x, needsActions: 'connect with ?actions=on to get the text to sign here' + (x.signFrom ? ', or GET signFrom' : '')})});
+// Tools that read by default and act in one mode (Codex #242): listed on a read-only connection for their read, but a
+// call whose argument selects the acting mode goes through the same gate as an action tool.
+export const ACTION_MODES = Object.freeze({
+  sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
+  cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
+  // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
+  cat_portal: {arg: '*', on: a => a.walk === true || a.enter != null, destructive: false, says: 'walk or enter (walk prepares a signature; enter forwards the one you signed)'},
+  cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
+  // Merged with main 11-28: cat_name reads a Cat's name with {cat}; with name, clear or a reservation tx it prepares the
+  // holder's Sign-In-with-Ethereum signature and the unsigned $JAZZ transfer to the burn (it spends the holder's $JAZZ).
+});
+// arg '*' hands the mode the whole argument object (a tool that acts on any of several arguments, e.g. cat_name).
+const modeOn = (m, args) => !!m && !!m.on(m.arg === '*' ? (args || {}) : args?.[m.arg]);
+export const isActionCall = (name, args) => isAction(name) || declaredActionNames().has(name) || modeOn(ACTION_MODES[name], args);
+// run_tool dispatches to any tool, so its hints are the conservative ones (Codex #242); find_tool only searches.
+// A tool may declare its own annotations (e.g. #247's lab tools): readOnlyHint false makes it an action like those listed in
+// ACTIONS, and destructiveHint true makes it destructive. A declaration can only make a tool stricter, never looser.
+export const declaresAction = t => t?.annotations?.readOnlyHint === false;
+export const isActionTool = t => isAction(t?.name) || declaresAction(t);
+export const annotate = t => {
+  const mode = ACTION_MODES[t.name], dispatch = t.name === 'run_tool', readOnly = !isActionTool(t) && !mode && !dispatch;
+  return {...t, annotations: {title: t.title || t.name, readOnlyHint: readOnly,
+    destructiveHint: (isAction(t.name) && ACTIONS[t.name] === true) || t.annotations?.destructiveHint === true || !!mode?.destructive || dispatch,
+    idempotentHint: readOnly, openWorldHint: true}};
+};
+let declaredCache = null;
+const declaredActionNames = () => declaredCache ||= new Set(mcpTools().filter(declaresAction).map(t => t.name));
+const needsActions = name => isAction(name) || declaredActionNames().has(name) ? {needsActions: 'connect with ?actions=on to run it'} : ACTION_MODES[name] ? {needsActions: `its ${ACTION_MODES[name].says} needs ?actions=on; reading it doesn't`} : {};
+export const actionsOptedIn = (req, url) => url.searchParams.get('actions') === 'on' || req.headers.get('x-njc-actions') === 'on';
+const actionText = (name, origin) => `${name} prepares a transaction, a signature or a change, so it is off by default: New Jazz City's MCP is read-only unless you connect with ?actions=on (${origin}/mcp?actions=on) or send x-njc-actions: on. Nothing was prepared.`;
 // The MCP protocol versions this server speaks (Streamable HTTP); initialize answers with one of these (§10 nit).
 export const MCP_VERSIONS = ['2025-03-26', '2025-06-18', '2024-11-05'];
 const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
@@ -1800,7 +1843,7 @@ function findTool(query) {
   // A tool's name and its own title count as its name (the bonus); its description is the rest of the text.
   // find-phrases.mjs: plain asks ("auto mode", "staking", "research and trade") put their tools first, with one note.
   const {ids, phrase} = withPhrase(query, rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: t.description || ''}))), new Set(byName.keys()));
-  return {tools: ids.map(id => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; }),
+  return {tools: ids.map(id => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema, annotations: annotate(t).annotations, ...needsActions(t.name)}; }),
     ...(phrase ? {match: phrase.id, note: phrase.note} : {})};
 }
 export const legsCacheKey = (n, live) => live?.owner && live.epoch != null ? `https://cat-legs.cache/v2/${n}/${String(live.owner).toLowerCase()}/${live.epoch}` : null;
@@ -2940,11 +2983,15 @@ async function routeRequest(req, env, ctx) {
     const call = m.method === 'tools/call' ? (m.params?.name === RUN_TOOL.name ? {tool: m.params?.arguments?.name, args: m.params?.arguments?.arguments || {}} : {tool: m.params?.name, args: m.params?.arguments || {}}) : null;
     if (call) call.tool = CAT_CALLS_ALIASES[call.tool] || call.tool; // a legacy alias acts at its canonical tool's place
     const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
+    const actionsOn = actionsOptedIn(req, url);
+    let actionNotice = null; // MCP_ACTIONS=warn: an action called by name without the opt-in runs, and says it will need it
+    const noticed = r => actionNotice && r && typeof r === 'object' ? {...r, content: [...(r.content || []), {type: 'text', text: 'Notice: ' + actionNotice}], _meta: {...(r._meta || {}), 'newjazzcity/notice': actionNotice}} : r;
     // places.mjs: every answer from a tool at a place says where it happened (_meta njc/place: {id, name, map}).
-    // x402-mcp.mjs: a paid tool's challenge keeps content[0] equal to its final structuredContent (after withNext/withPlace).
-    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? syncChallengeText(withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool)) : plansNamed(result)});
+    // x402-mcp.mjs: a paid tool's challenge keeps content[0] equal to its final structuredContent (after withNext/withPlace);
+    // the action notice (MCP_ACTIONS=warn) is appended after, so content[0] stays the synced one.
+    const ok = result => json({jsonrpc: '2.0', id: m.id, result: noticed(call ? syncChallengeText(withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool)) : plansNamed(result))});
     if (m.method === 'initialize') return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
-    if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
+    if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(annotate)});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
     // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
     if (m.method === 'prompts/list') return ok({prompts: promptList()});
@@ -2970,6 +3017,10 @@ async function routeRequest(req, env, ctx) {
       if (!inner || inner === RUN_TOOL.name) return ok({content: [{type: 'text', text: 'run_tool needs {name, arguments}; find_tool finds the name.'}], isError: true});
       m.params = {...m.params, name: CAT_CALLS_ALIASES[inner] || inner, arguments: m.params.arguments?.arguments || {}};
     }
+    if (m.method === 'tools/call' && isActionCall(m.params?.name, m.params?.arguments) && !actionsOn) {
+      if (env.MCP_ACTIONS === 'enforce') return ok({content: [{type: 'text', text: actionText(m.params.name, url.origin)}], isError: true});
+      actionNotice = actionText(m.params.name, url.origin).replace('Nothing was prepared.', 'It ran this time; soon it will run only with the opt-in.');
+    }
     // cat_mode: read a Cat's mode, or get the holder's signing steps for auto or manual (cat-mode.mjs). Reads the site's
     // City endpoints over the network and this worker's own routes in-process; signs and sends nothing.
     if (m.method === 'tools/call' && m.params?.name === CAT_MODE_TOOL.name) {
@@ -2988,7 +3039,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
-      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
+      const r = {brief: brief(url.origin), paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1&actions=on', readOnlyToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_SELF_TOOL.name) {
@@ -3001,7 +3052,12 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
-      try { const r = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+        // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
+        const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
+        // Warn mode: signing texts inside market_entry's holder pass carry the same notice as holder_pass's own.
+        if (!actionsOn && r === r0 && Array.isArray(r0?.holder?.pass?.next_steps) && r0.holder.pass.next_steps.some(x => x?.sign != null))
+          actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time, inside market_entry\'s holder pass; soon they will come only with the opt-in.');
         return ok({content: [{type: 'text', text: `${r.title.ok ? r.title.note : 'No title: ' + r.title.error} Payee: ${r.payee.status}${r.payee.danger ? ' — DO NOT PAY until resolved' : ''}. Work: ${r.work.ok ? r.work.count + ' listings' : 'board unavailable'}. Next: ${r.next.do}`}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
@@ -3035,7 +3091,12 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === HOLDER_PASS_TOOL.name) {
-      try { const out = await holderPassFor(env, ctx, m.params.arguments?.address); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      // Codex #242: the holder key's text and the meow-link text are signature preparation. Under enforce, a read-only
+      // connection gets the pass without them (signFrom still points at the site); under warn they come with the notice.
+      try { const full = await holderPassFor(env, ctx, m.params.arguments?.address), signs = hasSignTexts(full);
+        const out = signs && !actionsOn && env.MCP_ACTIONS === 'enforce' ? holderPassReadOnly(full) : full;
+        if (signs && !actionsOn && out === full) actionNotice ||= actionText('holder_pass', url.origin).replace('Nothing was prepared.', 'Its signing texts came this time; soon they will come only with the opt-in.');
+        return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MEOW_TOOL.name) {

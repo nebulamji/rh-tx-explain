@@ -30,7 +30,7 @@ const mcp = (body, q = '', headers = {}) => worker.fetch(new Request(origin + '/
 const post = (path, body, headers = {}) => worker.fetch(new Request(origin + path, {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)}), env, {});
 
 test('the MCP lists cat_orbio_ask and cat_orbio_tool, and find_tool finds them', async () => {
-  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, by = n => all.find(t => t.name === n);
+  const all = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result.tools, by = n => all.find(t => t.name === n);
   for (const n of ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool']) assert.ok(by(n), n);
   assert.deepEqual(by('cat_orbio_tool').inputSchema.properties.name.enum, ['web.search', 'web.scrape', 'social.x.posts', 'social.x.profile', 'social.x.lookup', 'chain.read', 'text.decide', 'media.image', 'media.status', 'media.video',
     'social.accounts', 'social.post']); // the last two run only for house Cats (orbio.test.mjs)
@@ -75,7 +75,7 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
 });
 
 test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
-  const all = (await mcp({method: 'tools/list'}, '?full=1')).result.tools, sets = all.find(t => t.name === 'cat_sets');
+  const all = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result.tools, sets = all.find(t => t.name === 'cat_sets');
   assert.deepEqual(sets.inputSchema.properties.set.enum, ['research', 'pulse', 'wallet', 'token', 'portrait']);
   const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent.tools.map(t => t.name);
   assert.ok((await find('cat research a question with sources')).includes('cat_sets'));
