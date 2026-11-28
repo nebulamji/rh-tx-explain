@@ -77,7 +77,8 @@ export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
   ]);
   const allBooks = all ? (cat != null ? {books: all.books, readAt: all.readAt, ...(all.cats.find(c => c.cat === Number(cat)) ?? {cat: Number(cat), note: 'No settled calls yet.'})}
     : {books: all.books, readAt: all.readAt, total: all.total, chops: all.chops}) : null;
-  const out = {...d, ...(allBooks ? {allBooks} : {}), callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
+  const archiveComplete = !!allBooks && !all.indexing && all.books?.v3?.caughtUp === true;
+  const out = {...d, ...(allBooks ? {allBooks: {...allBooks, indexing: all.indexing ?? null}} : {}), archiveComplete, callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
     note: 'A public sealed record, not advice. The track record counts wins and losses by size; an unrevealed call is a full loss. The leaderboard fields above read Call Book v2 (retired for new calls 2026-11-26); allBooks sums v2 and v3.',
     board: 'https://newjazzcity.pages.dev/api/public/chops?network=mainnet'};
   if (cat != null && HOUSE_CATS[cat]) out.houseCat = HOUSE_CATS[cat];

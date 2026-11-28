@@ -169,6 +169,7 @@ test('a Cat bought back by the same holder does not show prior-epoch schedules',
   const text = await autoplayText('7', q, f.deps);
   await autoplaySet('7', {...q, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps);
   assert.equal((await setsStatus('7', f.deps)).autoplay.length, 1);
+  assert.equal((await setsStatus('7', {...f.deps, control: async () => ({})})).autoplay, null);
   f.state.epoch = '5';
   assert.deepEqual((await setsStatus('7', f.deps)).autoplay, []);
 });

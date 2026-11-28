@@ -241,13 +241,13 @@ export async function setsStatus(cat, deps) {
   const rows = q => q.then(r => r.results || []).catch(e => { if (missing(e)) return []; throw e; });
   const [offers, played, schedules] = await Promise.all([liveOffers(cat, read).catch(e => { if (missing(e)) return []; throw e; }),
     rows(deps.db.prepare('SELECT id,name,at,via,charged,status,digest FROM njc_orbio_sets WHERE cat=? AND holder=? ORDER BY at DESC LIMIT ?').bind(Number(cat), holder, RECENT).all()),
-    rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? AND fingerprint=? AND epoch=? ORDER BY at').bind(Number(cat), holder, lower(control?.fingerprint || ''), String(facts.epoch)).all())]);
+    control?.fingerprint ? rows(deps.db.prepare('SELECT id,name,args,every,next_at,last_at,last FROM njc_orbio_autoplay WHERE cat=? AND holder=? AND fingerprint=? AND epoch=? ORDER BY at').bind(Number(cat), holder, lower(control.fingerprint), String(facts.epoch)).all()) : null]);
   // A schedule's arguments stay private; their digest (the same one its signed text carries) tells two schedules apart.
-  const digests = await Promise.all(schedules.map(r => sha(r.args)));
+  const digests = await Promise.all((schedules ?? []).map(r => sha(r.args)));
   return {schema: 'njc-cat-sets/v1', cat: Number(cat), holder, fingerprint: control?.fingerprint ?? null, sets: catalog(),
     played: played.map(r => ({id: r.id, set: r.name, at: new Date(r.at * 1000).toISOString(), via: r.via, charged: usd(r.charged), status: r.status, digest: r.digest})),
-    autoplay: schedules.map((r, i) => ({id: r.id, set: r.name, argsDigest: digests[i], every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
-      next: new Date(r.next_at * 1000).toISOString(), ...(r.last_at ? {last: new Date(r.last_at * 1000).toISOString(), lastResult: r.last} : {})})),
+    autoplay: schedules?.map((r, i) => ({id: r.id, set: r.name, argsDigest: digests[i], every: Object.keys(AUTOPLAY_EVERY).find(k => AUTOPLAY_EVERY[k] === r.every) ?? r.every + 's',
+      next: new Date(r.next_at * 1000).toISOString(), ...(r.last_at ? {last: new Date(r.last_at * 1000).toISOString(), lastResult: r.last} : {})})) ?? null,
     forSale: offers.map(o => ({set: o.name, price: usd(o.price), buy: `/x402/set?cat=${cat}&set=${o.name}&<args>`})),
     sign: playMessage({cat, holder, at}), at,
     how: {play: `The holder personal_signs the text above and POSTs {args, model?, at, signature} to /cat/${cat}/sets/{set} within 10 minutes. The deliverable comes back in the answer.`,
@@ -306,7 +306,7 @@ export async function autoplaySet(cat, {set, every, args, at, signature, stop} =
   const s = scheduleArgs(cat, {set, every, args}, ctl.holder), argsDigest = await sha(argsKey(s.args));
   if (typeof signature !== 'string' || !(await deps.signedBy(ctl.holder, autoplayMessage({cat, ...ctl, name: s.name, argsDigest, every: s.every, at: t}), signature)))
     throw fail(`That signature is not the Cat's current holder (${ctl.holder}) signing the schedule text from GET /cat/${cat}/sets/autoplay.`, 401);
-  const n = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay WHERE cat=? AND holder=?').bind(Number(cat), ctl.holder).first();
+  const n = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay WHERE cat=? AND holder=? AND fingerprint=? AND epoch=?').bind(Number(cat), ctl.holder, ctl.fingerprint, ctl.epoch).first();
   if ((n?.n ?? 0) >= AUTOPLAY_MAX) throw fail(`JazzCat #${cat} already has ${AUTOPLAY_MAX} schedules. Stop one first.`, 409);
   const id = randomId();
   await deps.db.prepare('INSERT INTO njc_orbio_autoplay(id,cat,holder,fingerprint,epoch,name,args,every,next_at,at) VALUES (?,?,?,?,?,?,?,?,?,?)')

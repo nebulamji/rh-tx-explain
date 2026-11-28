@@ -63,7 +63,7 @@ test('cat_calls uses the warm cache through MCP and preserves the source timesta
   globalThis.fetch = async input => {
     requestCount++;
     if (String(input).includes('/api/public/chops')) return Response.json({cat: 321, underCurrentOwner: {chops: 12}});
-    return Response.json({books: [], readAt, cats: [{cat: 321}]});
+    return Response.json({books: {v3: {caughtUp: true}}, readAt, cats: [{cat: 321, underCurrentOwner: {chops: 21}, thisSeasonUnderCurrentOwner: {chops: 7}}]});
   };
   try {
     assert.equal((await mcp('cat_calls', {cat: 321})).structuredContent.freshness.status, 'live');
@@ -74,6 +74,9 @@ test('cat_calls uses the warm cache through MCP and preserves the source timesta
     assert.equal(warm.allBooks.readAt, readAt);
     assert.equal(warm.underCurrentOwner, undefined);
     assert.equal(warm.underOwnerAtObservation.chops, 12);
+    assert.equal(warm.allBooks.underCurrentOwner, undefined);
+    assert.equal(warm.allBooks.underOwnerAtObservation.chops, 21);
+    assert.equal(warm.allBooks.thisSeasonUnderOwnerAtObservation.chops, 7);
     assert.equal(requestCount, 2);
   } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
 });
@@ -190,4 +193,19 @@ test('a canceled leg RPC aborts the in-flight fetch without retrying a mirror', 
   };
   await assert.rejects(evmRpc('rh', [['eth_blockNumber', []]], fetcher, {signal: controller.signal}), {name: 'AbortError'});
   assert.equal(attempts, 1);
+});
+
+test('an archive still catching up is retained only as an incomplete Call Book observation', async () => {
+  const savedFetch = globalThis.fetch, savedCaches = globalThis.caches;
+  globalThis.caches = {default: cacheFixture()};
+  globalThis.fetch = async input => String(input).includes('/api/public/chops')
+    ? Response.json({cat: 322})
+    : Response.json({books: {v3: {caughtUp: false}}, cats: [{cat: 322}], indexing: {readUpTo: 2, of: 3}});
+  try {
+    const first = (await mcp('cat_calls', {cat: 322})).structuredContent;
+    assert.equal(first.freshness.status, 'incomplete');
+    assert.equal(first.allBooks.indexing.readUpTo, 2);
+    const repeat = (await mcp('cat_calls', {cat: 322})).structuredContent;
+    assert.equal(repeat.freshness.status, 'incomplete');
+  } finally { globalThis.fetch = savedFetch; globalThis.caches = savedCaches; }
 });
