@@ -1658,12 +1658,18 @@ function findTool(query) {
   return {tools: ids.map(id => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema}; }),
     ...(phrase ? {match: phrase.id, note: phrase.note} : {})};
 }
+export const legsCacheKey = (n, live) => live?.owner && live.epoch != null ? `https://cat-legs.cache/v2/${n}/${String(live.owner).toLowerCase()}/${live.epoch}` : null;
+// Legs are stored only when they were computed under the same hands as the live read that keyed them.
+export const legsCacheable = (v, live) => !!(v && !v.error && live && String(v.holder || '').toLowerCase() === String(live.owner).toLowerCase() && String(v.ownershipEpoch) === String(live.epoch));
 async function catSelf(cat, env, origin, ctx = null) {
   const n = String(cat ?? '');
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
   const pend = [];
-  const legsKey = new Request('https://cat-legs.cache/v1/' + n), legsHit = await caches?.default?.match(legsKey).catch(() => null);
-  const legsP = legsHit ? legsHit.json() : legsOf(n, env).then(v => { if (!v?.error) ctx?.waitUntil?.(caches?.default?.put(legsKey, new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {})); return v; }).catch(e => ({error: e.message}));
+  // tg-4d deep review §10.1: the payout addresses are cached only under the Cat's live owner and Genesis ownership epoch,
+  // so a sale (or a buyback) never serves the previous holder's payTo. No live owner+epoch read: no cache.
+  const live = await within(ownerEpochOf(n).catch(() => null), 3000, 'owner', []).then(v => v === PENDING ? null : v);
+  const legsKey = legsCacheKey(n, live), legsHit = legsKey ? await caches?.default?.match(new Request(legsKey)).catch(() => null) : null;
+  const legsP = legsHit ? legsHit.json() : legsOf(n, env).then(v => { if (legsKey && legsCacheable(v, live)) ctx?.waitUntil?.(caches?.default?.put(new Request(legsKey), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})).catch(() => {})); return v; }).catch(e => ({error: e.message}));
   ctx?.waitUntil?.(legsP.catch(() => {}));
   const [legs0, record0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message}))]);
   const legs = legs0 === PENDING ? {error: 'pending: still reading the payout addresses; ask again in about 30 seconds'} : legs0;
