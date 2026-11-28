@@ -60,7 +60,7 @@ const AT = {
   'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'cat_graph', 'bandstand', 'record_action'],
   'risk': ['cat_mode'],
   'launchpads': ['pons_launch', 'montra_launch', 'pump_launch', 'qhooks_launch', 'revenue_tokens', 'stake_kit_setup', 'stake_kit_status', 'stake_kit_tx'],
-  'guard-post': ['send_check', 'poison_check', 'agent_checkup'],
+  'guard-post': ['upoch_read', 'upoch_plan', 'send_check', 'poison_check', 'agent_checkup'],
   'airport': ['airport', 'tao_subnets', 'tao_subnet', 'partner_doors'],
   'portal': ['cat_portal'],
   'group-lab': ['lab_enter', 'lab_submit', 'lab_status', 'lab_board'],
