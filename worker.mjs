@@ -111,6 +111,7 @@ import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
+import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlementOf} from './x402-mcp.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -2877,7 +2878,8 @@ async function routeRequest(req, env, ctx) {
     if (call) call.tool = CAT_CALLS_ALIASES[call.tool] || call.tool; // a legacy alias acts at its canonical tool's place
     const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
     // places.mjs: every answer from a tool at a place says where it happened (_meta njc/place: {id, name, map}).
-    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool) : plansNamed(result)});
+    // x402-mcp.mjs: a paid tool's challenge keeps content[0] equal to its final structuredContent (after withNext/withPlace).
+    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? syncChallengeText(withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool)) : plansNamed(result)});
     if (m.method === 'initialize') return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
@@ -3155,15 +3157,23 @@ async function routeRequest(req, env, ctx) {
       const payTo = terms.requirement.payTo;
       const pay = {url: resource.href, price: pt.price + ' USDG', payTo, rail: 'x402; use the exact challenge for your network. House Cats route settlement to the City treasury where configured.', seller: 'JazzCat #' + cat};
       // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
+      // x402 MCP transport (x402-mcp.mjs): structuredContent is the v2 PaymentRequired; the v1 list stays in _meta and acceptsV1.
+      const {accepts, requirement, req2, base2, sol2} = terms, v2 = [req2, base2, sol2], resourceV2 = v2Resource(pay.url, requirement.description);
+      const challenge = (error, extra = {}) => mcpChallenge(paymentRequiredV2({error, resource: resourceV2, accepts: v2, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: pay, ...extra, acceptsV1: extra.acceptsV1 || accepts},
+        prose: `Paid read, ${pay.price}${railsText(v2) ? ' (' + railsText(v2) + ')' : ''}, to the settlement address each accepts entry names (${payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
+      const v1Meta = (error, list = accepts) => ({'x402/payment-required': {x402Version: 1, ...(error ? {error} : {}), accepts: list, extensions: bazaarMcp(pt)}});
       if (payment) {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams, ctx), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
-        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: r.status !== 200, _meta: r.status === 200 ? {'x402/payment-response': j.payment || null} : {'x402/payment-required': {x402Version: 1, error: j.error, accepts: j.accepts, extensions: bazaarMcp(pt)}}});
+        // A wallet that reads free (guard perk) gets its answer with no settlement: only a settled payment carries x402/payment-response.
+        if (r.status === 200) { const st = settlementOf(j.payment); return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, ...(st ? {_meta: {'x402/payment-response': st}} : {})}); }
+        // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason.
+        if (Array.isArray(j.accepts)) { const {x402Version, accepts: list, error, ...rest} = j;
+          return ok({...challenge(error, {...rest, acceptsV1: list}), _meta: v1Meta(error, list)}); }
+        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: true});
       }
-      const {accepts} = terms;
-      return ok({content: [{type: 'text', text: `Paid read, ${pay.price} on Robinhood to the quoted settlement address ${payTo}. Pay in this call: send the x402 payment (base64 X-PAYMENT payload, or the object) in _meta["x402/payment"] and call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`}],
-        structuredContent: {paymentRequired: pay, accepts}, _meta: {'x402/payment-required': {x402Version: 1, accepts, extensions: bazaarMcp(pt)}}});
+      return ok({...challenge('Payment required'), _meta: v1Meta(null)});
     }
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
 }

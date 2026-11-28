@@ -28,7 +28,7 @@ test('house default uses same known treasury for HTTP and exported challenge',as
   assert.equal(r.requirement.maxAmountRequired,'900000');
   assert.match(f,/await paidTerms\(url, reqOf\)/);
   assert.match(f,/await paidTerms\(resource, run\[1\]\)/);
-  assert.match(f,/const \{accepts\} = terms/);
+  assert.match(f,/const \{accepts[^}]*\} = terms/); // the MCP challenge quotes the same terms (demand lane: plus their v2 entries)
 });
 test('nonhouse routes its existing Cat and holder, unknown refuses, absent city preserves legacy',async()=>{
  const foreign=await resolver(CITY)(url('&cat=2'),reqOf);

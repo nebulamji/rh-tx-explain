@@ -4,7 +4,8 @@
 //   method  initialize | tools/list | tools/call | ping | prompts/* | resources/* | completion/complete | logging/setLevel |
 //           notifications/initialized | batch | other
 //   tool    the tool called (only names we serve; run_tool unwrapped to its inner tool)
-//   pay     paid (x402 settled in-band) | challenge (we asked for payment) | holder-free | free
+//   pay     paid (x402 settled in-band) | challenge (we asked for payment) | payment-failed (an in-band payment was sent and
+//           refused or not settled: we asked again) | holder-free | free
 //   error   rpc:<code> | tool:<name> (an isError result) | http:5xx
 //   clients the number of distinct client hashes that day
 // A client hash is SHA-256(daily salt ‖ IP ‖ User-Agent), cut to 16 bytes. The salt is random per UTC day and deleted after
@@ -48,11 +49,14 @@ export function classify(msg, status, body, opts = {}) {
     ev.push(['tool', tool]);
     const r = body?.result || {};
     const meta = r._meta || {}, sc = r.structuredContent || {};
+    // A challenge is the x402 MCP transport's isError result (x402-mcp.mjs): it is a price, not a tool error.
+    const challenge = !!(meta['x402/payment-required'] || sc.paymentRequired || (r.isError && sc.x402Version != null && Array.isArray(sc.accepts)));
+    const tried = msg.params?._meta?.['x402/payment'] != null;
     if (meta['x402/payment-response']) ev.push(['pay', 'paid']);
-    else if (meta['x402/payment-required'] || sc.paymentRequired) ev.push(['pay', 'challenge']);
+    else if (challenge) ev.push(['pay', tried ? 'payment-failed' : 'challenge']);
     else if (sc.payment?.paidWith === 'holder-guard') ev.push(['pay', 'holder-free']);
     else if (!r.isError) ev.push(['pay', 'free']);
-    if (r.isError) ev.push(['error', `tool:${tool}`]);
+    if (r.isError && !challenge) ev.push(['error', `tool:${tool}`]);
   }
   return ev;
 }
