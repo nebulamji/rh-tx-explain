@@ -29,7 +29,7 @@ export const ORBIO_TOOLS = Object.freeze({'web.search': 50_000, 'web.scrape': 10
   // a 5-second 720p video quotes at most 2.59 CREDIT (1.69 at fast); longer or sharper asks are refused before they run
   // (KB 11-27: a Cat makes "videos, memes, whatever the user asks for")
   'media.video': 2_600_000});
-// House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCATSOL
+// House Cats (held by the City's own wallets) may also publish on the City's own Orbio account (KB 11-26: tag @JAZZCAT1_NFA
 // with your Cat and get it back as art): an X reply to a named post, never a link, poll or thread. House Cat #1 may also
 // QUOTE a post (laptop/KB 11-27). X takes an API quote only of the account's own posts, posts that mention it, or a thread
 // it's in (X's refusal, read live 11-27: "X only allows quoting your own posts or posts where you are mentioned or part of
@@ -135,7 +135,7 @@ function housePost(input, cat) {
 // One X post, one id: leading zeros dropped, so "0123" and "123" are the same post for the never-twice rule (review 11-28 §6).
 function postIdOf(v) { return String(v).match(/(\d{1,20})$/)[1].replace(/^0+(?=\d)/, ''); }
 const isoS = s => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
-// ONE clock for @JAZZCATSOL (laptop 11-28, tg-4d's review; AGENTS.md: replies >= 5 min apart): every house post (a reply, a quote, a
+// ONE clock for @JAZZCAT1_NFA (laptop 11-28, tg-4d's review; AGENTS.md: replies >= 5 min apart): every house post (a reply, a quote, a
 // URL post or a plain own post, from any house Cat, since they all publish on the City's one X account) takes a slot here, at least
 // SHARED_GAP_S after the last one. On top of that clock: replies at most REPLY_PACE.perDay in 24 hours (account-wide); quotes, URL
 // posts and own posts share QUOTE_PACE (per Cat); plain own posts also PLAIN_PACE; a quote/URL/mention never twice for one target.
@@ -181,10 +181,10 @@ async function reservePost(db, cat, touch, now) {
   if (!isReply && m.lastQuote && now - n(m.lastQuote) < QUOTE_PACE.gapS)
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(n(m.lastQuote) + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
   if (!isReply && n(m.nQuote) >= QUOTE_PACE.perDay) throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(n(m.oldQuote) + 86400)}. Nothing was called.`, 429);
-  if (isReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCATSOL in 24 hours is the most: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
+  if (isReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCAT1_NFA in 24 hours is the most: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
   if (m.lastAny && now - n(m.lastAny) < SHARED_GAP_S)
-    throw fail(`@JAZZCATSOL posts go at least ${SHARED_GAP_S / 60} minutes apart (replies, quotes and own posts share one clock): the next can go at ${isoS(n(m.lastAny) + SHARED_GAP_S)}. Nothing was called.`, 429);
-  throw fail('Another @JAZZCATSOL post took the slot just now; nothing was called. Try again in a moment.', 409);
+    throw fail(`@JAZZCAT1_NFA posts go at least ${SHARED_GAP_S / 60} minutes apart (replies, quotes and own posts share one clock): the next can go at ${isoS(n(m.lastAny) + SHARED_GAP_S)}. Nothing was called.`, 429);
+  throw fail('Another @JAZZCAT1_NFA post took the slot just now; nothing was called. Try again in a moment.', 409);
 }
 
 // What a holder's Cat may publish on the holder's own accounts: Orbio's social.post, minus links (allow_links is never
@@ -711,7 +711,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
   // never with success. A lost or timed-out answer, or a 5xx, may hide a published post, so the slot stays.
-  const quoteSlot = touch ? await reservePost(deps.db, cat, touch, sec(deps.clock())) : null; // one clock for every @JAZZCATSOL post
+  const quoteSlot = touch ? await reservePost(deps.db, cat, touch, sec(deps.clock())) : null; // one clock for every @JAZZCAT1_NFA post
   let published = false, refused = false, sent = false;
   let called;
   try { called = await spendCall(cat, {kind: 'tool', name, via,
