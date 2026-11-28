@@ -301,3 +301,24 @@ test('Codex #230 round 3: a chain error inside the tie is retried, a computed ti
   for (let i = 0; i < 12; i++) { await finishRound(c.w.deps); c.w.tick(600e3); }
   assert.match((await texelCall('1', {read: c.job}, c.w.deps)).why, /after 12 tries/);
 });
+
+// Review 2026-11-28: quotes need no signature, so one caller could fill a Cat's 10 open-quote slots every 10 minutes and
+// lock its holder out. The Cat's cap now counts each caller's own quotes; each caller also has a cap across Cats; the
+// City-wide cap (it protects Texel) stays.
+test('quote spam: another caller cannot use up the holder\'s quotes; each caller has its own caps', async () => {
+  const w = world();
+  const ask = (caller, cat = '1') => texelCall(cat, {kind: 'image', prompt: 'a tabby cat with a gold saxophone'}, {...w.deps, caller});
+  for (let i = 0; i < 10; i++) await ask('203.0.113.9');
+  await assert.rejects(ask('203.0.113.9'), e => e.status === 429 && /10 unpaid quotes/.test(e.message), 'the spammer hits its own cap');
+  const mine = await ask('198.51.100.7');
+  assert.equal(mine.status, 'quoted', 'the holder, from another address, still gets a quote');
+  // across Cats: one caller holds at most 30 open quotes
+  const w2 = world();
+  const many = (caller, cat) => texelCall(cat, {kind: 'image', prompt: 'a tabby cat'}, {...w2.deps, caller});
+  for (let c = 1; c <= 30; c++) await many('192.0.2.5', String(c));
+  await assert.rejects(many('192.0.2.5', '31'), e => e.status === 429 && /30 unpaid quotes/.test(e.message));
+  assert.equal((await many('192.0.2.6', '31')).status, 'quoted');
+  // the City runtime is not capped per caller
+  const w3 = world();
+  for (let i = 0; i < 12; i++) await texelCall('1', {kind: 'image', prompt: 'a tabby cat'}, {...w3.deps, caller: '203.0.113.9'}, {runtime: true}).catch(e => { if (!/10 unpaid/.test(e.message)) throw e; });
+});

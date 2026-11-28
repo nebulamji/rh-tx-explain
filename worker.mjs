@@ -837,7 +837,8 @@ const orbioDeps = env => ({db: env?.QDB, fetcher: orbioFetch, clock: () => Date.
 // A holder's budget call: with a signature it sets the budget; without, it returns the text to sign.
 const orbioBudgetCall = (n, b, deps) => b?.signature ? orbioBudget(n, b, deps) : orbioBudgetText(n, b || {}, deps);
 // cat_texel (texel.mjs): Texel works a holder pays for, proven and kept on the Cat's record. The City never pays.
-const texelDeps = env => ({db: env?.QDB, fetcher: (...a) => fetch(...a), clock: () => Date.now(), facts: n => catFacts(String(n)),
+// caller: the client address (cf-connecting-ip), which texel.mjs hashes, so quote caps count each caller's own quotes.
+const texelDeps = (env, caller = null) => ({db: env?.QDB, caller, fetcher: (...a) => fetch(...a), clock: () => Date.now(), facts: n => catFacts(String(n)),
   // an ordinary key (no code, or an EIP-7702 delegation) can sign EIP-3009; a contract wallet cannot
   isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
   rpc: calls => rpcBatch(calls, OFFICIAL), signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
@@ -880,14 +881,14 @@ async function recordActionCall(n, a, origin, env) {
   else { recordCache.delete(key); await globalThis.caches?.default?.delete(recordKey(key)).catch(() => {}); }
   return {...r, wallet, record: `${origin}/cat/${key}/record`};
 }
-async function legTool(name, a, origin, env, runtime = false) {
+async function legTool(name, a, origin, env, runtime = false, caller = null) {
   const n = String(a?.cat ?? '');
   if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : a?.budget ? orbioBudgetCall(n, a.budget, orbioDeps(env))
     : a?.credit ? orbioCredit(n, a.credit, orbioDeps(env)) : orbioStatus(n, orbioDeps(env));
   if (name === 'cat_orbio_ask') return orbioAsk(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_orbio_tool') return orbioTool(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_sets') return setsCall(n, a || {}, orbioDeps(env), runtime);
-  if (name === 'cat_texel') return texelCall(n, a || {}, texelDeps(env), {runtime});
+  if (name === 'cat_texel') return texelCall(n, a || {}, texelDeps(env, caller), {runtime});
   if (name === 'cat_portal') return portalCall(n, a || {});
   if (name === 'record_action') return recordActionCall(n, a || {}, origin, env);
   if (name === 'cat_legs') return legsOf(n, env);
@@ -2438,7 +2439,7 @@ async function routeRequest(req, env, ctx) {
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
         if (req.method === 'GET') return out(await texelCall(c[1], url.searchParams.get('read') ? {read: url.searchParams.get('read')} : {}, texelDeps(env)));
-        if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await texelCall(c[1], body && typeof body === 'object' ? body : {}, texelDeps(env), {runtime: isRuntime(req, env)})); }
+        if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await texelCall(c[1], body && typeof body === 'object' ? body : {}, texelDeps(env, req.headers.get('cf-connecting-ip')), {runtime: isRuntime(req, env)})); }
         return out({error: 'GET /cat/N/texel (pieces; ?read=job) · POST /cat/N/texel {kind, prompt, …} for a quote, {job, signature} to pay, {prove: {output, tx, at, signature}}'}, 405);
       } catch (e) { return out({error: e.message, custody: false, ...(e.price ? {price: e.price} : {}), ...(e.sign ? {sign: e.sign, at: e.at} : {})},
         [400, 401, 402, 403, 404, 409, 410, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
@@ -2761,7 +2762,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
-      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env)); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env), req.headers.get('cf-connecting-ip')); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && ECON_TOOLS.some(t=>t.name===m.params?.name)) {
