@@ -86,6 +86,7 @@ import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
 import {guardPass, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
+import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
 import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
@@ -3049,12 +3050,17 @@ async function routeRequest(req, env, ctx) {
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
       if (pt.route === 'send-check' && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
-      const perk = await Promise.race([guardFor(pt.route, q), new Promise(r => setTimeout(() => r('slow'), 8000))]);
-      if (perk === 'slow') return ok({content: [{type: 'text', text: 'PENDING: still checking whether this wallet reads free (JazzCat or $JAZZ holder) and reading its history. Ask again in about 30 seconds. Nothing was charged.'}], isError: true, structuredContent: {pending: true, retryAfter: 30}});
-      if (perk) {
-        try { const j = {...await run[0](q, ctx), payment: guardPaid(perk)}; return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j}); }
-        catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
-      }
+      // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
+      // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).
+      const free = await freeRead({guard: GUARD[pt.route] ? () => guardFor(pt.route, q) : null, holder: req.headers.get('x-jazz-holder') ? () => holderPass(req) : null,
+        run: () => run[0](q, ctx), incomplete: incompleteRead, guardPaid,
+        holderPaid: pass => ({paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}),
+        refundGuard: g => refundGuardRead(HOLDER_ENV, g.wallet, g.day), refundHolder: h => refundHolderRead(HOLDER_ENV, h.address, h.day)});
+      if (free?.result) return ok({content: [{type: 'text', text: JSON.stringify(free.result)}], structuredContent: free.result});
+      if (free?.error) return ok({content: [{type: 'text', text: free.error + ' (your free read was given back)'}], isError: true});
+      if (free?.incomplete) { const j = {error: incompleteText(free.incomplete), missing: missingParts(free.incomplete), freeReadReturned: true, note: 'Not counted: call again.'};
+        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: true}); }
+      if (free?.pending) return ok({content: [{type: 'text', text: 'PENDING: still checking whether this wallet reads free (JazzCat or $JAZZ holder) and reading its history. Ask again in about 30 seconds. Nothing was charged.'}], isError: true, structuredContent: {pending: true, retryAfter: 30}});
       const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
       let terms;
       try { terms = await paidTerms(resource, run[1]); } catch { terms = null; }
