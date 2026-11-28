@@ -109,3 +109,14 @@ test('review round 1: a failed schedule read is never "no schedules"; a stop tha
   const sameOne = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'JAZZ'}}]}, city({enrolled: true, schedules: running}).deps);
   assert.deepEqual(sameOne.change.steps.map(s => s.id), ['modes'], 'the same set, cadence and args is already running');
 });
+
+test('P1-6: cat_mode signs the daily cap into the modes; out-of-range caps are refused; now shows the ledger', async () => {
+  assert.throws(() => cleanChange({mode: 'auto', cap: 26}), /cap is the daily cap/);
+  assert.throws(() => cleanChange({mode: 'auto', cap: -1}), /cap is the daily cap/);
+  const r = await catMode({cat: 1, mode: 'auto', cap: 2}, city({enrolled: true}).deps);
+  assert.equal(r.change.steps[0].post.body.params.maxSpendUsdgPerDay, 2); assert.match(r.change.steps[0].what, /Daily cap across every spend: \$2/);
+  const c = city(); const w = c.deps.worker;
+  c.deps.worker = async p => p === '/cat/1/spend' ? {day: '2026-11-28', cap: '2.00', spent: {orbio: '0.50', other: '0.25', total: '0.75'}, left: '1.25', rule: 'x'} : w(p);
+  const now = await catMode({cat: 1}, c.deps);
+  assert.deepEqual(now.now.spend.spent, {orbio: '0.50', other: '0.25', total: '0.75'}); assert.equal(now.now.spend.left, '1.25');
+});

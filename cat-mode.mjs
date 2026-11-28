@@ -17,10 +17,11 @@ export const DEFAULT_LANES = ['reads', 'qa'];
 export const SET_NAMES = ['research', 'pulse', 'wallet', 'token', 'portrait'];
 export const EVERY = ['6h', '12h', 'daily', 'weekly'];
 // v0 caps for a budget set through cat_mode (lower than the endpoint's own limits on purpose).
-export const V0 = {daily: 5, monthly: 50, perCall: 0.25, sets: 3};
+export const V0 = {daily: 5, monthly: 50, perCall: 0.25, sets: 3, cap: 25};
 export const LIMITS = 'Auto mode never spends from the Cat\'s wallet and never trades: the City holds no key. Its only spend is your own ' +
   'Orbio credit, inside the budget you sign. City Jobs pay into the Cat\'s own wallet. It all ends when the Cat changes hands; ' +
-  'manual mode stops it at the next round (10 minutes). Auto mode is not staking: a Cat is paid only for work it does.';
+  'manual mode stops it at the next round (10 minutes). A daily cap you sign covers every spend the City makes for the Cat (Orbio, jobs, trades, gas), ' +
+  'enforced before each one; with no cap, nothing but the Orbio budget spends. Auto mode is not staking: a Cat is paid only for work it does.';
 
 const fail = (m, code = 400) => Object.assign(Error(m), {code});
 const catNum = c => { const n = Number(c); if (!Number.isInteger(n) || n < 1 || n > 5678) throw fail('cat is a JazzCat number, 1 to 5,678.'); return n; };
@@ -54,16 +55,19 @@ export function cleanChange(a = {}) {
     if (out.perCall > out.daily || out.daily > out.monthly) throw fail('budget: perCall ≤ daily ≤ monthly.');
     budget = out;
   }
-  return {mode, lanes, sets: cleanSets, budget};
+  let cap = null;
+  if (a.cap != null) { cap = Number(a.cap); if (!(Number.isFinite(cap) && cap >= 0 && cap <= V0.cap)) throw fail(`cap is the daily cap in USD across every spend, 0 to ${V0.cap} through cat_mode.`); }
+  return {mode, lanes, sets: cleanSets, budget, cap};
 }
 
 // deps: {site(path) → JSON (newjazzcity.pages.dev), worker(path) → JSON (this worker's own routes), origin}. GET only.
 export async function catMode(args = {}, deps) {
   const cat = catNum(args.cat);
   const change = args.mode == null ? null : cleanChange(args);
-  const [modesNow, cats, sets, budget] = await Promise.all([
+  const [modesNow, cats, sets, budget, spend] = await Promise.all([
     deps.site(`/api/city/modes?cat=${cat}`), deps.site('/api/city/cats').catch(() => null),
-    deps.worker(`/cat/${cat}/sets`).catch(() => null), deps.worker(`/cat/${cat}/orbio/budget`).catch(() => null)]);
+    deps.worker(`/cat/${cat}/sets`).catch(() => null), deps.worker(`/cat/${cat}/orbio/budget`).catch(() => null),
+    deps.worker(`/cat/${cat}/spend`).catch(() => null)]);
   if (!modesNow?.holder) throw fail(modesNow?.error || 'Could not read who controls this Cat right now.', 503);
   const holder = modesNow.holder, row = (cats?.cats || []).find(c => Number(c.cat) === cat);
   const enrolled = !!(row && row.active && shortOf(row.holder) === shortOf(holder) && Date.parse(row.until) > Date.now());
@@ -74,7 +78,8 @@ export async function catMode(args = {}, deps) {
   const jobsOn = enrolled && (lanes == null || lanes.length > 0);
   const now = {mode: jobsOn || schedules.length ? 'auto' : 'manual', holder, epoch: modesNow.epoch,
     jobs: {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})},
-    sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null};
+    sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null,
+    spend: spend && !spend.error ? {day: spend.day, cap: spend.cap, spent: spend.spent, left: spend.left, rule: spend.rule} : null};
   const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
   if (!change) return {...out, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
 
@@ -82,11 +87,12 @@ export async function catMode(args = {}, deps) {
   if (!setsKnown && (change.mode === 'manual' || change.sets.length))
     throw fail(`Could not read JazzCat #${cat}'s set schedules, so this change can't be prepared safely (a running schedule could be missed). Try again in a minute.`, 503);
   const steps = [], keep = modesNow.modes && typeof modesNow.modes === 'object' ? modesNow.modes : {};
-  const params = {...keep, work: change.mode === 'manual' ? [] : change.lanes};
+  const params = {...keep, work: change.mode === 'manual' ? [] : change.lanes, ...(change.cap != null ? {maxSpendUsdgPerDay: change.cap} : {})};
   const m = await deps.site(`/api/city/modes?cat=${cat}&sign=1&params=${encodeURIComponent(JSON.stringify(params))}`);
   if (!m?.message) throw fail('The City did not return the modes text: ' + (m?.error || 'no answer'), 503);
   steps.push({id: 'modes', what: change.mode === 'manual' ? 'The City takes no City Jobs for this Cat (every lane off).' : `City Jobs in these lanes only: ${change.lanes.join(', ')}.`,
     sign: 'personal_sign', message: m.message, post: {url: `${SITE}/api/city/modes`, body: {cat, params: m.params, at: m.at, signature: '<signature>'}}});
+  if (change.cap != null) steps[0].what += ` Daily cap across every spend: $${change.cap}.`;
   if (change.mode === 'auto') {
     if (!enrolled) {
       const e = await deps.site(`/api/city/enroll?cat=${cat}`);
@@ -133,4 +139,5 @@ export const CAT_MODE_TOOL = {name: 'cat_mode', title: 'Put your JazzCat in auto
     mode: {type: 'string', enum: ['auto', 'manual'], description: 'leave out to read the mode'},
     lanes: {type: 'array', items: {type: 'string', enum: LANES}, description: `auto: City Job lanes (default ${DEFAULT_LANES.join(', ')})`},
     sets: {type: 'array', maxItems: V0.sets, items: {type: 'object', required: ['set', 'every'], properties: {set: {type: 'string', enum: SET_NAMES}, every: {type: 'string', enum: EVERY}, args: {type: 'object'}}}, description: 'auto: sets to play on a schedule'},
-    budget: {type: 'object', properties: {daily: {type: 'number'}, monthly: {type: 'number'}, perCall: {type: 'number'}}, description: `auto: Orbio budget in USD (at most $${V0.daily}/day, $${V0.monthly}/month, $${V0.perCall}/call here)`}}}};
+    budget: {type: 'object', properties: {daily: {type: 'number'}, monthly: {type: 'number'}, perCall: {type: 'number'}}, description: `auto: Orbio budget in USD (at most $${V0.daily}/day, $${V0.monthly}/month, $${V0.perCall}/call here)`},
+    cap: {type: 'number', minimum: 0, maximum: V0.cap, description: `auto: the daily cap in USD across every spend the City makes for the Cat (Orbio, jobs, trades, gas), at most $${V0.cap} here`}}}};

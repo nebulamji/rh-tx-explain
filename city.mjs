@@ -6,7 +6,8 @@
 //   4. read each locked job's Bull agreement from the chain: released or refunded;
 //   5. write the round's report.
 // A Cat's modes (site-v2 /api/city/modes, signed by its holder and bound to its control epoch) limit which kinds of work it
-// takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay and kittens are reported, not enforced, here.
+// takes; modes set under an earlier epoch are void. maxSpendUsdgPerDay is enforced by spend-ledger.mjs before every spend the
+// City makes for a Cat (this round itself spends nothing); kittens is reported, not enforced, here.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 import {tierOf} from './tiers.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';

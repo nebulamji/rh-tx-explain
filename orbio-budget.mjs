@@ -1,4 +1,5 @@
 import {siweText, NEVER} from './siwe-text.mjs';
+import {combinedCondition} from './spend-ledger.mjs';
 // Spend control for Sign in with Orbio (orbio.mjs). KB 11-25: "we don't want someone burning 50,000 credits on one call."
 // Every Orbio call a Cat makes is capped twice: by max_cost, which Orbio enforces before it runs anything, and by its
 // holder's own budget (daily, monthly and per call, in USD, signed like connect), which the City enforces before it
@@ -95,13 +96,16 @@ export async function saveBudget(db, cat, ctl, b, at) {
 }
 
 // Reserve a call's whole cap, in one statement that holds only if the day and the month still have room.
-export async function reserve(db, {cat, holder, kind, name, maxCost, feeBps, via, now, budget}) {
+// cap (micro-USD, optional): the holder's signed daily cap across every kind of spend (spend-ledger.mjs), checked in the
+// same statement.
+export async function reserve(db, {cat, holder, kind, name, maxCost, feeBps, via, now, budget, cap = null}) {
   await db.prepare(SPEND_SQL).run(); await db.prepare(SPEND_INDEX_SQL).run();
   const c = charged(maxCost, feeBps), h = lower(holder);
   if (c > budget.perCall) return null;
   const sum = `(SELECT COALESCE(SUM(${CHARGED_SQL}),0) FROM njc_orbio_spend WHERE cat=? AND holder=? AND at>=?)`;
-  const r = await db.prepare(`INSERT INTO njc_orbio_spend(cat,holder,at,kind,name,max_cost,cost,ok,fee_bps,via) SELECT ?,?,?,?,?,?,NULL,NULL,?,? WHERE ${sum} + ? <= ? AND ${sum} + ? <= ?`)
-    .bind(Number(cat), h, now, kind, name, maxCost, feeBps, via, Number(cat), h, dayStart(now), c, budget.daily, Number(cat), h, monthStart(now), c, budget.monthly).run();
+  const extra = cap == null ? {sql: '', binds: []} : combinedCondition(cat, h, now, c, cap);
+  const r = await db.prepare(`INSERT INTO njc_orbio_spend(cat,holder,at,kind,name,max_cost,cost,ok,fee_bps,via) SELECT ?,?,?,?,?,?,NULL,NULL,?,? WHERE ${sum} + ? <= ? AND ${sum} + ? <= ?${extra.sql}`)
+    .bind(Number(cat), h, now, kind, name, maxCost, feeBps, via, Number(cat), h, dayStart(now), c, budget.daily, Number(cat), h, monthStart(now), c, budget.monthly, ...extra.binds).run();
   return r?.meta?.changes === 1 ? Number(r.meta.last_row_id) : null;
 }
 // ok 1: done, at Orbio's cost (null: Orbio did not say, so the cap stays charged). ok 0 with cost 0: Orbio refused

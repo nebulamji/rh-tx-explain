@@ -912,3 +912,24 @@ test('GET disconnect hands the holder the exact text to sign; signing it ends th
   const r = await orbioDisconnect('7', {at: d.at, signature: f.sign(HOLDER, d.sign)}, f.deps);
   assert.equal(r.connected, false); assert.equal((await orbioStatus('7', f.deps)).connected, false);
 });
+
+// P1-6: the holder's signed daily cap (cat_modes.maxSpendUsdgPerDay) covers Orbio and every other spend together.
+test('daily cap: a signed cap refuses an Orbio call its own budget would allow, and other spends count against it', async t => {
+  const {reserveSpend} = await import('./spend-ledger.mjs');
+  const f = fixture(t); await connected(f);
+  const cap = usd => { f.db.exec('CREATE TABLE IF NOT EXISTS cat_modes (cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, epoch TEXT NOT NULL, params TEXT NOT NULL, signature TEXT NOT NULL, updated INTEGER NOT NULL)');
+    f.db.prepare('INSERT OR REPLACE INTO cat_modes VALUES (7,?,?,?,?,0)').run(HOLDER, FP1, JSON.stringify({maxSpendUsdgPerDay: usd}), '0x'); };
+  cap(0.25);
+  await orbioTool('7', {name: 'media.image', arguments: {prompt: 'one'}}, f.deps, {runtime: true}); // $0.25 at its cap: the whole day's cap
+  await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'two'}}, f.deps, {runtime: true}),
+    e => e.status === 402 && /daily cap \(\$0\.25/.test(e.message) && /resets at 00:00 UTC/.test(e.message));
+  assert.equal(spent(f).length, 1, 'the refused call never reached Orbio');
+  // Another Cat-day: a $0.25 job reserved first uses the whole $0.25 cap, so no Orbio call runs.
+  const g = fixture(t); await connected(g);
+  g.db.exec('CREATE TABLE IF NOT EXISTS cat_modes (cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, epoch TEXT NOT NULL, params TEXT NOT NULL, signature TEXT NOT NULL, updated INTEGER NOT NULL)');
+  g.db.prepare('INSERT OR REPLACE INTO cat_modes VALUES (7,?,?,?,?,0)').run(HOLDER, FP1, JSON.stringify({maxSpendUsdgPerDay: 0.25}), '0x');
+  const r = await reserveSpend(g.deps.db, {cat: 7, ctl: {holder: HOLDER, fingerprint: FP1}, kind: 'job', ref: 'job:x', micro: 250_000, now: g.now});
+  assert.ok(r.seq);
+  await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'three'}}, g.deps, {runtime: true}), e => e.status === 402 && /daily cap/.test(e.message));
+  assert.equal(spent(g).length, 0);
+});
