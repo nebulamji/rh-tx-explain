@@ -104,3 +104,13 @@ test('cat_orbio is a destructive action (its credit mode spends the holder\'s US
   const {ACTIONS} = await import('./worker.mjs');
   assert.equal(ACTIONS.cat_orbio, true);
 });
+
+// Merged with main 11-28: the tools main added since #242. cat_name acts (signature + an unsigned $JAZZ burn transfer)
+// only with name, clear or tx; agent_flow, agent_flow_full (a paid read) and cat_graph only read.
+test('main\'s new tools: cat_name is a destructive acting mode; agent_flow, agent_flow_full and cat_graph read', async () => {
+  const {isActionCall, ACTION_MODES} = await import('./worker.mjs');
+  assert.equal(ACTION_MODES.cat_name.destructive, true);
+  assert.equal(isActionCall('cat_name', {cat: 1}), false, 'reading a name is not an action');
+  for (const a of [{cat: 1, name: 'Bird'}, {cat: 1, clear: true}, {cat: 1, tx: '0x' + 'a'.repeat(64)}]) assert.equal(isActionCall('cat_name', a), true, JSON.stringify(a));
+  for (const n of ['agent_flow', 'agent_flow_full', 'cat_graph']) assert.equal(isActionCall(n, {}), false, n);
+});

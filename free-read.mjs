@@ -27,9 +27,11 @@ async function one(start, giveBack, paidAs, {run, incomplete, budgetMs, waitUnti
   return {result: {...result, payment: paidAs(got)}};
 }
 
-export async function freeRead({guard, holder, run, incomplete = () => false, guardPaid, holderPaid, refundGuard, refundHolder, budgetMs = 8000, waitUntil = null}) {
+export async function freeRead({guard, holder, cat = null, run, incomplete = () => false, guardPaid, holderPaid, catPaid, refundGuard, refundHolder, refundCat, budgetMs = 8000, waitUntil = null}) {
   const o = {run, incomplete, budgetMs, waitUntil};
   if (guard) { const g = await one(guard, refundGuard, guardPaid, o); if (g) return g; }
   if (holder) { const h = await one(holder, refundHolder, holderPaid, o); if (h) return h; }
+  // agent_flow_full (laptop 11-28): a JazzCat holder's free full read, after the $JAZZ holder key.
+  if (cat) { const c = await one(cat, refundCat, catPaid, o); if (c) return c; }
   return null;
 }
