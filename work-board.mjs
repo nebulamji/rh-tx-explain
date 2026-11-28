@@ -57,12 +57,15 @@ export async function readCityWork(db){
   if(!db)return {status:'unavailable',jobs:[]};
   // lane was added 11-24; a database without the column yet answers without it.
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
-  const {results}=await q('id,title,amount,asset,hire_cat,lane').catch(()=>q('id,title,amount,asset,hire_cat'));
+  // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
+  // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
+  const {results}=await q('id,title,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,amount,asset,hire_cat,lane')).catch(()=>q('id,title,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
   const jobs=results.map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
-    ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{})};
+    ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
+    ...(j.mode==='swarm'&&Number.isFinite(Number(j.created))&&Number(j.expiry_hours)>0?{closes:new Date(Number(j.created)+Number(j.expiry_hours)*3600e3).toISOString()}:{})};
   });
   return {status:'observed',jobs};
  }catch{return {status:'unavailable',jobs:[]};}

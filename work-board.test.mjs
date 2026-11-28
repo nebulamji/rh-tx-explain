@@ -102,3 +102,12 @@ test('City source (Codex review round 2): open counts only rows the board projec
  const off=projectWorkBoard(null,{now,city:{status:'unavailable',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
  assert.equal(off.open,0);
 });
+test('City source (Codex review round 4): a swarm job past its entry deadline is expired, not open',async()=>{
+ const now=Date.now(),h=3600e3,rows=[{id:'aaaaaaaaaaa1',title:'Swarm A',amount:'5',asset:'USDG',mode:'swarm',created:now-50*h,expiry_hours:48},
+  {id:'aaaaaaaaaaa2',title:'Swarm B',amount:'5',asset:'USDG',mode:'swarm',created:now-h,expiry_hours:48},{id:'aaaaaaaaaaa3',title:'Plain',amount:'5',asset:'USDG',created:now-50*h,expiry_hours:48}];
+ const city=await readCityWork({prepare:()=>({all:async()=>({results:rows})})});
+ const b=projectWorkBoard(null,{now,city}),c=b.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,3);assert.equal(c.open,2,'the closed swarm job is not open');
+ assert.ok(b.expired.some(r=>r.title==='Swarm A'),'it projects as expired');
+ assert.ok(b.jobs.some(r=>r.title==='Swarm B')&&b.jobs.some(r=>r.title==='Plain'),'an open swarm and a plain job (no swarm deadline) stay open');
+});
