@@ -13,6 +13,7 @@
 //               into one head; with paid work and released City Jobs it reads paid -> settled -> spent
 //   works:      every piece the Cat made on Texel (texel.mjs worksLedger): paid by its holder, fingerprinted, checked on
 //               chain and proven (texel-proof/1), in order, hashed into one head
+//   dues:       the City round's dues (city-dues.mjs): Cat Calls ON days paid in $JAZZ to JazzFeeFlow, burned
 // A token counts as USD only at what a pool could pay; a negotiated mark is shown, never added to a total.
 import {rheilonSection} from './rheilon.mjs';
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
@@ -31,7 +32,7 @@ const sum = rows => Math.round(rows.reduce((t, r) => t + Number(r.amount || 0), 
 const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[1] || null;
 // rows: this Cat's Book rows; income: incomeRead of the Cat's own wallet (or {error}); title: the public title's data (or
 // null); tokenPaid: token_payments rows naming this Cat; inKind: IN_KIND[cat].
-export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, walletActions = null, rheilon = undefined, works = undefined, at = new Date().toISOString()}) {
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {
   // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
   const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
   const byAsset = js => js.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {});
@@ -74,6 +75,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       count: walletActions.length, verified: walletActions.filter(a => a.verified).length, ...(walletActions.discovery === 'unavailable' ? {discovery: 'the on-chain trade search did not answer this time; house-recorded rows only'} : {}), actions: [...walletActions]} : {error: 'not read'},
     ...(rheilon === undefined ? {} : {rheilon: rheilonSection(rheilon)}), // partner products the Cat uses as a customer
     ...(works === undefined ? {} : {works: works ? {source: 'njc_texel_works: pieces this Cat made on Texel (texel.run), each paid by its holder\'s own wallet in USDG on Robinhood Chain', ...works} : {error: 'not read'}}),
+    ...(dues === undefined ? {} : {dues: dues ? {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days at $0.25 a day in $JAZZ sent to JazzFeeFlow and burned. A Cat takes new work in the round only while its days are paid', ...dues} : {error: 'not read'}}),
     compute: compute ? {source: 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through New Jazz City\'s Orbio app', ...compute} : {error: 'not read'},
     flow: {order: 'paid -> settled -> spent',
       paid: {usdg: sum(paid), source: 'paidWork (the Book)'},
