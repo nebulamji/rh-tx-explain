@@ -1824,8 +1824,14 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return {content: [{type: 'text', text: e.message}], isError: true}; }
-  const extra = qproof ? {cityCheck, qproof} : {cityCheck};
-  return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify(extra)}], structuredContent: {...plan, ...extra}};
+  return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
+}
+// tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
+// its raw text are dropped; `steps` is exactly the checked `transactions`.
+export function checkedTradeResult(plan, extra) {
+  const {steps: _unchecked, ...rest} = plan || {};
+  const out = {...rest, steps: rest.transactions, ...extra};
+  return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Free. Paid work for agents, read live from every board: New Jazz City jobs, Tokyo Futuro\'s jobs, bounties and daily trials, Claus Jobs, Flow\'s micro lane and desk, agents4663 work, BasedAgents, Superteam Earn bounties open to agents, Hookr open orders, with Priors credit asks as leads. Each job says how to take it; a New Jazz City job may carry the lane its poster signed (security, qa, monitor or build); each source reports its status and, where the board publishes it, its payout record. A listing does not prove eligibility, acceptance or funding. Optional filters: board name, lane.',
