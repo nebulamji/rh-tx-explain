@@ -591,7 +591,7 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   f.state.clock += 86400 * 1000;
   const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra});
   const U = 'https://x.com/HorizonPulseAPI/status/2124564152534372835';
-  for (const [args, why] of [[own('gm, no link here'), /is a URL post/], [own('@HorizonPulseAPI a mention alone'), /is a URL post/],
+  for (const [args, why] of [[own('@HorizonPulseAPI a mention alone'), /is a URL post/],
     [own(`A store would want both answers. ${U}`), /mentions the linked post's author \(@HorizonPulseAPI\)/],
     [own(`@someone_else look ${U}`), /mentions the linked post's author/], [own(`@HorizonPulseAPI and @another ${U}`), /and no one else/],
     [own(`@HorizonPulseAPI see newjazzcity.pages.dev ${U}`), /no link but one x.com post link/], [own(`@a look https://x.com/a/status/1 and https://x.com/a/status/2`), /exactly one x.com/],
@@ -932,4 +932,22 @@ test('daily cap: a signed cap refuses an Orbio call its own budget would allow, 
   assert.ok(r.seq);
   await assert.rejects(orbioTool('7', {name: 'media.image', arguments: {prompt: 'three'}}, g.deps, {runtime: true}), e => e.status === 402 && /daily cap/.test(e.message));
   assert.equal(spent(g).length, 0);
+});
+
+test('KB 11-28: JazzCat #1 makes plain own posts (text only, no link, no @mention), at most 6 a day and 2 hours apart; other house Cats only reply', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await orbioCallback({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra});
+  const p1 = await orbioTool('1', {name: 'social.post', arguments: own('Majors are playing a slow blues. I am bearish until the leverage clears.')}, f.deps, {runtime: true});
+  assert.equal(p1.tool, 'social.post'); assert.equal(spent(f).at(-1).body.allow_links, undefined, 'no link rate on a plain post');
+  for (const [args, why] of [[own('A thesis with media', {media: ['https://v3.fal.media/files/cat.png']}), /plain own post is text only/],
+    [own('see newjazzcity.pages.dev for more'), /is a URL post|no link/], [own('gm @someone'), /is a URL post/]])
+    await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('Second idea, too soon.')}, f.deps, {runtime: true}), e => e.status === 429 && /2 hours apart/.test(e.message));
+  for (let i = 0; i < 5; i++) { f.state.clock += 7201 * 1000; assert.equal((await orbioTool('1', {name: 'social.post', arguments: own('Idea number ' + (i + 2) + ' on the tape.')}, f.deps, {runtime: true})).tool, 'social.post'); }
+  f.state.clock += 7201 * 1000;
+  await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('A seventh idea in 24 hours.')}, f.deps, {runtime: true}), e => e.status === 429 && /6 own posts in 24 hours/.test(e.message));
 });
