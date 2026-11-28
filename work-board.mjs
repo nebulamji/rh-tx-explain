@@ -72,6 +72,10 @@ export async function readCityWork(db){
 // 6 hours since KB 11-24: 15 minutes was too short for holders to realistically see new work.
 export const FIRST_LOOK_MS=6*60*60_000;
 export const workKey=r=>JSON.stringify([r.board,r.url,r.title]);
+// Outside journey (11-28): the City's own jobs are a named source like every other board, read live or not, with their open
+// count, so an agent can tell "read, 0 open" from "not read". The bounties sit on the site board and /relay/ (holders).
+export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.dev/api/jobs',bounties:'https://newjazzcity.pages.dev/relay/ (holders only)'};
+const citySource=(city,fresh,rows)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,...(fresh?{}:{error:'unavailable'})}]:[];
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
@@ -85,7 +89,7 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)),held=work.length-jobs.length;
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
   count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
-  expired:select('expired'),held:select('held'),sources:list(cache?.sources)??[],coverage:{cached:fresh?'observed':'unavailable-or-stale',
+  expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.',
   untrusted:{fields:UNTRUSTED_FIELDS,note:UNTRUSTED_NOTE}};

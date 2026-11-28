@@ -24,3 +24,15 @@ test('an unavailable cache is explicit and a malformed board filter is refused',
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:{}}}})}),missing,ctx);
  assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);globalThis.fetch=realFetch;
 });
+test('outside journey: the MCP board says it read New Jazz City and how many City Jobs are open, and where the bounties are',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)};
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:'New Jazz City'}}})}),env,ctx);
+ const res=(await mcp.json()).result,text=res.content[0].text;
+ assert.match(text,/No current source-reported paid work/);
+ assert.match(text,/New Jazz City: read live, 0 open City Jobs\. Bounties: https:\/\/newjazzcity\.pages\.dev\/relay\/ \(holders only\)\./);
+ assert.equal(res.structuredContent.sources.find(s=>s.name==='New Jazz City').ok,true);
+ const tools=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),env,ctx);
+ const board=(await tools.json()).result.tools.find(t=>t.name==='jobs_board');
+ assert.match(board.inputSchema.properties.holder.description,/6 hours first/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
+ await Promise.all(effects);
+});

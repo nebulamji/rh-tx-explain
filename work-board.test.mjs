@@ -65,3 +65,13 @@ test('work lanes: only a lane the poster signed counts; other boards carry none,
  const c2=await readCityWork(old);
  assert.equal(c2.status,'observed');assert.equal(c2.jobs[0].lane,undefined);
 });
+test('outside journey: the City is a named source, read with its open count, or marked unavailable; absent when not asked',()=>{
+ const on=projectWorkBoard(null,{now,city:{status:'observed',jobs:[r({board:'New Jazz City'}),r({board:'New Jazz City',title:'two'})]}});
+ const c=on.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.ok,true);assert.equal(c.rows,2);assert.equal(c.read,'https://newjazzcity.pages.dev/api/jobs');assert.match(c.bounties,/relay/);
+ const off=projectWorkBoard(null,{now,city:{status:'unavailable',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(off.ok,false);assert.equal(off.rows,0);assert.equal(off.error,'unavailable');
+ const zero=projectWorkBoard(null,{now,city:{status:'observed',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(zero.ok,true);assert.equal(zero.rows,0,'read, 0 open: distinguishable from not read');
+ assert.equal(projectWorkBoard(null,{now}).sources.some(s=>s.name==='New Jazz City'),false);
+});
