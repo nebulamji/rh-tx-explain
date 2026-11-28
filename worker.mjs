@@ -179,7 +179,9 @@ const meta = new Map(); let lastErr = null;
 async function prefetch(addrs) {
   const need = [...new Set(addrs)].filter(a => !meta.has(a));
   const cache = globalThis.caches?.default;
-  for (const a of [...need]) { const hit = cache && await cache.match('https://meta.cache/' + a); if (hit) { meta.set(a, await hit.json()); need.splice(need.indexOf(a), 1); } }
+  // Codex #260: a v2 key, so entries cached raw by an older version are never read; a hit is cleaned again anyway.
+  for (const a of [...need]) { const hit = cache && await cache.match('https://meta.cache/v2/' + a); if (hit) { const h = await hit.json().catch(() => null);
+    if (h) { const sy = untrustedMeta(h.symbol, 24), nm = untrustedMeta(h.name, 64); meta.set(a, {...h, symbol: sy.v || a, name: nm.v}); need.splice(need.indexOf(a), 1); } } }
   if (!need.length) return;
   const res = await rpcBatch(need.flatMap(a => [['eth_call', [{to: a, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: a, data: '0x06fdde03'}, 'latest']], ['eth_call', [{to: a, data: '0x313ce567'}, 'latest']]])).catch(e => (lastErr = e.message, []));
   for (const [i, a] of need.entries()) { const [sym, name, dec] = [res[i * 3], res[i * 3 + 1], res[i * 3 + 2]];
@@ -187,14 +189,17 @@ async function prefetch(addrs) {
     // removed, instruction-like text is withheld, and both are kept short.
     const sy = untrustedMeta(decodeString(sym), 24), nm = untrustedMeta(decodeString(name), 64);
     const m = {symbol: sy.v || a, name: nm.v, decimals: dec && dec !== '0x' ? Number(BigInt(dec)) : null, ...(sy.changed || nm.changed ? {cleaned: true} : {})};
-    meta.set(a, m); if (cache && (sym || name)) await cache.put('https://meta.cache/' + a, new Response(JSON.stringify(m), {headers: {'cache-control': 'max-age=86400'}})); }
+    meta.set(a, m); if (cache && (sym || name)) await cache.put('https://meta.cache/v2/' + a, new Response(JSON.stringify(m), {headers: {'cache-control': 'max-age=86400'}})); }
 }
 async function token(a) { if (!meta.has(a)) await prefetch([a]); return meta.get(a); }
 export function untrustedMeta(raw, max) {
   if (raw == null) return {v: null, changed: false};
-  const sc = scrubUntrusted(String(raw));
+  // Codex #260: normalize first (hidden and non-printable characters out), so removing them can't rebuild an instruction
+  // after the check; then the instruction check on the normalized text; then the length cap.
+  const norm = String(raw).normalize('NFKC').replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim();
+  const sc = scrubUntrusted(norm);
   if (sc.withheld) return {v: null, changed: true};
-  const v = String(sc.text).replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const v = String(sc.text).slice(0, max);
   return {v: v || null, changed: v !== raw};
 }
 // tg-4d deep review §10.2: what explain_transaction warns about before anything else: a blocklisted token or party, and a
