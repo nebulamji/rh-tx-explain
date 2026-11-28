@@ -2221,11 +2221,11 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
     so && {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), ...so, feePayer: SOL_FEEPAYER}].filter(Boolean);
   const cert = certPayee(cityWallet), certPrice = CERT_PRICE_MICRO / 1e6;
   return {x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
-    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged.',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
     receivers: owner === 'house' ? 'house: Cat #1 is held by New Jazz City' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
-    resources: PAID_TOOLS.map(t => ({resource: `${origin}/x402/${t.route}?${qs(t)}`, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base, sol]), perCat: `${origin}/x402/${t.route}?${qs(t)}&cat={catId}`, mcp: t.name})),
+    resources: PAID_TOOLS.map(t => ({resource: `${origin}/x402/${t.route}?${qs(t)}`, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base, sol]), perCat: `${origin}/x402/${t.route}?${qs(t)}&cat={catId}`, perCatTerms: 'in that URL\'s own 402', mcp: t.name})),
     cityResources: certificate ? [{resource: origin + '/x402/credit-certificate?cat={cat}', price: String(certPrice),
-      accepts: accepts(certPrice, [{payTo: cert}, {payTo: cert, onlyIf: 'the payee is a plain wallet on Base (the 402 checks)'}, {payTo: SOL_PAYTO}])}] : [],
+      accepts: accepts(certPrice, [{payTo: cert}, {payTo: cert, onlyIf: 'the 402 lists it'}, {payTo: SOL_PAYTO}])}] : [],
     quote: origin + '/quote?token={token}&usd={usd}&chain=robinhood'};
 }
 // Buy on the spot: any wallet (an agent's browser or a person's) picks a read, signs one USDG authorization, and gets the

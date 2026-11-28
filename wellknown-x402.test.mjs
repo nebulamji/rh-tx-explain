@@ -18,6 +18,7 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
     const r = w.resources.find(x => x.resource.startsWith(`${O}/x402/${t.route}?`));
     assert.ok(r, t.route + ' listed'); assert.equal(r.priceUsd, t.price); assert.equal(r.mcp, t.name);
     assert.ok(r.perCat.endsWith('&cat={catId}') && r.perCat.startsWith(r.resource), 'per Cat keeps the read\'s own arguments');
+    assert.equal(r.perCatTerms, 'in that URL\'s own 402', 'accepts are the default URL\'s; a per-Cat URL\'s terms are in its 402');
   }
   for (const route of ['riff', 'agent-flow']) assert.ok(w.resources.some(r => r.resource.includes(`/x402/${route}?`)), route);
 });
