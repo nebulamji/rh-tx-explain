@@ -1743,9 +1743,9 @@ const EVERYDAY = ['cat_self', 'njc_self', 'market_entry', 'send_check', 'poison_
 // x-njc-actions: on). destructive = what it prepares can move or redirect money once signed, or it spends a balance.
 // Until the box's own scripts opt in, MCP_ACTIONS=warn lets a named action call through with a notice; MCP_ACTIONS=enforce refuses it.
 export const ACTIONS = Object.freeze({award_job: true, buy_jazz: true, qhooks_trade: true, cat_trade: true, qhooks_launch: true, bull_deal: true, montra_launch: true,
-  pump_launch: true, pons_launch: true, stake_kit_setup: true, stake_kit_tx: true, bull_release: true, cat_bind_leg: true, cat_orbio_ask: true, cat_orbio_tool: true, cat_sets: true, cat_texel: true,
+  pump_launch: true, pons_launch: true, stake_kit_setup: true, stake_kit_tx: true, bull_release: true, cat_bind_leg: true, cat_orbio_ask: true, cat_orbio_tool: true, cat_orbio: true, cat_sets: true, cat_texel: true,
   take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false, relay_cancel: false, cat_call_post: false,
-  cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_portal: false, cat_orbio: false, cat_call_plan: false, relay_message: false});
+  cat_calls_grant: false, call_group: false, cat_register_tx: false, cat_portal: false, cat_call_plan: false, relay_message: false});
 export const isAction = name => Object.prototype.hasOwnProperty.call(ACTIONS, name);
 // holder_pass on a read-only connection under enforce (Codex #242): the pass without its signing texts.
 export const hasSignTexts = out => Array.isArray(out?.next_steps) && out.next_steps.some(x => x?.sign != null);

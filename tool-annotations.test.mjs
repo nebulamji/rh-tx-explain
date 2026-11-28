@@ -97,3 +97,10 @@ test('holder_pass: signing texts only with the opt-in under enforce; the read it
   assert.equal(ro.next_steps[1].at, undefined); assert.deepEqual(ro.next_steps[0], full.next_steps[0]);
   assert.equal(hasSignTexts({next_steps: [{do: 'x'}]}), false);
 });
+
+// Codex #242 (06:17Z): cat_orbio's credit mode prepares USDG approvals and an Exchange buyAndActivate that spends the
+// holder's funds, so the tool is destructive.
+test('cat_orbio is a destructive action (its credit mode spends the holder\'s USDG)', async () => {
+  const {ACTIONS} = await import('./worker.mjs');
+  assert.equal(ACTIONS.cat_orbio, true);
+});
