@@ -21,6 +21,7 @@ import {catRecord, IN_KIND} from './cat-record.mjs';
 import {walletActions as catWalletActions} from './wallet-actions.mjs';
 import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
+import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
@@ -2532,8 +2533,25 @@ async function routeRequest(req, env, ctx) {
     const call = m.method === 'tools/call' ? (m.params?.name === RUN_TOOL.name ? {tool: m.params?.arguments?.name, args: m.params?.arguments?.arguments || {}} : {tool: m.params?.name, args: m.params?.arguments || {}}) : null;
     const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
     const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}) : plansNamed(result)});
-    if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
+    if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
+    // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
+    // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
+    if (m.method === 'prompts/list') return ok({prompts: promptList()});
+    if (m.method === 'prompts/get') { const p = promptGet(m.params?.name, m.params?.arguments); return p.error ? json({jsonrpc: '2.0', id: m.id, error: {code: -32602, message: p.error}}) : ok(p); }
+    if (m.method === 'resources/list') return ok({resources: RESOURCES});
+    if (m.method === 'resources/templates/list') return ok({resourceTemplates: TEMPLATES});
+    if (m.method === 'resources/read') {
+      const r = resourceOf(m.params?.uri), uri = String(m.params?.uri ?? '');
+      if (!r) return json({jsonrpc: '2.0', id: m.id, error: {code: -32002, message: 'Resource not found. resources/list and resources/templates/list name them.'}});
+      try {
+        if (r.kind === 'brief') return ok({contents: [{uri, mimeType: 'text/markdown', text: brief(url.origin)}]});
+        if (r.kind === 'llms') return ok({contents: [{uri, mimeType: 'text/plain', text: llmsTxt(url.origin)}]});
+        if (r.kind === 'tools') return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify([...mcpTools(), FIND_TOOL, RUN_TOOL].map(t => ({name: t.name, title: t.title, description: t.description})))}]});
+        // The same 8.5 s budget as cat_self: a cold read answers pending and finishes in the background (Codex #245).
+        return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify(await catRecordRead(String(r.cat), env, ctx, 8500))}]});
+      } catch { return json({jsonrpc: '2.0', id: m.id, error: {code: -32603, message: 'The read did not answer. Try again in a moment.'}}); }
+    }
     // Cat Calls names (KB 11-26: never "callouts"); the old names still work.
     if (m.method === 'tools/call' && CAT_CALLS_ALIASES[m.params?.name]) m.params = {...m.params, name: CAT_CALLS_ALIASES[m.params.name]};
     // run_tool: the same call as naming the tool directly, so every check and payment path below applies unchanged
