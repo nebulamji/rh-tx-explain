@@ -2476,7 +2476,12 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
     sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
   ]);
   const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
-  let map = null; try { map = JSON.parse(await env.USAGE?.get('jobs:firstSeen') || 'null'); } catch {}
+  const readFirstSeen = () => env.USAGE?.get('jobs:firstSeen');
+  let map = null;
+  try {
+    const stored = await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
+    map = JSON.parse(stored || 'null');
+  } catch {}
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
   // Only the regular board initializes the baseline. Treat listings as holder-first until it does.
   const initializing = seed && !!sourceBudgetMs;

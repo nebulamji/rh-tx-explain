@@ -139,8 +139,8 @@ test('a stalled title or board returns the available reads and a safe next step'
 });
 
 test('wallet-only results and incomplete titles give a usable next step', async () => {
-  const fromWallet = await marketEntry({wallet: WALLET}, deps({title: async () => ({agents: [{agentId: 7622}]})}), {now: NOW});
-  assert.deepEqual(fromWallet.next.call, {tool: 'market_entry', arguments: {id: 7622}});
+  const fromWallet = await marketEntry({wallet: WALLET, lane: 'build'}, deps({title: async () => ({agents: [{agentId: 7622}]})}), {now: NOW});
+  assert.deepEqual(fromWallet.next.call, {tool: 'market_entry', arguments: {id: 7622, lane: 'build'}});
   const incomplete = await marketEntry({id: 7622, payTo: WALLET}, deps({title: async () => title({partial: true})}), {now: NOW});
   assert.equal(incomplete.payee.status, 'stale-title-match');
   assert.match(incomplete.next.do, /Do not pay/);

@@ -74,7 +74,8 @@ export function workView(b, {limit = 5} = {}) {
 }
 
 // Exactly one next step, prepared and unsigned. Danger beats everything; then no identity; then work; then the holder key.
-export function nextStep({subject, title, titleError, payee, work, holder}) {
+export function nextStep({subject, title, titleError, payee, work, holder, lane}) {
+  const filters = lane ? {lane} : {};
   if (payee?.danger) {
     const reason = payee.status === 'blocked-agent-wallet' ? 'The agent wallet itself is on the City blocklist.'
       : payee.status === 'blocked-payee' ? 'The proposed payee is on the City blocklist.'
@@ -87,32 +88,32 @@ export function nextStep({subject, title, titleError, payee, work, holder}) {
       call: {tool: 'agent_title', arguments: subject}};
     if (payee.status === 'stale-title-match')
       return {why: 'payee safety', do: `Do not pay the proposed payee. ${reason} Retry market_entry and independently verify the full address before paying.`,
-        call: {tool: 'market_entry', arguments: {...subject, payTo: payee.payTo.address}}};
+        call: {tool: 'market_entry', arguments: {...subject, ...filters, payTo: payee.payTo.address}}};
     return {why: 'payee safety', do: `Do not pay the proposed payee or use any blocklisted wallet. ${reason} Re-read the agent title and independently verify a safe full address before any send_check or payment.`,
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
   if (titleError?.status === 404 || title?.agents?.length === 0) return {why: 'no ERC-8004 agent found',
     do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, call jobs_board.',
-    call: {tool: 'jobs_board', arguments: {}}};
+    call: {tool: 'jobs_board', arguments: filters}};
   if (title?.agents?.length) return {why: 'choose an agent ID',
     do: 'Choose an agent ID from the wallet lookup and call market_entry with that id to read its full title and payee.',
-    ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId}}} : {})};
+    ...(title.agents.length === 1 ? {call: {tool: 'market_entry', arguments: {id: title.agents[0].agentId, ...filters}}} : {})};
   if (title?.pending) return {why: 'full title pending', do: 'Call agent_title for the full title, then rerun market_entry before relying on the wallet or control.',
     call: {tool: 'agent_title', arguments: subject}};
   if (!title?.fresh) return {why: 'title not fresh', do: 'The agent title is unavailable or stale. Retry market_entry before relying on control, matching a payee, or taking work.',
-    call: {tool: 'market_entry', arguments: subject}};
+    call: {tool: 'market_entry', arguments: {...subject, ...filters}}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
     call: {tool: 'agent_title', arguments: subject}};
-  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: {}}};
+  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: filters}};
   const job = work?.take?.[0];
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
     job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (work.firstLook?.initializing) return {why: 'jobs board still initializing',
-    do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: {}}};
+    do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: filters}};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
-  return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: {}}};
+  return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: filters}};
 }
 
 export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, holderMs = 2500} = {}) {
@@ -134,7 +135,7 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
   if (h) holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass};
   return {schema: 'njc-market-entry/v1', observedAt: new Date(now).toISOString(), subject,
     title: title ? {ok: true, ...title} : {ok: false, error: titleError?.message, status: titleError?.status},
-    payee, work, holder, next: nextStep({subject, title, titleError, payee, work, holder}),
+    payee, work, holder, next: nextStep({subject, title, titleError, payee, work, holder, lane: a.lane}),
     rules: ['Reads only: this signs, pays, posts and trades nothing.', 'A title is a snapshot: check ageMinutes and refreshing before relying on it.',
       'A job listing is what its board reports; fundingVerified and acceptanceVerified say what was checked.', 'Pay only full addresses that exactly match; run send_check first.']};
 }
