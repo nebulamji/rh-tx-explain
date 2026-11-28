@@ -35,7 +35,8 @@ const response=async env=>{
 test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quote',async ()=>{
  const r=await response();
  assert.equal(r.status,402);
- const byNetwork=derive(r.http.accepts);
+ const byNetwork=derive([...(r.http.acceptsRobinhood||[]),...r.http.accepts]); // demand lane: Robinhood Chain sits in acceptsRobinhood
+ assert(r.http.accepts.every(a=>['base','solana'].includes(a.network)));
  assert.equal(byNetwork.get('eip155:4663')[0],CITY);
  assert.equal(byNetwork.get('eip155:4663')[2],'900000');
  assert.equal(derive(r.hdr.accepts).get('eip155:4663')[0],CITY);
@@ -46,7 +47,9 @@ test('real Worker HTTP, MCP, JSON card, and docs are exercised for the house quo
  }else{
   assert.equal(addr(r.mcp.paymentRequired.payTo),CITY);
   assert.equal(r.mcp.paymentRequired.url,r.hdr.resource.url);
-  assert.deepEqual(derive(r.mcp.accepts),byNetwork);
+  // demand lane (x402 MCP transport): structuredContent.accepts is the v2 list, the same terms as the v2 header; the v1 list moved to acceptsV1.
+  assert.deepEqual(derive(r.mcp.accepts),derive(r.hdr.accepts));
+  assert.deepEqual(derive(r.mcp.acceptsV1),byNetwork);
   assert.ok(r.docs.includes(CITY));
   assert.equal(addr(r.root.paid.payTo),CITY);
   assert.match(r.root.by,/26026/); // Cat #1 names its bound agent (bug #5); #26063 is only its earlier registration

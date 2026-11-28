@@ -24,3 +24,36 @@ test('an unavailable cache is explicit and a malformed board filter is refused',
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:{}}}})}),missing,ctx);
  assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);globalThis.fetch=realFetch;
 });
+test('outside journey: the MCP board says it read New Jazz City and how many City Jobs are open, and where the bounties are',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)};
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:'New Jazz City'}}})}),env,ctx);
+ const res=(await mcp.json()).result,text=res.content[0].text;
+ assert.match(text,/No current source-reported paid work/);
+ assert.match(text,/New Jazz City: read live, 0 open City Jobs\. Bounties: https:\/\/newjazzcity\.pages\.dev\/relay\/ \(holders only\)\./);
+ assert.equal(res.structuredContent.sources.find(s=>s.name==='New Jazz City').ok,true);
+ const tools=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),env,ctx);
+ const board=(await tools.json()).result.tools.find(t=>t.name==='jobs_board');
+ assert.match(board.inputSchema.properties.holder.description,/6 hours first \(the open board lists it after that, if it is still open\)/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
+ await Promise.all(effects);
+});
+test('outside journey: City Job #3 shape (1 open, inside the first look): the MCP text says it is held and until when',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)},seenAt=Date.now()-60*60_000,row={id:'d854ab7541a5',title:'Re-derive the agent-flow index',amount:'110700',asset:'JAZZ'};
+ const key=JSON.stringify(['New Jazz City','https://newjazzcity.pages.dev/api/jobs/'+row.id,row.title]);
+ const env3={USAGE:{get:async k=>k==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):k==='jobs:firstSeen'?JSON.stringify({[key]:seenAt}):null,put:async()=>{}},
+  QDB:{prepare:()=>({all:async()=>({results:[row]})})}};
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env3,ctx);
+ const text=(await mcp.json()).result.content[0].text;
+ assert.match(text,new RegExp(`New Jazz City: read live, 1 open City Job, 1 of them held for \\$JAZZ holders \\(the next one is listed for everyone at [A-Z][a-z]{2} \\d{1,2}, \\d{1,2}:\\d{2} [AP]M ET \\(${new Date(seenAt+6*3600e3).toISOString().replace(/\./g,'\\.')}\\)\\)\\.`));
+ await Promise.all(effects);
+});
+
+test('City source (Codex review round 3): records that are not open paid work are counted with a neutral reason',async()=>{
+ const effects=[],ctx={waitUntil:p=>effects.push(p)};
+ const rows=[{id:'aaaaaaaaaaa1',title:'Count transfers',amount:'5',asset:'USDG'},{id:'aaaaaaaaaaa2',title:'worker: Cat #1 round',amount:'5',asset:'USDG'}];
+ const env4={USAGE:{get:async k=>k==='jobs:board'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):null,put:async()=>{}},QDB:{prepare:()=>({all:async()=>({results:rows})})}};
+ const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env4,ctx);
+ const res=(await mcp.json()).result,text=res.content[0].text,c=res.structuredContent.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,2);assert.equal(c.open,1);
+ assert.match(text,/New Jazz City: read live, 1 open City Job \(1 more City record is not open paid work: assigned, participation, expired or held; see structuredContent\)\./);
+ await Promise.all(effects);
+});

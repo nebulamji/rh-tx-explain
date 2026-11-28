@@ -57,12 +57,15 @@ export async function readCityWork(db){
   if(!db)return {status:'unavailable',jobs:[]};
   // lane was added 11-24; a database without the column yet answers without it.
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
-  const {results}=await q('id,title,amount,asset,hire_cat,lane').catch(()=>q('id,title,amount,asset,hire_cat'));
+  // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
+  // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
+  const {results}=await q('id,title,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,amount,asset,hire_cat,lane')).catch(()=>q('id,title,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
   const jobs=results.map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
-    ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{})};
+    ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
+    ...(j.mode==='swarm'&&Number.isFinite(Number(j.created))&&Number(j.expiry_hours)>0?{closes:new Date(Number(j.created)+Number(j.expiry_hours)*3600e3).toISOString()}:{})};
   });
   return {status:'observed',jobs};
  }catch{return {status:'unavailable',jobs:[]};}
@@ -72,6 +75,15 @@ export async function readCityWork(db){
 // 6 hours since KB 11-24: 15 minutes was too short for holders to realistically see new work.
 export const FIRST_LOOK_MS=6*60*60_000;
 export const workKey=r=>JSON.stringify([r.board,r.url,r.title]);
+// Outside journey (11-28): the City's own jobs are a named source like every other board, read live or not, with their open
+// count, so an agent can tell "read, 0 open" from "not read". The bounties sit on the site board and /relay/ (holders).
+export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.dev/api/jobs',bounties:'https://newjazzcity.pages.dev/relay/ (holders only)'};
+// held: how many of the City's open jobs the first look is withholding from this caller, and nextOpensAt, when the next one
+// is listed for everyone (each held job opens FIRST_LOOK_MS after it was first seen). rows and held are both counted over
+// every City row, before any board or lane filter, so the source row always describes the whole source (Codex review 11-28).
+// rows is the raw record count, as for every source; open is the City rows the board projects as work (not assigned,
+// expired or held), the set held is counted from (Codex review round 2).
+const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,...(held.nextOpensAt?{nextOpensAt:held.nextOpensAt}:{})}:{})}]:[];
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
@@ -83,9 +95,15 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const select=kind=>rows.filter(r=>r.kind===kind),work=select('work');
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)),held=work.length-jobs.length;
+ const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh)).filter(r=>r?.kind==='work');
+ // Codex review round 5: a held job that closes before its first look ends (a short swarm deadline) is never listed for
+ // everyone, so it counts as held but never sets nextOpensAt; with none left, no release time is promised.
+ const cityHeldRows=holder?[]:cityWork.filter(early),opensOf=r=>firstSeen[workKey(r)]+FIRST_LOOK_MS;
+ const cityOpens=cityHeldRows.filter(r=>{const due=deadline(r.closes);return due===null||due>opensOf(r);}).map(opensOf).sort((a,b)=>a-b);
+ const cityHeld={n:cityHeldRows.length,nextOpensAt:cityOpens.length?new Date(cityOpens[0]).toISOString():null};
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
   count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
-  expired:select('expired'),held:select('held'),sources:list(cache?.sources)??[],coverage:{cached:fresh?'observed':'unavailable-or-stale',
+  expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld,cityWork.length)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   how:'Source-reported work only. Credit leads, assigned work, participation and expired listings are separate; no listing proves payment or eligibility.',
   untrusted:{fields:UNTRUSTED_FIELDS,note:UNTRUSTED_NOTE}};
