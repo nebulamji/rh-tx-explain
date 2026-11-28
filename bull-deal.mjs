@@ -46,8 +46,11 @@ export function encodeCreateAgreement({payee, asset, amount, expiry, termsHash, 
 export function decodeCreateAgreement(data) {
   const d = String(data || '').toLowerCase();
   if (!d.startsWith(CREATE_AGREEMENT) || (d.length - 10) % 64) throw new Error('not a createAgreement call');
-  const b = d.slice(10), W = i => { const w = b.slice(i * 64, i * 64 + 64); if (w.length !== 64) throw new Error('short createAgreement'); return BigInt('0x' + w); };
-  const at = o => Number(o / 32n), addr = v => '0x' + v.toString(16).padStart(40, '0').slice(-40);
+  const b = d.slice(10), words = b.length / 64, W = i => { const w = b.slice(i * 64, i * 64 + 64); if (w.length !== 64) throw new Error('short createAgreement'); return BigInt('0x' + w); };
+  // Codex #256: an offset is a whole number of words inside the calldata, never rounded (a shifted offset would decode a
+  // different tuple from the one the transaction carries).
+  const at = o => { if (o % 32n !== 0n || o / 32n >= BigInt(words)) throw new Error('bad offset in createAgreement'); return Number(o / 32n); };
+  const addr = v => { if (v >> 160n) throw new Error('bad address in createAgreement'); return '0x' + v.toString(16).padStart(40, '0'); };
   const t1 = at(W(0)), t2 = at(W(1));
   const c0 = t1 + at(W(t1 + 5)), n = Number(W(c0)); if (n > 16) throw new Error('too many conditions');
   const conditions = [];

@@ -117,3 +117,14 @@ test('bull_deal decodes and pins Bull\'s steps: agreements contract, exact appro
   await assert.rejects(bullDealPlan(args, {fetch: tamper((s, b) => { s[1].transaction.data = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: Math.floor(Date.now() / 1000) + 9 * 86400, termsHash: hash(b.terms), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1}); })}), /expires/);
   const ok = await bullDealPlan(args, {fetch: tamper(() => {})}); assert.equal(ok.steps.length, 2, 'the true deal still passes');
 });
+
+test('Codex #256: a createAgreement with a shifted or out-of-range offset, or a dirty address word, is refused', async () => {
+  const {decodeCreateAgreement} = await import('./bull-deal.mjs');
+  const good = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: 1800000000, termsHash: hash('x'), conditions: [{kind: 1, by: PAYER}], fee: FEE, quoteExpiry: 1, sig: '0x' + 'cd'.repeat(65)});
+  assert.equal(decodeCreateAgreement(good).payee, PAYEE);
+  const sel = good.slice(0, 10), body = good.slice(10);
+  assert.throws(() => decodeCreateAgreement(sel + w(65) + body.slice(64)), /bad offset/, 'offset 65');
+  assert.throws(() => decodeCreateAgreement(sel + w(64 * 1000) + body.slice(64)), /bad offset/, 'offset past the end');
+  const dirty = sel + body.slice(0, 128) + 'ff'.repeat(12) + body.slice(128 + 24);
+  assert.throws(() => decodeCreateAgreement(dirty), /bad address/, 'payee word with high bits set');
+});
