@@ -52,7 +52,7 @@ const AT = {
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],
   'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
-  'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'halt_check', 'riff'],
+  'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'halt_check', 'stock_live', 'riff'],
   'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check'],
   'holders-hall': ['holder_pass', 'jazz_holders', 'burn_leaders', 'meow_board'],
   'treasury': ['city_economics', 'jazz_fees', 'jazz_flywheel'],

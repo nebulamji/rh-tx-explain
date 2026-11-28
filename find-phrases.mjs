@@ -79,6 +79,10 @@ export const PHRASES = [
     note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
   {id: 'gas', re: /\bgas( station)?\b/i, tools: ['city_map'],
     note: 'The City\'s gas station isn\'t open to Cats yet: today a Cat\'s wallet pays its own gas, and unsigned plans are sent by its holder.'},
+  // Stock tokens: is the price live, is the market open, is it halted (stock_live: calendar, halts, feed age, 24/7 drift).
+  {id: 'stock-live', re: /\b((stock tokens?|tokeni[sz]ed stocks?)\b.{0,40}\b(live|stale|frozen|open|closed|halt\w*)|(is|are) (the )?(us )?(stock )?markets? (open|closed|shut)|(price|feed|oracle) (is |still )?(live|stale|frozen)|(is|was) .{1,12} halted|trading halts?)\b/i,
+    tools: ['stock_live', 'halt_check', 'market_read'],
+    note: 'stock_live answers live, stale, closed, halted or unknown for a Robinhood Chain stock token, free: the NYSE calendar, the exchanges\' halt lists, the Chainlink 24/5 feed and the 24/7 perp\'s move since its last update.'},
 ];
 
 // The first phrase that matches the ask, or null.
