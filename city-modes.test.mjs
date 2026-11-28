@@ -101,9 +101,10 @@ test('an expired enrollment never takes new work, even when it was checked momen
   const gone = {...cat(5, E1), expires: NOW / 1000 - 60, checked: NOW};   // ended a minute ago, checked just now
   const db = fakeDb({cats: [gone, cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail'}, {id: 'j2', read: 'income-read', hire_cat: 5}]});
   const updates = []; const prep = db.prepare.bind(db);
-  db.prepare = sql => { const q = prep(sql); const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) updates.push(q.args); return run(); }; return q; };
+  db.prepare = sql => { const q = prep(sql); const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) { updates.push(q.args); await run(); return {meta: {changes: 1}}; } return run(); }; return q; };
   const r = await cityRound(env(db), deps);
   assert.deepEqual(db.bids, [{job: 'j1', cat: 6}], 'only the live Cat bids; the expired one takes nothing, not even a job that hires it');
+  assert.ok(updates.length === 1, 'one guarded switch-off statement');
   assert.ok(r.dropped.some(d => d.cat === 5 && d.why === 'expired'));
   assert.ok(updates.some(a => a[1] === 5), 'the expired enrollment is switched off');
 });
@@ -113,20 +114,20 @@ test('past its end date, a Cat that owes taken work still delivers it, and bids 
   const db = fakeDb({cats: [owing, cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail', hire_cat: 5}]});
   const prep = db.prepare.bind(db), updates = [];
   db.prepare = sql => { const q = prep(sql);
-    if (/taker_cat=\? AND status IN \('awarded','funded'\)/.test(sql)) q.first = async () => ({x: 1});           // it owes a funded job
     if (/WHERE \(status='funded'/.test(sql)) q.all = async () => ({results: [{id: 'f1', taker_cat: 5, read: 'money-trail', read_args: '{}', status: 'funded'}]});
-    const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) updates.push(q.args); return run(); };
+    // it owes a funded job, so the guarded switch-off changes nothing
+    const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) { assert.match(sql, /NOT EXISTS \(SELECT 1 FROM city_jobs WHERE taker_cat=\? AND status IN \('awarded','funded'\)\)/); updates.push(q.args); return {meta: {changes: 0}}; } return run(); };
     return q; };
   const r = await cityRound(env(db), {...deps, run: {'money-trail': [async () => ({ok: true})]}});
   assert.deepEqual(db.bids, [], 'no new bid for the Cat past its end (j1 hires it)');
   assert.deepEqual(r.delivered.map(d => [d.job, d.cat]), [['f1', 5]], 'the funded job it took is delivered');
-  assert.deepEqual(r.finishing, [5]); assert.equal(updates.length, 0, 'not switched off while it owes work');
+  assert.deepEqual(r.finishing, [5]); assert.equal(updates.length, 1, 'tried once; the guarded statement kept it on while it owes work');
 });
 
 test('a bid whose guarded insert lands nothing (enrollment ended mid-round) is not counted as taken (Codex P2)', async () => {
   const db = fakeDb({cats: [cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail'}]});
   const prep = db.prepare.bind(db);
-  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires>\?\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
+  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires > CAST\(strftime\('%s','now'\) AS INTEGER\)\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
   const r = await cityRound(env(db), deps);
   assert.deepEqual(r.took, [], 'nothing reported as taken');
 });
