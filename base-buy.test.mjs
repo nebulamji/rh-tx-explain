@@ -53,8 +53,9 @@ test('the two-step plan carries the same disclosures and impact limits as one st
 test('an expired order is refused', async () => {
   await assert.rejects(jazzBuyFromBase({trader: T, usdc: '5'}, {fetcher: fx(), clock: () => Q.protocol.v2.orderData.output.deadline * 1000}), /expired/);
 });
-test('input checks: amount bounds, decimals, addresses', () => {
+test('input checks: amount bounds, decimals, addresses', async () => {
   assert.equal(parseUSDC('5'), 5_000_000n); assert.equal(parseUSDC('12.5'), 12_500_000n);
   assert.throws(() => parseUSDC('0.5')); assert.throws(() => parseUSDC('5001')); assert.throws(() => parseUSDC('1.1234567'));
+  await assert.rejects(buy({trader: T, usdc: '5', recipient: '0x' + '0'.repeat(40)}), /zero address/);
   return assert.rejects(buy({trader: 'nope', usdc: '5'}), /trader/);
 });

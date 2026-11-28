@@ -46,6 +46,10 @@ test('base + usdc: the one signature is a USDC ReceiveWithAuthorization to Relay
   assert.match(r.step.submit.url, /^https:\/\/api\.relay\.link\/execute\/permits\?signature=/); assert.match(r.step.submit.how, /New Jazz City does not/);
   assert.equal(r.step.expiresAt, new Date(VALID_BEFORE * 1000).toISOString()); assert.equal(r.expiresAt, r.step.expiresAt); assert.equal(r.transactions, undefined);
   assert.ok(r.notChecked.some(x => /link from request to order is Relay's/.test(x)));
+  // a complete eth_signTypedData_v4 payload: the standard domain type is included even though Relay leaves it out
+  assert.equal(Q.permit.steps[0].items[0].data.sign.types.EIP712Domain, undefined);
+  assert.deepEqual(r.step.sign.types.EIP712Domain.map(f => f.name + ':' + f.type), ['name:string', 'version:string', 'chainId:uint256', 'verifyingContract:address']);
+  assert.deepEqual(r.step.sign.domain, {name: 'USD Coin', version: '2', chainId: 8453, verifyingContract: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'});
   assert.match(r.step.status, /^https:\/\/api\.relay\.link\/intents\/status\?requestId=0x/);
 });
 
@@ -58,6 +62,7 @@ test('every tampered Base USDC authorization is refused', async () => {
     q => { s(q).value.nonce = '0x1234'; }, q => { s(q).value.validBefore = VALID_BEFORE + 7200; }, q => { s(q).value.validBefore = NOW / 1000 - 1; },
     q => { s(q).value.validAfter = NOW / 1000 + 60; }, q => { item(q).data.post.endpoint = '/execute/anything'; }, q => { item(q).data.post.body.kind = 'permit2'; },
     q => { s(q).signatureKind = 'eip191'; }, q => { item(q).data.post.body.requestId = '0x' + 'e'.repeat(64); },
+    q => { s(q).domain.salt = '0x' + '1'.repeat(64); }, q => { s(q).types.EIP712Domain = [{name: 'name', type: 'string'}]; },
   ];
   for (const [i, mut] of cases.entries()) await assert.rejects(run('permit', mut), /refused/, 'case ' + i);
 });
@@ -151,7 +156,8 @@ test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x re
     [{from: 'base', usdc: '5', eth: '0.01', trader: T}, /exactly one amount/], [{from: 'base', trader: T}, /exactly one amount/],
     [{from: 'base', usdc: '0.5', trader: T}, /at least 1/], [{from: 'base', eth: '5', trader: T}, /cap/], [{from: 'solana', sol: '0.001', trader: S, recipient: T}, /minimum/],
     [{from: 'solana', usdc: '5', trader: S}, /recipient/], [{from: 'solana', usdc: '5', trader: T, recipient: T}, /Solana wallet/], [{from: 'base', usdc: '5', trader: S}, /trader/],
-    [{from: 'base', usdc: '5', trader: T, slippageBps: 900}, /slippageBps/]];
+    [{from: 'base', usdc: '5', trader: T, slippageBps: 900}, /slippageBps/],
+    [{from: 'solana', usdc: '5', trader: S, recipient: '0x' + '0'.repeat(40)}, /zero address/], [{from: 'base', eth: '0.002', trader: T, recipient: '0x' + '0'.repeat(40)}, /zero address/]];
   for (const [a, re] of bad) await assert.rejects(jazzFromAnywhere(a, {fetcher: relay(Q.permit), clock}), re, JSON.stringify(a));
   const code = c => async m => m === 'eth_getCode' ? c : '0x';
   await assert.rejects(run('eth', null, {baseRpc: code('0x6080604052')}), /contract: pass recipient/);

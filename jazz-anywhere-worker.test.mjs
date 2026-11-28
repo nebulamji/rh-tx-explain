@@ -29,7 +29,7 @@ test('buy_jazz (an action tool: listed with ?actions=on) lists solana and steps,
   const r = await worker.fetch(new Request('https://fixture.example/mcp?actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
   const t = r.result.tools.find(x => x.name === 'buy_jazz');
   assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
-  assert.match(t.description, /one step/i); assert.match(t.description, /3\.3% \$JAZZ creator tax/);
+  assert.match(t.description, /one step/i); assert.match(t.description, /creator tax as read live for that plan/); assert.doesNotMatch(t.description, /3\.3%/);
 });
 
 test('from solana: one Solana transaction, the tax read live', async () => {

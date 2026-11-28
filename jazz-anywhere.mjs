@@ -36,6 +36,7 @@ export const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_NATI
 const SOL_DEPOSIT = {usdc: '0b9c60da27a3b413', sol: '0d9e0ddf5fd51c06'};   // Relay depository instruction discriminators (deposit token / native)
 const ETH_DEPOSIT_SELECTOR = '0x49290c1c';                                      // depository deposit(address depositor, bytes32 id), as quoted
 const ZERO = '0x0000000000000000000000000000000000000000';
+const DOMAIN_TYPE = [{name: 'name', type: 'string'}, {name: 'version', type: 'string'}, {name: 'chainId', type: 'uint256'}, {name: 'verifyingContract', type: 'address'}];
 const RECEIVE_TYPES = [['from', 'address'], ['to', 'address'], ['value', 'uint256'], ['validAfter', 'uint256'], ['validBefore', 'uint256'], ['nonce', 'bytes32']];
 
 // One JSON-RPC call over a list of public nodes (errors carry the node's message, so a simulation failure is readable).
@@ -114,6 +115,9 @@ function checkPermit(step, {trader, amount, now, requestId}) {
   if (sign?.signatureKind !== 'eip712') refuse('the signature is not EIP-712 typed data');
   const dom = sign.domain || {};
   if (dom.name !== 'USD Coin' || String(dom.version) !== '2' || Number(dom.chainId) !== 8453 || low(dom.verifyingContract) !== BASE_USDC) refuse('the typed data is not for USDC on Base');
+  if (Object.keys(dom).sort().join() !== 'chainId,name,verifyingContract,version') refuse('the typed data domain has fields USDC on Base does not use');
+  // If Relay sends a domain type, it must be the standard one USDC's DOMAIN_SEPARATOR is built from.
+  if (sign.types?.EIP712Domain && JSON.stringify(sign.types.EIP712Domain) !== JSON.stringify(DOMAIN_TYPE)) refuse('the typed data domain type is not the standard one');
   if (sign.primaryType !== 'ReceiveWithAuthorization') refuse('the signature is not a ReceiveWithAuthorization');
   const types = sign.types?.ReceiveWithAuthorization || [];
   if (types.length !== RECEIVE_TYPES.length || types.some((t, i) => t.name !== RECEIVE_TYPES[i][0] || t.type !== RECEIVE_TYPES[i][1])) refuse('the authorization fields are not the standard EIP-3009 ones');
@@ -129,7 +133,10 @@ function checkPermit(step, {trader, amount, now, requestId}) {
   if (low(post.body.requestId) !== requestId) refuse('the submit step is for a different request than the one quoted');
   const status = `${RELAY_API}/intents/status?requestId=${requestId}`;
   return {kind: 'signature', chainId: 8453,
-    sign: {domain: dom, types: sign.types, primaryType: sign.primaryType, message: v},
+    // The full eth_signTypedData_v4 payload: the standard domain type included (Relay omits it; wallets need it), and
+    // the domain exactly as USDC on Base defines it (checked against its DOMAIN_SEPARATOR, 2026-11-28).
+    sign: {domain: {name: dom.name, version: String(dom.version), chainId: 8453, verifyingContract: BASE_USDC},
+      types: {EIP712Domain: DOMAIN_TYPE, ReceiveWithAuthorization: sign.types.ReceiveWithAuthorization}, primaryType: sign.primaryType, message: v},
     submit: {method: 'POST', url: `${RELAY_API}${post.endpoint}?signature=<your 0x signature>`, body: post.body,
       how: 'Sign the typed data with the trader wallet (eth_signTypedData_v4), then POST the body to this URL with your signature as the signature query parameter. Your own agent sends it; New Jazz City does not.'},
     status, expiresAt: new Date(before * 1000).toISOString(),
@@ -204,6 +211,7 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
   if (from === 'solana' ? !isSol(trader) : !isAddr(trader)) throw new Error(from === 'solana' ? 'trader (your Solana wallet, base58) is required' : 'trader (the Base wallet that will sign) is required');
   let recipient = low(args.recipient || (from === 'base' ? trader : ''));
   if (!isAddr(recipient)) throw new Error(from === 'solana' ? 'recipient (your 0x wallet on Robinhood Chain, where $JAZZ arrives) is required' : 'recipient must be a 0x address');
+  if (/^0x0{40}$/.test(recipient)) throw new Error('recipient cannot be the zero address: pass your own 0x wallet on Robinhood Chain');
   const given = ['usdc', 'eth', 'sol', 'usdg'].filter(k => args[k] != null);
   if (given.length !== 1 || given[0] !== pay.arg) throw new Error(`pass exactly one amount: ${pay.arg} (what you spend ${from === 'solana' ? 'on Solana' : 'on Base'})`);
   const amount = pay.parse(args[pay.arg]);

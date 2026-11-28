@@ -25,6 +25,7 @@ export async function jazzBuyFromBase(args = {}, {fetcher = globalThis.fetch, cl
   const trader = low(args.trader), recipient = low(args.recipient || args.trader);
   if (!isAddr(trader)) throw new Error('trader (the Base wallet that will sign) is required');
   if (!isAddr(recipient)) throw new Error('recipient must be an address');
+  if (/^0x0{40}$/.test(recipient)) throw new Error('recipient cannot be the zero address: pass your own 0x wallet on Robinhood Chain');
   const amount = parseUSDC(args.usdc);
   const slip = args.slippageBps == null ? 200 : Number(args.slippageBps);
   if (!Number.isInteger(slip) || slip < 10 || slip > 500) throw new Error('slippageBps must be 10-500');
