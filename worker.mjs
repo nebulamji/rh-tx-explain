@@ -1072,6 +1072,19 @@ async function ownerEpochOf(n) {
   if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
   return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
 }
+// The record route: a live read; if it fails (the RPC rate limit, a timeout), the last good copy, only while the Cat's
+// owner and epoch read live match it, labelled with the live error. A rate-limited RPC is a 503, not a missing Cat.
+export async function recordOrLastGood(n, env) {
+  try { return {body: await catRecordRead(n, env)}; } catch (e) {
+    const kv = env?.USAGE?.get ? env.USAGE : null;
+    if (kv) {
+      const [st, f] = await Promise.all([kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null), ownerEpochOf(n).catch(() => null)]);
+      const lg = servableLastGood(st, f);
+      if (lg) return {body: {...lg, liveRead: {error: String(e.message || e)}}};
+    }
+    return {body: {error: e.message}, status: /RPC|timeout|aborted/i.test(String(e.message)) ? 503 : 404};
+  }
+}
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
@@ -2537,7 +2550,7 @@ async function routeRequest(req, env, ctx) {
         if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); try { return json(await catRecordRead(c[1], env)); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const r = await recordOrLastGood(c[1], env); return json(r.body, r.status || 200); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');

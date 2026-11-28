@@ -76,3 +76,26 @@ test('recordWhole: income partial sections, a missing source or an unread discov
   assert.equal(recordWhole(set(4, null), t, false), true, 'no database bound: its ledgers are not expected');
   assert.equal(recordWhole(set(2, Object.defineProperty([], 'failed', {value: true})), t), false, 'the token_payments query failed (Codex #246)');
 });
+
+// The record route falls back to the last good copy when the live read fails, only with a live owner+epoch match.
+import worker from './worker.mjs';
+test('record route: a failed live read serves the epoch-checked last good copy, labelled; otherwise a 503', async () => {
+  const owner = '0x' + 'ab'.repeat(20), w = h => '0x' + h.padStart(64, '0');
+  const stored = {owner, epoch: '7', at: new Date(Date.now() - 30 * 60000).toISOString(), value: {schema: 'njc-cat-record/v1', cat: 4321, paidWork: {rows: 3}}};
+  let epochOk = true;
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, o) => {
+    const b = String(o?.body || '');
+    if (b.includes('957b389a') && epochOk) { const calls = JSON.parse(b); return Response.json(calls.map(c => ({jsonrpc: '2.0', id: c.id, result: c.params[0].data.startsWith('0x6352211e') ? w(owner.slice(2)) : w('7')}))); }
+    throw new Error('The operation was aborted due to timeout');
+  };
+  const env = {USAGE: {get: async (k, o) => (k === 'record:lastgood:v1:4321' ? stored : null), put: async () => {}}};
+  try {
+    const r = await worker.fetch(new Request('https://example.com/cat/4321/record'), env, {waitUntil: () => {}});
+    assert.equal(r.status, 200); const j = await r.json();
+    assert.equal(j.paidWork.rows, 3); assert.equal(j.lastGood.ownershipEpoch, '7'); assert.match(j.liveRead.error, /RPC|abort|timeout/i);
+    epochOk = false;
+    const r2 = await worker.fetch(new Request('https://example.com/cat/4321/record'), env, {waitUntil: () => {}});
+    assert.equal(r2.status, 503, 'no live epoch read: nothing served, and a rate limit is not a missing Cat');
+  } finally { globalThis.fetch = real; }
+});
