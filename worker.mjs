@@ -2508,7 +2508,8 @@ async function routeRequest(req, env, ctx) {
         if (r.kind === 'brief') return ok({contents: [{uri, mimeType: 'text/markdown', text: brief(url.origin)}]});
         if (r.kind === 'llms') return ok({contents: [{uri, mimeType: 'text/plain', text: llmsTxt(url.origin)}]});
         if (r.kind === 'tools') return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify([...mcpTools(), FIND_TOOL, RUN_TOOL].map(t => ({name: t.name, title: t.title, description: t.description})))}]});
-        return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify(await catRecordRead(String(r.cat), env))}]});
+        // The same 8.5 s budget as cat_self: a cold read answers pending and finishes in the background (Codex #245).
+        return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify(await catRecordRead(String(r.cat), env, ctx, 8500))}]});
       } catch { return json({jsonrpc: '2.0', id: m.id, error: {code: -32603, message: 'The read did not answer. Try again in a moment.'}}); }
     }
     // Cat Calls names (KB 11-26: never "callouts"); the old names still work.

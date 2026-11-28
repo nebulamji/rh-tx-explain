@@ -45,7 +45,7 @@ export const PROMPTS = [
     arguments: [wallet(false), {name: 'eth', description: 'ETH to spend, e.g. 0.01 (optional)', required: false}],
     text: a => `I want $JAZZ, New Jazz City's working currency (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain).` +
       `${a.wallet ? ` Call holder_pass for ${a.wallet} and tell me what it unlocks now and at each tier (Member 100,000; Player 1,000,000; Bandleader 10,000,000; Headliner 30,000,000): access, never a payout.` : ' Tell me what holding it unlocks at each tier (Member 100,000; Player 1,000,000; Bandleader 10,000,000; Headliner 30,000,000): access, never a payout.'} ` +
-      `Then call buy_jazz${a.wallet ? ` with {"trader": "${a.wallet}"${a.eth ? `, "eth": "${a.eth}"` : ''}}` : ' with my wallet as trader'} and show me the plan for my own wallet to sign. ` +
+      `Then call buy_jazz${a.wallet ? ` with {"trader": "${a.wallet}"${a.eth ? `, "eth": "${a.eth}"` : ''}}` : ` with my wallet as trader${a.eth ? ` and "eth": "${a.eth}"` : ''} (ask me for my wallet address first)`} and show me the plan for my own wallet to sign. ` +
       `Only the official contract above; flag any other token called JAZZ. No price predictions. ${SAFE}`},
 ];
 

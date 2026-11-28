@@ -23,6 +23,8 @@ test('prompts: list has no texts, every prompt fills, house lines kept', () => {
   assert.match(text(filled['make-art-of-my-cat']), /make an image.*cat_texel.*Don't pay without my yes/);
   assert.match(text(filled['check-before-you-pay']), new RegExp(`send_check with \\{"from": "${W}", "to": "${T}"\\}`));
   const gj = text(filled['get-jazz']);
+  const noWallet = text(promptGet('get-jazz', {eth: '0.01'}));
+  assert.match(noWallet, /"eth": "0.01"/); assert.match(noWallet, /ask me for my wallet address first/);
   assert.match(gj, /0x1f243c6638a6becd787f326b240227687a3835bc/); assert.match(gj, /access, never a payout/);
   assert.match(gj, new RegExp(`buy_jazz with \\{"trader": "${W}", "eth": "0.01"\\}`)); assert.match(gj, /Never ask me for a key or seed phrase/);
   assert.doesNotMatch(gj, /\b(moon|pump|price will|returns?|profit|x\d+|100x)\b/i, 'no price or returns talk');
@@ -57,7 +59,7 @@ test('resources: list, template, and which URI reads what', () => {
 test('find_tool phrases: $JAZZ asks go to buy_jazz; buying a Cat goes to its title', () => {
   for (const q of ['buy JAZZ', 'how do I get JAZZ', 'buy $JAZZ with ETH', 'where can I buy jazz', 'swap ETH for JAZZ', 'I need some jazz'])
     assert.deepEqual(phraseFor(q)?.tools?.[0], 'buy_jazz', q);
-  for (const q of ['buy a JazzCat', 'buy jazzcat #300', 'get a cat']) assert.equal(phraseFor(q)?.id, 'buy-cat', q);
+  for (const q of ['buy a JazzCat', 'buy jazzcat #300', 'get a cat', 'buy Jazz Cat #300', 'purchase Jazz Cats', 'where can I buy jazz cats']) assert.equal(phraseFor(q)?.id, 'buy-cat', q);
   assert.notEqual(phraseFor('buy jazzcats intel')?.id, 'buy-cat');
   assert.equal(phraseFor('buy a cat call history')?.id, 'cat-call');
   assert.equal(phraseFor('how much jazz do I hold')?.id, 'jazz-held');

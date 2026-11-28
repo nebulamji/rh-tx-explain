@@ -39,8 +39,8 @@ export const PHRASES = [
   {id: 'jazz-held', re: /\bhow much \$?jazz\b|\$?jazz (balance|held|holdings?)\b/i, tools: ['jazz_holders', 'holder_pass'],
     note: 'jazz_holders reads who holds $JAZZ and how much; holder_pass shows one wallet\'s tier and what it unlocks.'},
   // $JAZZ asks (read live 11-28: "buy JAZZ" ranked cat_intel first; "how do I get JAZZ" didn't list buy_jazz at all).
-  // \bjazz\b never matches "jazzcat", so buying a Cat keeps its own phrase.
-  {id: 'get-jazz', re: /\b(buy|get|purchase|acquire|grab|need|want)( some| more| me)? \$?jazz\b|\b(swap|trade|convert) (eth|usdg|usdc) (for|to|into) \$?jazz\b|\bwhere (to|can i|do i) (buy|get) \$?jazz\b/i,
+  // \bjazz\b never matches "jazzcat", and "jazz cat(s)" with a space is excluded, so buying a Cat keeps its own phrase.
+  {id: 'get-jazz', re: /\b(buy|get|purchase|acquire|grab|need|want)( some| more| me)? \$?jazz\b(?!\s*cats?\b)|\b(swap|trade|convert) (eth|usdg|usdc) (for|to|into) \$?jazz\b(?!\s*cats?\b)|\bwhere (to|can i|do i) (buy|get) \$?jazz\b(?!\s*cats?\b)/i,
     tools: ['buy_jazz', 'holder_pass', 'send_check'],
     note: '$JAZZ (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain) is the City\'s working currency. buy_jazz gives you an unsigned plan ' +
       'for your own wallet: its live pool through QHooks with ETH on Robinhood Chain, or USDC from Base. holder_pass shows what a wallet unlocks ' +
