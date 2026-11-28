@@ -25,8 +25,8 @@ const env = {QDB: d1(new DatabaseSync(':memory:')), JAZZ_TOKEN: '0x1f243c6638a6b
 const buy = args => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_jazz', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
 test.after(() => { Date.now = RealDate; });
 
-test('buy_jazz lists solana and steps, and names the one step and the creator tax', async () => {
-  const r = await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
+test('buy_jazz (an action tool: listed with ?actions=on) lists solana and steps, and names the one step and the creator tax', async () => {
+  const r = await worker.fetch(new Request('https://fixture.example/mcp?actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
   const t = r.result.tools.find(x => x.name === 'buy_jazz');
   assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
   assert.match(t.description, /one step/i); assert.match(t.description, /3\.3% \$JAZZ creator tax/);
