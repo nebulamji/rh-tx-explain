@@ -1,6 +1,7 @@
 import {withMcpTelemetry, usageReport, purge as purgeTelemetry} from './telemetry.mjs';
 import {LAB_TOOLS, labMcp, labRoute} from './lab.mjs';
 import {withNext, nextFor} from './walls.mjs';
+import {withPlace, cityMap, CITY_MAP_TOOL} from './places.mjs';
 import {catMode, CAT_MODE_TOOL, SITE as MODE_SITE} from './cat-mode.mjs';
 import {withPhrase} from './find-phrases.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
@@ -1698,7 +1699,7 @@ async function catSelf(cat, env, origin, ctx = null) {
     rules: ['Read this before saying anything about the Cat.', 'Pay only full addresses; run send_check first.', 'A token counts as USD only at what a pool could pay.'],
     ...(pend.length ? {pending: pend, retryAfter: 30, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in about 30 seconds for the whole answer.'} : {})};
 }
-const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpTools = () => [CAT_SELF_TOOL, NJC_SELF_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -2722,8 +2723,10 @@ async function routeRequest(req, env, ctx) {
     // walls.mjs: a paid tool's challenge, or a refusal the walls know (needs the Cat's holder, the holders-first window),
     // gains one structured `next` (why, options, one City link, the re-check). run_tool's inner call counts as the tool.
     const call = m.method === 'tools/call' ? (m.params?.name === RUN_TOOL.name ? {tool: m.params?.arguments?.name, args: m.params?.arguments?.arguments || {}} : {tool: m.params?.name, args: m.params?.arguments || {}}) : null;
+    if (call) call.tool = CAT_CALLS_ALIASES[call.tool] || call.tool; // a legacy alias acts at its canonical tool's place
     const paidOf = call && PAID_TOOLS.find(t => t.name === call.tool);
-    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}) : plansNamed(result)});
+    // places.mjs: every answer from a tool at a place says where it happened (_meta njc/place: {id, name, map}).
+    const ok = result => json({jsonrpc: '2.0', id: m.id, result: call ? withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool) : plansNamed(result)});
     if (m.method === 'initialize') return ok({protocolVersion: m.params?.protocolVersion ?? '2025-03-26', capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(url.origin)});
     if (m.method === 'tools/list') return ok({tools: url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
@@ -2758,6 +2761,10 @@ async function routeRequest(req, env, ctx) {
       const self = p => routeRequest(new Request(url.origin + p), env, ctx).then(r => r.json());
       try { const r = await catMode(m.params.arguments || {}, {site, worker: self, origin: url.origin}); count(env, ctx, 'mcp-cat_mode');
         return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+    }
+    if (m.method === 'tools/call' && m.params?.name === CITY_MAP_TOOL.name) {
+      try { const r = cityMap(m.params.arguments || {}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === FIND_TOOL.name) {
