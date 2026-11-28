@@ -111,3 +111,11 @@ test('City source (Codex review round 4): a swarm job past its entry deadline is
  assert.ok(b.expired.some(r=>r.title==='Swarm A'),'it projects as expired');
  assert.ok(b.jobs.some(r=>r.title==='Swarm B')&&b.jobs.some(r=>r.title==='Plain'),'an open swarm and a plain job (no swarm deadline) stay open');
 });
+test('City source (Codex review round 5): a held job that closes before its first look ends sets no release time',()=>{
+ const now=Date.now(),h=3600e3,short=r({board:'New Jazz City',title:'Swarm short',closes:new Date(now+h).toISOString()}),k=x=>JSON.stringify([x.board,x.url,x.title]);
+ const alone=projectWorkBoard(null,{now,city:{status:'observed',jobs:[short]},firstSeen:{[k(short)]:now-h}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(alone.held,1);assert.equal(alone.nextOpensAt,undefined,'no promise for a job that will be closed');
+ const later=r({board:'New Jazz City',title:'Plain later'});
+ const both=projectWorkBoard(null,{now,city:{status:'observed',jobs:[short,later]},firstSeen:{[k(short)]:now-5*h,[k(later)]:now-h}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(both.held,2);assert.equal(both.nextOpensAt,new Date(now-h+6*h).toISOString(),'the time comes from the job that will still be open');
+});

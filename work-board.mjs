@@ -83,7 +83,7 @@ export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.d
 // every City row, before any board or lane filter, so the source row always describes the whole source (Codex review 11-28).
 // rows is the raw record count, as for every source; open is the City rows the board projects as work (not assigned,
 // expired or held), the set held is counted from (Codex review round 2).
-const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,nextOpensAt:held.nextOpensAt}:{})}]:[];
+const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,...(held.nextOpensAt?{nextOpensAt:held.nextOpensAt}:{})}:{})}]:[];
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
@@ -96,8 +96,11 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)),held=work.length-jobs.length;
  const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh)).filter(r=>r?.kind==='work');
- const cityHeldAt=holder?[]:cityWork.filter(early).map(r=>firstSeen[workKey(r)]+FIRST_LOOK_MS).sort((a,b)=>a-b);
- const cityHeld={n:cityHeldAt.length,nextOpensAt:cityHeldAt.length?new Date(cityHeldAt[0]).toISOString():null};
+ // Codex review round 5: a held job that closes before its first look ends (a short swarm deadline) is never listed for
+ // everyone, so it counts as held but never sets nextOpensAt; with none left, no release time is promised.
+ const cityHeldRows=holder?[]:cityWork.filter(early),opensOf=r=>firstSeen[workKey(r)]+FIRST_LOOK_MS;
+ const cityOpens=cityHeldRows.filter(r=>{const due=deadline(r.closes);return due===null||due>opensOf(r);}).map(opensOf).sort((a,b)=>a-b);
+ const cityHeld={n:cityHeldRows.length,nextOpensAt:cityOpens.length?new Date(cityOpens[0]).toISOString():null};
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
   count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
   expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld,cityWork.length)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
