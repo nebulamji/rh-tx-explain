@@ -1,4 +1,4 @@
-// Vendored from github.com/newjazzcity/stock-token-live @ dd59505 (MIT, New Jazz City). Change it there, then copy here.
+// Vendored from github.com/newjazzcity/stock-token-live @ 49b72b9 (MIT, New Jazz City). Change it there, then copy here.
 // Reads: Robinhood Chain (JSON-RPC), Chainlink's feed directory, Hyperliquid's public info API. `fetch` is injected.
 
 export const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com'];
@@ -71,8 +71,10 @@ export async function perpDrift(fetch, symbol, sinceMs, nowMs) {
   const [interval, ms] = INTERVALS.find(([, ms]) => nowMs - sinceMs < 4900 * ms) || INTERVALS[INTERVALS.length - 1];
   const candles = await json(fetch, HL, {method: 'POST', headers: {'content-type': 'application/json'},
     body: JSON.stringify({type: 'candleSnapshot', req: {coin: name, interval, startTime: sinceMs - ms, endTime: sinceMs + ms}})});
+  // The candle that contains the update: its OPEN is a price at or before the update (its close would include later moves;
+  // Codex #264). The reference can be up to one interval early; `referenceAt` says when.
   const c = (candles || []).find(x => x.t <= sinceMs && sinceMs <= x.T);
-  if (!c || !(mark > 0)) return {market: name, mark: mark || null, atUpdate: null, interval, driftPct: null};
-  const atUpdate = Number(c.c);
-  return {market: name, mark, atUpdate, interval, driftPct: (mark / atUpdate - 1) * 100, indexRatioOnly: name === 'xyz:SP500'};
+  if (!c || !(mark > 0) || !(Number(c.o) > 0)) return {market: name, mark: mark || null, atUpdate: null, interval, driftPct: null, error: 'no perp price at the feed update'};
+  const atUpdate = Number(c.o);
+  return {market: name, mark, atUpdate, referenceAt: new Date(c.t).toISOString(), interval, driftPct: (mark / atUpdate - 1) * 100, indexRatioOnly: name === 'xyz:SP500'};
 }

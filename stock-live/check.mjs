@@ -1,4 +1,4 @@
-// Vendored from github.com/newjazzcity/stock-token-live @ dd59505 (MIT, New Jazz City). Change it there, then copy here.
+// Vendored from github.com/newjazzcity/stock-token-live @ 49b72b9 (MIT, New Jazz City). Change it there, then copy here.
 // Is this stock token's price live? One answer, from four sources, for Robinhood Chain stock tokens:
 //   1. the exchange calendar (NYSE holidays, early closes and session hours)      src/calendar.mjs
 //   2. trading halts (NYSE's and Nasdaq Trader's public halt lists)               src/halts.mjs
@@ -57,12 +57,16 @@ export async function check(input, {fetch = globalThis.fetch, now = Date.now()} 
   const lists = {nyse: ny.status === 'fulfilled' ? 'read' : String(ny.reason?.message || ny.reason), nasdaqTrader: nq.status === 'fulfilled' ? 'read' : String(nq.reason?.message || nq.reason)};
   if (ny.status !== 'fulfilled' && nq.status !== 'fulfilled')
     return answer('unknown', `neither halt list could be read (NYSE: ${lists.nyse}; Nasdaq Trader: ${lists.nasdaqTrader}), so a halt can't be ruled out. ${last}${moved}.`, {halt: {error: 'both lists unreadable', lists}});
-  const halt = {...haltFor([...(ny.value || []), ...(nq.value || [])], symbol, t.date, t.clock), lists};
+  const halt = {...haltFor([...(ny.value || []), ...(nq.value || [])], symbol, t.date, t.clockS), lists};
   out.halt = halt;
   const partial = ny.status !== 'fulfilled' || nq.status !== 'fulfilled' ? ` (only ${ny.status === 'fulfilled' ? "NYSE's" : "Nasdaq Trader's"} halt list could be read)` : '';
   if (halt.active) return answer('halted', `${symbol} is halted: ${halt.reason}, since ${halt.since}${halt.resumes ? `, resuming ${halt.resumes}` : ', no resumption listed yet'}. ${last}${moved}.`);
 
   const where = sess.state === 'regular' ? 'core session' : sess.state === 'extended' ? sess.why : `off-hours (${sess.why}; overnight venues are thin and their hours aren't published)`;
+  // A symbol with a 24/7 perp whose price can't be read: the drift check can't run, so it can't be called live (Codex #264).
+  // A symbol with no perp at all keeps the age-only answer below.
+  if (perp && (perp.error || perp.driftPct == null) && ageS <= feed.heartbeatS + HEARTBEAT_GRACE_S)
+    return answer('unknown', `${where}: the 24/7 perp reference (${perp.market}) couldn't be read (${perp.error || 'no price'}), so the feed can't be cross-checked. ${last}.`);
   if (ageS > feed.heartbeatS + HEARTBEAT_GRACE_S) return answer('stale', `${where}, but ${last}: past its ${ago(feed.heartbeatS)} heartbeat${moved}.`);
   if (drift != null && Math.abs(drift) > STALE_FACTOR * feed.deviationPct && ageS > MIN_AGE_S)
     return answer('stale', `${where}, but the feed isn't tracking: ${last}${moved}, more than ${STALE_FACTOR}x its ${feed.deviationPct}% update trigger.`);

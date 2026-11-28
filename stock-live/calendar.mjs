@@ -1,4 +1,4 @@
-// Vendored from github.com/newjazzcity/stock-token-live @ dd59505 (MIT, New Jazz City). Change it there, then copy here.
+// Vendored from github.com/newjazzcity/stock-token-live @ 49b72b9 (MIT, New Jazz City). Change it there, then copy here.
 // US exchange calendar for 2026-2028, from NYSE's own page: https://www.nyse.com/trade/hours-calendars (read 2026-11-28).
 // Holidays: every NYSE market is closed. Early closes: the core session ends at 1:00 p.m. ET and the late sessions
 // (NYSE Arca, NYSE American, NYSE National, NYSE Texas) end at 5:00 p.m. ET.
@@ -23,11 +23,12 @@ export const EARLY_CLOSES = new Set(['2026-11-27', '2026-12-24', '2027-11-26', '
 const FIRST = 2026, LAST = 2028;
 const H = (h, m = 0) => h * 60 + m;
 
-const fmt = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short'});
+const fmt = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short'});
 // The Eastern Time wall clock for a UTC instant (DST handled by the platform's time zone data).
 export function et(ms) {
   const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
-  return {date: `${p.year}-${p.month}-${p.day}`, year: Number(p.year), minutes: Number(p.hour) * 60 + Number(p.minute), weekday: p.weekday, clock: `${p.hour}:${p.minute}`};
+  return {date: `${p.year}-${p.month}-${p.day}`, year: Number(p.year), minutes: Number(p.hour) * 60 + Number(p.minute), weekday: p.weekday, clock: `${p.hour}:${p.minute}`,
+    clockS: `${p.hour}:${p.minute}:${p.second}`};
 }
 const addDays = (date, n) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const weekday = date => new Date(date + 'T12:00:00Z').getUTCDay(); // 0 Sunday .. 6 Saturday

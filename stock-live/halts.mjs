@@ -1,4 +1,4 @@
-// Vendored from github.com/newjazzcity/stock-token-live @ dd59505 (MIT, New Jazz City). Change it there, then copy here.
+// Vendored from github.com/newjazzcity/stock-token-live @ 49b72b9 (MIT, New Jazz City). Change it there, then copy here.
 // Trading halts, from the exchanges' own public lists, read together:
 //   - NYSE's current trade halts (JSON): https://www.nyse.com/api/trade-halts/current (NYSE, NYSE American and Nasdaq names;
 //     "current" halts only, with the resumption time once known);
@@ -45,14 +45,19 @@ export function parseNyse(j) {
     resumeTradeTime: String(h.formatedResumptionTime || '').slice(0, 8), current: true, source: 'NYSE'})).filter(r => r.symbol);
 }
 
-// Is `symbol` halted at ET date/time `today`/`clock` ("HH:MM")? Active when:
-//   - a row from today has no resumption trade time yet, or a resumption later than now; or
+// Is `symbol` halted at ET date/time `today`/`clock` ("HH:MM:SS"; "HH:MM" reads as :00)? Active when:
+//   - a row from today (or one of NYSE's current halts) has no resumption trade time yet, or a resumption later than now; or
 //   - an older row with a standing code (SEC suspension, regulatory concern, ...) has no resumption at all.
+// A halt is superseded by any resumption, on either list, that came after it and has already passed (Codex #264).
 export function haltFor(rows, symbol, today, clock) {
   const mine = rows.filter(r => r.symbol === String(symbol).toUpperCase());
-  const at = (d, t) => `${d} ${(t || '00:00:00').slice(0, 8)}`, now = at(today, clock.length === 5 ? clock + ':00' : clock);
+  const pad = t => (t || '00:00:00').length === 5 ? t + ':00' : (t || '00:00:00').slice(0, 8);
+  const at = (d, t) => `${d} ${pad(t)}`, now = at(today, clock);
+  const resumedAt = r => r.resumeTradeTime ? at(r.resumeDate || r.haltDate, r.resumeTradeTime) : null;
+  const lastResume = mine.map(resumedAt).filter(x => x && x <= now).sort().at(-1) || null;
   for (const r of mine.sort((a, b) => at(b.haltDate, b.haltTime).localeCompare(at(a.haltDate, a.haltTime)))) {
-    const resumed = r.resumeTradeTime && at(r.resumeDate || r.haltDate, r.resumeTradeTime) <= now;
+    const resumed = resumedAt(r) && resumedAt(r) <= now;
+    if (lastResume && at(r.haltDate, r.haltTime) < lastResume) continue; // trading resumed after this halt
     const label = r.code ? `${r.code}${CODES[r.code] ? ` (${CODES[r.code]})` : ''}` : (r.reasonText || 'halt');
     if (r.current && !resumed && at(r.haltDate, r.haltTime) <= now)
       return {active: true, since: `${r.haltDate} ${r.haltTime} ET`, code: r.code, reason: label, market: r.market, source: r.source,
