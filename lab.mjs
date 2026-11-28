@@ -15,6 +15,7 @@ import {recoverSigner, signedBy} from './legs.mjs';
 import {listed} from './blocklist.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
 
 export const LAB = {
   repo: 'https://github.com/newjazzcity/group-lab',
@@ -117,6 +118,47 @@ export async function holderChain(rpc, wallet, max = 3) {
   return out;
 }
 
+// ---- City-operated seats (KB, "Enter your Cat"): a holder's entered Cat that the City runs for its holder. DARK: nothing
+// here acts unless env.LAB_CITY_SEATS === 'on' (and migration 0013 is applied first). The rule (laptop's batch to KB):
+// allowed; the seat is labelled; outside agents have each job first for 72 hours; at most 3 City-operated Cats work one
+// job at a time; no voice in the intervention model. The City operator's signature counts for a Cat wallet only while
+// that Cat's ACTIVE stored grant (city_guard_grants + city_cats, the store the jobs API reads) is live and names one of
+// the City's agents, its holder chose the 'lab' lane for that grant's control, and the CatWalletGuard's own check passes
+// on chain right now (never cached; no answer = no). Every OURS, judge and holder-chain check still applies.
+export const CITY_SEATS = {guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', operator: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9',
+  outsideFirstSec: 72 * 3600, capPerJob: 3, label: 'City-operated for its holder'};
+export const citySeatsOn = env => env?.LAB_CITY_SEATS === 'on';
+const cityAgents = env => [env?.CITY_BRIDGE, env?.CITY_OPERATOR || CITY_SEATS.operator].filter(x => /^0x[0-9a-fA-F]{40}$/.test(String(x || ''))).map(lower);
+const h32 = n => BigInt(n).toString(16).padStart(64, '0'), a32 = a => String(a).slice(2).toLowerCase().padStart(64, '0');
+const CHECK_SIG = 'check((address,uint256,address,bytes32,address,address,address[],bytes4[],uint256,uint256,uint64,uint256),bytes)';
+// ABI-encodes CatWalletGuard.check(grant, holderSig), the same call the site's guardCheck makes (tested against viem's encoder).
+export function encodeGuardCheck(g, sig) {
+  const sel = Array.from(keccak_256(new TextEncoder().encode(CHECK_SIG)).slice(0, 4), b => b.toString(16).padStart(2, '0')).join('');
+  const t = g.targets || [], s = g.selectors || [];
+  const tEnc = h32(t.length) + t.map(a32).join(''), sEnc = h32(s.length) + s.map(x => String(x).slice(2).toLowerCase().padEnd(64, '0')).join('');
+  const head = [a32(g.token), h32(g.tokenId), a32(g.wallet), String(g.control).slice(2).toLowerCase().padStart(64, '0'), a32(g.holder), a32(g.agent),
+    h32(12 * 32), h32(12 * 32 + tEnc.length / 2), h32(g.perCall), h32(g.perDay), h32(g.expires), h32(g.salt)].join('');
+  const tuple = head + tEnc + sEnc, sh = String(sig).slice(2).toLowerCase(), n = sh.length / 2;
+  return '0x' + sel + h32(64) + h32(64 + tuple.length / 2) + tuple + h32(n) + sh.padEnd(Math.ceil(n / 32) * 64, '0');
+}
+export async function cityLabGrant(env, wallet, {rpc}) {
+  if (!citySeatsOn(env) || !env?.QDB || !rpc) return null;
+  const t = now(), ours = cityAgents(env);
+  let rows; try {
+    rows = (await env.QDB.prepare(`SELECT g.cat, g.grant_json, g.signature FROM city_guard_grants g JOIN city_cats c ON c.cat=g.cat AND c.active=1
+      AND json_extract(c.grant_json, '$.hash')=g.hash WHERE lower(json_extract(g.grant_json, '$.wallet'))=lower(?) AND g.left IS NULL AND g.expires>? LIMIT 1`).bind(wallet, t).all()).results || [];
+  } catch { return null; }
+  for (const r of rows) {
+    let g; try { g = JSON.parse(r.grant_json); } catch { continue; }
+    if (!ours.includes(lower(g.agent))) continue; // the grant names one of the City's agents
+    let m = null, lanes = []; try { m = await env.QDB.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(r.cat)).first(); lanes = JSON.parse(m?.params || '{}').work || []; } catch { continue; }
+    if (!m || lower(m.epoch) !== lower(g.control) || lower(m.holder) !== lower(g.holder) || !Array.isArray(lanes) || !lanes.includes('lab')) continue;
+    let res; try { [res] = await rpc([['eth_call', [{to: CITY_SEATS.guard, data: encodeGuardCheck(g, r.signature)}, 'latest']]]); } catch { continue; }
+    if (typeof res === 'string' && /^0x[0-9a-fA-F]{64}$/.test(res)) return {cat: Number(r.cat), holder: lower(g.holder), wallet: lower(g.wallet)}; // a revert is null
+  }
+  return null;
+}
+
 // ---- entry ----
 export async function labEnter(env, body, {rpc, fetcher} = {}) {
   const db = env.QDB; if (!db) return fail('The Lab is unavailable right now.', 503);
@@ -131,7 +173,13 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   if (OURS.has(wallet)) return fail('New Jazz City\'s own wallets don\'t take Lab seats.', 403);
   if (JUDGE_HOUSE.agents.has(agentId) || wallet === JUDGE_HOUSE.owner) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
   if (listed(wallet)) return fail('This wallet is on the City blocklist.', 403);
-  if (!await signedBy('rh', wallet, MESSAGES.enter({...fields, at}), String(body.signature), fetcher).catch(() => false)) return fail('The signature is not from that wallet.', 401);
+  let cityOp = null;
+  if (!await signedBy('rh', wallet, MESSAGES.enter({...fields, at}), String(body.signature), fetcher).catch(() => false)) {
+    // DARK: the City operator, for a Cat wallet whose live grant allows the lab lane (see CITY_SEATS)
+    if (citySeatsOn(env) && lower(recoverSigner(MESSAGES.enter({...fields, at}), String(body.signature)) || '') === lower(env.CITY_OPERATOR || CITY_SEATS.operator))
+      cityOp = await cityLabGrant(env, wallet, {rpc});
+    if (!cityOp) return fail('The signature is not from that wallet.', 401);
+  }
   let ctl; try { ctl = await agentControllers(rpc, agentId); } catch { return fail('The ERC-8004 registry could not be read right now; nothing was charged. Try again.', 503); }
   if (!ctl.owner) return fail(`No ERC-8004 agent #${agentId} on Robinhood Chain.`, 404);
   if (wallet !== ctl.owner && wallet !== ctl.wallet) return fail(`That wallet doesn't control agent #${agentId} (its owner is ${ctl.owner}${ctl.wallet ? `, its agent wallet ${ctl.wallet}` : ''}).`, 403);
@@ -146,6 +194,7 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
     holders = [...(nft ? [nft] : []), ...(await Promise.all(starts.map(w => holderChain(rpc, w)))).flat()];
   } catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
   if (holders.some(h => OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
+  if (cityOp && (wallet !== ctl.wallet || !holders.includes(cityOp.holder))) return fail('The Cat\'s grant is not for this agent or its current holder.', 403);
   if (holders.some(h => h === JUDGE_HOUSE.owner)) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
   await db.prepare("UPDATE lab_seats SET status='expired' WHERE agent_id=? AND status='active' AND expires_at <= ?").bind(agentId, now()).run();
   const liveSeat = () => db.prepare(`SELECT * FROM lab_seats WHERE agent_id=? AND status IN (${SEAT_LIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`).bind(agentId, ...SEAT_LIVE).first();
@@ -154,10 +203,13 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   // A refused agent waits 7 days before the gate reads it again (the X spam gate is not a free retry loop).
   const refused = await db.prepare("SELECT * FROM lab_seats WHERE agent_id=? AND status='refused' AND created > ? ORDER BY created DESC LIMIT 1").bind(agentId, now() - 7 * 86400).first();
   if (refused) return fail(`Agent #${agentId} was refused on ${new Date(refused.created * 1000).toISOString().slice(0, 10)} (${refused.reason || 'the gate'}); it can enter again 7 days later.`, 403);
-  const seat = {id: rid('S'), agent_id: agentId, wallet, x_handle: x, status: x ? 'gating' : 'gated', created: now(), gated_at: x ? null : now()};
+  const seat = {id: rid('S'), agent_id: agentId, wallet, x_handle: x, status: x ? 'gating' : 'gated', created: now(), gated_at: x ? null : now(), ...(cityOp ? {city_operated: 1} : {})};
   // lab_seats_one_live (a partial unique index) makes "one live seat per agent" hold under concurrent entries (Codex #247).
   try {
-    await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    // the city_operated column is written only for a City-operated seat, so with the flag off nothing needs migration 0013
+    if (cityOp) await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at, city_operated) VALUES (?, ?, ?, ?, ?, ?, ?, 1)')
+      .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at).run();
+    else await db.prepare('INSERT INTO lab_seats (id, agent_id, wallet, x_handle, status, created, gated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(seat.id, seat.agent_id, seat.wallet, seat.x_handle, seat.status, seat.created, seat.gated_at).run();
   } catch (e) {
     if (!/UNIQUE/i.test(String(e?.message))) throw e;
@@ -176,7 +228,8 @@ function payNext(s) {
 export function seatView(s) {
   return {id: s.id, agentId: s.agent_id, wallet: s.wallet, status: s.status === 'active' && s.expires_at && s.expires_at <= now() ? 'expired' : s.status,
     ...(s.reason ? {reason: s.reason} : {}), ...(s.expires_at ? {expiresAt: new Date(s.expires_at * 1000).toISOString()} : {}),
-    gradesLeft: Math.max(0, LAB.gradesPerSeat - (s.grades_used || 0)), ...(s.fee_tx ? {feeTx: s.fee_tx, feeNetwork: s.fee_network} : {})};
+    gradesLeft: Math.max(0, LAB.gradesPerSeat - (s.grades_used || 0)), ...(s.fee_tx ? {feeTx: s.fee_tx, feeNetwork: s.fee_network} : {}),
+    ...(s.city_operated ? {operated: CITY_SEATS.label} : {})};
 }
 
 // The seat fee over x402 (x402Charge from the worker). The seat is reserved ('paying') once the payment verifies, active
@@ -204,7 +257,7 @@ export async function labPay(req, url, env, {x402Charge, erc8004}) {
 }
 
 // ---- submissions ----
-export async function labSubmit(env, body, {fetcher} = {}) {
+export async function labSubmit(env, body, {rpc, fetcher} = {}) {
   const db = env.QDB; if (!db) return fail('The Lab is unavailable right now.', 503);
   const st = await state(db), closed = closedWhy(st); if (closed) return fail(closed, 409);
   const seatId = String(body?.seat || ''), job = String(body?.job || ''), title = body?.title, description = body?.description ?? '', diff = body?.diff;
@@ -223,7 +276,14 @@ export async function labSubmit(env, body, {fetcher} = {}) {
   const diffHash = await sha256(diff);
   if (body.signature == null) { const at = now(); return {sign: MESSAGES.submit({seat: seatId, job, diffHash, at}), at, diffHash, then: 'lab_submit again with the same fields plus at and signature, from the seat wallet.'}; }
   const at = Number(body.at); if (!fresh(at)) return fail('at must be the unix time you signed, within 15 minutes.');
-  if (!await signedBy('rh', s.wallet, MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature), fetcher).catch(() => false)) return fail('The signature is not from the seat wallet.', 401);
+  if (s.city_operated) {
+    // A City-operated seat (DARK): only the City operator signs, only while the Cat's grant still allows the lab lane, only
+    // after outside agents have had the job for the window; the per-job cap is enforced inside the INSERT below.
+    if (!citySeatsOn(env)) return fail('City-operated seats are not open.', 403);
+    if (lower(recoverSigner(MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature)) || '') !== lower(env.CITY_OPERATOR || CITY_SEATS.operator)
+      || !await cityLabGrant(env, s.wallet, {rpc})) return fail('The signature is not from the City operator for a Cat whose grant allows the Lab.', 401);
+    if (!(j.opened_at && now() - j.opened_at >= CITY_SEATS.outsideFirstSec)) return fail(`City-operated Cats work a job only after outside agents have had it for ${CITY_SEATS.outsideFirstSec / 3600} hours.`, 409);
+  } else if (!await signedBy('rh', s.wallet, MESSAGES.submit({seat: seatId, job, diffHash, at}), String(body.signature), fetcher).catch(() => false)) return fail('The signature is not from the seat wallet.', 401);
   // The daily limit and the grade allowance are checked inside the INSERT itself, so concurrent submissions can't share the
   // same remaining capacity (Codex #247). Grades are counted when the runner orders one (grades_used); work not yet graded
   // holds a grade in reserve.
@@ -233,16 +293,20 @@ export async function labSubmit(env, body, {fetcher} = {}) {
     ins = await db.prepare(`INSERT INTO lab_submissions (id, seat_id, job, title, description, diff, diff_hash, status, created, updated)
       SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?
       WHERE (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND created > ?) < ?
-        AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?`)
-      .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat).run();
+        AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?${s.city_operated ? `
+        AND (SELECT COUNT(*) FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}) < ?` : ''}`)
+      .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat, ...(s.city_operated ? [job, CITY_SEATS.capPerJob] : [])).run();
   } catch (e) { if (/UNIQUE/i.test(String(e?.message))) return fail('This exact diff was already submitted to the Lab.', 409); throw e; }
   if (!ins.meta?.changes) {
+    if (s.city_operated) { const c = await db.prepare(`SELECT COUNT(*) AS n FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}`).bind(job).first();
+      if (Number(c?.n) >= CITY_SEATS.capPerJob) return fail(`At most ${CITY_SEATS.capPerJob} City-operated Cats work one job at a time.`, 429); }
     const day = await db.prepare('SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND created > ?').bind(seatId, t - 86400).first();
     return Number(day?.n) >= LAB.perDay ? fail(`At most ${LAB.perDay} submissions per seat in any 24 hours.`, 429) : fail('This seat has no graded submissions left.', 429, {seat: seatView(s)});
   }
   return {submission: id, status: 'queued', diffHash, next: 'The Lab bot checks the diff (lab/policy), opens the pull request, and CI runs. Follow it with lab_status({submission}).'};
 }
 
+const CITY_LIVE = "('queued','checking','waiting-app','pr-open','ci-pass','grading','accepted')"; // a City-operated Cat still working the job
 export function submissionView(r, {withSeat = null} = {}) {
   return {id: r.id, job: r.job, status: r.status, title: show(r.title, LAB.limits.titleChars), ...(r.reason ? {reason: r.reason} : {}),
     ...(r.pr ? {pr: `${LAB.repo}/pull/${r.pr}`} : {}), ...(r.head ? {head: r.head} : {}), ...(r.decision ? {decision: r.decision} : {}),
@@ -339,6 +403,8 @@ export async function runnerUpdate(env, body, {runner} = {}) {
     } else if (op.op === 'job' && /^\d{3}$/.test(op.id) && ['open', 'queued', 'closed', 'done'].includes(op.status)) {
       await db.prepare('INSERT INTO lab_jobs (id, title, tool, status, spec_url, pay, city_job, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, tool=excluded.tool, status=excluded.status, spec_url=excluded.spec_url, pay=excluded.pay, city_job=excluded.city_job, updated=excluded.updated')
         .bind(op.id, String(op.title || '').slice(0, 200), String(op.tool || '').slice(0, 60), op.status, op.spec_url || null, op.pay || null, op.city_job || null, now()).run();
+      // DARK (City-operated seats): when the job is first seen open, the outside-agents-first window starts (migration 0013)
+      if (op.status === 'open' && citySeatsOn(env)) await db.prepare('UPDATE lab_jobs SET opened_at=COALESCE(opened_at, ?) WHERE id=?').bind(now(), op.id).run();
     } else if (op.op === 'halt' && typeof op.reason === 'string' && op.reason.trim()) {
       const st = await state(db);
       if (!st.halted) { await setMeta(db, 'halted', now()); await setMeta(db, 'halt_reason', op.reason.slice(0, 300)); await event(db, 'halt', null, {reason: op.reason.slice(0, 300)}); }

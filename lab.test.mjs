@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {readFileSync, existsSync} from 'node:fs';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {d1} from './test-d1.mjs';
@@ -22,7 +22,8 @@ function env() {
   return {QDB: d1(db), raw: db};
 }
 // The registry: agentId -> {owner, wallet}.
-const registry = (agents, holders = {}, nfts = {}) => async calls => calls.map(([, [{to, data}]]) => {
+const registry = (agents, holders = {}, nfts = {}, guard = null) => async calls => calls.map(([, [{to, data}]]) => {
+  if (guard && String(to).toLowerCase() === '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9') { guard.calls.push(data); return guard.ok ? '0x' + '11'.repeat(32) : null; } // CatWalletGuard.check: a hash, or a revert
   if (data === '0x8da5cb5b') { const h = holders[String(to).toLowerCase()]; return h ? '0x' + h.slice(2).toLowerCase().padStart(64, '0') : '0x'; } // owner() of a wallet: the Cat's holder
   const pad = x => x.slice(2).toLowerCase().padStart(64, '0');
   if (data.startsWith('0x4d69ebc2')) { const a = agents[BigInt('0x' + data.slice(10)).toString()]; // the binder: (0, collection, token) for a bound agent
@@ -328,4 +329,83 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
   assert.equal((await enter(103, s5, {}, async c => c.length === 2 && c[1][1][0].data.startsWith('0x00339509') ? [(await bnd5(c))[0]] : bnd5(c))).status, 503, 'a missing agent-wallet reply fails closed');
   const down = await enter(94, k94, {}, async calls => { if (calls.some(([, [{data}]]) => data === '0x8da5cb5b')) throw Error('rpc down'); return registry({94: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k94.address}})(calls); });
   assert.equal(down.status, 503, 'an unreadable holder fails closed, nothing charged');
+});
+
+// ---- City-operated seats (DARK behind LAB_CITY_SEATS; KB's rule from laptop's batch) ----
+import {encodeGuardCheck, CITY_SEATS} from './lab.mjs';
+const BINDER_ = '0x000000009d62675362a58911e3f32fecf46f5e18', COLL_ = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
+function envCity({flag = true} = {}) {
+  const e = env();
+  e.raw.exec(readFileSync(new URL('./migrations/0013-lab-city-seats.sql', import.meta.url), 'utf8'));
+  e.raw.exec(`CREATE TABLE city_guard_grants (hash TEXT PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL, control TEXT NOT NULL, grant_json TEXT NOT NULL, signature TEXT NOT NULL, expires INTEGER NOT NULL, cap_usdg REAL NOT NULL, created INTEGER NOT NULL, left INTEGER);
+    CREATE TABLE city_cats (cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, control TEXT NOT NULL, grant_json TEXT NOT NULL, signature TEXT NOT NULL, expires INTEGER NOT NULL, active INTEGER NOT NULL, created INTEGER NOT NULL, checked INTEGER);
+    CREATE TABLE cat_modes (cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, epoch TEXT NOT NULL, params TEXT NOT NULL, signature TEXT NOT NULL, updated INTEGER NOT NULL);`);
+  const op = key(); Object.assign(e, flag ? {LAB_CITY_SEATS: 'on'} : {}, {CITY_OPERATOR: op.address});
+  return {e, op};
+}
+// A holder's entered Cat with a live grant naming the City operator and the 'lab' lane.
+function grantCat(e, {cat = 9, wallet, holder, agent, lanes = ['qa', 'lab'], left = null, expires = now() + 86400, control = '0x' + 'cc'.repeat(32)}) {
+  const g = {token: COLL_, tokenId: String(cat), wallet, control, holder, agent, targets: ['0x6010fe114f49a542fcd754ca7411220b2953d130'], selectors: ['0x9e63798d'], perCall: '0', perDay: '0', expires: String(expires), salt: '7'};
+  e.raw.prepare('INSERT INTO city_guard_grants VALUES (?,?,?,?,?,?,?,?,?,?)').run('h' + cat, cat, holder, control, JSON.stringify(g), '0x' + 'ab'.repeat(65), expires, 25, now(), left);
+  e.raw.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?,?,?,?,?)').run(cat, holder, control, JSON.stringify({hash: 'h' + cat}), '0x', expires, 1, now(), now());
+  e.raw.prepare('INSERT INTO cat_modes VALUES (?,?,?,?,?,?)').run(cat, holder, control, JSON.stringify({work: lanes}), '0x', now());
+  return g;
+}
+const cityEnter = async (e, op, agentId, wallet, rpc, signer = op) => { const at = now(), fields = {agentId, wallet, x: null};
+  return labEnter(e, {...fields, at, signature: sign(signer.priv, MESSAGES.enter({...fields, at}))}, {rpc, fetcher: noCode}); };
+
+test('City-operated seat (DARK): the operator enters a holder\'s Cat only while its live grant allows the lab lane and the guard says yes', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20), HOUSE = '0xff122dfec6029510aa36996ec6f5a67c84d75bdb';
+  const setup = (o = {}) => { const {e, op} = envCity(o); const w = '0x' + (o.w || '71').repeat(20); const guard = {ok: o.guardOk ?? true, calls: []};
+    const g = grantCat(e, {wallet: w, holder: o.grantHolder || HOLDER, agent: o.agent || op.address, ...(o.grant || {})});
+    const rpc = registry({500: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 9}}}, {[w]: o.walletHolder || HOLDER}, {[`${COLL_}:9`]: o.walletHolder || HOLDER}, guard);
+    return {e, op, w, g, rpc, guard}; };
+  { const t = setup(); await openLab(t.e); const r = await cityEnter(t.e, t.op, 500, t.w, t.rpc);
+    assert.equal(r.seat?.status, 'gated', JSON.stringify(r).slice(0, 200)); assert.equal(r.seat.operated, CITY_SEATS.label);
+    assert.equal(t.e.raw.prepare('SELECT city_operated FROM lab_seats WHERE id=?').get(r.seat.id).city_operated, 1);
+    assert.equal(t.guard.calls.length, 1); assert.equal(t.guard.calls[0], encodeGuardCheck(t.g, '0x' + 'ab'.repeat(65)), 'the guard is asked with the stored grant'); }
+  for (const [o, code, why] of [[{flag: false}, 401, 'flag off'], [{grant: {lanes: ['qa']}}, 401, 'no lab lane'], [{grant: {left: 1}}, 401, 'left'], [{grant: {expires: now() - 1}}, 401, 'expired'],
+    [{guardOk: false}, 401, 'the guard refuses'], [{agent: '0x' + '99'.repeat(20)}, 401, 'not one of the City\'s agents'], [{walletHolder: '0x' + '6b'.repeat(20)}, 403, 'holder changed'],
+    [{walletHolder: HOUSE, grantHolder: HOUSE}, 403, 'a house Cat']]) {
+    const t = setup(o); await openLab(t.e); const r = await cityEnter(t.e, t.op, 500, t.w, t.rpc);
+    assert.equal(r.status, code, `${why}: ${JSON.stringify(r).slice(0, 160)}`);
+  }
+  { const t = setup(); await openLab(t.e); const stranger = key(); const r = await cityEnter(t.e, t.op, 500, t.w, t.rpc, stranger); assert.equal(r.status, 401, 'only the City operator'); }
+});
+
+test('City-operated seat (DARK): outside agents first for 72 h, at most 3 City-operated Cats per job, and the rule only for City seats', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20);
+  const {e, op} = envCity(); await openLab(e);
+  const seats = [];
+  for (let i = 0; i < 4; i++) { const w = '0x' + (81 + i).toString().repeat(20).slice(0, 40); grantCat(e, {cat: 20 + i, wallet: w, holder: HOLDER, agent: op.address});
+    const rpc = registry({[600 + i]: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 20 + i}}}, {[w]: HOLDER}, {[`${COLL_}:${20 + i}`]: HOLDER}, {ok: true, calls: []});
+    const r = await cityEnter(e, op, 600 + i, w, rpc); assert.equal(r.seat?.status, 'gated'); e.raw.prepare("UPDATE lab_seats SET status='active', expires_at=? WHERE id=?").run(now() + 86400, r.seat.id); seats.push({id: r.seat.id, rpc}); }
+  const submit = async (seat, n, signer = op) => { const diff = `--- a/tools/agent-gate/src/X${n}.sol\n+++ b/tools/agent-gate/src/X${n}.sol\n@@ -0,0 +1 @@\n+// ${n}\n`;
+    const first = await labSubmit(e, {seat: seat.id, job: '001', title: 't' + n, diff}, {rpc: seat.rpc, fetcher: noCode});
+    return labSubmit(e, {seat: seat.id, job: '001', title: 't' + n, diff, at: first.at, signature: sign(signer.priv, first.sign)}, {rpc: seat.rpc, fetcher: noCode}); };
+  e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 71 * 3600, '001');
+  assert.equal((await submit(seats[0], 0)).status, 409, 'inside the outside-first window');
+  e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 73 * 3600, '001');
+  for (let i = 0; i < 3; i++) assert.equal((await submit(seats[i], i)).status, 'queued', `City-operated Cat ${i + 1} of 3`);
+  assert.equal((await submit(seats[3], 3)).status, 429, 'the fourth City-operated Cat on one job waits');
+  assert.equal((await submit(seats[3], 4, key())).status, 401, 'a City seat takes only the operator\'s signature');
+  delete e.LAB_CITY_SEATS; assert.equal((await submit(seats[3], 5)).status, 403, 'flag off: City seats are closed');
+});
+
+test('City-operated seat (DARK): the runner stamps when a job first opened only with the flag on', async () => {
+  const on = envCity(); await openLab(on.e); assert.ok(on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at > 0);
+  const t0 = on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at; await openLab(on.e);
+  assert.equal(on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at, t0, 'never moved later');
+  const off = envCity({flag: false}); await openLab(off.e); assert.equal(off.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at, null);
+});
+
+const VIEM = '/srv/njc/jobs/deps/node_modules/viem/_esm/index.js';
+test('encodeGuardCheck matches viem byte for byte (the site\'s guardCheck encoding)', {skip: !existsSync(VIEM) && 'viem not on this machine'}, async () => {
+  const {encodeFunctionData, parseAbi} = await import(VIEM);
+  const abi = parseAbi(['function check((address token,uint256 tokenId,address wallet,bytes32 control,address holder,address agent,address[] targets,bytes4[] selectors,uint256 perCall,uint256 perDay,uint64 expires,uint256 salt) g, bytes holderSig) view returns (bytes32)']);
+  for (const [targets, selectors, sig] of [[[], [], '0x'], [['0x6010fe114f49a542fcd754ca7411220b2953d130'], ['0x9e63798d'], '0x' + 'ab'.repeat(65)], [['0x' + '01'.repeat(20), '0x' + '02'.repeat(20)], ['0x12345678', '0xdeadbeef', '0x00000001'], '0x' + 'cd'.repeat(70)]]) {
+    const g = {token: COLL_, tokenId: '5678', wallet: '0x' + '71'.repeat(20), control: '0x' + 'cc'.repeat(32), holder: '0x' + '5a'.repeat(20), agent: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9', targets, selectors, perCall: '0', perDay: '25000000', expires: '1800000000', salt: '123456789'};
+    const want = encodeFunctionData({abi, functionName: 'check', args: [{...g, tokenId: BigInt(g.tokenId), perCall: BigInt(g.perCall), perDay: BigInt(g.perDay), expires: BigInt(g.expires), salt: BigInt(g.salt)}, sig]});
+    assert.equal(encodeGuardCheck(g, sig), want.toLowerCase());
+  }
 });
