@@ -29,6 +29,12 @@ test('shortfall numbers, the other rails and the next step', () => {
   // An unreadable balance is said plainly; a v1 "robinhood" payment is the same rail as eip155:4663.
   const unk = shortfallOf({reason: 'insufficient_funds', tried: 'robinhood', payer: '0xW', needMicro: '10000', rails});
   assert.equal(unk.have, null); assert.equal(unk.short, null); assert.match(unk.text, /could not be read/); assert.equal(unk.otherRails.length, 1);
+  // Codex 11-28: no top-up without a deficit. Unknown balance → check it; enough balance → sign again or switch rails.
+  const unkNext = shortNext(unk, {});
+  assert.ok(unkNext.options.some(o => /^Check that 0xW holds 0\.01 USDG on Robinhood Chain/.test(o.do))); assert.ok(!unkNext.options.some(o => /^Add /.test(o.do)));
+  const enough = shortfallOf({reason: 'insufficient_funds', tried: 'robinhood', payer: '0xW', needMicro: '10000', haveMicro: '50000', rails});
+  const enoughNext = shortNext(enough, {});
+  assert.equal(enough.short, '0.00'); assert.ok(enoughNext.options.some(o => o.do === 'Sign the same entry again' && /0\.05 USDG/.test(o.how))); assert.ok(!enoughNext.options.some(o => /^Add /.test(o.do)));
   assert.equal(units('10000'), '0.01'); assert.equal(units('0'), '0.00'); assert.equal(units('1234567'), '1.234567');
   assert.equal(shortNext(sf, {}).options.length, 2, 'no route wall, no holder option');
 });
@@ -90,6 +96,7 @@ test('real worker: an unreadable balance still answers (have null), and other re
   reason = 'insufficient_funds'; balanceFails = true;
   const j = await (await read('robinhood')).json();
   assert.equal(j.shortfall.have, null); assert.match(j.shortfall.text, /could not be read/); assert.equal(j.next.wall, 'short');
+  assert.ok(j.next.options.some(o => /^Check that/.test(o.do)) && !j.next.options.some(o => /^Add /.test(o.do)), JSON.stringify(j.next.options));
   reason = 'invalid_exact_evm_payload_signature'; balanceFails = false;
   const k = await (await read('robinhood')).json();
   assert.equal(k.error, 'invalid_exact_evm_payload_signature'); assert.equal(k.shortfall, undefined); assert.equal(k.next.wall, 'paid');

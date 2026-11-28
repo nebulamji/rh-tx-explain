@@ -6,7 +6,7 @@ import worker from './worker.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = '0x' + '1'.repeat(40), TX = '0x' + '2'.repeat(64);
-let verify = true, settled = 0, ownerChanged = false, flipAfterCalls = 0, ethCalls = 0;
+let verify = true, settled = 0, ownerChanged = false, flipAfterCalls = 0, ethCalls = 0, failAfterCalls = 0, changeDuringWork = false;
 globalThis.fetch = async (input, init) => {
   const url = String(input), body = JSON.parse(init.body);
   if (url.endsWith('/verify')) return Response.json({isValid: verify, invalidReason: 'synthetic denial'});
@@ -15,11 +15,12 @@ globalThis.fetch = async (input, init) => {
   // The holder flips after the first chain read when a test asks for it: the MCP lookup sees house v2, paid() sees an outside holder.
   const owner = ownerChanged ? '3'.repeat(40) : 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
   if (body.some(x => x.method === 'eth_call') && flipAfterCalls && ++ethCalls >= flipAfterCalls) ownerChanged = true;
+  if (body.some(x => x.method === 'eth_call') && failAfterCalls && ++ethCalls > failAfterCalls) return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'node down'}})));
   return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result:
     x.method === 'eth_chainId' ? '0x' + (4663).toString(16) :
     x.method === 'eth_getBlockByNumber' ? {number: '0x100', hash: '0x' + 'a'.repeat(64), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)} :
     x.method === 'eth_call' ? '0x' + '0'.repeat(24) + owner : x.method === 'eth_getCode' ? '0x' :
-    x.method === 'eth_blockNumber' ? '0x10' : x.method === 'eth_getLogs' ? [] : null})));
+    x.method === 'eth_blockNumber' ? '0x10' : x.method === 'eth_getLogs' ? (changeDuringWork && (ownerChanged = true), []) : null})));
 };
 const ENV = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
 let n = 0;
@@ -70,4 +71,16 @@ test('paymentRequiredFromHeader: decodes the base64 v2 header, null for anything
   const o = {x402Version: 2, error: 'e', resource: {url: 'u'}, accepts: [{network: 'eip155:8453'}]};
   assert.deepEqual(paymentRequiredFromHeader(Buffer.from(JSON.stringify(o)).toString('base64')), o);
   for (const bad of [null, '', 'not-base64!!', Buffer.from('{"accepts":[]}').toString('base64'), Buffer.from('[1]').toString('base64')]) assert.equal(paymentRequiredFromHeader(bad), null, String(bad));
+});
+
+test('Codex 11-28: the seller changed during the read (409) is a plain tool error, not a challenge naming the stale receiver', async () => {
+  // paid()'s 409 carries a PAYMENT-REQUIRED header built from the terms before the change; it must not become an MCP challenge.
+  verify = true; settled = 0; ownerChanged = false; ethCalls = 0; flipAfterCalls = 0; failAfterCalls = 0; changeDuringWork = true;
+  const r = await call({'x402/payment': payment('eip155:4663')});
+  changeDuringWork = false; const flipped = ownerChanged; ownerChanged = false;
+  assert.ok(flipped, 'ownership changed during the work');
+  assert.equal(r.isError, true); assert.equal(settled, 0, 'nothing settles to the old receiver');
+  assert.equal(r.structuredContent?.x402Version, undefined, JSON.stringify(r).slice(0, 400));
+  assert.match(r.structuredContent.error, /receiver changed/i); assert.equal(r.structuredContent.accepts, undefined); assert.match(r.structuredContent.retry, /without a payment/);
+  assert.equal(r._meta?.['x402/payment-required'], undefined);
 });

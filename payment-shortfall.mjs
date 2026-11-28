@@ -43,8 +43,14 @@ export function shortNext(sf, {origin = '', holder = null} = {}) {
   const options = [];
   if (sf.otherRails.length) options.push({do: `Pay on ${sf.otherRails.map(r => r.chain).join(' or ')} instead`,
     how: sf.otherRails.map(r => `Sign the ${r.chain} entry (${r.amount} ${r.asset} to ${r.payTo}) from ${r.where}`).join('; or ') + ', with a wallet that holds it, and call again.'});
-  options.push({do: `Add ${sf.short || sf.need} ${sf.asset} on ${sf.chain} to ${sf.payer || 'your wallet'}`,
-    how: sf.chain === 'Robinhood Chain' ? `Arriving from Base, Solana or another chain: the airport board (${origin ? origin + '/airport' : 'airport tool'}) says what works from each. Then sign the same entry again.` : 'Then sign the same entry again.'});
+  // A top-up only when the balance read shows a deficit (Codex 11-28): an unreadable balance asks for a check, and a wallet
+  // that already holds enough is told to sign again (the facilitator may have read an older balance) or switch rails.
+  const who = sf.payer || 'your wallet', airport = `Arriving from Base, Solana or another chain: the airport board (${origin ? origin + '/airport' : 'airport tool'}) says what works from each.`;
+  if (sf.have == null) options.push({do: `Check that ${who} holds ${sf.need} ${sf.asset} on ${sf.chain}`,
+    how: `Its balance could not be read just now. If it is short, add the difference${sf.chain === 'Robinhood Chain' ? ' (' + airport + ')' : ''}, then sign the same entry again.`});
+  else if (Number(sf.short) > 0) options.push({do: `Add ${sf.short} ${sf.asset} on ${sf.chain} to ${who}`,
+    how: sf.chain === 'Robinhood Chain' ? `${airport} Then sign the same entry again.` : 'Then sign the same entry again.'});
+  else options.push({do: 'Sign the same entry again', how: `${who} now holds ${sf.have} ${sf.asset} on ${sf.chain}, enough for this read: the facilitator may have read an older balance. Sign a fresh authorization, or pay on another rail.`});
   for (const o of holder?.options || []) if (!/^Pay once/i.test(o.do || '')) options.push(o);
   return {wall: 'short', why: sf.text + ' Nothing was charged.', options, link: holder?.link ?? null,
     then: sf.otherRails.length ? {retry: 'the same call, with a payment on one of the other rails'} : {retry: 'the same call, once the wallet holds the amount'},

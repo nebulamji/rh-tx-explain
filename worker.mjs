@@ -3194,11 +3194,16 @@ async function routeRequest(req, env, ctx) {
         if (r.status === 200) { const st = settlementOf(j.payment); return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, ...(st ? {_meta: {'x402/payment-response': st}} : {})}); }
         // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason, built from
         // the terms paid() itself checked (its PAYMENT-REQUIRED header), never from the earlier lookup above (Codex 11-28).
-        const fresh = paymentRequiredFromHeader(r.headers.get('payment-required'));
+        // Only a 402 is a price the caller can pay now. paid() also sends the header on an outage (503) and when the seller
+        // changed during the read (409); those stay plain tool errors, and the caller asks again for a fresh challenge (Codex 11-28).
+        const fresh = r.status === 402 ? paymentRequiredFromHeader(r.headers.get('payment-required')) : null;
         if (fresh && Array.isArray(j.accepts)) { const {x402Version, accepts: list, acceptsRobinhood = [], robinhoodChain, error, ...rest} = j;
           const rh = fresh.accepts.find(a => a.network === 'eip155:' + CHAIN_ID), summary = {...pay, payTo: rh?.payTo || fresh.accepts[0].payTo};
           return ok({...challenge(error, {...rest, ...(robinhoodChain ? {robinhoodChain} : {}), acceptsV1: [...acceptsRobinhood, ...list]}, {accepts: fresh.accepts, resource: fresh.resource}, summary), _meta: v1Meta(error, list)}); }
-        return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: true});
+        // Not a payable price: drop the payment fields so no x402 client reads this as a challenge to sign (Codex 11-28).
+        const {x402Version: _v, accepts: _a, acceptsRobinhood: _r, robinhoodChain: _c, alternatives: _alt, extensions: _e, ...plain} = j;
+        const err = {...plain, ...([409, 503].includes(r.status) ? {retry: 'Call this tool again without a payment for a fresh challenge. Nothing was charged.'} : {})};
+        return ok({content: [{type: 'text', text: JSON.stringify(err)}], structuredContent: err, isError: true});
       }
       return ok({...challenge('Payment required'), _meta: v1Meta(null)});
     }
