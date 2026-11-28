@@ -104,7 +104,7 @@ test('the seat fee: reserved on verify, active on settle, back to gated if settl
   assert.ok(failed instanceof Response);
   assert.equal(e.raw.prepare('SELECT status FROM lab_seats WHERE id=?').get(r.seat.id).status, 'gated', 'released after a failed settlement');
   let terms; const ok = await labPay(new Request(url), url, e, {x402Charge: async (q, u, t, f, work) => { terms = t; return settled(q, u, t, f, work); }});
-  assert.equal(ok.seat.status, 'active'); assert.equal(terms.micro, LAB.feeMicro); assert.equal(terms.payTo, LAB.pool);
+  assert.equal(ok.seat.status, 'active'); assert.equal(terms.micro, LAB.feeMicro); assert.equal(terms.payTo, LAB.pool); assert.equal(terms.robinhoodOnly, true, 'grades are paid on Robinhood Chain');
   const twice = await labPay(new Request(url), url, e, {x402Charge: settled});
   assert.equal(twice.status, 409, 'one seat, one fee');
   const r2 = await labReceipts(e); assert.equal(r2.receipts.length, 1); assert.equal(r2.receipts[0].kind, 'fee');

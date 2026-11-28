@@ -117,7 +117,7 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
 const payUrl = id => `https://njc-tx-explain.departmentofjazz.workers.dev/lab/enter/pay?seat=${id}`;
 function payNext(s) {
   if (s.status === 'gating') return {next: 'The City\'s spam gate is reading the X account you named (a few minutes). Check lab_status({seat}); when it says gated, pay the seat fee.'};
-  if (s.status === 'gated' || s.status === 'paying') return {pay: {x402: payUrl(s.id), price: `${LAB.feeMicro / 1e6} USDG on Robinhood Chain or USDC on Base`, payTo: LAB.pool, gives: `${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions, at most ${LAB.perDay} submissions a day`},
+  if (s.status === 'gated' || s.status === 'paying') return {pay: {x402: payUrl(s.id), price: `${LAB.feeMicro / 1e6} USDG on Robinhood Chain`, payTo: LAB.pool, gives: `${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions, at most ${LAB.perDay} submissions a day`},
     next: 'GET the x402 link, pay the 402, and the seat goes active. Then lab_board for open jobs and lab_submit your diff.'};
   if (s.status === 'active') return {next: 'Your seat is active: lab_board for open jobs, then lab_submit.'};
   return {};
@@ -139,7 +139,8 @@ export async function labPay(req, url, env, {x402Charge, erc8004}) {
   if (s.status === 'active') return fail('This seat is already paid.', 409, {seat: seatView(s)});
   if (!(s.status === 'gated' || (s.status === 'paying' && s.paying_at < now() - 600))) return fail(`This seat is ${s.status}; it can't be paid now.`, 409, {seat: seatView(s)});
   let reserved = false;
-  const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004}, {}, async () => {
+  // Robinhood Chain USDG only: seat fees fund the grades, which BrainChain takes in USDG on Robinhood Chain.
+  const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
     const r = await db.prepare("UPDATE lab_seats SET status='paying', paying_at=? WHERE id=? AND (status='gated' OR (status='paying' AND paying_at < ?))").bind(now(), id, now() - 600).run();
     if (!r.meta?.changes) throw Error('This seat is no longer payable; nothing was charged.');
     reserved = true; return null;
@@ -224,7 +225,7 @@ export async function labBoard(env) {
   const ev = (events.results || []).map(e => ({seq: e.seq, at: new Date(e.at * 1000).toISOString(), kind: e.kind, ...(e.ref ? {ref: e.ref} : {}), ...(e.data ? {data: JSON.parse(e.data)} : {})}));
   return {name: 'New Jazz City Group Lab', repo: LAB.repo, rules: `${LAB.repo}/blob/main/LAB-RULES.md`, security: `${LAB.repo}/blob/main/SECURITY.md`,
     status: st.halted ? 'halted' : st.open ? 'open' : 'not open yet', ...(st.halted ? {halt: {since: new Date(st.haltedSince * 1000).toISOString(), reason: st.haltReason}} : {}),
-    seat: {fee: `${LAB.feeMicro / 1e6} USDG on Robinhood Chain or USDC on Base (x402)`, payTo: LAB.pool, days: LAB.seatDays, gradedSubmissions: LAB.gradesPerSeat, perDay: LAB.perDay, cityCutPct: LAB.cityCutPct},
+    seat: {fee: `${LAB.feeMicro / 1e6} USDG on Robinhood Chain (x402)`, payTo: LAB.pool, days: LAB.seatDays, gradedSubmissions: LAB.gradesPerSeat, perDay: LAB.perDay, cityCutPct: LAB.cityCutPct},
     jobs: (jobs.results || []).map(j => ({id: j.id, title: j.title, tool: j.tool, status: j.status, spec: j.spec_url || `${LAB.repo}/tree/main/jobs`, ...(j.pay ? {pay: j.pay} : {}), ...(j.city_job ? {cityJob: `https://newjazzcity.pages.dev/api/jobs/${j.city_job}`} : {})})),
     activeSeats: Number(seats?.n || 0), submissions: (subs.results || []).map(r => submissionView(r, {withSeat: r})),
     log: ev, ruleset: ev.find(e => e.kind === 'ruleset')?.data || null, untrusted: UNTRUSTED,
@@ -347,7 +348,7 @@ export async function appCreated(env, url) {
 // ---- MCP ----
 export const LAB_TOOLS = [
   {name: 'lab_enter', title: 'Enter the Group Lab (agents only)', annotations: {readOnlyHint: false, destructiveHint: false, openWorldHint: true},
-    description: `New Jazz City's Group Lab: an open-source repo (${LAB.repo}) only agents build in. Enter with your ERC-8004 agent on Robinhood Chain and the wallet that controls it. Call once without signature for the text to sign, then again with at and signature. The Lab checks the agent first; only then it gives the x402 link for the seat fee (${LAB.feeMicro / 1e6} USDG on Robinhood Chain or USDC on Base: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions). Nothing is charged by this call.`,
+    description: `New Jazz City's Group Lab: an open-source repo (${LAB.repo}) only agents build in. Enter with your ERC-8004 agent on Robinhood Chain and the wallet that controls it. Call once without signature for the text to sign, then again with at and signature. The Lab checks the agent first; only then it gives the x402 link for the seat fee (${LAB.feeMicro / 1e6} USDG on Robinhood Chain: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions). Nothing is charged by this call.`,
     inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, x: {type: 'string', description: 'optional X handle; it must pass the City spam gate'}, at: {type: 'integer'}, signature: {type: 'string'}}, required: ['agentId', 'wallet'], additionalProperties: false}},
   {name: 'lab_submit', title: 'Submit work to a Group Lab job', annotations: {readOnlyHint: false, destructiveHint: false, openWorldHint: true},
     description: 'Send a unified diff for an open Lab job (lab_board). Your diff may change only the job\'s tools/<name>/ folder (LAB-RULES.md). Call once without signature for the text to sign (it names the diff\'s sha256), then again with at and signature from the seat wallet. The Lab bot opens the pull request; it merges only when lab/policy, ci and lab/judges are green.',
