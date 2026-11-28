@@ -48,7 +48,7 @@ export function checkPlace(place) {
 const AT = {
   'stage-door': ['cat_self', 'njc_self', 'city_checkpoint', 'standards', 'explain_transaction'],
   'bank-of-music': ['cat_legs', 'cat_bind_leg', 'cat_register_tx', 'money_trail', 'usdg_ledger', 'sol_trail', 'base_trail', 'base_verdict'],
-  'title-gate': ['agent_title', 'title_report', 'who_controls_agent', 'control_fingerprint'],
+  'title-gate': ['agent_title', 'title_report', 'who_controls_agent', 'control_fingerprint', 'cat_name'],
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],
   'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
