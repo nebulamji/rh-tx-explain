@@ -16,6 +16,7 @@
 //   dues:       the City round's dues (city-dues.mjs): Cat Calls ON days paid in $JAZZ to JazzFeeFlow, burned
 // A token counts as USD only at what a pool could pay; a negotiated mark is shown, never added to a total.
 import {rheilonSection} from './rheilon.mjs';
+import {lastPlaceOf, dailyOf} from './cat-activity.mjs';
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const IN_KIND = {
@@ -57,7 +58,17 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     }
   }
   const agent = title?.transfers?.agent || null;
+  // Enter your Cat (KB 11-28; journey's map ask): where the Cat last acted and its earned/spent per UTC day (cat-activity.mjs)
+  const nowMs = Date.parse(at) || Date.now();
+  const lastPlace = lastPlaceOf({walletActions: walletActions || [], compute, works, dues, cityJobs});
+  const daily = dailyOf({rows, walletActions: walletActions || [], compute, works, dues, cityJobs}, {days: 14, now: nowMs, wallet});
+  const placed = (xs, place) => Array.isArray(xs) ? xs.map(x => ({...x, place})) : xs;
+  if (compute?.receipts) compute = {...compute, receipts: placed(compute.receipts, 'label')};
+  if (works?.pieces) works = {...works, pieces: placed(works.pieces, 'label')};
+  if (dues?.payments) dues = {...dues, payments: placed(dues.payments, 'call-book')};
   return {
+    lastPlace,
+    daily: {days: 14, dayIs: 'UTC', rule: 'earned: outside pay only (the Book\'s paid rows, City Jobs released from outside posters); holder deposits and customer-zero jobs are never earnings. spentFromCatWallet: what the Cat\'s own wallet paid out (and $JAZZ dues), the number the Enter-your-Cat ceiling governs. spentByHolder: Orbio compute and Texel works on the holder\'s balance.', rows: daily},
     schema: 'njc-cat-record/v1', cat: Number(cat), wallet, observedAt: at,
     rule: 'Joined by what each payment was for. USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
     paidWork: {source: 'the Book (ReceiptBook v1 rows 1-242, v2 after), rows for this Cat with an amount', rows: paid.length, usdgReported: sum(paid),
@@ -73,7 +84,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       return {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: pinned.length, payments: pinned.slice(0, 50),
         anyCoin: {rows: any.length, payments: any.slice(0, 50), note: 'reads paid in a coin the payer named; priced from its pool at payment, value not verified, not counted as income'}}; })(),
     cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: outsideJobs.length,
-      byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
+      byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null, at: r.at || null, place: 'city-jobs'})),
       ...(czJobs.length ? {customerZero: {released: czJobs.length, byAsset: byAsset(czJobs), receipts: czJobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
         note: 'Jobs New Jazz City posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.'}} : {})} : {error: 'not read'},
     reputation: agent ? {agent: agent.erc8004Agent ?? null,

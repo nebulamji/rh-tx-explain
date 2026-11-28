@@ -100,6 +100,16 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
     const rc = rcOf.get(r), facts = decodeAction(wallet, rc, {swapTopic, senders: sendersOf.get(r)}), verified = !!rc && rc.status === '0x1' && proves(facts);
     return {tx: r.tx, kind: r.kind, note: r.note || null, place: r.place || (verified ? placeFor(facts) : null), block: rc?.blockNumber ? Number(BigInt(rc.blockNumber)) : null, verified, ...(verified ? facts : {})}; });
   out.sort((a, b) => (a.block ?? Infinity) - (b.block ?? Infinity));
+  // Enter your Cat (KB 11-28): each action's time is its block's timestamp (newest 80 distinct blocks, one batch). A block that
+  // doesn't answer leaves at null; the time is never guessed.
+  // recordAction stores the block's own timestamp in njc_cat_actions.at, so a written row needs no read; only trades found on chain
+  // this read (no row yet) fetch their block time, one batch, newest 80. A block that doesn't answer leaves at null.
+  const atOf = new Map(rows.map(r => [String(r.tx).toLowerCase(), Number.isFinite(Number(r.at)) && r.at != null ? new Date(Number(r.at) * 1000).toISOString() : null]));
+  for (const a of out) a.at = atOf.get(String(a.tx).toLowerCase()) ?? null;
+  const blocks = [...new Set(out.filter(a => !a.at && Number.isInteger(a.block)).map(a => a.block))].sort((x, y) => y - x).slice(0, 80);
+  if (blocks.length) { const got = await rpc(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]])).catch(() => []);
+    const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
+    for (const a of out) if (!a.at) a.at = at.get(a.block) ?? null; }
   return tag(out);
 }
 

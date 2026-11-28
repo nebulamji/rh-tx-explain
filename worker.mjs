@@ -51,6 +51,7 @@ import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {CAT_GRAPH_TOOL, catGraph} from './cat-graph.mjs';
 import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
+import {lastPlaceOf} from './cat-activity.mjs'; // Enter your Cat (KB 11-28): where the Cat last acted, for the map
 import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, creditArgs, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
 import {jazzFees} from './jazz-fees.mjs';
@@ -1052,7 +1053,7 @@ async function bookRows() {
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
     return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
-      chainId: Number(BigInt('0x' + w(1))), payTx: '0x' + w(2), workHash: '0x' + w(3), label: utf8(d.slice(off + 64, off + 64 + len)), recordTx: l.transactionHash};
+      chainId: Number(BigInt('0x' + w(1))), payTx: '0x' + w(2), workHash: '0x' + w(3), label: utf8(d.slice(off + 64, off + 64 + len)), recordTx: l.transactionHash, block: l.blockNumber ? Number(BigInt(l.blockNumber)) : null};
   };
   const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
   const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2 || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
@@ -1115,6 +1116,32 @@ async function catPage(n, url) {
 // A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
+// Book rows dated from their blocks (newest 120 distinct blocks per Cat; older rows keep at: null and fall outside the 14-day
+// daily view). One batch of eth_getBlockByNumber; a block that doesn't answer leaves its rows undated, never guessed.
+async function datedRows(rows) {
+  const blocks = [...new Set(rows.map(r => r.block).filter(b => Number.isInteger(b)))].sort((a, b) => b - a).slice(0, 120);
+  if (!blocks.length) return rows;
+  const got = await rpcBatch(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
+  const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
+  return rows.map(r => ({...r, at: at.get(r.block) ?? null}));
+}
+// GET /cat/N/place (journey 11-28: the map needs a cheap read; a full record takes 8-52 s): D1 only, no chain reads, cached 60 s.
+// The same lastPlaceOf as the record's lastPlace, over the D1 sources (recorded wallet actions, Orbio compute, Texel works,
+// dues); a cached full record's lastPlace wins when it is newer (it also sees trades found on chain and City Jobs).
+const placeCache = new Map();
+async function catPlace(n, env) {
+  const hit = placeCache.get(n); if (hit && Date.now() - hit.t < 60000) return hit.v;
+  const db = env?.QDB, safe = p => Promise.resolve(p).catch(() => null);
+  const acts = db?.prepare ? await safe(db.prepare('SELECT tx, kind, at, place, block FROM njc_cat_actions WHERE cat=? AND place IS NOT NULL ORDER BY at DESC LIMIT 20').bind(Number(n)).all().then(r => r?.results || [])) : null;
+  const [compute, works, dues] = db?.prepare ? await Promise.all([safe(spendLedger(db, n)), safe(worksLedger(db, n)), safe(catDues(db, n))]) : [null, null, null];
+  let lastPlace = lastPlaceOf({walletActions: (acts || []).map(a => ({...a, at: a.at})), compute, works, dues});
+  const rec = recordCache.get(n)?.value?.lastPlace;
+  if (rec && (!lastPlace || rec.at > lastPlace.at)) lastPlace = rec;
+  const v = {schema: 'njc-cat-place/v1', cat: Number(n), lastPlace, observedAt: new Date().toISOString(),
+    source: 'D1 (recorded wallet actions, Orbio compute that cost something, Texel works, dues), plus the last full record read when newer. Zero-cost polling reads never move the pin.'};
+  if (placeCache.size > 6000) placeCache.clear();
+  placeCache.set(n, {t: Date.now(), v}); return v;
+}
 // cat_self must answer within ~10 s (laptop 21:55Z: 118 s cold). Each source gets a budget; a source still running is
 // named in record.pending (never guessed or shown as empty) and keeps running in the background (waitUntil), and a
 // complete record is kept in the edge cache for 10 minutes, so the next call is whole.
@@ -1229,7 +1256,7 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', catRows(n)), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf())]);
+  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
     return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon, works, dues}), readMs: {...readMs}};
@@ -2800,6 +2827,7 @@ async function routeRequest(req, env, ctx) {
         if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/place$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-place'); return json(await catPlace(c[1], env)); } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const [r, named] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1])]); return json(r.status ? r.body : {...r.body, officialName: nameField(c[1], named)}, r.status || 200); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
