@@ -81,7 +81,8 @@ test('mode snapshots use the resolver controller and bytes32 fingerprint, never 
   globalThis.caches = {default: cache};
   const controller = '0x' + '3a'.repeat(20), fingerprint = '0x' + '4b'.repeat(32);
   const key = 'https://njc-public-snapshot.cache/v1/cat-mode/1/' + controller + '/' + fingerprint;
-  const snapshot = {cat: 1, now: {mode: 'manual', holder: controller, epoch: fingerprint}};
+  const snapshot = {cat: 1, now: {mode: 'manual', holder: controller, epoch: fingerprint},
+    readCoverage: {enrollments: true, schedules: true, budget: true, spend: true}};
   await cache.put(key, Response.json({value: snapshot, at: Date.now()}));
   globalThis.fetch = async (url, init) => {
     const requests = JSON.parse(init.body);

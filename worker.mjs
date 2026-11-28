@@ -769,30 +769,38 @@ async function boundLeg(cat, chain) {
 }
 async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
 const pendingSnapshot = next => ({pending: true, freshness: {status: 'pending', observedAt: null}, retryAfter: 10, next});
+const readLegScope = (n, env) => Promise.all([
+  ownerEpochOf(n), loadLegs(env.QDB?.withSession?.('first-primary') || env.QDB, n),
+]);
+const legScopeKey = ([live, rows]) => `${live.owner}/${live.epoch}/${bytesToHex(keccak_256(utf8ToBytes(JSON.stringify(
+  rows.map(r => [r.chain, r.account, r.epoch, r.holder, r.agent_id, r.at]).sort()
+))))}`;
+async function checkedLegRead(n, env, scope, bounded = false) {
+  const [live, rows] = scope, factsRead = () => catFacts(n, live);
+  const facts = await (bounded ? readDeadline(14_000, factsRead) : factsRead());
+  const value = await catLegs(facts, {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO, chainTimeoutMs: bounded ? 10_000 : null});
+  const close = () => readLegScope(n, env);
+  if (legScopeKey(await (bounded ? readDeadline(3500, close) : close())) !== legScopeKey(scope))
+    throw Error('The payout scope changed during the read.');
+  return value;
+}
 async function publicLegSnapshot(n, env, ctx) {
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw Error('Pass a JazzCat number in cat.');
   const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
   const next = `Retry cat_legs in about 10 seconds for account observations. Use /cat/${n}/legs for a live payee check before paying.`;
-  const readScope = () => Promise.all([
-    ownerEpochOf(n), loadLegs(env.QDB?.withSession?.('first-primary') || env.QDB, n),
-  ]);
-  const scopeKey = ([live, rows]) => `${live.owner}/${live.epoch}/${bytesToHex(keccak_256(utf8ToBytes(JSON.stringify(
-    rows.map(r => [r.chain, r.account, r.epoch, r.holder, r.agent_id, r.at]).sort()
-  ))))}`;
-  const scope = await readDeadline(SNAPSHOT_RESPONSE_MS, readScope).catch(() => null);
-  if (!scope) return pendingSnapshot(next);
-  const [live, rows] = scope, version = scopeKey(scope);
-  const snapshot = await readSnapshot({key: `cat-legs/${n}/${version}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
+  let scope;
+  try { scope = await readDeadline(SNAPSHOT_RESPONSE_MS, () => readLegScope(n, env)); }
+  catch (error) {
+    if (error?.status === 404) throw error;
+    return pendingSnapshot(next);
+  }
+  const [live] = scope;
+  const snapshot = await readSnapshot({key: `cat-legs/${n}/${legScopeKey(scope)}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
     freshFor: 15_000, cachedFor: 120_000, retainIncompleteFor: 20_000,
     validate: value => value?.cat === Number(n) && legsCacheable(value, live) && Array.isArray(value.legs),
     complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' ||
       (leg.catWalletHere != null && leg.catWalletHere !== 'unread' && leg.refusal !== 'Account could not be read on this chain.')),
-    read: async () => {
-      const facts = await readDeadline(14_000, () => catFacts(n, live));
-      const value = await catLegs(facts, {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO, chainTimeoutMs: 10_000});
-      if (scopeKey(await readDeadline(3500, readScope)) !== version) throw Error('The payout scope changed during the read.');
-      return value;
-    },
+    read: () => checkedLegRead(n, env, scope, true),
   });
   if (snapshot.freshness.status === 'live' || !snapshot.legs) return snapshot;
   return {...snapshot, next, legs: snapshot.legs.map(leg => ({...leg, payee: null,
@@ -1232,6 +1240,7 @@ export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null &&
 async function ownerEpochOf(n) {
   const id = BigInt(n).toString(16).padStart(64, '0');
   const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
+  if (o === null) throw Object.assign(Error('No such JazzCat on Robinhood Chain. Check the Cat number.'), {status: 404});
   if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
   return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
 }
@@ -3004,7 +3013,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return page('Not connected', e.message); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
-        if (!c[2] && req.method === 'GET') return json(await legsOf(c[1], env));
+        if (!c[2] && req.method === 'GET') return json(await checkedLegRead(c[1], env, await readLegScope(c[1], env)));
         if (c[2] === '/register-tx' && req.method === 'GET') return json(await legTool('cat_register_tx', {cat: c[1], chain: url.searchParams.get('chain'), account: url.searchParams.get('account')}, url.origin, env));
         if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
@@ -3216,7 +3225,8 @@ async function routeRequest(req, env, ctx) {
             waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
             read: () => catMode(args, {...deps, worker: path => readDeadline(20_000, () => deps.worker(path))}), validate: value => value?.cat === n &&
               sameHands({owner: value.now?.holder, epoch: value.now?.epoch?.toLowerCase()}, {owner: scope.owner, epoch: scope.epoch.toLowerCase()}) && !value.change,
-            complete: value => value.now?.mode !== 'unknown', retainIncompleteFor: 20_000,
+            complete: value => value.now?.mode !== 'unknown' && value.readCoverage &&
+              Object.values(value.readCoverage).every(Boolean), retainIncompleteFor: 20_000,
             staleView: ({now, how, ...value}) => ({...value, snapshot: now}),
           });
         }

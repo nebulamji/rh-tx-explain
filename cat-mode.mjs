@@ -88,7 +88,7 @@ export async function catMode(args = {}, deps) {
     sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null,
     spend: spend && !spend.error ? {day: spend.day, cap: spend.cap, spent: spend.spent, left: spend.left, rule: spend.rule} : null};
   const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
-  if (!change) return {...out, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
+  if (!change) return {...out, readCoverage: {enrollments: catsKnown, schedules: setsKnown, budget: !!budget && !budget.error, spend: !!spend && !spend.error}, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
 
   const o = deps.origin || 'https://njc-tx-explain.departmentofjazz.workers.dev';
   if (change.mode === 'auto' && !catsKnown)
