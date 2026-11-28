@@ -75,3 +75,54 @@ test('cat_calls uses the warm cache through MCP and preserves the source timesta
     assert.equal(requestCount, 2);
   } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
 });
+
+test('mode snapshots use the resolver controller and bytes32 fingerprint, never a numeric NFT epoch', async () => {
+  const save = globalThis.fetch, priorCache = globalThis.caches, cache = cacheFixture();
+  globalThis.caches = {default: cache};
+  const controller = '0x' + '3a'.repeat(20), fingerprint = '0x' + '4b'.repeat(32);
+  const key = 'https://njc-public-snapshot.cache/v1/cat-mode/1/' + controller + '/' + fingerprint;
+  const snapshot = {cat: 1, now: {mode: 'manual', holder: controller, epoch: fingerprint}};
+  await cache.put(key, Response.json({value: snapshot, at: Date.now()}));
+  globalThis.fetch = async (url, init) => {
+    const requests = JSON.parse(init.body);
+    assert.equal(requests.length, 1);
+    const result = '0x' + controller.slice(2).padStart(64, '0') + fingerprint.slice(2) + '0'.repeat(63) + '1' + '0'.repeat(63) + '1';
+    return Response.json(requests.map(request => ({jsonrpc: '2.0', id: request.id, result})));
+  };
+  try {
+    const result = (await mcp('cat_mode', {cat: 1})).structuredContent;
+    assert.equal(result.freshness.status, 'cached');
+    assert.equal(result.now.epoch, fingerprint);
+  } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
+});
+
+test('warm payout reads require the current owner, epoch and primary binding rows', async () => {
+  const save = globalThis.fetch, priorCache = globalThis.caches, cache = cacheFixture();
+  globalThis.caches = {default: cache};
+  const {keccak_256} = await import('@noble/hashes/sha3');
+  const owner = '0x' + '5c'.repeat(20), payee = '0x' + '6d'.repeat(20);
+  const emptyHash = [...keccak_256(new TextEncoder().encode('[]'))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const key = 'https://njc-public-snapshot.cache/v1/cat-legs/411/' + owner + '/7/' + emptyHash;
+  await cache.put(key, Response.json({at: Date.now(), value: {
+    cat: 411, holder: owner, ownershipEpoch: '7', legs: [{network: 'rh', payee}],
+  }}));
+  let primary = 0, count = 0;
+  const db = {withSession(scope) {
+    assert.equal(scope, 'first-primary'); primary++;
+    return {prepare: () => ({bind: () => ({all: async () => ({results: []})})})};
+  }};
+  globalThis.fetch = async (url, init) => {
+    count++;
+    const requests = JSON.parse(init.body);
+    return Response.json(requests.map(request => ({jsonrpc: '2.0', id: request.id,
+      result: '0x' + (request.params[0].data.startsWith('0x6352211e') ? owner.slice(2) : '7').padStart(64, '0')})));
+  };
+  try {
+    const start = Date.now(), result = (await mcp('cat_legs', {cat: 411}, {QDB: db})).structuredContent;
+    assert.ok(Date.now() - start < 3000);
+    assert.equal(result.freshness.status, 'cached');
+    assert.equal(result.legs[0].payee, payee);
+    assert.equal(primary, 1);
+    assert.equal(count, 1);
+  } finally { globalThis.fetch = save; globalThis.caches = priorCache; }
+});

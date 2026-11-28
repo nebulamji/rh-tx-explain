@@ -783,7 +783,9 @@ async function publicLegSnapshot(n, env, ctx) {
   const [live, rows] = scope, version = scopeKey(scope);
   return readSnapshot({key: `cat-legs/${n}/${version}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
     freshFor: 15_000, cachedFor: 120_000,
-    validate: value => value?.cat === Number(n) && legsCacheable(value, live),
+    validate: value => value?.cat === Number(n) && legsCacheable(value, live) && Array.isArray(value.legs),
+    complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' ||
+      (leg.catWalletHere != null && leg.catWalletHere !== 'unread' && leg.refusal !== 'Account could not be read on this chain.')),
     read: async () => {
       const value = await catLegs(await catFacts(n, live), {rows, cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO});
       if (scopeKey(await readScope()) !== version) throw Error('The payout scope changed during the read.');
@@ -3205,10 +3207,12 @@ async function routeRequest(req, env, ctx) {
         else {
           const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
           const next = 'Retry cat_mode in about 10 seconds for the current mode.';
-          const live = await readDeadline(SNAPSHOT_RESPONSE_MS, () => ownerEpochOf(String(n))).catch(() => null);
-          r = !live ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${live.owner}/${live.epoch}`, deadline, next,
+          const live = await readDeadline(SNAPSHOT_RESPONSE_MS, () => controlOfCat(n, calls => rpcBatch(calls, OFFICIAL))).catch(() => null);
+          const scope = live && {owner: live.root, epoch: live.fingerprint};
+          r = !scope || !scope.owner || !scope.epoch ? pendingSnapshot(next) : await readSnapshot({key: `cat-mode/${n}/${scope.owner.toLowerCase()}/${scope.epoch.toLowerCase()}`, deadline, next,
             waitUntil: ctx?.waitUntil?.bind(ctx), freshFor: 10_000, cachedFor: 60_000,
-            read: () => catMode(args, deps), validate: value => value?.cat === n && sameHands({owner: value.now?.holder, epoch: value.now?.epoch}, live) && !value.change,
+            read: () => catMode(args, deps), validate: value => value?.cat === n &&
+              sameHands({owner: value.now?.holder, epoch: value.now?.epoch?.toLowerCase()}, {owner: scope.owner, epoch: scope.epoch.toLowerCase()}) && !value.change,
             complete: value => value.now?.mode !== 'unknown',
             staleView: ({now, how, ...value}) => ({...value, snapshot: now}),
           });
