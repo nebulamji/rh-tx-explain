@@ -77,6 +77,7 @@ const closedWhy = st => st.halted ? `The Lab is halted (since ${new Date(st.halt
 async function agentControllers(rpc, agentId) {
   const word = BigInt(agentId).toString(16).padStart(64, '0');
   const [o, w] = await rpc([['eth_call', [{to: LAB.registry, data: '0x6352211e' + word}, 'latest']], ['eth_call', [{to: LAB.registry, data: '0x00339509' + word}, 'latest']]]);
+  if (o === undefined || w === undefined) throw Error('a registry reply is missing'); // a missing reply is a failed read, not "no wallet"
   const a = r => typeof r === 'string' && r.length >= 66 && !/^0x0*$/.test(r) ? '0x' + r.slice(-40).toLowerCase() : null;
   return {owner: a(o), wallet: a(w)};
 }
@@ -88,6 +89,19 @@ async function agentControllers(rpc, agentId) {
 // Follows owner() up to 3 levels (Cats held by Cats), as income.mjs does. A revert or empty answer ends the chain (an EOA or
 // a wallet without owner()); a missing reply or a transport failure FAILS the read, so the house check never passes unread.
 export const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18'; // owns every Cat's ERC-8004 agent: a registry, not a holder
+// An agent owned by the binder belongs to the NFT bound to it (as income.mjs reads it): binder 0x4d69ebc2(agentId) gives the
+// collection and token, and that token's ownerOf is the real holder. Returns that holder, or null for an unbound agent.
+export async function boundHolder(rpc, agentId) {
+  const id = BigInt(agentId).toString(16).padStart(64, '0');
+  const r = await rpc([['eth_call', [{to: BINDER, data: '0x4d69ebc2' + id}, 'latest']]]);
+  if (!Array.isArray(r) || r[0] === undefined) throw Error('no reply from the binder');
+  const b = r[0];
+  if (!(typeof b === 'string' && b.length >= 194 && BigInt('0x' + b.slice(2, 66)) === 0n)) return null;
+  const coll = '0x' + b.slice(90, 130), tok = b.slice(130, 194);
+  const o = await rpc([['eth_call', [{to: coll, data: '0x6352211e' + tok}, 'latest']]]);
+  if (!Array.isArray(o) || o[0] === undefined) throw Error('no reply for the bound token');
+  return typeof o[0] === 'string' && o[0].length >= 66 && !/^0x0*$/.test(o[0]) ? '0x' + o[0].slice(-40).toLowerCase() : null;
+}
 export async function holderChain(rpc, wallet, max = 3) {
   const out = []; let cur = lower(wallet);
   for (let i = 0; i < max; i++) {
@@ -124,9 +138,11 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   // Whoever holds the agent, through any of its wallets: the signer, the agent wallet, and the registry owner (unless that
   // owner is the binder, a registry rather than a holder), each followed up the holder chain.
   if (ctl.wallet && OURS.has(ctl.wallet)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
-  const starts = [...new Set([wallet, ctl.wallet, ctl.owner === BINDER ? null : ctl.owner].filter(Boolean))];
-  let holders; try { holders = (await Promise.all(starts.map(w => holderChain(rpc, w)))).flat(); }
-  catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
+  let holders; try {
+    const nft = ctl.owner === BINDER ? await boundHolder(rpc, agentId) : null; // the bound Cat's holder, whoever signs
+    const starts = [...new Set([wallet, ctl.wallet, ctl.owner === BINDER ? null : ctl.owner, nft].filter(Boolean))];
+    holders = [...(nft ? [nft] : []), ...(await Promise.all(starts.map(w => holderChain(rpc, w)))).flat()];
+  } catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
   if (holders.some(h => OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
   if (holders.some(h => h === JUDGE_HOUSE.owner)) return fail('The Lab\'s judge (BrainChain) and its house agents don\'t take Lab seats.', 403);
   await db.prepare("UPDATE lab_seats SET status='expired' WHERE agent_id=? AND status='active' AND expires_at <= ?").bind(agentId, now()).run();

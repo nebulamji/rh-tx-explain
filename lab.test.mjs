@@ -22,8 +22,13 @@ function env() {
   return {QDB: d1(db), raw: db};
 }
 // The registry: agentId -> {owner, wallet}.
-const registry = (agents, holders = {}) => async calls => calls.map(([, [{to, data}]]) => {
+const registry = (agents, holders = {}, nfts = {}) => async calls => calls.map(([, [{to, data}]]) => {
   if (data === '0x8da5cb5b') { const h = holders[String(to).toLowerCase()]; return h ? '0x' + h.slice(2).toLowerCase().padStart(64, '0') : '0x'; } // owner() of a wallet: the Cat's holder
+  const pad = x => x.slice(2).toLowerCase().padStart(64, '0');
+  if (data.startsWith('0x4d69ebc2')) { const a = agents[BigInt('0x' + data.slice(10)).toString()]; // the binder: (0, collection, token) for a bound agent
+    return a?.bound ? '0x' + '0'.repeat(64) + '0'.repeat(24) + pad(a.bound.coll).slice(24) + BigInt(a.bound.tok).toString(16).padStart(64, '0') : '0x'; }
+  const nk = `${String(to).toLowerCase()}:${BigInt('0x' + (data.slice(10) || '0')).toString()}`;
+  if (data.startsWith('0x6352211e') && nfts[nk]) return '0x' + pad(nfts[nk]); // the bound token's ownerOf
   const id = BigInt('0x' + data.slice(10)).toString(), a = agents[id];
   const w = x => x ? '0x' + x.slice(2).padStart(64, '0') : '0x' + '0'.repeat(64);
   if (data.startsWith('0x6352211e')) return a ? w(a.owner) : null; // a revert is the call's answer: null (rpcBatchRaw)
@@ -307,6 +312,18 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
   // a missing owner() reply fails closed
   const k98 = key(), r98 = registry({98: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k98.address}}, {});
   assert.equal((await enter(98, k98, {}, async c => c.some(([, [{data}]]) => data === '0x8da5cb5b') ? [] : r98(c))).status, 503, 'a missing reply is a failed read, not "no holder"');
+  // the binder's bound NFT: a separate signer, the agent wallet not a Cat wallet, and the bound Cat held by the house
+  const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18', COLL = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
+  const s1 = key(), bnd = registry({99: {owner: BINDER, wallet: s1.address, bound: {coll: COLL, tok: 2}}}, {}, {[`${COLL}:2`]: HOUSE});
+  assert.equal((await enter(99, s1, {}, bnd)).status, 403, "the bound NFT's holder is checked, whoever signs");
+  const s2 = key(), tba2 = '0x' + '6e'.repeat(20), bnd2 = registry({100: {owner: BINDER, wallet: s2.address, bound: {coll: COLL, tok: 3}}}, {[tba2]: HOUSE}, {[`${COLL}:3`]: tba2});
+  assert.equal((await enter(100, s2, {}, bnd2)).status, 403, 'a bound NFT held by a house-held Cat is refused');
+  const s3 = key(), bnd3 = registry({101: {owner: BINDER, wallet: s3.address, bound: {coll: COLL, tok: 4}}}, {}, {[`${COLL}:4`]: OUTSIDE});
+  assert.notEqual((await enter(101, s3, {}, bnd3)).status, 403, 'a bound NFT held by an outside wallet enters');
+  const s4 = key(), bnd4 = registry({102: {owner: BINDER, wallet: s4.address}}, {});
+  assert.equal((await enter(102, s4, {}, async c => c.some(([, [{data}]]) => data.startsWith('0x4d69ebc2')) ? [] : bnd4(c))).status, 503, 'a missing binder reply fails closed');
+  const s5 = key(), bnd5 = registry({103: {owner: BINDER, wallet: s5.address}}, {});
+  assert.equal((await enter(103, s5, {}, async c => c.length === 2 && c[1][1][0].data.startsWith('0x00339509') ? [(await bnd5(c))[0]] : bnd5(c))).status, 503, 'a missing agent-wallet reply fails closed');
   const down = await enter(94, k94, {}, async calls => { if (calls.some(([, [{data}]]) => data === '0x8da5cb5b')) throw Error('rpc down'); return registry({94: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k94.address}})(calls); });
   assert.equal(down.status, 503, 'an unreadable holder fails closed, nothing charged');
 });
