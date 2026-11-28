@@ -17,6 +17,10 @@ import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skill
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
 const CALLBOOK = '0xca249d64bc49fb33182c46939816dc4bae0f8189';
+// Enter your Cat (site /api/city/enter): an enrollment of type "guard" rests on a CatWalletGuard grant. Its control is read
+// from the guard's own resolver (it also walks IndenturedAccount; never compared with RESOLVER's), and a grant revoked on chain
+// ends it here too (Codex P1: the round must not keep working a Cat whose holder revoked directly on chain).
+const GUARD = '0xd4fC2c3A3C5AB9a665a7dE281587442B906852E9', GUARD_RESOLVER = '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1';
 const RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392';
 // QHooks pay-when-done escrow: getAgreement(id) word 5 is the pay still held; TrancheReleased(id, tranche, payee).
 const Q_RELEASED = '0x72ec94c9f72a73e34c8bc80509fd760d2ac4bd7fc3cf8159037dd5e05af31fbb';
@@ -89,12 +93,20 @@ async function grantHolds(env, c, {pastEnd = false, now = Date.now()} = {}) {
   // work it took). now: the round's own start, so an end that falls during the round is handled by the next round's
   // deliver-only path, never by a recheck that would switch the Cat off with work still owed (Codex P1).
   if (!pastEnd && c.expires * 1000 < now) return 'expired';
-  const r = await call(env, RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
+  let gj = {}; try { gj = JSON.parse(c.grant_json || '{}'); } catch {}
+  const guard = gj.type === 'guard' && /^0x[0-9a-fA-F]{64}$/.test(gj.hash || '');
+  const r = await call(env, guard ? GUARD_RESOLVER : RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
   if (!r || r.length < 2 + 64 * 4) return 'unreadable';
   const root = '0x' + r.slice(2 + 24, 66), fp = '0x' + r.slice(66, 130), guarded = BigInt('0x' + r.slice(194, 258)) === 1n;
   if (!guarded) return 'unguarded'; // the Cat's control is not guarded: its grant can't be enforced, so it stops
   if (root.toLowerCase() !== c.holder.toLowerCase() || fp.toLowerCase() !== c.control.toLowerCase()) return 'changed hands';
-  const digest = JSON.parse(c.grant_json).digest;
+  if (guard) {
+    const rv = await call(env, GUARD, '0x328a93e8' + gj.hash.slice(2)); // revoked(bytes32)
+    if (!rv || rv === '0x') return 'unreadable';
+    if (BigInt(rv) === 1n) return 'revoked';
+    return null;
+  }
+  const digest = gj.digest;
   if (digest && BigInt(await call(env, CALLBOOK, '0x6eb7be80' + digest.slice(2)) || '0x0') === 1n) return 'revoked';
   return null;
 }
