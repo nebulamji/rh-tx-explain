@@ -23,13 +23,27 @@ import {rheilonCrewsOf} from './rheilon.mjs';
 import {brief, RAILS} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
 import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
+// The page after an Orbio sign-in on an account that isn't the Cat's holder (review 2026-11-28 #9): it says whose Cat the
+// balance would pay for, and Confirm / Cancel post back from this page (same origin, with this browser's cookie).
+function orbioConfirmPage(r) {
+  const e = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+  const acct = r.pending.orbioAccount?.wallet ? 'the Orbio account with wallet ' + r.pending.orbioAccount.wallet : 'an Orbio account that signs in with email or Google';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm: your Orbio balance for JazzCat #${Number(r.cat)}?</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:10vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}.warn{border-left:3px solid #e8b44c;padding:8px 12px;background:rgba(232,180,76,.08)}
+button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;border:1px solid #6d6050;cursor:pointer}.yes{background:#e8b44c;color:#1a1408;border-color:#e8b44c}.no{background:none;color:#efe7d6}code{word-break:break-all}</style></head><body>
+<h1>One more step</h1><p>You signed in to Orbio with ${e(acct)}.</p><p class="warn">${e(r.pending.warning)}</p>
+<p>JazzCat #${Number(r.cat)}'s holder: <code>${e(r.holder)}</code></p>
+<form method="post" action="/orbio/confirm"><input type="hidden" name="id" value="${e(r.pending.id)}">
+<button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
+<p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
+}
 import {consumeHolderRead, verifyHolder} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
@@ -2430,7 +2444,26 @@ async function routeRequest(req, env, ctx) {
         [400, 401, 402, 403, 404, 409, 410, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     if (url.pathname === '/orbio/callback' && req.method === 'GET') { count(env, ctx, 'orbio-callback');
       const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
-      try { const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env)); return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note, r.cat); }
+      // Review 2026-11-28 #9: a sign-in on an Orbio account that isn't the Cat's holder is held, and this browser gets a
+      // first-party cookie (HttpOnly, SameSite=Lax) that the confirm POST must carry, so only the person who signed in at
+      // Orbio, in this browser, after reading whose Cat their balance would pay for, can connect it.
+      const browser = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+      try {
+        const r = await orbioCallback(Object.fromEntries(url.searchParams), orbioDeps(env), {cookie: browser});
+        if (r.pending) return new Response(orbioConfirmPage(r), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store',
+          'set-cookie': `njc_orbio_browser=${browser}; Path=/orbio; Max-Age=${r.pending.expiresIn}; HttpOnly; Secure; SameSite=Lax`, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer'}});
+        return page('JazzCat #' + r.cat + ' runs on your Orbio balance', r.note, r.cat);
+      }
+      catch (e) { return page('Not connected', e.message); } }
+    if (url.pathname === '/orbio/confirm' && req.method === 'POST') { count(env, ctx, 'orbio-confirm');
+      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`,
+        {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', 'set-cookie': 'njc_orbio_browser=; Path=/orbio; Max-Age=0; HttpOnly; Secure; SameSite=Lax'}});
+      // A cross-site form can't send the SameSite=Lax cookie with a POST, and the origin, when sent, must be this one.
+      const origin = req.headers.get('origin'); if (origin && origin !== url.origin) return page('Not connected', 'This confirmation has to come from the page New Jazz City showed you after Orbio sign-in.');
+      const cookie = /(?:^|;\s*)njc_orbio_browser=([0-9a-f]{48})/.exec(req.headers.get('cookie') || '')?.[1] ?? null;
+      const form = new URLSearchParams(await req.text().catch(() => ''));
+      try { const r = await orbioConfirm({id: form.get('id'), cookie, accept: form.get('choice') === 'confirm'}, orbioDeps(env));
+        return page(r.connected ? 'JazzCat #' + r.cat + ' runs on your Orbio balance' : 'Not connected', r.note, r.cat); }
       catch (e) { return page('Not connected', e.message); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/legs(\/bind|\/register-tx)?$/); if (c) { count(env, ctx, 'legs');
       try {
