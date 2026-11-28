@@ -127,7 +127,7 @@ test('past its end date, a Cat that owes taken work still delivers it, and bids 
 test('a bid whose guarded insert lands nothing (enrollment ended mid-round) is not counted as taken (Codex P2)', async () => {
   const db = fakeDb({cats: [cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail'}]});
   const prep = db.prepare.bind(db);
-  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires > CAST\(strftime\('%s','now'\) AS INTEGER\)\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
+  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires=\? AND holder=\? AND control=\? AND expires > CAST\(strftime\('%s','now'\) AS INTEGER\)\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
   const r = await cityRound(env(db), deps);
   assert.deepEqual(r.took, [], 'nothing reported as taken');
 });

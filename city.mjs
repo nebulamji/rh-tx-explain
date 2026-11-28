@@ -202,7 +202,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
-      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
+      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(ended.has(j.hire_cat) ? {why: 'enrollment ended'} : live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
       if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
       const has = c => skill.get(c)?.has(j.read) ? 1 : 0;
@@ -218,9 +218,17 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         // The bid lands only while the enrollment is still active and before its end, checked in the insert itself (the
         // awaits above can outlast the deadline); it counts as taken only if it landed.
         // the deadline is compared with the database's own clock when the insert runs (Codex P2)
-        const ins = await db.prepare("INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM city_cats WHERE cat=? AND active=1 AND expires > CAST(strftime('%s','now') AS INTEGER))")
-          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, cat).run();
-        if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) { load.delete(cat); continue; }
+        // and only for the very enrollment this round checked (same expiry, holder and control), never one that replaced it
+        const still = `SELECT 1 FROM city_cats WHERE cat=? AND active=1 AND expires=? AND holder=? AND control=? AND expires > CAST(strftime('%s','now') AS INTEGER)`;
+        const ins = await db.prepare(`INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (${still})`)
+          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, cat, c.expires, c.holder, c.control).run();
+        if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) {
+          // nothing landed: either the enrollment ended or changed (the Cat stops here), or an overlapping round already
+          // bid this job for it (the Cat stays in for other jobs; this one is not counted twice)
+          const ok = await db.prepare(still).bind(cat, c.expires, c.holder, c.control).first().catch(() => null);
+          if (!ok) load.delete(cat);
+          continue;
+        }
         load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
