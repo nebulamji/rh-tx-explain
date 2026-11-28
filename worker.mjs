@@ -152,20 +152,25 @@ async function rpcBatch(calls, list = RPCS) {
     if (!parts.every(Array.isArray)) throw new Error('RPC call failed (part of a split log query had no answer); nothing was charged.');
     return parts.flat().sort(chainOrder); });
 }
-async function rpcBatchRaw(calls, list = RPCS) {
+// tg-4d deep review §10 nit: one batch has an overall budget across every retry, so a hanging node fails a read in about
+// 20 s instead of 8 × 7 s. Each attempt's timeout is capped by the time left, and a retry starts only if there's time.
+export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
+export async function rpcBatchRaw(calls, list = RPCS) {
+  const deadline = Date.now() + RPC_BUDGET.ms, left = () => deadline - Date.now();
+  const retry = async (i, ms) => { if (i >= 7 || left() <= ms + 250) return false; await new Promise(res => setTimeout(res, ms)); return true; };
   for (let i = 0; ; i++) {
     const RPC = list[i % list.length];
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
     let r;
-    try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(7000)}); }
-    catch (e) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (' + (e?.message || 'network error') + ')'); }
-    if (r.status === 429 && i < 7) { await new Promise(res => setTimeout(res, 400 * (i + 1))); continue; }
-    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (i < 7) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; } throw new Error('RPC unavailable (HTTP ' + r.status + ')'); }
+    try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(Math.max(250, Math.min(RPC_BUDGET.attemptMs, left())))}); }
+    catch (e) { if (await retry(i, 150 * (i + 1))) continue; throw new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); }
+    if (r.status === 429 && await retry(i, 400 * (i + 1))) continue;
+    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (await retry(i, 150 * (i + 1))) continue; throw new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); }
     // HEY Research F-3: a per-call error is never an empty answer. An execution revert is the call's own answer (null); any
     // other error (node error, rate limit, pruned state) fails this attempt and the next node is tried; in the end the read
     // throws, so a paid read is never settled on it. A range that is too large throws at once, for callers that split it.
     const bad = j.find(x => x?.error && !callReverted(x.error));
-    if (bad) { const m = String(bad.error.message || bad.error.code || 'error'); if (i < 7 && !rangeTooLarge(m)) { await new Promise(res => setTimeout(res, 150 * (i + 1))); continue; }
+    if (bad) { const m = String(bad.error.message || bad.error.code || 'error'); if (!rangeTooLarge(m) && await retry(i, 150 * (i + 1))) continue;
       throw new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); }
     const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
   }
