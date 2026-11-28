@@ -137,6 +137,8 @@ test('a stalled title or board returns the available reads and a safe next step'
   const noBoard = await marketEntry({id: 7622, holder: 'test'}, deps({board: stall, verifyHolder: stall}), options);
   assert.equal(noBoard.work.ok, false);
   assert.equal(noBoard.holder.verified, false);
+  assert.equal(noBoard.holder.verificationTimedOut, true);
+  assert.match(noBoard.holder.note, /same holder key/);
   assert.equal(noBoard.next.call.tool, 'jobs_board');
 });
 

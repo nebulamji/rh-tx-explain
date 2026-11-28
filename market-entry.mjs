@@ -121,6 +121,8 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: filters}};
   if (work.partial) return {why: 'jobs board partially read',
     do: 'Some boards did not answer. Call jobs_board to check for more open work.', call: {tool: 'jobs_board', arguments: filters}};
+  if (holder?.verificationTimedOut) return {why: 'holder verification timed out',
+    do: 'Retry market_entry with the same holder key while it is valid.'};
   if (!holder?.verified) return {why: 'holder perks need proof', do: 'Hold $JAZZ and pass a holder key (address.at.signature) to unlock holder perks; the text to sign comes from holder_pass for your wallet.',
     call: {tool: 'holder_pass', arguments: {address: subject.address || title?.wallet || '<your wallet>'}}};
   return {why: 'watch for work', do: 'No open work with a take path right now: read the jobs board again later, or post a job.', call: {tool: 'jobs_board', arguments: filters}};
@@ -128,11 +130,14 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
 
 export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, holderMs = 2500} = {}) {
   const a = parseEntryArgs(args), subject = a.id != null ? {id: a.id} : {address: a.address};
-  const holderRead = a.holder ? readDeadline(holderMs, () => deps.verifyHolder(a.holder)).catch(() => null) : Promise.resolve(null);
+  const holderCheck = a.holder
+    ? readDeadline(holderMs, () => deps.verifyHolder(a.holder)).then(value => ({value}), error => ({value: null, timedOut: error.name === 'TimeoutError'}))
+    : Promise.resolve({value: null});
+  const holderRead = holderCheck.then(check => check.value);
   const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
   const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(() => null);
   const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
-  const [t, b, h, pass] = await Promise.all([titleRead, boardRead, holderRead, passRead]);
+  const [t, b, {value: h, timedOut}, pass] = await Promise.all([titleRead, boardRead, holderCheck, passRead]);
   const title = t.x ? titleView(t.x, now) : null;
   const titleError = t.e ? {status: t.e.status || (t.e.name === 'TimeoutError' ? 504 : 502),
     message: t.e.status === 404 ? 'No agent found for this lookup.' : 'The title source did not return a usable title.'} : null;
@@ -142,6 +147,8 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
   const payee = payeeView({wallet, payTo: a.payTo, listed: deps.listed, lookalike: deps.lookalike, titleFresh: !!title?.fresh});
   const work = workView(b);
   let holder = {verified: false, tier: 'public', note: 'Public tier: every read above. Holder perks (free paid reads, first look on new jobs, fee-free job posting) need a verified holder key.'};
+  if (timedOut) holder = {verified: false, tier: 'public', verificationTimedOut: true,
+    note: 'Holder verification timed out. This read used public access. Retry with the same holder key while it is valid.'};
   if (h) holder = {verified: true, address: h.address, tier: h.tier ?? pass?.tier ?? null, pass};
   return {schema: 'njc-market-entry/v1', observedAt: new Date(now).toISOString(), subject,
     title: title ? {ok: true, ...title} : {ok: false, error: titleError?.message, status: titleError?.status},

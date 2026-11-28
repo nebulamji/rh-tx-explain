@@ -2120,7 +2120,7 @@ async function qhooksCall(name, args, timeoutMs = 30000) {
         ? await qhooksSseResult(r)
         : qhooksMessage((await r.text()).trim());
       if (message?.error && typeof message.error.message === 'string')
-        return {isError: true, content: [{type: 'text', text: message.error.message}]};
+        return {isError: true, content: [{type: 'text', text: 'QHooks reported an error. ' + scrubUntrusted(message.error.message, 500).text}]};
       if (r.ok && message?.result && typeof message.result === 'object') return message.result;
       return {isError: true, content: [{type: 'text', text: 'QHooks returned no usable reply. Try again.'}]};
     });
