@@ -1355,17 +1355,18 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(r => r.json()).catch(e => ({isValid: false, invalidReason: e.message})); return {f, headers, v}; };
   let pick = !onBase && !onSol && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
   if (!pick?.v.isValid) pick = await via(facilitator);
-  if (!pick.v.isValid) {
-    const why = pick.v.invalidReason || 'Payment not valid';
+  // payment-shortfall.mjs: a short payer (refused at verify, or at settle after the balance moved during the read) gets the
+  // facilitator's code as error plus by how much, on which chain, and which other rails this read accepts (journey 14:41Z;
+  // the settle case: Codex 11-28). Every other refusal is the plain offer.
+  const refuse = async why => {
     if (!isShortReason(why)) return offer(why);
-    // payment-shortfall.mjs: the payer is short. error stays the facilitator's code; the answer says by how much, on
-    // which chain, and which other rails this same read accepts (journey 14:41Z).
     const payer = payload.payload?.authorization?.from || pick.v.payer || null;
     const have = onSol ? null : await usdBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
     const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
       rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
     return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holder: next402()})});
-  }
+  };
+  if (!pick.v.isValid) return refuse(pick.v.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
@@ -1374,7 +1375,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // moves mid-play gets nothing. If the work then fails, the buyer has paid: paidButFailed answers (a one-time credit).
   if (settleFirst) {
     const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
-    if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed; nothing was played.'); }
+    if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed; nothing was played.'); }
     await claim.settled(st.transaction);
     const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)};
     const after = {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}};
@@ -1393,7 +1394,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     currentChosen.maxAmountRequired!==chosen.maxAmountRequired)
     { await claim.release(); return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.',409); }
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
-  if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed'); }
+  if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
 }
@@ -3185,7 +3186,9 @@ async function routeRequest(req, env, ctx) {
       const {accepts, requirement, req2, base2, sol2} = terms, v2 = v2Order([req2, base2, sol2]), resourceV2 = v2Resource(pay.url, requirement.description);
       const challenge = (error, extra = {}, offer = {accepts: v2, resource: resourceV2}, summary = pay) => mcpChallenge(paymentRequiredV2({error, resource: offer.resource || resourceV2, accepts: offer.accepts, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: summary, ...extra, acceptsV1: extra.acceptsV1 || accepts},
         prose: `Paid read, ${summary.price}${railsText(offer.accepts) ? ' (' + railsText(offer.accepts) + ')' : ''}, to the settlement address each accepts entry names (${summary.payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
-      const v1Meta = (error, list = bodyAccepts(accepts).accepts) => ({'x402/payment-required': {x402Version: 1, ...(error ? {error} : {}), accepts: list, extensions: bazaarMcp(pt)}});
+      // _meta keeps the full legacy v1 list, Robinhood Chain included: existing MCP clients read it (Codex 11-28). Only the
+      // HTTP body splits for the reference v1 parser.
+      const v1Meta = (error, list = accepts) => ({'x402/payment-required': {x402Version: 1, ...(error ? {error} : {}), accepts: list, extensions: bazaarMcp(pt)}});
       if (payment) {
         const hdr = typeof payment === 'string' ? payment : b64(payment), u = new URL(pay.url);
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams, ctx), run[1]);
@@ -3199,10 +3202,13 @@ async function routeRequest(req, env, ctx) {
         const fresh = r.status === 402 ? paymentRequiredFromHeader(r.headers.get('payment-required')) : null;
         if (fresh && Array.isArray(j.accepts)) { const {x402Version, accepts: list, acceptsRobinhood = [], robinhoodChain, error, ...rest} = j;
           const rh = fresh.accepts.find(a => a.network === 'eip155:' + CHAIN_ID), summary = {...pay, payTo: rh?.payTo || fresh.accepts[0].payTo};
-          return ok({...challenge(error, {...rest, ...(robinhoodChain ? {robinhoodChain} : {}), acceptsV1: [...acceptsRobinhood, ...list]}, {accepts: fresh.accepts, resource: fresh.resource}, summary), _meta: v1Meta(error, list)}); }
+          return ok({...challenge(error, {...rest, ...(robinhoodChain ? {robinhoodChain} : {}), acceptsV1: [...acceptsRobinhood, ...list]}, {accepts: fresh.accepts, resource: fresh.resource}, summary), _meta: v1Meta(error, [...acceptsRobinhood, ...list])}); }
         // Not a payable price: drop the payment fields so no x402 client reads this as a challenge to sign (Codex 11-28).
         const {x402Version: _v, accepts: _a, acceptsRobinhood: _r, robinhoodChain: _c, alternatives: _alt, extensions: _e, ...plain} = j;
-        const err = {...plain, ...([409, 503].includes(r.status) ? {retry: 'Call this tool again without a payment for a fresh challenge. Nothing was charged.'} : {})};
+        // "Nothing was charged" only where paid() failed before settling (receiver changed, ownership unreadable). A 409 from
+        // the claim (this authorization already spent or in use) keeps its own explanation: it may have settled (Codex 11-28).
+        const preSettle = [409, 503].includes(r.status) && /receiver changed|ownership unavailable|no payment was attempted|no settlement attempted/i.test(String(j.error || ''));
+        const err = {...plain, ...(preSettle ? {retry: 'Call this tool again without a payment for a fresh challenge. Nothing was charged.'} : {})};
         return ok({content: [{type: 'text', text: JSON.stringify(err)}], structuredContent: err, isError: true});
       }
       return ok({...challenge('Payment required'), _meta: v1Meta(null)});

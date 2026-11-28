@@ -42,7 +42,7 @@ test('shortfall numbers, the other rails and the next step', () => {
 // ---- the real worker ----
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = '0x' + '1'.repeat(40);
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
-let reason = 'insufficient_funds', balance = {[USDG]: '0x0', [BASE_USDC]: '0x2710'}, balanceFails = false, settled = 0, verified = 0;
+let reason = 'insufficient_funds', balance = {[USDG]: '0x0', [BASE_USDC]: '0x2710'}, balanceFails = false, settled = 0, verified = 0, settleShort = false;
 const answer = x => {
   const p = x.params?.[0];
   if (x.method === 'eth_call' && String(p?.data || '').startsWith('0x70a08231') && balance[String(p.to).toLowerCase()] != null) {
@@ -55,8 +55,8 @@ const answer = x => {
 };
 globalThis.fetch = async (input, init) => {
   const url = String(input);
-  if (url.endsWith('/verify')) { verified++; return Response.json({isValid: false, invalidReason: reason}); }
-  if (url.endsWith('/settle')) { settled++; return Response.json({success: true, transaction: '0x' + '2'.repeat(64), payer: A}); }
+  if (url.endsWith('/verify')) { verified++; return Response.json(settleShort ? {isValid: true} : {isValid: false, invalidReason: reason}); }
+  if (url.endsWith('/settle')) { settled++; return Response.json(settleShort ? {success: false, errorReason: reason} : {success: true, transaction: '0x' + '2'.repeat(64), payer: A}); }
   if (!String(init?.body || '').includes('jsonrpc')) throw new TypeError('offline: ' + url);
   const body = JSON.parse(init.body);
   try { return Response.json(Array.isArray(body) ? body.map(answer) : answer(body)); } catch { return new Response('down', {status: 503}); }
@@ -100,4 +100,15 @@ test('real worker: an unreadable balance still answers (have null), and other re
   reason = 'invalid_exact_evm_payload_signature'; balanceFails = false;
   const k = await (await read('robinhood')).json();
   assert.equal(k.error, 'invalid_exact_evm_payload_signature'); assert.equal(k.shortfall, undefined); assert.equal(k.next.wall, 'paid');
+});
+
+test('Codex 11-28: a wallet that passes verify but is short at settle (the balance moved during the read) gets the shortfall too', async () => {
+  const {DatabaseSync} = await import('node:sqlite'); const {d1} = await import('./test-d1.mjs');
+  reason = 'insufficient_funds'; balanceFails = false; settleShort = true; settled = verified = 0;
+  const env = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
+  const r = await worker.fetch(new Request('https://fixture.example/x402/poison-check?address=' + A, {headers: {'x-payment': pay('robinhood')}}), env, {});
+  settleShort = false;
+  assert.equal(r.status, 402); const j = await r.json();
+  assert.equal(settled, 1, 'settle was tried once and refused');
+  assert.equal(j.error, 'insufficient_funds'); assert.equal(j.shortfall?.chain, 'Robinhood Chain', JSON.stringify(j).slice(0, 300)); assert.equal(j.next.wall, 'short');
 });

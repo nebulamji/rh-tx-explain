@@ -100,8 +100,8 @@ test('real worker: an MCP paid tool answers with the x402 MCP transport shape a 
     assert.equal(addr(sc.paymentRequired.payTo), CITY); assert.equal(sc.paymentRequired.url, pr.resource.url);
     assert.ok(sc.acceptsV1.some(a => a.network === 'robinhood' && a.maxAmountRequired));
     assert.equal(r._meta['x402/payment-required'].x402Version, 1);
-    // _meta's v1 list is the body list a reference v1 client parses (x402-order.mjs), each entry one of acceptsV1.
-    assert.ok(r._meta['x402/payment-required'].accepts.every(a => ['base', 'solana'].includes(a.network) && sc.acceptsV1.some(b => b.network === a.network && b.payTo === a.payTo)));
+    // _meta keeps the full legacy v1 list, Robinhood Chain included (Codex 11-28): existing MCP clients read it.
+    assert.deepEqual(r._meta['x402/payment-required'].accepts, sc.acceptsV1); assert.ok(sc.acceptsV1.some(a => a.network === 'robinhood'));
     assert.equal(sc.extensions?.bazaar?.info?.input?.toolName, 'income_read');
   }
 });

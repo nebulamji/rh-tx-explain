@@ -84,3 +84,14 @@ test('Codex 11-28: the seller changed during the read (409) is a plain tool erro
   assert.match(r.structuredContent.error, /receiver changed/i); assert.equal(r.structuredContent.accepts, undefined); assert.match(r.structuredContent.retry, /without a payment/);
   assert.equal(r._meta?.['x402/payment-required'], undefined);
 });
+
+test('Codex 11-28: a reused authorization (claim 409) is not told "nothing was charged"', async () => {
+  verify = true; settled = 0; ownerChanged = false; changeDuringWork = false; flipAfterCalls = 0; failAfterCalls = 0;
+  const pay = payment('eip155:4663');
+  const first = await call({'x402/payment': pay});
+  assert.notEqual(first.isError, true); assert.equal(settled, 1);
+  const again = await call({'x402/payment': pay});
+  assert.equal(again.isError, true); assert.equal(settled, 1, 'the same authorization never settles twice');
+  assert.equal(again.structuredContent.x402Version, undefined); assert.equal(again.structuredContent.retry, undefined, JSON.stringify(again.structuredContent));
+  assert.doesNotMatch(JSON.stringify(again), /Nothing was charged/);
+});

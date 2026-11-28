@@ -79,8 +79,9 @@ test('real worker: the MCP challenge lists the same v2 terms in the same order a
   const r = (await (await worker.fetch(new Request(origin + '/mcp', {method: 'POST', headers: {'content-type': 'application/json'},
     body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'income_read', arguments: {agent: '26063'}}})}), env, {})).json()).result;
   assert.deepEqual(r.structuredContent.accepts.map(a => [a.network, a.payTo, a.amount]), v2.accepts.map(a => [a.network, a.payTo, a.amount]));
-  // the v1 list in _meta is the body list a reference v1 client can parse
-  legacyParse(r._meta['x402/payment-required'].accepts);
+  // _meta keeps the full legacy v1 list, Robinhood Chain included, for existing MCP clients (Codex 11-28)
+  assert.deepEqual(r._meta['x402/payment-required'].accepts, r.structuredContent.acceptsV1);
+  assert.ok(r._meta['x402/payment-required'].accepts.some(a => a.network === 'robinhood'));
 });
 
 test('real worker: the X-PAY-TOKEN path is still served on a paid read (any-coin quote branch, not the USDG challenge)', async () => {
