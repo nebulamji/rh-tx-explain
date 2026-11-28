@@ -66,6 +66,13 @@ export const PHRASES = [
     note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
+  // Places (P4-17): the map's own words.
+  {id: 'map', re: /\b(map|explore|places?|where can (i|my cat) go|what'?s in the city|districts?)\b/i, tools: ['city_map'],
+    note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
+  {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
+    note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  {id: 'gas', re: /\bgas( station)?\b/i, tools: ['city_map'],
+    note: 'The City\'s gas station isn\'t open to Cats yet: today a Cat\'s wallet pays its own gas, and unsigned plans are sent by its holder.'},
 ];
 
 // The first phrase that matches the ask, or null.
