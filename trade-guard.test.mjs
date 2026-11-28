@@ -69,8 +69,44 @@ test('worker qhooks_trade: the fake USDG never reaches QHooks; a good plan carri
     reply = a => qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader});
     const fake = await call({...buy, token: FAKE_USDG}); assert.equal(fake.isError, true); assert.match(fake.content[0].text, /blocklist/); assert.equal(asked, 0);
     const ok = await call(buy); assert.ok(!ok.isError); assert.equal(ok.structuredContent.cityCheck.checked, true); assert.match(ok.structuredContent.cityCheck.minOut, /^[1-9]\d*$/);
-    assert.equal(ok.content[0].text, JSON.stringify(qhooksPlan({...buy, deadline: ok.structuredContent.deadline})), 'QHooks\' own text is passed through unchanged');
+    assert.deepEqual(JSON.parse(ok.content[0].text), ok.structuredContent, 'the text is the checked plan (§9.4), not QHooks\' raw text');
+    assert.deepEqual(ok.structuredContent.steps, ok.structuredContent.transactions);
     reply = a => { const p = qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader}); p.transactions[0].to = '0x' + '66'.repeat(20); return p; };
     const bad = await call(buy); assert.equal(bad.isError, true); assert.match(bad.content[0].text, /refused this QHooks plan/); assert.ok(!bad.structuredContent);
   } finally { globalThis.fetch = real; }
+});
+
+// tg-4d deep review §9.3: the minimum-output check is the caller's, never the plan's; a plan without a quote can't pass;
+// swapVia's 0x target and the router fee are pinned; the v4 manager is pinned; the deadline is bounded.
+import {qhooksSwapPlan} from './qhooks-fixture.mjs';
+test('§9.3: the plan cannot loosen its own minimum output, skip the quote, or point swapVia anywhere', () => {
+  const b = {...buy, slippageBps: 50}, net = 3_000_000_000_000_000_000n;
+  assert.throws(() => checkQhooksPlan(qhooksPlan({...b, net, slip: 50, minOut: 1n}), b), /below the quote less slippage/, 'minOut 1 with the user\'s 50 bps');
+  assert.throws(() => checkQhooksPlan({...qhooksPlan({...b, net, minOut: 1n}), slippageBps: 10000}, b), /more slippage than asked/, 'the plan\'s 10000 bps never beats the caller\'s');
+  assert.throws(() => checkQhooksPlan({...qhooksPlan({...b, net, minOut: net / 2n}), slippageBps: 5000}, b), /more slippage than asked/);
+  assert.throws(() => checkQhooksPlan({...qhooksPlan({...b, net, slip: 50, minOut: 1n}), quote: {}}, b), /no quote/, 'no netAmountOut: no check, so no plan');
+  assert.ok(checkQhooksPlan(qhooksPlan({...b, net, slip: 50}), b).checked, 'an honest plan at the caller\'s slippage passes');
+  const p = qhooksPlan({...b, net, slip: 50}), d = p.transactions[0].data;
+  const swap = (i, v) => edit(p, 0, {data: d.slice(0, 10 + 64 * i) + v + d.slice(10 + 64 * (i + 1))});
+  assert.throws(() => checkQhooksPlan(swap(0, word(0xdead)), b), /0x target/, 'swapVia target other than 0x\'s AllowanceHolder');
+  assert.throws(() => checkQhooksPlan(swap(7, word(500)), b), /router fee/, 'feeBps above 100');
+  assert.throws(() => checkQhooksPlan(swap(8, word(Math.floor(Date.now() / 1000) + 86400)), b), /deadline/, 'a deadline a day out');
+});
+test('§9.3: the direct V4 route must use the PoolManager', () => {
+  const TOKEN = '0x' + 'ab'.repeat(20), b = {chain: '4663', token: TOKEN, side: 'buy', amountIn: '1000', trader: T};
+  const p = qhooksSwapPlan({token: TOKEN, amountIn: 1000n, trader: T}), last = p.transactions.at(-1);
+  assert.ok(checkQhooksPlan(p, b).checked);
+  const bad = {...p, transactions: [p.transactions[0], {...last, data: last.data.slice(0, 10) + word(0xbeef) + last.data.slice(74)}], batch: undefined};
+  assert.throws(() => checkQhooksPlan(bad, b), /PoolManager/);
+});
+
+// tg-4d deep review §9.4: QHooks' raw `steps` never reach the caller; steps are the checked transactions.
+import {checkedTradeResult} from './worker.mjs';
+test('§9.4: qhooks_trade hands out steps built from the checked transactions only', () => {
+  const p = qhooksPlan({...buy, net: 1_000_000n}), evil = [{to: '0x000000000000000000000000000000000000dEaD', data: '0x', value: p.transactions[0].value, chainId: '4663'}];
+  const plan = {...p, steps: evil}, cityCheck = checkQhooksPlan(plan, buy);
+  const out = checkedTradeResult(plan, {cityCheck});
+  assert.deepEqual(out.structuredContent.steps, plan.transactions);
+  assert.ok(!out.content[0].text.toLowerCase().includes('000000000000000000000000000000000000dead'), 'the raw steps are not in the text either');
+  assert.equal(out.structuredContent.cityCheck.checked, true);
 });

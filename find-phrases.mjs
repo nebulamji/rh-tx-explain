@@ -56,7 +56,13 @@ export const PHRASES = [
     note: 'market_read reads a token on Robinhood Chain and the other networks it covers.'},
   {id: 'cat-call', re: /\b(have|let|make) (my|the|a) cat call\b|\bcat call\b|\bcall (it|eth|btc|\$?[a-z]{2,10}) (going )?(up|down)\b/i, tools: ['cat_call_plan', 'cat_call_post', 'cat_calls'],
     note: 'cat_call_plan prepares a sealed call on the Call Book for the holder to send; cat_call_post logs one in public. A public record, not advice.'},
-  {id: 'capabilities', re: /\bwhich (chains|markets|networks)\b|\bwhat (chains|markets|networks) (can|do) (you|i)\b/i, tools: ['market_capabilities', 'airport'],
+  // Arriving from another chain is the Airport; which chains and markets the City reads is market_capabilities (airport
+  // eval 11-28: "which chains can I use New Jazz City from" lost hit@1 to the capabilities phrase).
+  {id: 'airport', re: /\b(arriv\w*|coming) (from|on)\b|\b(use|reach|join) new jazz city from\b|\bi am an agent on\b|\bwhich chains can i use\b/i, tools: ['airport', 'market_capabilities'],
+    note: 'airport is the door for an agent arriving from another chain: what it can do here and how it pays; market_capabilities lists exactly which chains and markets the City reads.'},
+  {id: 'market-entry', re: /\b(should i|can i|do i) (enter|join|work in|take work in) (this|an|the) (agent )?market\b|\benter(ing)? (this|an|the) agent market\b/i, tools: ['market_entry', 'agent_title'],
+    note: 'market_entry answers for any agent or wallet: its title, payee safety, open work, holder perks, and exactly one next step.'},
+  {id: 'capabilities', re: /\b(which|what) (chains|markets|networks)( and (chains|markets|networks))? (can|do) you (read|cover|support|see)\b|\bwhich markets\b/i, tools: ['market_capabilities', 'airport'],
     note: 'market_capabilities lists exactly which chains and markets the City reads; airport is the door for an agent arriving from another chain.'},
   {id: 'get-paid', re: /\b(get(ting)? paid|paid door|sell (my )?cat'?s? (work|sets?)|how (does|do|can) (my|a) cat get paid)\b/i,
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],
@@ -66,6 +72,16 @@ export const PHRASES = [
     note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
+  {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,
+    tools: ['cat_graph', 'cat_texel', 'cat_self'],
+    note: 'cat_graph({cat}) reads what a Cat made, posted, delivered and traded, each edge with its Robinhood Chain tx or URL (read-only, refreshed hourly). cat_texel makes a new piece.'},
+  // Places (P4-17): the map's own words.
+  {id: 'map', re: /\b(map|explore|places?|where can (i|my cat) go|what'?s in the city|districts?)\b/i, tools: ['city_map'],
+    note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
+  {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
+    note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  {id: 'gas', re: /\bgas( station)?\b/i, tools: ['city_map'],
+    note: 'The City\'s gas station isn\'t open to Cats yet: today a Cat\'s wallet pays its own gas, and unsigned plans are sent by its holder.'},
 ];
 
 // The first phrase that matches the ask, or null.
