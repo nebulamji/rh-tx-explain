@@ -12,7 +12,7 @@ const EVM = /^0x[0-9a-fA-F]{40}$/, SOL = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const b64json = h => JSON.parse(Buffer.from(h, 'base64').toString());
 
 test('every paid read is listed, riff and agent-flow included, at its llms.txt price', () => {
-  const w = wellKnownX402(O, {cityWallet: CITY, house: true});
+  const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house'});
   assert.equal(w.resources.length, PAID_TOOLS.length);
   for (const t of PAID_TOOLS) {
     const r = w.resources.find(x => x.resource.startsWith(`${O}/x402/${t.route}?`));
@@ -23,7 +23,7 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
 });
 
 test('every accept names a real receiver and asset on Robinhood Chain, Base and Solana; nothing like "Cat holder"', () => {
-  const w = wellKnownX402(O, {cityWallet: CITY, house: true, certificate: true});
+  const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house', certificate: true});
   assert.equal(w.cityResources.length, 1, 'the certificate is listed when it can be bought');
   for (const r of [...w.resources, ...w.cityResources]) {
     const by = Object.fromEntries(r.accepts.map(a => [a.network, a]));
@@ -40,19 +40,24 @@ test('every accept names a real receiver and asset on Robinhood Chain, Base and 
 
 test('receivers follow who holds Cat #1, as the 402 does; unknown means every receiver is in the 402', () => {
   const at = (w, n) => w.resources[0].accepts.find(a => a.network === n), CAT1 = '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e';
-  const noCity = wellKnownX402(O, {cityWallet: null, house: true});
+  const noCity = wellKnownX402(O, {cityWallet: null, owner: 'house'});
   assert.equal(at(noCity, 'eip155:4663').payTo, CAT1, 'no city wallet: Cat #1\'s own wallet');
   assert.equal(at(noCity, 'eip155:8453').payTo, null); assert.equal(at(noCity, 'eip155:8453').payToFrom, '402');
   assert.match(at(noCity, SOLN).payTo, SOL);
-  const out = wellKnownX402(O, {cityWallet: CITY, house: false});
+  const out = wellKnownX402(O, {cityWallet: CITY, owner: 'outside'});
   assert.equal(at(out, 'eip155:4663').payTo, CAT1, 'held outside: never the city wallet');
-  assert.equal(at(out, 'eip155:8453').payToFrom, '402'); assert.equal(at(out, SOLN).payToFrom, '402'); assert.ok(at(out, SOLN).onlyIf, 'Solana only if bound');
-  assert.match(out.receivers, /held outside/);
-  const unknown = wellKnownX402(O, {cityWallet: CITY, house: null});
+  assert.equal(at(out, 'eip155:8453').payToFrom, '402', 'Base pays the holder, named in the 402');
+  assert.equal(at(out, SOLN), undefined, 'no Solana: Cat #1 never has a bound Solana account');
+  assert.match(out.receivers, /^outside/);
+  const contract = wellKnownX402(O, {cityWallet: CITY, owner: 'contract'});
+  assert.deepEqual(contract.resources[0].accepts.map(a => a.network), ['eip155:4663'], 'a contract holder: Robinhood Chain only');
+  assert.equal(at(contract, 'eip155:4663').payTo, CAT1); assert.match(contract.receivers, /^contract/);
+  const unknown = wellKnownX402(O, {cityWallet: CITY, owner: null});
   for (const a of unknown.resources[0].accepts) assert.equal(a.payToFrom, '402', a.network);
-  assert.ok(!JSON.stringify(out).includes(CITY) && !JSON.stringify(unknown).includes(CITY), 'no city wallet listed unless the City holds Cat #1');
-  assert.deepEqual(wellKnownX402(O, {cityWallet: CITY, house: true, certificate: false}).cityResources, [], 'no certificate listed when it can\'t be bought');
-  const cert = wellKnownX402(O, {cityWallet: null, house: true, certificate: true}).cityResources[0].accepts.find(a => a.network === 'eip155:4663');
+  assert.ok(at(unknown, 'eip155:8453').onlyIf && at(unknown, SOLN).onlyIf, 'unknown: Base and Solana only if the 402 lists them');
+  for (const w of [out, contract, unknown]) assert.ok(!JSON.stringify(w.resources).includes(CITY), 'no city wallet listed unless the City holds Cat #1');
+  assert.deepEqual(wellKnownX402(O, {cityWallet: CITY, owner: 'house', certificate: false}).cityResources, [], 'no certificate listed when it can\'t be bought');
+  const cert = wellKnownX402(O, {cityWallet: null, owner: 'house', certificate: true}).cityResources[0].accepts.find(a => a.network === 'eip155:4663');
   assert.equal(cert.payTo, CITY, 'the certificate pays its own payee (the treasury) even with no city wallet');
 });
 
@@ -66,23 +71,23 @@ const urlOf = template => { const u = new URL(template.replace(/[{}]/g, '')), q 
   for (const [k, v] of new URL(template).searchParams) { const x = /^\{\w+\}$/.test(v) ? (SAMPLE[v.slice(1, -1)] ?? '') : v; if (x !== '') q.set(k, x); }
   return u.origin + u.pathname + (String(q) ? '?' + q : ''); };
 const word = a => '0x' + a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
-const chainStub = holder => async (u, init = {}) => {
+const chainStub = (holder, contract = false) => async (u, init = {}) => {
   let body = null; try { body = JSON.parse(typeof init.body === 'string' ? init.body : 'null'); } catch {}
   const one = c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? (String(c.params?.[0]?.data || '').startsWith('0x6352211e') ? word(holder) : '0x' + '0'.repeat(64))
-    : c.method === 'eth_getCode' ? '0x' : c.method === 'eth_getLogs' ? [] : c.method === 'eth_chainId' ? '0x1237'
+    : c.method === 'eth_getCode' ? (contract && String(c.params?.[0] || '').toLowerCase() === holder.toLowerCase() ? '0x6080' : '0x') : c.method === 'eth_getLogs' ? [] : c.method === 'eth_chainId' ? '0x1237'
     : c.method === 'eth_getBlockByNumber' ? {number: '0x10', timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16), hash: '0x' + 'ab'.repeat(32)} : '0x1'});
   if (Array.isArray(body)) return Response.json(body.map(one));
   if (body?.jsonrpc) return Response.json(one(body));
   return new Response('{}', {status: 404});
 };
-for (const [who, holder] of [['the City', CITY], ['an outside wallet', '0x00000000000000000000000000000000000a11ce']]) {
+for (const [who, holder, contract, kind] of [['the City', CITY, false, /^house/], ['an outside wallet', '0x00000000000000000000000000000000000a11ce', false, /^outside/], ['a contract', '0x00000000000000000000000000000000c0de0001', true, /^contract/]]) {
   test(`the served file matches every real 402 from the worker, read by read, network by network (Cat #1 held by ${who})`, async () => {
-    const realFetch = globalThis.fetch; globalThis.fetch = chainStub(holder);
+    const realFetch = globalThis.fetch; globalThis.fetch = chainStub(holder, contract);
     try {
       const env = {CITY_WALLET: CITY, CERT_KEY: '0x' + '11'.repeat(32)}, ctx = {waitUntil() {}};
       const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
       assert.equal(wk.resources.length, PAID_TOOLS.length); assert.equal(wk.cityResources.length, 1, 'CERT_KEY set: the certificate is listed');
-      assert.match(wk.receivers, holder === CITY ? /^house/ : /^holder/);
+      assert.match(wk.receivers, kind);
       const failed = [];
       for (const listed of [...wk.resources, ...wk.cityResources]) {
         const url = urlOf(listed.resource), res = await worker.fetch(new Request(url), env, ctx);
