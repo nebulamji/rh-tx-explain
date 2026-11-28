@@ -23,12 +23,12 @@ export const registryCaip = chain => 'eip155:' + EVM[chain].chainId + ':' + REGI
 
 const hostFetch = (...a) => globalThis.fetch(...a);
 // Batched JSON-RPC on one chain. Tries each public RPC once; a missing or failed result is null, never a default value.
-export async function evmRpc(chain, calls, fetcher = hostFetch) {
+export async function evmRpc(chain, calls, fetcher = hostFetch, {attemptMs = 10000, signal} = {}) {
   const c = EVM[chain]; if (!c) throw Error('Unknown EVM chain.');
   // Free public RPCs cap batch size (drpc: 3), so every read goes out in chunks of three, merged in order.
   const chunks = []; for (let i = 0; i < calls.length; i += 3) chunks.push(calls.slice(i, i + 3));
   const once = async (url, part) => {
-    const r = await fetcher(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {'content-type': 'application/json'},
+    const r = await fetcher(url, {method: 'POST', redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(attemptMs)]) : AbortSignal.timeout(attemptMs), headers: {'content-type': 'application/json'},
       body: JSON.stringify(part.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
     if (!r.ok) throw Error('HTTP ' + r.status);
     const j = await r.json();
@@ -41,6 +41,7 @@ export async function evmRpc(chain, calls, fetcher = hostFetch) {
   let last = null;
   // Two passes over the chain's public RPCs before giving up; a missing result is null, never a default value.
   for (const url of [...c.rpcs, ...c.rpcs]) {
+    signal?.throwIfAborted();
     try { return (await Promise.all(chunks.map(part => once(url, part)))).flat(); }
     catch (e) { last = e?.name === 'TimeoutError' ? 'timeout' : e?.message || 'transport'; }
   }

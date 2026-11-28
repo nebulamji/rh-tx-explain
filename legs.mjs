@@ -1,3 +1,4 @@
+import {readDeadline} from './read-deadline.mjs';
 // A Cat's legs: where each JazzCat lives and gets paid on every chain New Jazz City serves.
 // The Cat's ERC-6551 wallet exists on Robinhood Chain only; an address on one chain is never assumed on another
 // (spec §17). A leg elsewhere is either a key the City already knows (the holder's plain wallet, the City wallet
@@ -69,7 +70,7 @@ export function solanaSignedBy(account, message, signature) {
 const rowValid = (row, facts) => row && String(row.epoch) === String(facts.epoch) && lower(row.holder) === lower(facts.owner);
 
 // facts: {cat, owner, holderEOA, epoch, rhWallet, projectOwned, agentId}. rows: bound legs from storage.
-export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher} = {}) {
+export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher, chainTimeoutMs = null} = {}) {
   const byChain = Object.fromEntries(rows.map(r => [r.chain, r]));
   const legs = [], stale = [], registrations = [];
   if (facts.agentId) registrations.push({agentId: Number(facts.agentId), agentRegistry: registryCaip('rh')});
@@ -83,7 +84,10 @@ export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher} 
     const source = bound ? 'bound' : candidate ? (facts.projectOwned ? 'city-wallet' : 'holder-wallet') : null;
     const calls = [['eth_getCode', [facts.rhWallet, 'latest']], ...(candidate ? [['eth_getCode', [candidate, 'latest']]] : []),
       ...(bound && row.agent_id ? [['eth_call', [{to: REGISTRY_8004, data: '0x6352211e' + uint(row.agent_id)}, 'latest']]] : [])];
-    let res; try { res = await evmRpc(chain, calls, fetcher); } catch {
+    let res; try {
+      const read = signal => evmRpc(chain, calls, fetcher, chainTimeoutMs ? {signal, attemptMs: Math.min(3000, Math.floor(chainTimeoutMs / 3))} : undefined);
+      res = await (chainTimeoutMs ? readDeadline(chainTimeoutMs, read) : read());
+    } catch {
       legs.push({network: chain, chain: caip2(chain), account: candidate, source, payee: null, refusal: `${EVM[chain].name} could not be read right now; no payee is quoted without a fresh read.`}); return;
     }
     const catWalletHere = typeof res[0] === 'string' ? res[0] !== '0x' : null, code = candidate ? res[1] : null;

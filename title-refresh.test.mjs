@@ -93,3 +93,29 @@ test('price at transfer: ETH the transaction sent, and USDG paid by its sender o
   assert.deepEqual(await priceTransfers({QDB: db}, {rpc}), {read: 2, priced: 1}); // 0xb unreadable: left for the next round
   assert.deepEqual(ran, [['0', '10000000', '0xa']]);
 });
+
+test('the full title cron refreshes due snapshots separately from registry core rows', async () => {
+  const {refreshFullTitles, FULL_TITLE_MAX_AGE_MS} = await import('./title-refresh.mjs');
+  const now = 1_800_000_000_000, calls = [], attempts = [], source = new Map();
+  const db = {prepare: sql => ({bind: (...values) => ({
+    all: async () => {
+      assert.match(sql, /agent_titles/);
+      assert.match(sql, /full_title_attempt/);
+      assert.equal(values[0], now - FULL_TITLE_MAX_AGE_MS);
+      return {results: [{id: 26026}, {id: 26063}]};
+    },
+    run: async () => { assert.match(sql, /title_meta/); attempts.push(values); },
+    first: async () => ({observed: source.get(values[0]) ?? 0}),
+  })})};
+  const r = await refreshFullTitles({QDB: db}, {now, fetcher: async url => {
+    const parsed = new URL(url), id = Number(parsed.searchParams.get('id'));
+    calls.push(id);
+    assert.equal(parsed.origin, 'https://newjazzcity.pages.dev');
+    assert.equal(parsed.searchParams.get('fresh'), '1');
+    if (id === 26026) source.set(id, now);
+    return Response.json({schema: 'njc-agent-title/v1', agentId: id, complete: id === 26026, observedAt: new Date(now).toISOString()});
+  }});
+  assert.deepEqual(calls.sort(), [26026, 26063]);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(r, {attempted: 2, refreshed: 1});
+});

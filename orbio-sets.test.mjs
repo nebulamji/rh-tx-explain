@@ -163,6 +163,17 @@ test('autoplay: the holder signs a schedule, the round plays it once a turn on t
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM njc_orbio_autoplay').get().n, 0);
 });
 
+test('a Cat bought back by the same holder does not show prior-epoch schedules', async t => {
+  const f = fixture(t); await connected(f);
+  const q = {set: 'pulse', every: 'daily', args: {query: 'new jazz city'}};
+  const text = await autoplayText('7', q, f.deps);
+  await autoplaySet('7', {...q, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps);
+  assert.equal((await setsStatus('7', f.deps)).autoplay.length, 1);
+  assert.equal((await setsStatus('7', {...f.deps, control: async () => ({})})).autoplay, null);
+  f.state.epoch = '5';
+  assert.deepEqual((await setsStatus('7', f.deps)).autoplay, []);
+});
+
 test('autoplay: a spent budget waits for the next turn; three schedules at most; the holder stops one', async t => {
   const f = fixture(t); await connected(f);
   const save = async (q, who = HOLDER) => { const x = await autoplayText('7', q, f.deps); return autoplaySet('7', {...q, at: x.at, signature: f.sign(who, x.sign)}, f.deps); };

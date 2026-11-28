@@ -62,15 +62,23 @@ export const CAT_CALLS_TOOLS = [
 ];
 
 export async function catCalls({cat, call} = {}, {fetchImpl = fetch} = {}) {
+  if (cat != null && (!Number.isSafeInteger(Number(cat)) || Number(cat) < 1 || Number(cat) > 5678))
+    throw Object.assign(Error('Pass a JazzCat number from 1 to 5678.'), {status: 400});
+  if (cat == null && call != null && (!Number.isSafeInteger(Number(call)) || Number(call) < 0))
+    throw Object.assign(Error('Pass a nonnegative Call Book entry number.'), {status: 400});
   const q = cat != null ? `&cat=${Number(cat)}` : call != null ? `&call=${Number(call)}` : '&limit=20';
-  const r = await fetchImpl(CHOPS + q, {signal: AbortSignal.timeout(20000)});
-  if (!r.ok) throw Error('The Call Book read did not answer. Try again in a moment.');
-  const d = await r.json();
-  // The whole record across both books (v2 to 2026-11-26, v3 rounds since), rebuilt from chain by the site.
-  const all = await fetchImpl(RECORD, {signal: AbortSignal.timeout(25000)}).then(x => (x.ok ? x.json() : null)).catch(() => null);
+  const [d, all] = await Promise.all([
+    fetchImpl(CHOPS + q, {signal: AbortSignal.timeout(20000)}).then(r => {
+      if (r.status === 404) throw Object.assign(Error('The Call Book did not find that entry. Check its ID.'), {status: 404});
+      if (!r.ok) throw Error('The Call Book read did not answer. Try again in a moment.');
+      return r.json();
+    }),
+    fetchImpl(RECORD, {signal: AbortSignal.timeout(22000)}).then(r => r.ok ? r.json() : null).catch(() => null),
+  ]);
   const allBooks = all ? (cat != null ? {books: all.books, readAt: all.readAt, ...(all.cats.find(c => c.cat === Number(cat)) ?? {cat: Number(cat), note: 'No settled calls yet.'})}
     : {books: all.books, readAt: all.readAt, total: all.total, chops: all.chops}) : null;
-  const out = {...d, ...(allBooks ? {allBooks} : {}), callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
+  const archiveComplete = !!allBooks && !all.indexing && all.books?.v3?.caughtUp === true;
+  const out = {...d, ...(allBooks ? {allBooks: {...allBooks, indexing: all.indexing ?? null}} : {}), archiveComplete, callBook: CALL_BOOK, callRounds: CALL_ROUNDS, judge: 'independent of every Cat (Rule R); settles at the horizon from public one-minute prices',
     note: 'A public sealed record, not advice. The track record counts wins and losses by size; an unrevealed call is a full loss. The leaderboard fields above read Call Book v2 (retired for new calls 2026-11-26); allBooks sums v2 and v3.',
     board: 'https://newjazzcity.pages.dev/api/public/chops?network=mainnet'};
   if (cat != null && HOUSE_CATS[cat]) out.houseCat = HOUSE_CATS[cat];
