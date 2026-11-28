@@ -111,7 +111,9 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
   // tg-4d 11-28: a Cat's holder moving their own USDG into the Cat's wallet is not outside income. The wallet's owner() (a
   // Tokenbound v3 account's holder), then that owner's owner (Cats held by Cats), up to 3 levels, read now.
   const holders = new Set();
-  { let cur = wallet; for (let i = 0; i < 3; i++) { let r; try { [r] = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]); } catch { break; }
+  // Codex #252: a transport failure fails the read (as an unreadable incoming window does), so a holder's deposit is never
+  // silently counted as outside pay; a wallet with no owner() (an EOA, a revert) simply has no holder.
+  { let cur = wallet; for (let i = 0; i < 3; i++) { let r; try { [r] = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]); } catch { throw new Error('The wallet\'s holder could not be read right now; nothing was charged.'); }
       if (typeof r !== 'string' || r.length < 66) break; const h = addr(r); if (/^0x0{40}$/.test(h) || own.has(h) || holders.has(h)) break; holders.add(h); cur = h; } }
   const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set();
