@@ -10,6 +10,7 @@
 // the exact text an existing endpoint already verifies (site modes and enroll, worker Orbio budget and set autoplay; no new
 // trust between services), plus ONE City link where the holder signs them in their own wallet. Nothing is signed here.
 import {getLink} from './walls.mjs';
+import {AUTOPLAY_MAX} from './orbio-sets.mjs';
 
 export const SITE = 'https://newjazzcity.pages.dev';
 export const LANES = ['reads', 'city_jobs', 'subcontracts', 'grading', 'verify', 'security', 'qa', 'monitor'];
@@ -69,7 +70,9 @@ export async function catMode(args = {}, deps) {
     deps.worker(`/cat/${cat}/sets`).catch(() => null), deps.worker(`/cat/${cat}/orbio/budget`).catch(() => null),
     deps.worker(`/cat/${cat}/spend`).catch(() => null)]);
   if (!modesNow?.holder) throw fail(modesNow?.error || 'Could not read who controls this Cat right now.', 503);
-  const holder = modesNow.holder, row = (cats?.cats || []).find(c => Number(c.cat) === cat);
+  // A failed enrollment read is never "not enrolled": the round reads its own table, so lanes could still be on.
+  const catsKnown = !!cats && !cats.error && Array.isArray(cats.cats);
+  const holder = modesNow.holder, row = catsKnown ? cats.cats.find(c => Number(c.cat) === cat) : null;
   const enrolled = !!(row && row.active && shortOf(row.holder) === shortOf(holder) && Date.parse(row.until) > Date.now());
   const lanes = Array.isArray(modesNow.modes?.work) ? modesNow.modes.work : null;   // null: every lane
   // The schedule list must be read to know what runs; a failed read is never taken as "no schedules".
@@ -77,15 +80,19 @@ export async function catMode(args = {}, deps) {
   const schedules = setsKnown ? sets.autoplay.map(s => ({id: s.id, set: s.set, every: s.every, argsDigest: s.argsDigest ?? null})) : [];
   const jobsOn = enrolled && (lanes == null || lanes.length > 0);
   // Unknown, not manual, when the schedules could not be read and no lane is on: a schedule may still be running.
-  const mode = jobsOn || schedules.length ? 'auto' : setsKnown ? 'manual' : 'unknown';
+  const lanesOn = lanes == null || lanes.length > 0;
+  const mode = jobsOn || schedules.length ? 'auto' : (!setsKnown || (!catsKnown && lanesOn)) ? 'unknown' : 'manual';
   const now = {mode, holder, epoch: modesNow.epoch,
-    jobs: {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})},
+    jobs: catsKnown ? {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})}
+      : {enrolled: null, lanes: lanesOn ? (lanes ?? 'every lane') : [], note: 'Could not read the City\'s enrollments just now.'},
     sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null,
     spend: spend && !spend.error ? {day: spend.day, cap: spend.cap, spent: spend.spent, left: spend.left, rule: spend.rule} : null};
   const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
   if (!change) return {...out, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
 
   const o = deps.origin || 'https://njc-tx-explain.departmentofjazz.workers.dev';
+  if (change.mode === 'auto' && !catsKnown)
+    throw fail(`Could not read the City's enrollments for JazzCat #${cat}, so auto mode can't be prepared safely (the grant step depends on it). Try again in a minute.`, 503);
   if (!setsKnown && (change.mode === 'manual' || change.sets.length))
     throw fail(`Could not read JazzCat #${cat}'s set schedules, so this change can't be prepared safely (a running schedule could be missed). Try again in a minute.`, 503);
   const steps = [], keep = modesNow.modes && typeof modesNow.modes === 'object' ? modesNow.modes : {};
@@ -108,12 +115,20 @@ export async function catMode(args = {}, deps) {
       steps.push({id: 'budget', what: `Orbio budget: $${change.budget.daily} a day, $${change.budget.monthly} a month, $${change.budget.perCall} a call, from your own Orbio balance.`,
         sign: 'personal_sign', message: b.sign, post: {url: `${o}/cat/${cat}/orbio/budget`, body: {...change.budget, at: b.at, signature: '<signature>'}}});
     }
+    // Every new schedule must fit under the per-Cat limit with the ones already running, or none is prepared:
+    // a configuration is never half applied.
+    const fresh = [];
     for (const s of change.sets) {
       const q = new URLSearchParams({set: s.set, every: s.every, args: JSON.stringify(s.args)});
       const t = await deps.worker(`/cat/${cat}/sets/autoplay?${q}`);
       if (!t?.sign) throw fail(`The ${s.set} schedule text did not come back: ` + (t?.error || 'no answer'), 400);
       // Already running only if the same set, cadence and arguments (by digest) are scheduled.
       if (t.argsDigest && schedules.some(x => x.set === s.set && x.every === s.every && x.argsDigest === t.argsDigest)) continue;
+      fresh.push([s, t]);
+    }
+    if (schedules.length + fresh.length > AUTOPLAY_MAX)
+      throw fail(`JazzCat #${cat} already runs ${schedules.length} schedule(s); ${fresh.length} more would pass the limit of ${AUTOPLAY_MAX}. Stop one first (manual mode stops them all).`, 409);
+    for (const [s, t] of fresh) {
       steps.push({id: 'autoplay:' + s.set, what: `Play the ${s.set} set ${s.every === 'daily' || s.every === 'weekly' ? s.every : 'every ' + s.every}, inside the Orbio budget.`,
         sign: 'personal_sign', message: t.sign, post: {url: `${o}/cat/${cat}/sets/autoplay`, body: {set: t.set, every: t.every, args: t.args, at: t.at, signature: '<signature>'}}});
     }
