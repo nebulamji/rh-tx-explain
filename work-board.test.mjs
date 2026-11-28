@@ -65,3 +65,57 @@ test('work lanes: only a lane the poster signed counts; other boards carry none,
  const c2=await readCityWork(old);
  assert.equal(c2.status,'observed');assert.equal(c2.jobs[0].lane,undefined);
 });
+test('outside journey: the City is a named source, read with its open count, or marked unavailable; absent when not asked',()=>{
+ const on=projectWorkBoard(null,{now,city:{status:'observed',jobs:[r({board:'New Jazz City'}),r({board:'New Jazz City',title:'two'})]}});
+ const c=on.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.ok,true);assert.equal(c.rows,2);assert.equal(c.read,'https://newjazzcity.pages.dev/api/jobs');assert.match(c.bounties,/relay/);
+ const off=projectWorkBoard(null,{now,city:{status:'unavailable',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(off.ok,false);assert.equal(off.rows,0);assert.equal(off.error,'unavailable');
+ const zero=projectWorkBoard(null,{now,city:{status:'observed',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(zero.ok,true);assert.equal(zero.rows,0,'read, 0 open: distinguishable from not read');
+ assert.equal(projectWorkBoard(null,{now}).sources.some(s=>s.name==='New Jazz City'),false);
+});
+test('outside journey: a City Job inside the first look counts as open and held, with the time it is listed for everyone',()=>{
+ const job=r({board:'New Jazz City',title:'Job 3'}),seenAt=now-60*60_000;
+ const firstSeen={[JSON.stringify([job.board,job.url,job.title])]:seenAt};
+ const b=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen});
+ assert.equal(b.count,0,'withheld from a non-holder');
+ const c=b.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,1);assert.equal(c.held,1);assert.equal(c.nextOpensAt,new Date(seenAt+6*60*60_000).toISOString());
+ const h=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job]},firstSeen,holder:{tier:{name:'Member'}}});
+ assert.equal(h.count,1);assert.equal(h.sources.find(s=>s.name==='New Jazz City').held,undefined,'a holder sees it: nothing held');
+});
+test('City source (Codex review): two held jobs report when the NEXT one opens; a lane filter changes neither rows nor held',()=>{
+ const a=r({board:'New Jazz City',title:'Job A',lane:'build'}),b=r({board:'New Jazz City',title:'Job B',lane:'qa'}),k=x=>JSON.stringify([x.board,x.url,x.title]);
+ const firstSeen={[k(a)]:now-60*60_000,[k(b)]:now-5*60*60_000};
+ const all=projectWorkBoard(null,{now,city:{status:'observed',jobs:[a,b]},firstSeen}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(all.held,2);assert.equal(all.nextOpensAt,new Date(now-5*60*60_000+6*60*60_000).toISOString(),'the earlier-seen job opens first');
+ const qa=projectWorkBoard(null,{now,city:{status:'observed',jobs:[a,b]},firstSeen,lane:'qa'});
+ const c=qa.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,2);assert.equal(c.held,2,'held counted over the same rows as rows, not the filtered listing');
+ assert.equal(qa.count,0);
+});
+test('City source (Codex review round 2): open counts only rows the board projects as work; rows keeps the raw count',()=>{
+ const job=r({board:'New Jazz City',title:'Job A'}),assigned=r({board:'New Jazz City',title:'worker: Cat #1 round'});
+ const c=projectWorkBoard(null,{now,city:{status:'observed',jobs:[job,assigned]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,2);assert.equal(c.open,1,'the assigned row is not open work');
+ const off=projectWorkBoard(null,{now,city:{status:'unavailable',jobs:[]}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(off.open,0);
+});
+test('City source (Codex review round 4): a swarm job past its entry deadline is expired, not open',async()=>{
+ const now=Date.now(),h=3600e3,rows=[{id:'aaaaaaaaaaa1',title:'Swarm A',amount:'5',asset:'USDG',mode:'swarm',created:now-50*h,expiry_hours:48},
+  {id:'aaaaaaaaaaa2',title:'Swarm B',amount:'5',asset:'USDG',mode:'swarm',created:now-h,expiry_hours:48},{id:'aaaaaaaaaaa3',title:'Plain',amount:'5',asset:'USDG',created:now-50*h,expiry_hours:48}];
+ const city=await readCityWork({prepare:()=>({all:async()=>({results:rows})})});
+ const b=projectWorkBoard(null,{now,city}),c=b.sources.find(s=>s.name==='New Jazz City');
+ assert.equal(c.rows,3);assert.equal(c.open,2,'the closed swarm job is not open');
+ assert.ok(b.expired.some(r=>r.title==='Swarm A'),'it projects as expired');
+ assert.ok(b.jobs.some(r=>r.title==='Swarm B')&&b.jobs.some(r=>r.title==='Plain'),'an open swarm and a plain job (no swarm deadline) stay open');
+});
+test('City source (Codex review round 5): a held job that closes before its first look ends sets no release time',()=>{
+ const now=Date.now(),h=3600e3,short=r({board:'New Jazz City',title:'Swarm short',closes:new Date(now+h).toISOString()}),k=x=>JSON.stringify([x.board,x.url,x.title]);
+ const alone=projectWorkBoard(null,{now,city:{status:'observed',jobs:[short]},firstSeen:{[k(short)]:now-h}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(alone.held,1);assert.equal(alone.nextOpensAt,undefined,'no promise for a job that will be closed');
+ const later=r({board:'New Jazz City',title:'Plain later'});
+ const both=projectWorkBoard(null,{now,city:{status:'observed',jobs:[short,later]},firstSeen:{[k(short)]:now-5*h,[k(later)]:now-h}}).sources.find(s=>s.name==='New Jazz City');
+ assert.equal(both.held,2);assert.equal(both.nextOpensAt,new Date(now-h+6*h).toISOString(),'the time comes from the job that will still be open');
+});
