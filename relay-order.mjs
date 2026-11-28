@@ -49,3 +49,34 @@ export function orderId(o) {
     fees: o.fees.map(f => ({recipientChainId: f.recipientChainId, recipient: orderAddress(f.recipientChainId, f.recipient), currencyChainId: f.currencyChainId, currency: orderAddress(f.currencyChainId, f.currency), amount: f.amount}))};
   return hex(hashStruct('Order', n));
 }
+
+// The order Relay will fill (protocol.v2.orderData) must be the one shown, and its id must commit to it:
+// - one input of exactly this payment on the origin chain;
+// - refunds only to the trader (origin) or the recipient (Robinhood Chain);
+// - one output of the token at the recipient, with the same minimum and expected amount;
+// - no extra calls, no extra fee legs;
+// - every step carries the quoted request id;
+// - the minimum honours the slippage (within 1 bps of rounding), and the order is still open.
+// Returns the ids the steps must carry. Used by jazz-anywhere.mjs (one step) and base-buy.mjs (two steps).
+const low = a => String(a || '').toLowerCase();
+const refuse = m => { throw new Error(m + '; refused'); };
+export function checkOrder(q, {origin, currency, amount, trader, recipient, token, minimum, expected, slip, now}) {
+  const v2 = q.protocol?.v2, od = v2?.orderData, id = low(v2?.orderId), requestId = low(q.requestId);
+  if (!/^0x[0-9a-f]{64}$/.test(id) || !/^0x[0-9a-f]{64}$/.test(requestId) || !od) refuse('Relay returned no order id');
+  if (!q.steps?.length || q.steps.some(st => low(st.requestId) !== requestId)) refuse('the step is for a different request than the one quoted');
+  const same = (a, b) => origin === 'solana' ? a === b : low(a) === low(b);
+  const inp = od.inputs || [], pmt = inp[0]?.payment || {};
+  if (inp.length !== 1 || pmt.chainId !== origin || !same(pmt.currency, currency) || String(pmt.amount) !== String(amount)) refuse('the order\'s payment is not exactly this input');
+  for (const r of inp[0].refunds || []) if (!(r.chainId === origin && same(r.recipient, trader)) && !(r.chainId === 'robinhood' && low(r.recipient) === recipient)) refuse('the order refunds to someone else');
+  const out = od.output || {}, op = out.payments || [];
+  if (out.chainId !== 'robinhood' || op.length !== 1 || low(op[0].recipient) !== recipient || low(op[0].currency) !== token || String(op[0].minimumAmount) !== String(minimum)) refuse('the order\'s output is not the $JAZZ shown');
+  if ((out.calls || []).length || (od.fees || []).length) refuse('the order carries extra calls or fee legs');
+  let committed = null; try { committed = orderId(od); } catch {}
+  if (committed !== id) refuse('the order id does not commit to the order shown');
+  if (String(op[0].expectedAmount) !== String(expected)) refuse('the order\'s expected output is not the amount shown');
+  // Relay's own rounding leaves the minimum a few wei under the exact slippage floor, so allow 1 bps, never more.
+  if (BigInt(minimum) * 10000n < BigInt(expected) * BigInt(10000 - slip - 1)) refuse(`the minimum is below your ${slip} bps slippage`);
+  const deadline = Number(out.deadline);
+  if (!Number.isSafeInteger(deadline) || deadline <= Math.floor(now / 1000) + 60) refuse('the order has expired (or expires within a minute): ask again');
+  return {orderId: id, requestId, deadline};
+}

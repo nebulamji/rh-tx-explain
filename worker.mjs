@@ -3242,13 +3242,13 @@ async function routeRequest(req, env, ctx) {
           if (fromBase && b.eth == null && Number(steps) === 2) {
             // the same wallet check as one step: a contract wallet must name its Robinhood Chain recipient
             const t = String(b.trader || '').toLowerCase(); if (/^0x[0-9a-f]{40}$/.test(t)) await baseWalletCheck({trader: t, recipient: b.recipient, payKey: 'eth'}, baseRpc);
-            const rb = {...await jazzBuyFromBase(b), oneStep: false, stepCount: 2}; return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
+            const rb = await jazzBuyFromBase(b); return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
           }
           let rb;
           try { rb = await jazzFromAnywhere(fromBase ? two : b, {baseRpc, rhRpc: async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0]}); }
           catch (e) {
             if (!(fromBase && b.eth == null && e.code === 'NOT_ONE_STEP')) throw e;
-            rb = {...await jazzBuyFromBase(b), oneStep: false, stepCount: 2, why: e.message};
+            rb = {...await jazzBuyFromBase(b), why: e.message};   // its own oneStep/stepCount: what Relay actually returned
           }
           return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
         }

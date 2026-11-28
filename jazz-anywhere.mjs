@@ -12,7 +12,7 @@
 // 2026-11-28) before the plan is returned. What can't be checked or simulated here is said so in the plan.
 import {JAZZ, FACTORY} from './jazz-buy.mjs';
 import {BASE_USDC, parseUSDC} from './base-buy.mjs';
-import {orderId as relayOrderId} from './relay-order.mjs';
+import {checkOrder} from './relay-order.mjs';
 import {getProgramDerivedAddress, getAddressEncoder} from '@solana/addresses';
 
 export const RELAY_API = 'https://api.relay.link';
@@ -95,27 +95,8 @@ function checkCommon(q, {pay, amount, recipient, trader, slip, now}) {
   if (low(d.recipient) !== recipient) refuse('Relay quoted a different recipient');
   if (!/^\d+$/.test(String(cout.minimumAmount || '')) || BigInt(cout.minimumAmount) <= 0n) refuse('Relay gave no minimum output');
   const app = q.fees?.app; if (app && (String(app.amount || '0') !== '0' || Number(app.amountUsd || 0) !== 0)) refuse('the quote carries an app fee');
-  // The order Relay will fill (protocol.v2.orderData) must be the one shown: one input of exactly this payment, refunds
-  // only to the trader (origin) or the recipient (Robinhood Chain), one output of $JAZZ at the recipient with the same
-  // minimum, no extra calls and no extra fee legs. The step must carry this order (and this request) id.
-  const v2 = q.protocol?.v2, od = v2?.orderData, orderId = low(v2?.orderId), requestId = low(q.requestId);
-  if (!/^0x[0-9a-f]{64}$/.test(orderId) || !/^0x[0-9a-f]{64}$/.test(requestId) || !od) refuse('Relay returned no order id');
-  if (low(q.steps[0]?.requestId) !== requestId) refuse('the step is for a different request than the one quoted');
-  const origin = pay.chainId === RELAY.solChainId ? 'solana' : 'base', same = (a, b) => origin === 'solana' ? a === b : low(a) === low(b);
-  const inp = od.inputs || [], pmt = inp[0]?.payment || {};
-  if (inp.length !== 1 || pmt.chainId !== origin || !same(pmt.currency, pay.currency) || String(pmt.amount) !== amount.toString()) refuse('the order\'s payment is not exactly this input');
-  for (const r of inp[0].refunds || []) if (!(r.chainId === origin && same(r.recipient, trader)) && !(r.chainId === 'robinhood' && low(r.recipient) === recipient)) refuse('the order refunds to someone else');
-  const out = od.output || {}, op = out.payments || [];
-  if (out.chainId !== 'robinhood' || op.length !== 1 || low(op[0].recipient) !== recipient || low(op[0].currency) !== JAZZ || String(op[0].minimumAmount) !== String(cout.minimumAmount)) refuse('the order\'s output is not the $JAZZ shown');
-  if ((out.calls || []).length || (od.fees || []).length) refuse('the order carries extra calls or fee legs');
-  // The order id must commit to exactly these terms: recomputed as Relay's SDK does (EIP-712 hashStruct of the order).
-  let committed = null; try { committed = relayOrderId(od); } catch {}
-  if (committed !== orderId) refuse('the order id does not commit to the order shown');
-  if (String(op[0].expectedAmount) !== String(cout.amount)) refuse('the order\'s expected output is not the amount shown');
-  // The minimum must honour the slippage asked for (within integer rounding), and the order must still be open.
-  if (BigInt(cout.minimumAmount) * 10000n < BigInt(cout.amount) * BigInt(10000 - slip) - 10000n) refuse(`the minimum is below your ${slip} bps slippage`);
-  const deadline = Number(out.deadline);
-  if (!Number.isSafeInteger(deadline) || deadline <= Math.floor(now / 1000) + 60) refuse('the order has expired (or expires within a minute): ask again');
+  const origin = pay.chainId === RELAY.solChainId ? 'solana' : 'base';
+  const {orderId, requestId, deadline} = checkOrder(q, {origin, currency: pay.currency, amount, trader, recipient, token: JAZZ, minimum: cout.minimumAmount, expected: cout.amount, slip, now});
   const impact = Number(d.totalImpact?.percent);
   if (Number.isFinite(impact) && -impact > IMPACT_REFUSE_PCT) refuse(`price impact is ${-impact}% (over ${IMPACT_REFUSE_PCT}%): try a smaller amount`);
   return {d, cin, cout, impact: Number.isFinite(impact) ? impact : null, orderId, requestId, deadline};

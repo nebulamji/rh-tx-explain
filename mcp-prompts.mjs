@@ -53,9 +53,12 @@ export const PROMPTS = [
 
 // get-jazz: the buy_jazz call. From Solana the trader is a Solana wallet and the 0x wallet is where $JAZZ arrives.
 function buyLine(a) {
-  const from = a.from === 'base' || a.from === 'solana' ? a.from : null, amt = from && a.usdc ? `, "usdc": "${a.usdc}"` : from !== 'solana' && a.eth ? `, "eth": "${a.eth}"` : '';
+  // A USDC amount with no source means Base, as buy_jazz itself reads it.
+  const from = a.from === 'base' || a.from === 'solana' ? a.from : a.usdc && a.from !== 'robinhood' ? 'base' : null;
+  const amt = from && a.usdc ? `, "usdc": "${a.usdc}"` : from !== 'solana' && a.eth ? `, "eth": "${a.eth}"` : '';
   const one = (from && !amt ? ` (ask me how much ${from === 'solana' ? 'USDC or SOL' : 'USDC or ETH'} to spend)` : '') +
-    (from ? ': it is one step (one signature or one transaction). Show the quote, Relay\'s fee, the price impact, the minimum I receive, the 3.3% creator tax and when the plan expires' : '');
+    (from ? ': say how many steps it returned (one signature or one transaction; two Base transactions if Relay could not do it in one), and show the quote, Relay\'s fee, the price impact, ' +
+      'the minimum I receive, the creator tax as the plan names it (say so if its live read failed) and when the plan expires' : '');
   if (from === 'solana') return `Then call buy_jazz with {"from": "solana"${amt}${a.wallet ? `, "recipient": "${a.wallet}"` : ''}} and my Solana wallet as trader ` +
     `(ask me for it${a.wallet ? '' : ', and for my 0x wallet on Robinhood Chain as recipient, where the $JAZZ arrives'}), and show me the plan for my own wallet to sign${one}.`;
   const args = `${from ? `"from": "${from}"` : ''}${amt}`.replace(/^, /, '');
@@ -84,6 +87,8 @@ export function promptGet(name, args = {}) {
     a[d.name] = clean(v); // skill, idea: free text, kept short and on one line
   }
   if (p.name === 'make-art-of-my-cat' && !a.kind) a.kind = 'image';
+  if (p.name === 'get-jazz' && a.usdc && a.from === 'robinhood') return {error: 'usdc is spent from base or solana; on Robinhood Chain pass eth.'};
+  if (p.name === 'get-jazz' && a.usdc && a.eth) return {error: 'pass one amount: usdc or eth.'};
   return {description: p.description, messages: [{role: 'user', content: {type: 'text', text: p.text(a)}}]};
 }
 
