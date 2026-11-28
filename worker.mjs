@@ -74,7 +74,7 @@ import {incomeRead} from './income.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup} from './checkup.mjs';
-import {PAY_TOKENS, TOKEN_PAYMENTS, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
+import {PAY_TOKENS, TOKEN_PAYMENTS, claimQuote, releaseQuote, anyCoinPaidToday, ANY_DAILY_READS, QUOTE_SECONDS, ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE, anyCoin, baseRpc, parsePayToken, parsePaymentTx, quoteRaw, quoteText, readQuote, tokenOffers, tokenPayMessage, tokenPriceUsd, verifyTokenPayment} from './token-pay.mjs';
 // The token-quote seal: HMAC-SHA256 keyed from the worker's secret, domain-separated. No secret, no pinned quotes (the
 // retry is then checked against a fresh quote with 5% slack, as before).
 async function quoteSeal(text) {
@@ -1220,6 +1220,12 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   if (quote && !pinned) return json({error: 'That quote is not valid for this read, payee or token, or it expired; request a fresh 402.', paid: false}, 402);
   let need = pinned?.raw;
   if (need == null) { try { need = quoteRaw(usd * 0.95, await tokenPriceUsd(symbol)); } catch { return json({error: `No live ${symbol} price right now; pay over x402.`, paid: false}, 503); } }
+  // tg-4d deep review §9.5: an any-coin token's pool is checked again now (a pool pulled after the quote pays nothing),
+  // and a coin pays at most ANY_DAILY_READS reads a day.
+  if (any) {
+    try { await anyCoin(payToken, usd, {rpc: tokenRpc, listed}); } catch (e) { return json({error: 'This coin no longer qualifies to pay a read: ' + e.message, paid: false}, 402); }
+    if (await anyCoinPaidToday(db, symbol) >= ANY_DAILY_READS) return json({error: `This coin has paid its ${ANY_DAILY_READS} reads for today; pay in USDG over x402.`, paid: false}, 402);
+  }
   const rpc = (chain, m, p) => chain === 'base' ? baseRpc(m, p) : rpcBatch([[m, p]], OFFICIAL).then(x => x[0]);
   const v = await verifyTokenPayment(payTx, {symbol, token: any?.token, payTo, minRaw: need.toString()}, rpc).catch(e => ({ok: false, reason: e.message}));
   if (!v.ok) return json({error: v.reason, paid: false}, 402);
@@ -1228,13 +1234,16 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
   const message = tokenPayMessage(payTx, url.pathname + url.search);
   if (!await signedBy(payTx.chain === 'base' ? 'base' : 'rh', v.payer, message, String(sig || '')))
     return json({error: `Sign this with the wallet that sent the transfer (${v.payer}) and send it as X-PAYMENT-SIG: ${message}`, paid: false}, 402);
+  // One quote, one transfer (§9.5): a second transfer sent against the same sealed quote buys nothing.
+  if (pinned && !await claimQuote(db, pinned.mac, v.tx)) return json({error: 'This quote already paid for a read; request a fresh 402.', paid: false}, 409);
+  const unquote = () => pinned ? releaseQuote(db, pinned.mac, v.tx) : null;
   await db.prepare(TOKEN_PAYMENTS).run();
   const claim = await db.prepare('INSERT OR IGNORE INTO token_payments (tx, token, payer, value, path, at) VALUES (?,?,?,?,?,?)').bind(v.tx, symbol, v.payer, v.value, url.pathname + url.search, Date.now()).run();
   if (!claim.meta?.changes) return json({error: 'This payment transaction was already used for a read.', paid: false}, 409);
   let result; try { result = await work(); } catch (e) {
-    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+    await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: e.message, paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 400); }
-  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null);
+  if (incompleteRead(result)) { await db.prepare('DELETE FROM token_payments WHERE tx=?').bind(v.tx).run().catch(() => null); await unquote();
     return json({error: incompleteText(result), missing: missingParts(result), paid: false, note: 'Not charged: call again with the same X-PAYMENT-TX and X-PAYMENT-SIG.'}, 503); }
   return new Response(JSON.stringify({...result, payment: {tx: v.tx, payer: v.payer, paidTo: payTo, token: symbol, value: v.value, network: payTx.chain, cat: Number(cat || 1)}}), {headers: H402});
 }

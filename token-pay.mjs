@@ -49,7 +49,28 @@ export async function readQuote(header, {symbol, payTo, path, seal, now = Date.n
   if (!m || !seal || (m[1] !== symbol && !(m[1] === 'ANY' && symbol.startsWith('ANY:')))) return null;
   const [, , raw, expires, mac] = m;
   if (Number(expires) * 1000 < now - QUOTE_SECONDS * 1000) return null; // a transfer may land up to one more window late
-  return mac === await seal(quoteText({symbol, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires)} : null;
+  return mac === await seal(quoteText({symbol, raw, to: payTo, path, expires})) ? {raw: BigInt(raw), expires: Number(expires), mac} : null;
+}
+
+// tg-4d deep review §9.5: one sealed quote pays one transfer. The first transfer to redeem a quote binds it; the same
+// transfer may redeem it again (a failed read retried), another may not. A failed read releases the binding.
+export const TOKEN_QUOTES = 'CREATE TABLE IF NOT EXISTS token_quotes (mac TEXT PRIMARY KEY, tx TEXT NOT NULL, at INTEGER)';
+export async function claimQuote(db, mac, tx, now = Date.now()) {
+  await db.prepare(TOKEN_QUOTES).run();
+  const r = await db.prepare('INSERT OR IGNORE INTO token_quotes (mac, tx, at) VALUES (?,?,?)').bind(mac, tx, now).run();
+  if (r?.meta?.changes) return true;
+  const row = await db.prepare('SELECT tx FROM token_quotes WHERE mac=?').bind(mac).first();
+  return row?.tx === tx;
+}
+export const releaseQuote = (db, mac, tx) => db.prepare('DELETE FROM token_quotes WHERE mac=? AND tx=?').bind(mac, tx).run().catch(() => null);
+// An any-coin token pays at most this many reads a UTC day, across every payer: a coin someone made and pooled can buy a
+// few reads, never an unbounded number.
+export const ANY_DAILY_READS = 25;
+export async function anyCoinPaidToday(db, symbol, now = Date.now()) {
+  await db.prepare(TOKEN_PAYMENTS).run();
+  const day = Math.floor(now / 86400000) * 86400000;
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM token_payments WHERE token=? AND at>=?').bind(symbol, day).first();
+  return Number(row?.n || 0);
 }
 
 // Any coin (KB 11-25: "cats should be able to take ANY coin"): an ERC-20 on Robinhood Chain or Base pays a read when
