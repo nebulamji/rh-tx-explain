@@ -9,8 +9,9 @@
 //     counts it in totalBurned) or to the dead address 0x…dEaD (which doesn't lower totalSupply, so it is subtracted here).
 //   - Circulating = totalSupply − the dead address's balance − balances provably out of circulation on chain. The only
 //     candidates are contracts that can hold supply unsold or locked: the Pons launch curve (unsold supply) and the
-//     JazzLiquidityLock. Each is read live; a zero balance subtracts nothing, and the method says so. Staked $JAZZ (the open
-//     staking vault) is withdrawable at any time, and City wallets can spend theirs, so both count as circulating.
+//     JazzLiquidityLock. Each is read live; a zero balance subtracts nothing, and the method says so. The method names only
+//     the addresses it reads (no claim about any other). Staked $JAZZ (the open staking vault) is withdrawable at any time,
+//     and City wallets can spend theirs, so both count as circulating.
 import {JAZZ, DEAD, FEE_FLOW, INITIAL_SUPPLY, JAZZ_MINT_BLOCK} from './jazz-burns.mjs';
 
 export const PONS_CURVE = '0xedc210ba50ac7ed9939646e98152898f1f865a6f'; // $JAZZ's Pons launch curve (received the only mint)
@@ -44,6 +45,10 @@ export async function jazzSupply({rpc, lock: lockAddr = LIQUIDITY_LOCK, clock = 
   const [total, dead, curve, lock, viaFeeFlow] = reads.map(r => BigInt(r));
   if (total > INITIAL_SUPPLY || total <= 0n) throw Error('totalSupply read out of range, so no supply was reported.');
   const burnedToZero = INITIAL_SUPPLY - total; // burn / burnFrom: lowers totalSupply
+  // a snapshot that can't be true is refused, never served or cached (Codex 11-28): the excluded balances can't exceed the
+  // supply, and JazzFeeFlow can't have burned more than all the burns to the zero address
+  if (dead + curve + lock > total) throw Error('The supply reads don\'t add up (excluded balances exceed total supply), so no supply was reported.');
+  if (viaFeeFlow > burnedToZero) throw Error('The supply reads don\'t add up (JazzFeeFlow burns exceed all burns), so no supply was reported.');
   const burned = burnedToZero + dead;
   const excluded = [];
   if (curve > 0n) excluded.push({address: PONS_CURVE, what: 'unsold supply held by the Pons launch curve', amount: units(curve)});
@@ -58,7 +63,7 @@ export async function jazzSupply({rpc, lock: lockAddr = LIQUIDITY_LOCK, clock = 
       burned: 'Every $JAZZ burn: the 1,000,000,000 minted minus totalSupply (Transfers to the zero address; JazzFeeFlow\'s burns are counted in its totalBurned, shown in burnedDetail), plus the balance of the dead address 0x000000000000000000000000000000000000dEaD.',
       circulatingSupply: 'totalSupply minus the dead address\'s balance minus balances provably out of circulation on chain. Checked live at asOfBlock: the Pons launch curve (unsold supply) and the JazzLiquidityLock.'
         + (excluded.length ? ' Subtracted: ' + excluded.map(x => `${x.amount} ${x.what}`).join('; ') + '.' : ' Both hold none, so nothing else is subtracted.')
-        + ' No vesting contract holds $JAZZ. Staked $JAZZ is withdrawable at any time and wallet balances are spendable, so both count as circulating.',
+        + ' No other address is treated as locked: only the addresses in `checked` are read. Staked $JAZZ is withdrawable at any time and wallet balances are spendable, so both count as circulating.',
       checked: {ponsCurve: PONS_CURVE, liquidityLock: LOCK},
       maxSupply: `Fixed: the contract has no mint function and no owner; its only mint was 1,000,000,000 $JAZZ at block ${JAZZ_MINT_BLOCK}.`,
       excluded,

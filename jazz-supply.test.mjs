@@ -47,6 +47,8 @@ test('the supply today: total, burned (all by JazzFeeFlow), circulating = total,
   assert.deepEqual(v.burnedDetail, {toZeroAddress: '38883', toDeadAddress: '0', byJazzFeeFlow: '38883'});
   assert.deepEqual(v.method.excluded, []);
   assert.match(v.method.circulatingSupply, /Both hold none, so nothing else is subtracted/);
+  assert.doesNotMatch(v.method.circulatingSupply, /vesting/i, 'no claim the snapshot does not verify');
+  assert.match(v.method.circulatingSupply, /only the addresses in `checked` are read/);
   assert.match(v.method.maxSupply, /no mint function and no owner/);
   assert.equal(v.asOfBlock, Number(BLOCK)); assert.equal(v.observedAt, '2026-11-28T21:00:00.000Z');
   assert.equal(v.decimals, 18); assert.equal(v.chainId, 4663);
@@ -65,6 +67,8 @@ test('any failed or impossible read refuses: a listing site never gets a wrong n
   const failing = rpcOf(req => { if (req.method === 'eth_blockNumber') return BLOCK; if (req.params[0].data === '0x18160ddd') throw Error('x'); return chain()(req); });
   await assert.rejects(jazzSupply({rpc: failing}), /supply read failed/);
   await assert.rejects(jazzSupply({rpc: rpcOf(chain({...LIVE, total: 10n ** 27n + 1n}))}), /out of range/);
+  await assert.rejects(jazzSupply({rpc: rpcOf(chain({...LIVE, total: 10n * E, dead: 6n * E, curve: 5n * E}))}), /don't add up \(excluded/, 'never a negative circulating figure');
+  await assert.rejects(jazzSupply({rpc: rpcOf(chain({...LIVE, feeFlow: 38_884n * E}))}), /don't add up \(JazzFeeFlow/);
 });
 
 // ---- the worker's routes, with the RPC stubbed as a JSON-RPC batch endpoint ----
