@@ -109,6 +109,8 @@ function skillReader(env, origin) {
 }
 // tg-4d deep review §9.8: an x402 job delivers only once its city fee is paid; the 'pending' placeholder (a fee request in
 // flight, or one that died) never counts as paid.
+// tg-4d deep review §5.5 (worker side): Cats never bid on a judged or outside-only job (outside agents only).
+export const OPEN_FOR_CATS_WHERE = "status='open' AND read IS NOT NULL AND judge IS NULL AND COALESCE(outside_only, 0) = 0";
 export const DELIVERABLE_WHERE = "(status='funded' OR (status='awarded' AND escrow='x402' AND (fee IS NULL OR (fee_tx IS NOT NULL AND fee_tx <> 'pending')))) AND taker_cat IS NOT NULL AND read IS NOT NULL";
 export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
@@ -150,7 +152,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     const load = new Map(takers.map(c => [c.cat, 0]));
     for (const r of (await db.prepare("SELECT b.cat, COUNT(*) n FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded') GROUP BY b.cat").all()).results)
       if (load.has(r.cat)) load.set(r.cat, r.n);
-    const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE status='open' AND read IS NOT NULL
+    const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE ${OPEN_FOR_CATS_WHERE}
       AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL) ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
     const byCat = new Map(takers.map(c => [c.cat, c]));
     // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
