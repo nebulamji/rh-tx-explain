@@ -125,6 +125,9 @@ export async function holderChain(rpc, wallet, max = 3) {
 // that Cat's ACTIVE stored grant (city_guard_grants + city_cats, the store the jobs API reads) is live and names one of
 // the City's agents, its holder chose the 'lab' lane for that grant's control, and the CatWalletGuard's own check passes
 // on chain right now (never cached; no answer = no). Every OURS, judge and holder-chain check still applies.
+// BEFORE turning the flag on (all three, in order): (1) migration 0013 is applied; (2) the site lets a holder choose the
+// 'lab' lane (it isn't in the site's LANES or /api/city/modes yet: claude-6's change, dark there too), so cat_modes can
+// hold it through the supported flow; (3) the City runner has a seat-fee pay path from the Cat's wallet (tg-4d, P1-7).
 export const CITY_SEATS = {guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', operator: '0x3af629dc18572bf9ae3bb038c80f34710f269fb9',
   outsideFirstSec: 72 * 3600, capPerJob: 3, label: 'City-operated for its holder'};
 export const citySeatsOn = env => env?.LAB_CITY_SEATS === 'on';
@@ -234,7 +237,7 @@ export function seatView(s) {
 
 // The seat fee over x402 (x402Charge from the worker). The seat is reserved ('paying') once the payment verifies, active
 // once it settles, and back to 'gated' if settlement fails. One seat, one fee.
-export async function labPay(req, url, env, {x402Charge, erc8004}) {
+export async function labPay(req, url, env, {x402Charge, erc8004, rpc}) {
   const db = env.QDB; if (!db) return {error: 'The Lab is unavailable right now.', status: 503};
   const st = await state(db), closed = closedWhy(st); if (closed) return fail(closed, 409);
   const id = url.searchParams.get('seat') || '';
@@ -242,6 +245,8 @@ export async function labPay(req, url, env, {x402Charge, erc8004}) {
   if (!s) return fail('No such seat. Start with lab_enter.', 404);
   if (s.status === 'active') return fail('This seat is already paid.', 409, {seat: seatView(s)});
   if (!(s.status === 'gated' || (s.status === 'paying' && s.paying_at < now() - 600))) return fail(`This seat is ${s.status}; it can't be paid now.`, 409, {seat: seatView(s)});
+  // A City-operated seat is charged only while it could still be used: the flag is on and the Cat's grant still allows the Lab.
+  if (s.city_operated && (!citySeatsOn(env) || !await cityLabGrant(env, s.wallet, {rpc}))) return fail('This City-operated seat can\'t be paid now: City seats are closed or the Cat\'s grant no longer allows the Lab. Nothing was charged.', 403, {seat: seatView(s)});
   let reserved = false;
   // Robinhood Chain USDG only: seat fees fund the grades, which BrainChain takes in USDG on Robinhood Chain.
   const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
@@ -294,12 +299,15 @@ export async function labSubmit(env, body, {rpc, fetcher} = {}) {
       SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?
       WHERE (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND created > ?) < ?
         AND (SELECT grades_used FROM lab_seats WHERE id=?) + (SELECT COUNT(*) FROM lab_submissions WHERE seat_id=? AND status IN ${PENDING}) < ?${s.city_operated ? `
-        AND (SELECT COUNT(*) FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}) < ?` : ''}`)
-      .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat, ...(s.city_operated ? [job, CITY_SEATS.capPerJob] : [])).run();
+        AND (EXISTS (SELECT 1 FROM lab_submissions WHERE seat_id=? AND job=? AND status IN ${CITY_LIVE})
+          OR (SELECT COUNT(DISTINCT x.seat_id) FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}) < ?)` : ''}`)
+      .bind(id, seatId, job, title, description, diff, diffHash, t, t, seatId, t - 86400, LAB.perDay, seatId, seatId, LAB.gradesPerSeat, ...(s.city_operated ? [seatId, job, job, CITY_SEATS.capPerJob] : [])).run();
   } catch (e) { if (/UNIQUE/i.test(String(e?.message))) return fail('This exact diff was already submitted to the Lab.', 409); throw e; }
   if (!ins.meta?.changes) {
-    if (s.city_operated) { const c = await db.prepare(`SELECT COUNT(*) AS n FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}`).bind(job).first();
-      if (Number(c?.n) >= CITY_SEATS.capPerJob) return fail(`At most ${CITY_SEATS.capPerJob} City-operated Cats work one job at a time.`, 429); }
+    if (s.city_operated) {
+      const mine = await db.prepare(`SELECT 1 AS y FROM lab_submissions WHERE seat_id=? AND job=? AND status IN ${CITY_LIVE}`).bind(seatId, job).first();
+      const c = await db.prepare(`SELECT COUNT(DISTINCT x.seat_id) AS n FROM lab_submissions x JOIN lab_seats y ON y.id=x.seat_id WHERE x.job=? AND y.city_operated=1 AND x.status IN ${CITY_LIVE}`).bind(job).first();
+      if (!mine && Number(c?.n) >= CITY_SEATS.capPerJob) return fail(`At most ${CITY_SEATS.capPerJob} City-operated Cats work one job at a time.`, 429); }
     const day = await db.prepare('SELECT COUNT(*) AS n FROM lab_submissions WHERE seat_id=? AND created > ?').bind(seatId, t - 86400).first();
     return Number(day?.n) >= LAB.perDay ? fail(`At most ${LAB.perDay} submissions per seat in any 24 hours.`, 429) : fail('This seat has no graded submissions left.', 429, {seat: seatView(s)});
   }
@@ -401,10 +409,12 @@ export async function runnerUpdate(env, body, {runner} = {}) {
       if (op.gradeUsed) await db.prepare('UPDATE lab_seats SET grades_used = grades_used + 1 WHERE id = (SELECT seat_id FROM lab_submissions WHERE id=?)').bind(op.id).run();
       if (set.length) await db.prepare(`UPDATE lab_submissions SET ${set.map(k => `${k}=?`).join(', ')}, updated=? WHERE id=?`).bind(...set.map(k => op[k] === null ? null : String(op[k]).slice(0, 300)), now(), op.id).run();
     } else if (op.op === 'job' && /^\d{3}$/.test(op.id) && ['open', 'queued', 'closed', 'done'].includes(op.status)) {
+      const prevJob = citySeatsOn(env) ? await db.prepare('SELECT status FROM lab_jobs WHERE id=?').bind(op.id).first() : null;
       await db.prepare('INSERT INTO lab_jobs (id, title, tool, status, spec_url, pay, city_job, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, tool=excluded.tool, status=excluded.status, spec_url=excluded.spec_url, pay=excluded.pay, city_job=excluded.city_job, updated=excluded.updated')
         .bind(op.id, String(op.title || '').slice(0, 200), String(op.tool || '').slice(0, 60), op.status, op.spec_url || null, op.pay || null, op.city_job || null, now()).run();
       // DARK (City-operated seats): when the job is first seen open, the outside-agents-first window starts (migration 0013)
-      if (op.status === 'open' && citySeatsOn(env)) await db.prepare('UPDATE lab_jobs SET opened_at=COALESCE(opened_at, ?) WHERE id=?').bind(now(), op.id).run();
+      // the window restarts whenever the job (re)opens, so closed time never counts as time outside agents had it
+      if (op.status === 'open' && citySeatsOn(env)) await db.prepare(prevJob?.status === 'open' ? 'UPDATE lab_jobs SET opened_at=COALESCE(opened_at, ?) WHERE id=?' : 'UPDATE lab_jobs SET opened_at=? WHERE id=?').bind(now(), op.id).run();
     } else if (op.op === 'halt' && typeof op.reason === 'string' && op.reason.trim()) {
       const st = await state(db);
       if (!st.halted) { await setMeta(db, 'halted', now()); await setMeta(db, 'halt_reason', op.reason.slice(0, 300)); await event(db, 'halt', null, {reason: op.reason.slice(0, 300)}); }

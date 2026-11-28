@@ -386,7 +386,9 @@ test('City-operated seat (DARK): outside agents first for 72 h, at most 3 City-o
   e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 71 * 3600, '001');
   assert.equal((await submit(seats[0], 0)).status, 409, 'inside the outside-first window');
   e.raw.prepare('UPDATE lab_jobs SET opened_at=? WHERE id=?').run(now() - 73 * 3600, '001');
-  for (let i = 0; i < 3; i++) assert.equal((await submit(seats[i], i)).status, 'queued', `City-operated Cat ${i + 1} of 3`);
+  assert.equal((await submit(seats[0], 10)).status, 'queued', 'Cat 1');
+  assert.equal((await submit(seats[0], 11)).status, 'queued', 'Cat 1 again: the cap counts Cats, not diffs');
+  for (let i = 1; i < 3; i++) assert.equal((await submit(seats[i], i)).status, 'queued', `City-operated Cat ${i + 1} of 3`);
   assert.equal((await submit(seats[3], 3)).status, 429, 'the fourth City-operated Cat on one job waits');
   assert.equal((await submit(seats[3], 4, key())).status, 401, 'a City seat takes only the operator\'s signature');
   delete e.LAB_CITY_SEATS; assert.equal((await submit(seats[3], 5)).status, 403, 'flag off: City seats are closed');
@@ -396,6 +398,9 @@ test('City-operated seat (DARK): the runner stamps when a job first opened only 
   const on = envCity(); await openLab(on.e); assert.ok(on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at > 0);
   const t0 = on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at; await openLab(on.e);
   assert.equal(on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at, t0, 'never moved later');
+  on.e.raw.prepare("UPDATE lab_jobs SET opened_at=? WHERE id='001'").run(t0 - 500000);
+  await runner(on.e, [{op: 'job', id: '001', title: 'agent-gate', tool: 'agent-gate', status: 'closed'}], nextAt());
+  await openLab(on.e); assert.ok(on.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at >= t0, 'a reopened job restarts its window');
   const off = envCity({flag: false}); await openLab(off.e); assert.equal(off.e.raw.prepare("SELECT opened_at FROM lab_jobs WHERE id='001'").get().opened_at, null);
 });
 
@@ -408,4 +413,18 @@ test('encodeGuardCheck matches viem byte for byte (the site\'s guardCheck encodi
     const want = encodeFunctionData({abi, functionName: 'check', args: [{...g, tokenId: BigInt(g.tokenId), perCall: BigInt(g.perCall), perDay: BigInt(g.perDay), expires: BigInt(g.expires), salt: BigInt(g.salt)}, sig]});
     assert.equal(encodeGuardCheck(g, sig), want.toLowerCase());
   }
+});
+
+test('City-operated seat (DARK): its fee is charged only while the flag is on and the grant still allows the Lab', async () => {
+  const HOLDER = '0x' + '5a'.repeat(20), {e, op} = envCity(); await openLab(e);
+  const w = '0x' + '91'.repeat(20); grantCat(e, {cat: 40, wallet: w, holder: HOLDER, agent: op.address});
+  const rpc = registry({700: {owner: BINDER_, wallet: w, bound: {coll: COLL_, tok: 40}}}, {[w]: HOLDER}, {[`${COLL_}:40`]: HOLDER}, {ok: true, calls: []});
+  const r = await cityEnter(e, op, 700, w, rpc); assert.equal(r.seat?.status, 'gated');
+  let charged = 0; const x402Charge = async () => { charged++; return {tx: '0x' + '12'.repeat(32), network: 'rh'}; };
+  const url = new URL(`https://x/lab/enter/pay?seat=${r.seat.id}`);
+  e.raw.prepare("UPDATE cat_modes SET params=? WHERE cat=40").run(JSON.stringify({work: ['qa']}));
+  assert.equal((await labPay(new Request(url), url, e, {x402Charge, rpc})).status, 403, 'consent withdrawn: refused before any charge');
+  e.raw.prepare("UPDATE cat_modes SET params=? WHERE cat=40").run(JSON.stringify({work: ['qa', 'lab']})); delete e.LAB_CITY_SEATS;
+  assert.equal((await labPay(new Request(url), url, e, {x402Charge, rpc})).status, 403, 'flag off: refused before any charge');
+  assert.equal(charged, 0);
 });
