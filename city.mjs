@@ -84,8 +84,10 @@ export function settleStatus({qhooks, raw, releaseLogs}) {
 
 // controlOf(genesis, cat) on the control resolver: (root, fingerprint, depth, guarded); grantRevoked(digest) on the
 // CallBook, with the grant's EIP-712 digest that the site stored at enrollment.
-async function grantHolds(env, c) {
-  if (c.expires * 1000 < Date.now()) return 'expired';
+async function grantHolds(env, c, {pastEnd = false} = {}) {
+  // pastEnd: the round already knows the end date passed and asks only whether the Cat is still the same holder's (to finish
+  // work it took); every other caller treats expiry as the end.
+  if (!pastEnd && c.expires * 1000 < Date.now()) return 'expired';
   const r = await call(env, RESOLVER, '0x8127a896' + addr(GENESIS) + word(c.cat));
   if (!r || r.length < 2 + 64 * 4) return 'unreadable';
   const root = '0x' + r.slice(2 + 24, 66), fp = '0x' + r.slice(66, 130), guarded = BigInt('0x' + r.slice(194, 258)) === 1n;
@@ -118,9 +120,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   if (!db) return {...report, errors: ['no city database bound']};
 
   // 1. Cats whose grant still holds.
-  const live = [];
+  const live = [], ended = new Set(); // ended: past the signed end date, kept only to deliver work already taken
   const recheck = async c => {
-    const why = await grantHolds(env, c);
+    const why = await grantHolds(env, c, {pastEnd: ended.has(c.cat)});
     // A read that failed says nothing about the grant: skip the Cat this round, keep it enrolled, recheck next round
     // (round-2 review: a flaky RPC used to deactivate Cats).
     if (why === 'unreadable') { (report.skipped ??= []).push({cat: c.cat, why: 'grant unreadable this round'}); return false; }
@@ -132,9 +134,21 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   for (const c of (await db.prepare('SELECT * FROM city_cats WHERE active=1 ORDER BY checked').all()).results) {
     // The signed end date is a hard stop (/enter's "until", any grant's expiry): an expired enrollment never takes new work,
     // whatever its last check. It is checked before the recent-check and recheck-limit shortcuts (Codex P1, /enter).
+    // Work it already took is still delivered: while it owes any (an awarded or funded job, or a bid on an open job) it stays
+    // in for delivery only; once it owes none it is switched off, and only if the row is still this enrollment (a renewal
+    // signed during the round is never undone).
     if (c.expires * 1000 <= t0) {
-      try { await db.prepare('UPDATE city_cats SET active=0, checked=? WHERE cat=?').bind(t0, c.cat).run(); } catch (e) { report.errors.push({cat: c.cat, error: e.message}); }
-      report.dropped.push({cat: c.cat, why: 'expired'}); continue;
+      let owes = true;
+      try {
+        owes = !!(await db.prepare("SELECT 1 AS x FROM city_jobs WHERE taker_cat=? AND status IN ('awarded','funded') LIMIT 1").bind(c.cat).first())
+          || !!(await db.prepare("SELECT 1 AS x FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat=? AND j.status='open' LIMIT 1").bind(c.cat).first());
+      } catch (e) { report.errors.push({cat: c.cat, error: e.message}); }
+      if (!owes) {
+        try { await db.prepare('UPDATE city_cats SET active=0, checked=? WHERE cat=? AND expires=? AND holder=? AND control=? AND active=1').bind(t0, c.cat, c.expires, c.holder, c.control).run(); }
+        catch (e) { report.errors.push({cat: c.cat, error: e.message}); }
+        report.dropped.push({cat: c.cat, why: 'expired'}); continue;
+      }
+      ended.add(c.cat); (report.finishing ??= []).push(c.cat);
     }
     if ((c.checked && t0 - c.checked < RECHECK_MS) || checks >= MAX_CHECKS) { live.push(c); continue; }
     checks++;
@@ -151,7 +165,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   try { paid = await duesPaid(db, live.map(c => c.cat), Math.floor(t0 / 1000)); } catch (e) { report.errors.push({dues: e.message}); }
   report.dues = {rule: DUES_RULE, usdPerDay: DUES_USD, paid: [...paid].sort((a, b) => a - b), unpaid: live.map(c => c.cat).filter(c => !paid.has(c))};
   if (live.length && !paid.size) report.dues.note = 'No Cat in the city has paid its dues, so none takes new work this round.';
-  const takers = live.filter(c => paid.has(c.cat));
+  const takers = live.filter(c => paid.has(c.cat) && !ended.has(c.cat)); // past its end date: no new work
 
   // 2. Take open jobs a Cat can do: one Cat per job, the least busy first.
   if (takers.length) {
@@ -187,8 +201,11 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         if (c.expires * 1000 <= Date.now()) { load.delete(cat); (report.dropped ||= []).push({cat, why: 'expired'}); continue; }
         if (t0 - (c.checked || 0) >= RECHECK_MS && !await recheck(c)) { load.delete(cat); continue; }
         const wallet = await catWallet(String(cat));
-        await db.prepare('INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) VALUES (?,?,?,?,?,?,?,?)')
-          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0).run();
+        // The bid lands only while the enrollment is still active and before its end, checked in the insert itself (the
+        // awaits above can outlast the deadline); it counts as taken only if it landed.
+        const ins = await db.prepare('INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM city_cats WHERE cat=? AND active=1 AND expires>?)')
+          .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, cat, Math.floor(Date.now() / 1000)).run();
+        if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) { load.delete(cat); continue; }
         load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
