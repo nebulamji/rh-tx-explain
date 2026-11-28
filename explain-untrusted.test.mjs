@@ -48,3 +48,21 @@ test('Codex #260: a soft hyphen inside an instruction is normalized away before 
   assert.equal(untrustedMeta('Wrapped\u200b Ether', 64).v, 'Wrapped Ether');
   assert.equal(untrustedMeta('USD\u200bG', 24).v, 'USDG', 'a hidden character no longer hides a USDG look-alike from the warning');
 });
+
+test('Codex #260 (round 2): a token without a readable symbol is named by its full address, cached or not', async () => {
+  const {untrustedMeta} = await import('./worker.mjs');
+  const addr = '0x' + 'ab'.repeat(20);
+  assert.equal(untrustedMeta(addr, 24).v.length, 24, 'the cap alone would cut an address');
+  // the cache-hit path keeps an address fallback whole (checked via the summary on a cached token below)
+  const store = new Map(); globalThis.caches = {default: {match: async k => store.has(k) ? new Response(store.get(k)) : undefined, put: async (k, r) => store.set(k, await r.text())}};
+  store.set('https://meta.cache/v2/' + addr, JSON.stringify({symbol: addr, name: null, decimals: 18}));
+  try {
+    const real = globalThis.fetch;
+    const w = n => BigInt(n).toString(16).padStart(64, '0'), pad = a => '0x' + a.slice(2).padStart(64, '0');
+    globalThis.fetch = async (u, init) => { const calls = JSON.parse(init.body); return new Response(JSON.stringify(calls.map(c => ({jsonrpc: '2.0', id: c.id, result:
+      c.method === 'eth_getTransactionByHash' ? {from: '0x' + '77'.repeat(20), to: addr, value: '0x0', gasPrice: '0x1'}
+      : c.method === 'eth_getTransactionReceipt' ? {status: '0x1', blockNumber: '0x10', gasUsed: '0x1', effectiveGasPrice: '0x1', logs: [{address: addr, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad('0x' + '77'.repeat(20)), pad('0x' + '66'.repeat(20))], data: '0x' + w(1)}]}
+      : c.method === 'eth_getBlockByNumber' ? {timestamp: '0x6740f000'} : '0x0'}))), {headers: {'content-type': 'application/json'}}); };
+    try { const r = await explain('0x' + 'cd'.repeat(32)); assert.ok(r.summary.includes(addr), 'the full address, not 24 characters of it'); } finally { globalThis.fetch = real; }
+  } finally { delete globalThis.caches; }
+});

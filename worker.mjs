@@ -181,7 +181,9 @@ async function prefetch(addrs) {
   const cache = globalThis.caches?.default;
   // Codex #260: a v2 key, so entries cached raw by an older version are never read; a hit is cleaned again anyway.
   for (const a of [...need]) { const hit = cache && await cache.match('https://meta.cache/v2/' + a); if (hit) { const h = await hit.json().catch(() => null);
-    if (h) { const sy = untrustedMeta(h.symbol, 24), nm = untrustedMeta(h.name, 64); meta.set(a, {...h, symbol: sy.v || a, name: nm.v}); need.splice(need.indexOf(a), 1); } } }
+    // Codex #260: an address stored as the fallback symbol is not token text; it's kept whole, never cut to the 24-character cap.
+    if (h) { const fallback = /^0x[0-9a-fA-F]{40}$/.test(String(h.symbol || '')), sy = fallback ? {v: null} : untrustedMeta(h.symbol, 24), nm = untrustedMeta(h.name, 64);
+      meta.set(a, {...h, symbol: sy.v || a, name: nm.v}); need.splice(need.indexOf(a), 1); } } }
   if (!need.length) return;
   const res = await rpcBatch(need.flatMap(a => [['eth_call', [{to: a, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: a, data: '0x06fdde03'}, 'latest']], ['eth_call', [{to: a, data: '0x313ce567'}, 'latest']]])).catch(e => (lastErr = e.message, []));
   for (const [i, a] of need.entries()) { const [sym, name, dec] = [res[i * 3], res[i * 3 + 1], res[i * 3 + 2]];
