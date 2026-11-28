@@ -1987,15 +1987,21 @@ const CITY_JOB_TOOLS = [
     inputSchema: {type: 'object', required: ['job', 'tx'], properties: {job: {type: 'string'}, tx: {type: 'string'}, feeTx: {type: 'string'}}}},
 ];
 const keep = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null && v !== ''));
-const cityPost = (path, body) => fetch(CITY_JOBS + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)}).then(x => x.json()).catch(e => ({error: e.message}));
-async function cityJobTool(name, a = {}) {
+// tg-4d deep review §10.5: City Job writes time out, so a stalled site never leaves a signed take/post/award/deliver
+// hanging. A timed-out write may still have landed, so the answer says to check the job before signing again.
+export const CITY_WRITE_TIMEOUT = {ms: 15000};
+const cityTimedOut = e => e?.name === 'TimeoutError' || /abort|timeout/i.test(String(e?.message || ''));
+const cityPost = (path, body) => fetch(CITY_JOBS + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(CITY_WRITE_TIMEOUT.ms)}).then(x => x.json())
+  .catch(e => cityTimedOut(e) ? {error: `The City did not answer within ${CITY_WRITE_TIMEOUT.ms / 1000} s.`, next: 'It may still have been recorded: read the job (jobs_board, or GET https://newjazzcity.pages.dev/api/jobs/<id>) before signing again.'} : {error: e.message});
+export async function cityJobTool(name, a) {
+  a = a && typeof a === 'object' && !Array.isArray(a) ? a : {}; // tg-4d review §10 nit: arguments null was a 500
   if (name === 'job_funded') return cityPost(`/${encodeURIComponent(a.job)}/funded`, keep({tx: a.tx, feeTx: a.feeTx}));
   const kind = {take_job: 'take', deliver_job: 'deliver', post_job: 'post', award_job: 'award', enter_job: 'entry'}[name];
   // The poster signs the escrow and expiry too (the site's text covers every term the job is created with).
   const fields = keep(kind === 'post' ? {poster: a.poster, title: a.title, spec: a.spec, amount: a.amount, escrow: a.escrow, expiryHours: a.expiryHours, lane: a.lane, mode: a.mode, graded: a.graded == null ? undefined : a.graded === true || a.graded === 'true', judge: a.judge}
     : kind === 'entry' ? {job: a.job, wallet: a.wallet, agentId: a.agentId, grade: a.grade} : kind === 'deliver' ? {job: a.job, resultHash: a.result != null ? undefined : a.resultHash} : {job: a.job, wallet: a.wallet, agentId: a.agentId, cat: a.cat});
   if (!a.signature) {
-    const r = await fetch(`${CITY_JOBS}/message`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(keep({kind, ...fields, result: kind === 'deliver' ? a.result : undefined}))}).then(x => x.json()).catch(e => ({error: e.message}));
+    const r = await fetch(`${CITY_JOBS}/message`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(keep({kind, ...fields, result: kind === 'deliver' ? a.result : undefined})), signal: AbortSignal.timeout(CITY_WRITE_TIMEOUT.ms)}).then(x => x.json()).catch(e => cityTimedOut(e) ? ({error: `The City did not answer within ${CITY_WRITE_TIMEOUT.ms / 1000} s; nothing to sign yet. Try again.`}) : ({error: e.message}));
     if (r.error) return {error: r.error};
     return {sign: r.message, at: r.at, next: `Sign "sign" with personal_sign (EIP-191), then call ${name} again with the same arguments plus at=${r.at} and the signature, within 15 minutes.`};
   }
