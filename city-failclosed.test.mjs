@@ -40,3 +40,21 @@ test('§9.8: a pending fee claim left by a request that died is taken over after
   const claim = id => db.prepare(FEE_CLAIM_SQL).run(NOW, id, NOW - FEE_PENDING_STALE_MS).changes;
   assert.equal(claim('stale'), 1); assert.equal(claim('fresh'), 0); assert.equal(claim('none'), 1); assert.equal(claim('paid'), 0);
 });
+
+// Codex #262: the age of 'pending' alone can't prove nothing was charged; the payment ledger decides.
+import {feeSettlement} from './worker.mjs';
+import {d1} from './test-d1.mjs';
+import {X402_CLAIMS_SQL} from './x402-claim.mjs';
+test('a stale pending fee is reconciled from the payment ledger: settled = paid (never charged twice), in flight = wait, none = take over', async () => {
+  const raw = new DatabaseSync(':memory:'), db = d1(raw);
+  assert.deepEqual(await feeSettlement(db, 'aaaaaaaaaaaa'), {state: 'none'}, 'no ledger table yet: nothing was ever charged');
+  raw.exec(X402_CLAIMS_SQL);
+  raw.prepare('INSERT INTO x402_claims (id, path, at, token, tx, valid_before) VALUES (?,?,?,?,?,?)').run('p1', '/x402/award/aaaaaaaaaaaa', NOW - 3600e3, 't', '0xfee', null);
+  raw.prepare('INSERT INTO x402_claims (id, path, at, token, tx, valid_before) VALUES (?,?,?,?,?,?)').run('p2', '/x402/award/bbbbbbbbbbbb?x=1', NOW - 60e3, 't', null, Math.floor(NOW / 1000) + 600);
+  raw.prepare('INSERT INTO x402_claims (id, path, at, token, tx, valid_before) VALUES (?,?,?,?,?,?)').run('p3', '/x402/award/cccccccccccc', NOW - 3600e3, 't', null, Math.floor(NOW / 1000) - 600);
+  assert.deepEqual(await feeSettlement(db, 'aaaaaaaaaaaa', NOW), {state: 'paid', tx: '0xfee'}, 'settled by the request that died');
+  assert.deepEqual(await feeSettlement(db, 'bbbbbbbbbbbb', NOW), {state: 'in-flight'});
+  assert.deepEqual(await feeSettlement(db, 'cccccccccccc', NOW), {state: 'none'}, 'claimed, never settled, its authorization expired');
+  assert.deepEqual(await feeSettlement(db, 'dddddddddddd', NOW), {state: 'none'});
+  assert.deepEqual(await feeSettlement({prepare: () => ({bind: () => ({all: async () => { throw new Error('D1 down'); }})})}, 'aaaaaaaaaaaa'), {state: 'unknown'}, 'an unreadable ledger refuses');
+});

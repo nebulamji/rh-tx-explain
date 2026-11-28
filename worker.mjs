@@ -72,7 +72,7 @@ import {holderPass as holderPassCard} from './holder-pass.mjs';
 import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
-import {claimFor, payloadShapeError} from './x402-claim.mjs';
+import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {EVM,solRpc} from './chains.mjs';
 import {LANES,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
@@ -1436,11 +1436,30 @@ async function paidJob(req, url, env, id, fac = {}) {
 // can't block the fee (and the delivery) forever.
 export const FEE_PENDING_STALE_MS = 10 * 60 * 1000;
 export const FEE_CLAIM_SQL = "UPDATE city_jobs SET fee_tx='pending', updated=? WHERE id=? AND (fee_tx IS NULL OR (fee_tx='pending' AND updated < ?))";
+// Codex #262: a stale 'pending' is taken over only once the payment ledger shows nothing was charged for this job's fee.
+// x402Charge records every payment it claims under the request path (/x402/award/<id>) and writes the settlement tx when
+// it settles: a settled one means the fee WAS paid (recorded now, never charged again); an unsettled one still inside its
+// own window means a payment may be in flight; none means nothing was charged. A ledger that can't be read refuses.
+export async function feeSettlement(db, id, now = Date.now()) {
+  let rows;
+  try { rows = (await db.prepare('SELECT tx, at, valid_before FROM x402_claims WHERE path=? OR path LIKE ? ORDER BY at DESC LIMIT 20').bind(`/x402/award/${id}`, `/x402/award/${id}?%`).all()).results || []; }
+  catch (e) { if (/no such table/i.test(String(e?.message))) return {state: 'none'}; return {state: 'unknown'}; }
+  const settled = rows.find(r => r.tx);
+  if (settled) return {state: 'paid', tx: settled.tx};
+  if (rows.some(r => (r.valid_before != null && r.valid_before * 1000 > now) || (r.valid_before == null && r.at > now - STALE_MS))) return {state: 'in-flight'};
+  return {state: 'none'};
+}
 async function paidAward(req, url, env, id, fac = {}) {
   const j = env.QDB && await env.QDB.prepare('SELECT * FROM city_jobs WHERE id=?').bind(id).first();
   if (!j || j.escrow !== 'x402') return json({error: 'No x402 job with that id.'}, 404);
   if (!j.fee) return json({error: 'This job carries no city fee.', job: id}, 409);
-  if (j.fee_tx === 'pending' && Date.now() - Number(j.updated || 0) < FEE_PENDING_STALE_MS) return json({error: 'The city fee is being paid by another request.', job: id}, 409);
+  if (j.fee_tx === 'pending') {
+    if (Date.now() - Number(j.updated || 0) < FEE_PENDING_STALE_MS) return json({error: 'The city fee is being paid by another request.', job: id}, 409);
+    const f = await feeSettlement(env.QDB, id);
+    if (f.state === 'paid') { await env.QDB.prepare("UPDATE city_jobs SET fee_tx=?, updated=? WHERE id=? AND fee_tx='pending'").bind(f.tx, Date.now(), id).run();
+      return json({error: 'The city fee is paid.', job: id, feeTx: f.tx, note: 'Recorded now from the payment ledger: a request that settled it ended before writing it down.'}, 409); }
+    if (f.state !== 'none') return json({error: 'The city fee may still be settling; nothing was charged by this request. Try again in a few minutes.', job: id}, 409);
+  }
   if (j.fee_tx && j.fee_tx !== 'pending') return json({error: 'The city fee is paid.', job: id, feeTx: j.fee_tx}, 409);
   if (!['awarded', 'delivered'].includes(j.status)) return json({error: `Award a taker first: the job is ${j.status}.`, job: id}, 409);
   const city = CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
