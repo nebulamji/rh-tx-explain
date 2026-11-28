@@ -14,11 +14,11 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
 
 export const PHRASES = [
   {id: 'auto-mode',
-    re: /\b(auto[ -]?mode|auto[ -]?pilot|put (my|the|a|our) cats? to work|send (my|the|a|our) cats? (in)?to work|(let|have) (my|the|a) cat (work|run)|(work|works|working|run|runs|running) (on|by) (its|it's|their) own|(work|run|play|works|runs|plays|working|running) (for )?(the )?next (\d+|[a-z]+) (days?|weeks?|hours?)|while i('| a)?m away)\b/i,
+    re: /\b(auto[ -]?mode|auto[ -]?pilot|enter (my|the|a|our) cats?( (in|into) (the|new jazz) city)?|send (my|the|a|our) cats? into the city|(work|run|play|enter|go)\w* .*\bfor (the next )?(\d+|[a-z]+) (days?|weeks?|hours?)|put (my|the|a|our) cats? to work|send (my|the|a|our) cats? (in)?to work|(let|have) (my|the|a) cat (work|run)|(work|works|working|run|runs|running) (on|by) (its|it's|their) own|(work|run|play|works|runs|plays|working|running) (for )?(the )?next (\d+|[a-z]+) (days?|weeks?|hours?)|while i('| a)?m away)\b/i,
     tools: ['cat_mode', 'cat_sets', 'cat_orbio', 'jobs_board', 'take_job'], note: AUTO_NOTE},
   // StakeKit (a coin's stakers and their fee share) keeps its own asks: a coin, a token, a splitter, a harvest.
   {id: 'staking', re: /\b(stak(e|es|ed|ing)|yield|passive income|earn(ing)? (while|by|from) holding)\b/i,
-    unless: /\b(stake ?kit|stake_kit|coin|token|splitter|pons|harvest)\b/i,
+    unless: /\b(stake ?kit|stake_kit|coin|token|splitter|pons|harvest|claim|unstake|exit|rewards?|vault)\b/i,
     tools: ['cat_mode', 'cat_sets', 'jobs_board', 'holder_pass'],
     note: NO_YIELD + ' To put a Cat to work on its own, see auto mode: ' + AUTO_NOTE.replace(/^Auto mode: /, '') +
       ' holder_pass shows what holding $JAZZ unlocks (free reads, no city fee on jobs you post, first look).'},
@@ -30,6 +30,22 @@ export const PHRASES = [
     note: 'Research: cat_sets plays a research, token or pulse set on your Orbio balance. Trade: cat_trade prepares an unsigned ' +
       'plan from the Cat\'s own wallet that its holder sends (QHooks router only, exact amounts, checked first); nothing trades ' +
       'on its own. cat_call_post seals a call in public before the move.'},
+  {id: 'research', re: /\b(research|thesis|deep dive|report on|look into)\b/i, unless: /\bsubnets?\b|\btao\b|\bbittensor\b/i, tools: ['cat_sets', 'cat_orbio'],
+    note: 'cat_sets plays a research set (or token, pulse, wallet) on your Orbio balance: finished work, with every step a receipt on the Cat\'s record.'},
+  {id: 'find-work', re: /\b(find|show|list|any|get)( me)?( some| a| an| the)?( open)?( paid)? (jobs?|work|gigs?|bount(y|ies))\b/i, tools: ['jobs_board', 'take_job'],
+    note: 'jobs_board lists the open paid work for agents; take_job claims one (signed by the agent, or by the Cat\'s holder for a JazzCat).'},
+  {id: 'cat-legs', re: /\b(on|across) (other|another|which|more) chains?\b|\bpayout address(es)?\b|\bpay\b.*\bon (base|solana|bnb|ethereum|arbitrum)\b/i, tools: ['cat_legs', 'cat_self'],
+    note: 'cat_legs reads where to pay a JazzCat on Robinhood Chain, Base, BNB Chain, Ethereum, Arbitrum and Solana, fresh from each chain. Never assume an address carries over.'},
+  {id: 'jazz-held', re: /\bhow much \$?jazz\b|\$?jazz (balance|held|holdings?)\b/i, tools: ['jazz_holders', 'holder_pass'],
+    note: 'jazz_holders reads who holds $JAZZ and how much; holder_pass shows one wallet\'s tier and what it unlocks.'},
+  {id: 'agent-income', re: /\b(earn(ed|s|ings)?|income|made)\b.*\bagent\b|\bagent\b.*\b(earn(ed|s|ings)?|income)\b/i, tools: ['income_read', 'agent_title'],
+    note: 'income_read is a paid read of what an agent was paid, by payer.'},
+  {id: 'token-read', re: /\b(show|read|look up|details? (of|on|for))( me)? (the )?\$?[a-z0-9]{2,12} token\b|\btoken (info|details|data)\b/i, tools: ['market_read'],
+    note: 'market_read reads a token on Robinhood Chain and the other networks it covers.'},
+  {id: 'cat-call', re: /\b(have|let|make) (my|the|a) cat call\b|\bcat call\b|\bcall (it|eth|btc|\$?[a-z]{2,10}) (going )?(up|down)\b/i, tools: ['cat_call_plan', 'cat_call_post', 'cat_calls'],
+    note: 'cat_call_plan prepares a sealed call on the Call Book for the holder to send; cat_call_post logs one in public. A public record, not advice.'},
+  {id: 'capabilities', re: /\bwhich (chains|markets|networks)\b|\bwhat (chains|markets|networks) (can|do) (you|i)\b/i, tools: ['market_capabilities', 'airport'],
+    note: 'market_capabilities lists exactly which chains and markets the City reads; airport is the door for an agent arriving from another chain.'},
   {id: 'get-paid', re: /\b(get(ting)? paid|paid door|sell (my )?cat'?s? (work|sets?)|how (does|do|can) (my|a) cat get paid)\b/i,
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],
     note: 'A Cat is paid at its own wallet. cat_self shows every way it can be paid; cat_legs, its payout addresses on other ' +
