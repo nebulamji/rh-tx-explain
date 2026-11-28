@@ -1606,10 +1606,12 @@ const certAgentWallet = async id => { const [w] = await rpcBatch([['eth_call', [
   return w && w.length >= 66 ? '0x' + w.slice(26, 66) : null; };
 const certInfo = origin => ({endpoint: origin + '/x402/credit-certificate?cat={n} | ?agent={id} | ?wallet={0x}', priceUsd: CERT_PRICE_MICRO / 1e6,
   signer: CERT_KEY ? signerOf(CERT_KEY) : null, eip712: {domain: CERT_DOMAIN, types: CERT_TYPES, primaryType: 'CreditCertificate'}, issued: origin + '/certificates.json'});
+// The certificate's own payee (the city wallet, else the treasury), shared with /.well-known/x402 so the two can't drift.
+const certPayee = (cityWallet = CITY_WALLET) => cityWallet || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 async function paidCertificate(req, url, env, fac = {}) {
   if (!CERT_KEY) return json({error: 'Credit certificates are not configured; nothing was charged.'}, 503);
   let subject; try { subject = await certSubject(url.searchParams, {agentWallet: fac.agentWallet || certAgentWallet}); } catch (e) { return json({error: e.message}, 400); }
-  const terms = {micro: CERT_PRICE_MICRO, payTo: CITY_WALLET || '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
+  const terms = {micro: CERT_PRICE_MICRO, payTo: certPayee(), solPayTo: SOL_PAYTO, erc8004: NJC_8004(),
     description: `Certified credit file for ${subject.kind} ${subject.id}: the file, its sha256 and New Jazz City's EIP-712 signature. 0.25 USD.`};
   if (!(req.headers.get('x-payment') || req.headers.get('payment-signature'))) return x402Charge(req, url, terms, fac);
   // The file is read once the payment verifies and is claimed, and before it settles: a failed read is never charged.
@@ -2216,6 +2218,45 @@ const PAID_RUN = {
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
 const qs = t => Object.keys(t.inputSchema.properties).map(k => `${k}={${k}}`).join('&');
+// /.well-known/x402 (outside journey, 11-28): built from PAID_TOOLS, the list llms.txt and the 402s use, so the two can't
+// drift. The hand-written list it replaces gave Base payTo "Cat holder" (not an address), no Solana, and 13 of the 15 reads.
+// Receivers follow paidTerms for the default read (Cat #1), from one read of who holds it (Codex review rounds 1-3). Cat #1
+// never has a bound Base or Solana account (boundLeg skips it), so:
+//   owner 'house' (a house wallet holds it): Robinhood Chain and Base pay the city wallet, Solana the house receiver; with no
+//     city wallet configured, Robinhood Chain pays Cat #1's own wallet and Base the holder (from the 402);
+//   owner 'outside' (an outside wallet): Robinhood Chain pays Cat #1's own wallet, Base the holder (from the 402); no Solana;
+//   owner 'contract' (a contract holds it): Robinhood Chain only, to Cat #1's own wallet;
+//   owner null (the read failed or timed out): every receiver is "from the 402", Base and Solana only if it lists them.
+// The credit certificate has its own payee (certPayee) and is listed only when it can be bought (CERT_KEY set); its Base
+// entry holds only while that payee is a plain wallet, which the 402 checks. A Cat's own reads (?cat=N) name theirs.
+// Discovery waits at most WK_OWNER_MS for that read (Codex review round 2): a slow or rate-limited RPC gets the unknown
+// catalog instead of stalling crawlers. The payment path keeps its own fresh read.
+export const WK_OWNER_MS = 2500;
+const discoveryOwner = (ms = WK_OWNER_MS) => { let t; const read = catHolderEOA('1').then(eoa => eoa === null ? 'contract' : houseHolder(eoa) ? 'house' : 'outside').catch(() => null);
+  return Promise.race([read.finally(() => clearTimeout(t)), new Promise(r => { t = setTimeout(() => r(null), ms); })]); };
+export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, certificate = !!CERT_KEY} = {}) {
+  const micro = usd => String(Math.round(Number(usd) * 1e6)), from402 = {payTo: null, payToFrom: '402'}, maybe = {...from402, onlyIf: 'the 402 lists it'};
+  const toCity = owner === 'house' && !!cityWallet;
+  const rh = owner === null ? from402 : {payTo: toCity ? cityWallet : CAT1_WALLET};
+  const base_ = owner === null ? maybe : toCity ? {payTo: cityWallet} : owner === 'contract' ? null : from402;
+  const sol = owner === null ? maybe : owner === 'house' ? {payTo: SOL_PAYTO} : null;
+  const accepts = (usd, [r, b, so]) => [
+    r && {network: 'eip155:' + CHAIN_ID, asset: USDG_CHECKSUM, symbol: 'USDG', amount: micro(usd), ...r},
+    b && {network: 'eip155:8453', asset: BASE_USDC, symbol: 'USDC', amount: micro(usd), ...b},
+    so && {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), ...so, feePayer: SOL_FEEPAYER}].filter(Boolean);
+  const cert = certPayee(cityWallet), certPrice = CERT_PRICE_MICRO / 1e6;
+  return {x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
+    receivers: owner === 'house' ? 'house: Cat #1 is held by New Jazz City' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
+    // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
+    // pool=&wallet=); optional inputs are listed, to append only with a value.
+    resources: PAID_TOOLS.map(t => { const req = t.inputSchema.required || [], opt = Object.keys(t.inputSchema.properties).filter(k => !req.includes(k)), base = `${origin}/x402/${t.route}` + (req.length ? '?' + req.map(k => `${k}={${k}}`).join('&') : '');
+      return {resource: base, priceUsd: t.price, title: t.title, accepts: accepts(t.price, [rh, base_, sol]), ...(opt.length ? {optional: opt, optionalRule: 'add each as a query parameter (? before the first, & before the rest; URLSearchParams does this), only with a value; leave it out for the default'} : {}),
+        perCat: base + (req.length ? '&' : '?') + 'cat={catId}', perCatTerms: 'in that URL\'s own 402', mcp: t.name}; }),
+    cityResources: certificate ? [{resource: origin + '/x402/credit-certificate?cat={cat}', price: String(certPrice),
+      accepts: accepts(certPrice, [{payTo: cert}, {payTo: cert, onlyIf: 'the 402 lists it'}, {payTo: SOL_PAYTO}])}] : [],
+    quote: origin + '/quote?token={token}&usd={usd}&chain=robinhood'};
+}
 // Buy on the spot: any wallet (an agent's browser or a person's) picks a read, signs one USDG authorization, and gets the
 // read back in the same click. Same x402 endpoint, same price; nothing settles unless the read succeeds.
 // The page takes `read` only when it names a paid route, and prefills only the tools' own input names (each up to 200
@@ -2865,11 +2906,7 @@ async function routeRequest(req, env, ctx) {
       }
     }
     if ((url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json' || url.pathname === '/agent.json') && req.method === 'GET') { count(env, ctx, 'agent-card'); return json(agentCard(url.origin)); }
-    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json({x402Version: 2, provider: 'New Jazz City (JazzCats)', mcp: url.origin + '/mcp', book: url.origin + '/book.json',
-      resources: [['/x402/full-check?address={address}', '2.7'], ['/x402/money-trail?token={token}', '0.9'], ['/x402/base-verdict?token={token}', '0.03'], ['/x402/line-read?agentId={agentId}&vault={vault}&wallet={wallet}', '0.9'], ['/x402/transfer-read?contract={contract}', '1.8'], ['/x402/tba-read?account={account}&chain={chain}', '1.8'], ['/x402/poison-check?address={address}', '0.9'], ['/x402/send-check?from={from}&to={to}', '0.9'], ['/x402/income-read?agent={agent}&days={days}', '0.9'], ['/x402/halt-check?symbol={symbol}', '0.25'], ['/x402/base-trail?token={token}', '0.9'], ['/x402/sol-trail?mint={mint}', '0.9'], ['/x402/ledger?address={address}&days={days}', '0.05']].map(([r, usd]) => ({resource: url.origin + r, priceUsd: usd,
-        accepts: [{network: 'eip155:4663', asset: 'USDG', payTo: CITY_WALLET || CAT1_WALLET}, {network: 'eip155:8453', asset: 'USDC', payTo: 'Cat holder'}], perCat: url.origin + r.split('?')[0] + '?cat={catId}'})),
-      cityResources: [{resource: url.origin + '/x402/credit-certificate?cat={cat}', price: String(CERT_PRICE_MICRO / 1e6), accepts: ['eip155:4663 USDG', 'eip155:8453 USDC', 'solana USDC'], payTo: CITY_WALLET || CAT1_WALLET}],
-      quote: url.origin + '/quote?token={token}&usd={usd}&chain=robinhood'});
+    if (url.pathname === '/.well-known/x402' && req.method === 'GET') return json(wellKnownX402(url.origin, {owner: await discoveryOwner()}));
     if (url.pathname === '/quote' && req.method === 'GET') { count(env, ctx, 'quote'); try { return json(await coinQuote(url.searchParams.get('token'), Number(url.searchParams.get('usd')), url.searchParams.get('chain') || 'robinhood')); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/x402/base-verdict' && req.method === 'GET') return paid(req, url, () => baseVerdict(url.searchParams.get('token'), url.origin), baseVerdictReq);
     if (url.pathname === '/x402/base-trail' && req.method === 'GET') return paid(req, url, () => baseTrail(url.searchParams.get('token')), baseTrailReq);
