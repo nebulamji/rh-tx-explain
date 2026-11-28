@@ -635,10 +635,18 @@ const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': 
 // title store, which reads the binding from chain), cached ten minutes; the house list is the fallback if it doesn't answer.
 // A cold title read can take ~10s, so nothing on a paid path waits for it: catAgentNow answers from the cache or the house
 // list and refreshes in the background. Misses are cached too (5 min), so a slow title isn't re-asked on every call.
-const catAgentCache = new Map(), catAgentPending = new Map();
+const catAgentCache = new Map(), catAgentPending = new Map(), siteTitleInflight = new Map();
+// One in-flight read of the site's title per Cat per isolate, shared by the record and the agent lookup: two cold reads of
+// the same Cat at once each cost the site ~11 s (its edge cache doesn't merge them). Never null-throws: null on failure.
+function siteTitle(n) {
+  const k = String(n); if (siteTitleInflight.has(k)) return siteTitleInflight.get(k);
+  const p = fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null)
+    .finally(() => siteTitleInflight.delete(k));
+  siteTitleInflight.set(k, p); return p;
+}
 function catAgentOf(n) {
   if (catAgentPending.has(n)) return catAgentPending.get(n);
-  const p = fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null)
+  const p = siteTitle(n)
     .then(t => { const id = Number(t?.transfers?.agent?.erc8004Agent) || null; catAgentCache.set(n, {id, at: Date.now(), ttl: t ? 600_000 : 300_000}); return id ?? CAT_AGENTS[n] ?? null; })
     .finally(() => catAgentPending.delete(n));
   catAgentPending.set(n, p); return p;
@@ -983,14 +991,32 @@ const recordCache = new Map();
 const within = (p, ms, label, pending) => { let t; return Promise.race([Promise.resolve(p).finally(() => clearTimeout(t)), new Promise(r => { t = setTimeout(() => { pending.push(label); r(PENDING); }, ms); })]); };
 const PENDING = Symbol('pending');
 const recordKey = n => new Request('https://cat-record.cache/v1/' + n);
+// A budgeted read (cat_self) answers once every source but the title is in, waiting for the title only until
+// RECORD_TITLE_WAIT_MS from the start: a cold title read takes 11-14 s on the site (slime P0-2g: cat_self 8.7 s cold).
+// The title only feeds the reputation, so that answer says reputation is pending. The full read, title included, keeps
+// going and fills the 10-minute cache, so the next call is whole. The record route (no budget) still waits for everything.
+export const RECORD_TITLE_WAIT_MS = 3000;
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
-  if (budgetMs) { const full = catRecordRead(n, env, ctx, 0); ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
-    const pending = []; const v = await within(full, budgetMs, 'record', pending); if (v !== PENDING) return v;
-    return {pending: ['record'], partial: true}; }
-  const wallet = await catWallet(n);
-  const titleOf = () => fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${n}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).then(j => j?.data || j || null).catch(() => null); // a cold title read takes ~7-10s (see catAgentOf)
+  const parts = recordParts(n, env), full = parts.then(x => x.full);
+  if (!budgetMs) return full;
+  ctx?.waitUntil?.(full.then(v => !v.pending?.length && caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}))).catch(() => {}));
+  full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
+  return budgetedRecord(parts, budgetMs);
+}
+// parts resolves to {rest, title, build, full}: the answer within budgetMs, waiting for the title only until titleWaitMs.
+export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITLE_WAIT_MS} = {}) {
+  const t0 = Date.now(), left = () => Math.max(0, budgetMs - (Date.now() - t0));
+  const x = await within(parts, budgetMs, 'record', []); if (x === PENDING) return {pending: ['record'], partial: true};
+  const rest = await within(x.rest, left(), 'record', []); if (rest === PENDING) return {pending: ['record'], partial: true};
+  const title = await within(x.title, Math.min(left(), Math.max(0, titleWaitMs - (Date.now() - t0))), 'reputation', []);
+  if (title !== PENDING) return x.full;
+  return {...x.build(rest, null), pending: ['reputation']};
+}
+async function recordParts(n, env) {
+  const t0 = Date.now(), wallet = await catWallet(n);
+  const titleOf = () => siteTitle(n).then(j => j?.data || j || null).catch(() => null); // shared with catAgentOf; a cold title read takes ~11 s
   const tokenPaidOf = async () => { try { const {results} = await env.QDB.prepare('SELECT tx, token, payer, value, path, at FROM token_payments ORDER BY at DESC LIMIT 500').all();
     const mine = p => { const c = new URLSearchParams(String(p).split('?')[1] || '').get('cat'); return (c || '1') === n; };
     return (results || []).filter(r => mine(r.path)); } catch { return []; } };
@@ -1004,12 +1030,21 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // The receipts come first so the income read can tell the City's own (customer-zero) job payouts from outside pay.
   // A failed receipts read is unknown, not "none" (Codex #226): the income read then carries a flag saying so.
   const jobsP = jobsOf(), czTx = jobsP.then(js => js ? new Set(js.filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())) : null);
-  const [rows, income, title, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues] = await Promise.all([catRows(n), czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message})), titleOf(), tokenPaidOf(), jobsP, computeOf(), actionsOf(), rheilonOf(), worksOf(), duesOf()]);
-  const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
-  const value = catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon, works, dues});
-  if (recordCache.size > 200) recordCache.clear();
-  recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
-  return value;
+  // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
+  const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
+  const titleP = timed('title', titleOf());
+  const rest = Promise.all([timed('rows', catRows(n)), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf())]);
+  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title) => {
+    const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
+    return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs, compute, walletActions, rheilon, works, dues}), readMs: {...readMs}};
+  };
+  const full = Promise.all([rest, titleP]).then(([r, title]) => {
+    const value = build(r, title), income = r[1], cityJobs = r[3];
+    if (recordCache.size > 200) recordCache.clear();
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
+    return value;
+  });
+  return {rest, title: titleP, build, full};
 }
 async function coinPage(url, env, ctx) {
   const token = (url.searchParams.get('token') || '').toLowerCase();
@@ -1493,7 +1528,8 @@ async function catSelf(cat, env, origin, ctx = null) {
   ctx?.waitUntil?.(legsP.catch(() => {}));
   const [legs0, record0] = await Promise.all([within(legsP, 8500, 'payTo', pend), catRecordRead(n, env, ctx, 8500).catch(e => ({error: e.message}))]);
   const legs = legs0 === PENDING ? {error: 'pending: still reading the payout addresses; ask again in about 30 seconds'} : legs0;
-  const recordPending = !!record0?.partial;
+  const recordPending = !!record0?.partial, reputationPending = !recordPending && Array.isArray(record0?.pending) && record0.pending.includes('reputation');
+  if (reputationPending) pend.push('reputation');
   const record = recordPending ? {error: 'pending: still reading the record (a first read of a Cat takes longer); ask again in about 30 seconds'} : record0;
   if (recordPending) pend.push('record');
   const rep = record.reputation;
@@ -1509,7 +1545,7 @@ async function catSelf(cat, env, origin, ctx = null) {
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedAsUsd: false})),
       tokenPaidReads: record.tokenPaid.rows,
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, spentUsd: record.compute.spentUsd, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
-      reputation: rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
+      reputation: reputationPending ? {pending: 'still reading the reviews, trust and credit (the title source is slow on a first read); ask again in about 30 seconds'} : rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
         credit: rep.credit ? {score: rep.credit.score, rung: rep.credit.rung, activeLoans: rep.credit.activeLoans, scoresRegistration: rep.credit.scoresRegistration} : null} : null},
     guard: {sendCheck: `${origin}/x402/send-check?from=<payer>&to=<payee>`, blocklist: `${origin}/guard/blocklist`, free: 'for Cat holders, a Cat\'s own wallet and $JAZZ holders'},
     links: {record: `${origin}/cat/${n}/record`, card: `${origin}/cat/${n}`, legs: `${origin}/cat/${n}/legs`, title: `${origin}/title?cat=${n}`, orbio: `${origin}/cat/${n}/orbio`, brief: `${origin}/njc.md`},
