@@ -62,30 +62,35 @@ test('catNamePlan: passes the site\'s own text through, plans only', async () =>
   await assert.rejects(catNamePlan({cat: 7}), /name is/);
   await assert.rejects(catNamePlan({cat: 7, name: 'Bob', wallet: 'nope'}), /wallet/);
 });
-test('catNamePlan: the $JAZZ fee is a transfer the worker builds itself, to JazzFeeFlow only; then the message with tx', async () => {
+test('catNamePlan: sign -> reserve -> pay -> submit; the worker builds the $JAZZ transfer itself, to JazzFeeFlow only', async () => {
   const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
-  const data = '0xa9059cbb' + FLOW.slice(2).padStart(64, '0') + (11000n * 10n ** 18n).toString(16).padStart(64, '0');
-  const quote = {usd: 1, jazz: '11000', jazzUsd: 0.0001, token: JAZZ, sendTo: '0x338363c90595b8a35539c5F232108Cb4090f0d8e', from: [SETBY],
-    transaction: {to: JAZZ, data, value: '0x0'}};
+  const data = '0xa9059cbb' + FLOW.slice(2).padStart(64, '0') + (10000n * 10n ** 18n).toString(16).padStart(64, '0');
+  const quote = {usd: 1, jazz: '10000', jazzUsd: 0.0001, token: JAZZ, sendTo: '0x338363c90595b8a35539c5F232108Cb4090f0d8e', from: [SETBY], transaction: {to: JAZZ, data, value: '0x0'}};
+  const msg = `newjazzcity.pages.dev wants you to sign in… Resources:\n- urn:njc:cat:7\n- urn:njc:pay:jazz:10000\n- urn:njc:pay:to:${FLOW}`;
+  const site = {cat: 7, action: 'set', name: 'Blue Train', nonce: 'a'.repeat(32), message: msg, signWith: SETBY, pay: quote};
   const seen = [];
-  const p = await catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({action: 'pay', name: 'Blue Train', pay: quote, signWith: SETBY}, 402); }});
-  assert.equal(p.action, 'pay');
-  assert.deepEqual(p.pay.transaction, {to: JAZZ, data, value: '0x0', chainId: 4663}, 'the unsigned transfer: 11,000 $JAZZ to JazzFeeFlow');
-  assert.ok(p.pay.from.includes(SETBY) && /cat_name again/.test(p.then) && !('message' in p), 'pay first, then ask again with tx');
-  for (const bad of [{...quote, sendTo: SETBY}, {...quote, transaction: {...quote.transaction, to: SETBY}},
-    {...quote, transaction: {...quote.transaction, data: data.replace(FLOW.slice(2), SETBY.slice(2))}}, {...quote, jazz: '12000'}, {...quote, usd: 5000},
-    {...quote, transaction: {...quote.transaction, value: '0x1'}}])
-    await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({action: 'pay', pay: bad}, 402)}), /did not check out/, JSON.stringify(bad).slice(0, 80));
+  const p = await catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes(site); }});
+  assert.equal(p.message, msg, 'the text to sign is the site\'s, byte for byte');
+  assert.deepEqual(p.pay.transaction, {to: JAZZ, data, value: '0x0', chainId: 4663}, 'the unsigned transfer: exactly 10,000 $JAZZ to JazzFeeFlow');
+  assert.deepEqual(p.steps.map(s => s.step), [1, 2, 3]);
+  assert.deepEqual(p.steps[0].request.body, {nonce: site.nonce, signature: '<the signature>'}, 'sign and reserve first');
+  assert.deepEqual(p.steps[1].transaction, p.pay.transaction, 'then pay');
+  assert.deepEqual(p.steps[2].request.body, {nonce: site.nonce, tx: '<the transfer hash>'}, 'then submit the transfer');
+  for (const [bad, why] of [[{...quote, sendTo: SETBY}, 'recipient'], [{...quote, transaction: {...quote.transaction, to: SETBY}}, 'token'],
+    [{...quote, transaction: {...quote.transaction, data: data.replace(FLOW.slice(2), SETBY.slice(2))}}, 'calldata'], [{...quote, jazz: '12000'}, 'amount vs calldata'],
+    [{...quote, usd: 5000}, 'out of range'], [{...quote, transaction: {...quote.transaction, value: '0x1'}}, 'value']])
+    await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, pay: bad})}), /did not check out/, why);
+  await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, message: 'a text that names no amount'})}), /did not check out/, 'the signed text must name the same amount');
   const tx = '0x' + 'ab'.repeat(32);
-  const m = await catNamePlan({cat: 7, name: 'Blue Train', tx}, {fetcher: async u => { seen.push(new URL(String(u)));
-    return jsonRes({cat: 7, action: 'set', name: 'Blue Train', nonce: 'a'.repeat(32), message: 'the site text', signWith: SETBY, paid: {tx, jazz: 11000}}); }});
-  assert.equal(seen.at(-1).searchParams.get('tx'), tx, 'the payment goes to the site with the ask');
-  assert.deepEqual(m.paid, {tx, jazz: 11000});
-  assert.equal(m.message, 'the site text');
+  const m = await catNamePlan({cat: 7, name: 'Moments Notice', tx}, {fetcher: async u => { seen.push(new URL(String(u)));
+    return jsonRes({cat: 7, action: 'set', name: 'Moments Notice', nonce: 'b'.repeat(32), message: 'the site text', signWith: SETBY, paid: {tx, jazz: 10000}}); }});
+  assert.equal(seen.at(-1).searchParams.get('tx'), tx, 'pointing a paid reservation at another name sends its tx');
+  assert.ok(m.paid?.tx === tx && !m.pay && m.steps.length === 1, 'one signature, no new payment');
   await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train', tx: 'nope'}), /tx is/);
-  const c = await catNamePlan({cat: 7, clear: true, tx}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({cat: 7, action: 'clear', nonce: 'b'.repeat(32), message: 'clear text'}); }});
-  assert.ok(!seen.at(-1).searchParams.has('tx') && c.action === 'clear', 'clearing is free: no tx sent');
+  const c = await catNamePlan({cat: 7, clear: true, tx}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({cat: 7, action: 'clear', nonce: 'c'.repeat(32), message: 'clear text'}); }});
+  assert.ok(!seen.at(-1).searchParams.has('tx') && c.action === 'clear' && !c.pay, 'clearing is free: no tx, no payment');
   assert.match(CAT_NAME_TOOL.description, /\$1 in \$JAZZ, burned/);
+  assert.match(CAT_NAME_TOOL.description, /reserves the amount for 30 minutes/);
   assert.ok(CAT_NAME_TOOL.inputSchema.properties.tx && !/^Free\./.test(CAT_NAME_TOOL.description), 'the tool takes tx and no longer says Free');
 });
 test('the Cat card shows the name beside the number, escaped; anything else is ignored', () => {
