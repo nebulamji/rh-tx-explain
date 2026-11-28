@@ -108,6 +108,11 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
     }
   } else if (/^0x[0-9a-fA-F]{40}$/.test(target || '')) { wallet = target.toLowerCase(); own.add(wallet); }
   else throw new Error('agent (an ERC-8004 id) or wallet (0x…) is required.');
+  // tg-4d 11-28: a Cat's holder moving their own USDG into the Cat's wallet is not outside income. The wallet's owner() (a
+  // Tokenbound v3 account's holder), then that owner's owner (Cats held by Cats), up to 3 levels, read now.
+  const holders = new Set();
+  { let cur = wallet; for (let i = 0; i < 3; i++) { let r; try { [r] = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]); } catch { break; }
+      if (typeof r !== 'string' || r.length < 66) break; const h = addr(r); if (/^0x0{40}$/.test(h) || own.has(h) || holders.has(h)) break; holders.add(h); cur = h; } }
   const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set();
   for (let s = from; s <= latest; s += 9000000n) {
@@ -140,12 +145,13 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
     r.usdg += v; r.transfers++; r.lastTx = l.transactionHash; by.set(key, r);
   }
   // New Jazz City and its house wallets pay the house Cats and each other: related party, never outside income.
-  const kind = r => own.has(r.payer) ? 'own' : r.selfStarted ? 'withdrawal' : r.customerZero || RELATED.has(r.payer) ? 'related' : KNOWN[r.payer] || 'outside';
+  const kind = r => own.has(r.payer) ? 'own' : holders.has(r.payer) ? 'holder' : r.selfStarted ? 'withdrawal' : r.customerZero || RELATED.has(r.payer) ? 'related' : KNOWN[r.payer] || 'outside';
   const rows = [...by.values()].map(({selfStarted, ...r}) => ({...r, usdg: Math.round(r.usdg * 1e4) / 1e4, kind: kind({...r, selfStarted})})).sort((a, b) => b.usdg - a.usdg);
   const sum = k => Math.round(rows.filter(r => r.kind === k).reduce((s, r) => s + r.usdg, 0) * 1e4) / 1e4, n = k => rows.filter(r => r.kind === k).length;
   const outside = rows.filter(r => r.kind === 'outside'), top = outside[0], topShare = top && sum('outside') ? Math.round(top.usdg / sum('outside') * 1000) / 10 : 0;
   const flags = [];
   if (sum('own')) flags.push(`${sum('own')} USDG came from the agent's own wallets: not income`);
+  if (sum('holder')) flags.push(`${sum('holder')} USDG came from the holder's own wallet (the holder funding the Cat): not income`);
   if (sum('loan')) flags.push(`${sum('loan')} USDG were loans: not income`);
   if (sum('withdrawal')) flags.push(`${sum('withdrawal')} USDG arrived in transactions the agent's own wallet sent (withdrawals, refunds, claims or sales through contracts): not outside pay. Earned fees or escrow it claimed are income; its own deposits coming back are not. A funder trace tells which`);
   if (topShare >= 50) flags.push(`one outside payer is ${topShare}% of outside income`);
