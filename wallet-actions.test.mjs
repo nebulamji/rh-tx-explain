@@ -15,10 +15,10 @@ const swap = (tin, tout, i, o, fee) => log(QHOOKS_ROUTER, [TOPICS.swap, pad(W), 
 const referral = v => log(QHOOKS_ROUTER, [TOPICS.referral, pad(CITY), pad(W)], [0, v]);
 const transfer = (token, from, to, v) => log(token, [TOPICS.transfer, pad(from), pad(to)], [v]);
 const R = {
-  approve: {status: '0x1', blockNumber: '0x10', logs: [log(USDG, [TOPICS.approval, pad(W), pad(QHOOKS_ROUTER)], [1_000_000])]},
-  sell: {status: '0x1', blockNumber: '0x11', logs: [transfer(USDG, W, QHOOKS_ROUTER, 1_000_000), swap(USDG, ZERO, 1_000_000, 572143466241492n, 5779226931732n), referral(1155845386346n)]},
-  buy: {status: '0x1', blockNumber: '0x12', logs: [transfer(JAZZ, '0x' + '9'.repeat(40), W, 16638256113253352356735n), swap(ZERO, JAZZ, 572143466241492n, 16638256113253352356735n, 5721434662414n), referral(1144286932482n)]},
-  pay: {status: '0x1', blockNumber: '0x13', logs: [transfer(USDG, W, QH, 6_100_000)]},
+  approve: {status: '0x1', to: W, blockNumber: '0x10', logs: [log(USDG, [TOPICS.approval, pad(W), pad(QHOOKS_ROUTER)], [1_000_000])]},
+  sell: {status: '0x1', to: W, blockNumber: '0x11', logs: [transfer(USDG, W, QHOOKS_ROUTER, 1_000_000), swap(USDG, ZERO, 1_000_000, 572143466241492n, 5779226931732n), referral(1155845386346n)]},
+  buy: {status: '0x1', to: W, blockNumber: '0x12', logs: [transfer(JAZZ, '0x' + '9'.repeat(40), W, 16638256113253352356735n), swap(ZERO, JAZZ, 572143466241492n, 16638256113253352356735n, 5721434662414n), referral(1144286932482n)]},
+  pay: {status: '0x1', to: W, blockNumber: '0x13', logs: [transfer(USDG, W, QH, 6_100_000)]},
   failed: {status: '0x0', blockNumber: '0x14', logs: []}};
 
 test('a qHooks trade from the Cat wallet: what it sold and bought, the router fee, and the City referral credit', () => {
@@ -32,7 +32,7 @@ test('an approval and a payment from the Cat wallet; another wallet\'s logs and 
   assert.equal(decodeAction(W, R.approve).approvals[0].spenderIs, 'qHooks fee router');
   const p = decodeAction(W, R.pay).payments[0]; assert.equal(p.to, QH); assert.equal(p.amount, '6.1'); assert.match(p.toIs, /qHooks/);
   assert.equal(decodeAction('0x' + '7'.repeat(40), R.pay).payments.length, 0);
-  assert.deepEqual(decodeAction(W, R.failed), {trades: [], referrals: [], approvals: [], payments: []});
+  assert.deepEqual(decodeAction(W, R.failed), {trades: [], referrals: [], approvals: [], payments: [], received: []});
 });
 test('the record lists each recorded hash, verified from the chain at read; an unverified one says so', async () => {
   const db = d1(new DatabaseSync(':memory:'));
