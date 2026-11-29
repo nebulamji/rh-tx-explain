@@ -292,7 +292,18 @@ test('cron puts exception names and safe messages in the refresh-error bucket', 
     attempted: 1, refreshed: 0,
     failures: {'invalid-redirect-option': 1, 'refresh-error': 1},
     failureDetails: {'refresh-error': [{
-      stage: 'fetch', name: 'TypeError', message: 'Invalid redirect value; [credential] at [url]',
+      stage: 'fetch', name: 'TypeError', message: 'Invalid redirect value. Workers accepts follow or manual.',
     }]},
   });
+});
+
+test('a malformed title response does not leak quoted response text into cron logs', async t => {
+  const {db, put} = fullTitlesDb(t);
+  put(7, NOW - DAY);
+  const fetcher = async () => new Response('{"token":"sensitive-value",broken}', {headers: {'content-type': 'application/json'}});
+  const result = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, fetcher});
+  assert.deepEqual(result.failureDetails, {'refresh-error': [{
+    stage: 'response', name: 'SyntaxError', message: 'Title response was not valid JSON.',
+  }]});
+  assert.doesNotMatch(JSON.stringify(result), /sensitive-value/);
 });

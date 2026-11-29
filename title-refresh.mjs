@@ -235,14 +235,19 @@ export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_M
 }
 
 function refreshError(stage, error) {
-  const name = String(error?.name || 'Error');
-  const message = String(error?.message || 'No error message supplied')
-    .replace(/https?:\/\/[^\s"'<>]+/gi, '[url]')
-    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, '[authorization]')
-    .replace(/\b(?:token|secret|password|api[-_ ]?key|authorization)\s*[:=]\s*[^\s,;]+/gi, '[credential]')
-    .replace(/[A-Za-z0-9_+/=-]{24,}/g, '[identifier]')
-    .replace(/[\r\n\t]+/g, ' ').slice(0, 240);
-  return {stage, name: /^[A-Za-z]{1,40}$/.test(name) ? name : 'Error', message};
+  const knownNames = ['Error', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError', 'RangeError', 'ReferenceError'];
+  const name = knownNames.includes(error?.name) ? error.name : 'Error';
+  // Exception text can quote response bodies or URLs. Keep actionable runtime messages without logging that data.
+  const raw = typeof error?.message === 'string' ? error.message : '';
+  let message = 'Unexpected exception. Original message withheld.';
+  if (raw.startsWith('Invalid redirect value')) message = 'Invalid redirect value. Workers accepts follow or manual.';
+  else if (raw.startsWith('Too many subrequests')) message = 'Too many subrequests.';
+  else if (name === 'TimeoutError') message = 'Read timed out.';
+  else if (name === 'AbortError') message = 'Read aborted.';
+  else if (stage === 'response' && name === 'SyntaxError') message = 'Title response was not valid JSON.';
+  else if (stage === 'fetch' && raw === 'Failed to fetch') message = raw;
+  else if (['selection', 'claim', 'read-back'].includes(stage) && raw.startsWith('D1_ERROR')) message = 'D1 operation failed.';
+  return {stage, name, message};
 }
 
 export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
