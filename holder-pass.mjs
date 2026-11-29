@@ -2,7 +2,7 @@
 // $JAZZ is a utility coin. Tiers are access and limits (tiers.mjs); stakers receive a share of real $JAZZ trading fees as they
 // arrive, never a promised amount, and never described as an investment or a return.
 import {TIERS, holdFor, tierOf} from './tiers.mjs';
-import {MEOWS_PER_DAY, linkMessage} from './meows.mjs';
+import {MEOWS_PER_DAY, linkMessage, meowTier} from './meows.mjs';
 import {FIRST_LOOK_MS} from './work-board.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
 const CAT_RULE = 'Holding a JazzCat NFT in this wallet moves you up one tier, up to Headliner. A Cat holder with no $JAZZ is a Member.';
@@ -29,7 +29,9 @@ export function holderPass(row, {staking = null, day = new Date().toISOString().
     cats, catRead: cats === null ? 'unavailable' : 'live', catRule: CAT_RULE,
     burnRule: 'Your tier counts what you hold and stake plus every $JAZZ you have burned, for good: burning never lowers your tier. Burn 100K once and those 100K count for good.',
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
-    unlocks: perks(tier), tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
+    unlocks: {...perks(tier), meowsPerDay: MEOWS_PER_DAY[meowTier(row.balance).level]},
+    meowRule: 'The scoring limit for a linked account uses $JAZZ in this wallet.',
+    tiers: TIERS.map(t => ({name: t.name, hold: t.min, ...perks(t)})),
     staking: staking ? {live: true, vault: staking.vault, positions: staking.positions || [], what: 'staked $JAZZ is a utility position: it counts toward your tier and staker standing, and stakers receive a share of real $JAZZ trading fees in USDG as they arrive. Not an investment, and never a promised amount.',
         rules: staking.rules || null, tier: '$JAZZ staked here counts toward your tier like $JAZZ in your wallet.'}
       : {live: false, note: 'New Jazz City\'s tools do not prepare new $JAZZ stakes. $JAZZ already staked in its StakeKit vault still counts toward your tier, and stake_kit_tx prepares unstake, claim and exit for it.'},
