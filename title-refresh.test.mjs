@@ -127,6 +127,7 @@ test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spa
   await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:16', String(NOW - HOUR)).run();
   const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async (url, init) => {
     assert.equal(init.cache, 'no-store');
+    assert.equal(init.redirect, 'manual');
     const parsed = new URL(url), id = Number(parsed.searchParams.get('id'));
     calls.push(id);
     assert.equal(parsed.origin, 'https://newjazzcity.pages.dev');
@@ -162,6 +163,7 @@ test('a requested old title starts one fresh read, while fresh titles and overla
   const fetcher = async (url, init) => {
     requests++;
     assert.equal(init.cache, 'no-store');
+    assert.equal(init.redirect, 'manual');
     assert.equal(new URL(url).searchParams.has('refresh_id'), false);
     return titleResponse(1, NOW);
   };
@@ -262,4 +264,20 @@ test('a cron round rejects HTTP 200 replays and confirms only a matching receipt
   }});
   assert.deepEqual(primaryReads, [4]);
   assert.deepEqual(r, {attempted: 4, refreshed: 1, failures: {'receipt-missing-or-mismatched': 2, 'pages-write-unconfirmed': 1}});
+});
+
+test('cron uses the Workers-supported redirect mode and refuses 3xx without following', async t => {
+  const {db, put} = fullTitlesDb(t);
+  put(7, NOW - DAY);
+  let calls = 0;
+  const fetcher = async (url, options) => {
+    calls++;
+    if (!['follow', 'manual'].includes(options.redirect))
+      throw new TypeError('Invalid redirect value, must be one of "follow" or "manual"');
+    assert.equal(options.redirect, 'manual');
+    return new Response(null, {status: 302, headers: {location: 'https://example.invalid/redirect'}});
+  };
+  assert.deepEqual(await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, fetcher}),
+    {attempted: 1, refreshed: 0, failures: {redirected: 1}});
+  assert.equal(calls, 1);
 });
