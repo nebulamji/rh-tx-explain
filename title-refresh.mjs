@@ -195,8 +195,10 @@ async function fetchFreshTitle(id, fetcher, budget, now, requireReceipt = false)
       });
     } catch (error) {
       if (signal.aborted) throw signal.reason;
-      if (error?.name !== 'TypeError') return {status: 'fetch-error'};
-      return {status: error.message?.startsWith('Invalid redirect value') ? 'invalid-redirect-option' : 'fetch-type-error'};
+      const status = error?.name === 'TypeError'
+        ? error.message?.startsWith('Invalid redirect value') ? 'invalid-redirect-option' : 'fetch-type-error'
+        : 'fetch-error';
+      return {status, error};
     }
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => {});
@@ -232,21 +234,39 @@ export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_M
   return (await fetchFreshTitle(id, fetcher, allowWithoutClaim ? 45_000 : 27_000, now)).title ?? null;
 }
 
+function refreshError(stage, error) {
+  const knownNames = ['Error', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError', 'RangeError', 'ReferenceError'];
+  const name = knownNames.includes(error?.name) ? error.name : 'Error';
+  // Exception text can quote response bodies or URLs. Keep actionable runtime messages without logging that data.
+  const raw = typeof error?.message === 'string' ? error.message : '';
+  let message = 'Unexpected exception. Original message withheld.';
+  if (raw.startsWith('Invalid redirect value')) message = 'Invalid redirect value. Workers accepts follow or manual.';
+  else if (raw.startsWith('Too many subrequests')) message = 'Too many subrequests.';
+  else if (name === 'TimeoutError') message = 'Read timed out.';
+  else if (name === 'AbortError') message = 'Read aborted.';
+  else if (stage === 'response' && name === 'SyntaxError') message = 'Title response was not valid JSON.';
+  else if (stage === 'fetch' && raw === 'Failed to fetch') message = raw;
+  else if (['selection', 'claim', 'read-back'].includes(stage) && raw.startsWith('D1_ERROR')) message = 'D1 operation failed.';
+  return {stage, name, message};
+}
+
 export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
   const db = env.QDB;
   if (!db) return {attempted: 0, refreshed: 0};
   const deadline = clock() + CRON_WALL_MS;
   // An unsuccessful source read rotates within its demand tier instead of camping at the head of the backlog.
-  const {results} = await db.prepare(`SELECT t.id FROM agent_titles t
+  const selection = await Promise.resolve().then(() => db.prepare(`SELECT t.id FROM agent_titles t
     LEFT JOIN title_meta demand ON demand.k = 'full_title_read:' || t.id
     LEFT JOIN title_meta attempt ON attempt.k = 'full_title_attempt:' || t.id
     WHERE t.observed < ? AND (attempt.v IS NULL OR CAST(attempt.v AS INTEGER) <= ?)
     ORDER BY CASE WHEN CAST(demand.v AS INTEGER) >= ? THEN 0 ELSE 1 END,
       MAX(t.observed, COALESCE(CAST(attempt.v AS INTEGER), 0)), t.observed, t.id
-    LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all();
-  const rows = results || [];
+    LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all()).catch(error => ({selectionError: refreshError('selection', error)}));
+  if (selection.selectionError) return {attempted: 0, refreshed: 0,
+    failures: {'refresh-error': 1}, failureDetails: {'refresh-error': [selection.selectionError]}};
+  const rows = selection.results || [];
   let attempted = 0, refreshed = 0, nextStart = 0;
-  const failures = {};
+  const failures = {}, exceptions = [];
   const count = reason => { failures[reason] = (failures[reason] ?? 0) + 1; };
   for (const {id} of rows) {
     if (!Number.isSafeInteger(id) || id < 1) continue;
@@ -269,11 +289,15 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
         else count('worker-write-unconfirmed');
       } else {
         count(result.status);
+        if ('error' in result) exceptions.push(refreshError('fetch', result.error));
         for (const source of new Set(result.missing)) count('missing-' + source);
       }
     } catch (error) {
       count(error?.name === 'TimeoutError' ? 'timeout' : failureStage + '-error');
+      exceptions.push(refreshError(failureStage, error));
     }
   }
-  return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {})};
+  if (exceptions.length) failures['refresh-error'] = exceptions.length;
+  return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {}),
+    ...(exceptions.length ? {failureDetails: {'refresh-error': exceptions}} : {})};
 }
