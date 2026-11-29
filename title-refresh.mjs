@@ -188,9 +188,20 @@ async function fetchFreshTitle(id, fetcher, budget, now, requireReceipt = false)
   return readDeadline(budget, async signal => {
     const nonce = requireReceipt ? crypto.randomUUID() : null;
     const url = `https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`;
-    const response = await fetcher(nonce ? url + '&refresh_id=' + nonce : url, {
-      cache: 'no-store', redirect: 'error', signal, headers: {accept: 'application/json'},
-    });
+    let response;
+    try {
+      response = await fetcher(nonce ? url + '&refresh_id=' + nonce : url, {
+        cache: 'no-store', redirect: 'manual', signal, headers: {accept: 'application/json'},
+      });
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error?.name !== 'TypeError') return {status: 'fetch-error'};
+      return {status: error.message?.startsWith('Invalid redirect value') ? 'invalid-redirect-option' : 'fetch-type-error'};
+    }
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => {});
+      return {status: 'redirected'};
+    }
     if (!response.headers.get('content-type')?.includes('application/json')) return {status: 'non-json'};
     const data = await readCapped(response), receipt = data?.refreshReceipt;
     if (response.status === 404) return {status: 'not-found'};
@@ -242,13 +253,16 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
     if (Math.max(nextStart, clock()) + TITLE_FETCH_MS > deadline) break;
     const delay = nextStart - clock();
     if (delay > 0) await pause(delay);
+    let failureStage = 'claim';
     try {
       const started = Math.max(now, clock());
       if (!await claimTitleRefresh(db, id, started, CRON_RETRY_MS, FULL_TITLE_MAX_AGE_MS)) continue;
       attempted++;
       nextStart = clock() + TITLE_SPACING_MS;
+      failureStage = 'response';
       const result = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started, true);
       if (result.status === 'stored') {
+        failureStage = 'read-back';
         const primary = db.withSession?.('first-primary') ?? db;
         const saved = await primary.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
         if (saved?.observed >= result.observed) refreshed++;
@@ -258,7 +272,7 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
         for (const source of new Set(result.missing)) count('missing-' + source);
       }
     } catch (error) {
-      count(error?.name === 'TimeoutError' ? 'timeout' : 'refresh-error');
+      count(error?.name === 'TimeoutError' ? 'timeout' : failureStage + '-error');
     }
   }
   return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {})};
