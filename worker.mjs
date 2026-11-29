@@ -3658,8 +3658,8 @@ export default {
     ctx.waitUntil(refreshAirportChecks(env).catch(() => {})); // airport: outpost chain reads (Bittensor EVM, Elysium), at most hourly
     ctx.waitUntil(refreshTitles(env).catch(() => {})); // Refresh registry core rows separately from full title snapshots.
     const titleRoundStarted = Date.now();
-    ctx.waitUntil(refreshFullTitles(env).then(({attempted, refreshed}) => {
-      const result = {attempted, refreshed, wallMs: Date.now() - titleRoundStarted};
+    ctx.waitUntil(refreshFullTitles(env).then(({attempted, refreshed, failures}) => {
+      const result = {attempted, refreshed, ...(failures ? {failures} : {}), wallMs: Date.now() - titleRoundStarted};
       if (refreshed < attempted) console.warn('Full title refresh incomplete', result);
       else if (attempted) console.log('Full title refresh complete', result);
     }).catch(() => console.warn('Full title refresh could not read its schedule.')));

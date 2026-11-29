@@ -110,6 +110,14 @@ function fullTitlesDb(t) {
 const titleResponse = (id, now, complete = true) => Response.json({schema: 'njc-agent-title/v1', chainId: 4663,
   agentId: id, complete, observedAt: new Date(now).toISOString()});
 
+const refreshResponse = (url, now, {complete = true, status = complete ? 'stored' : 'incomplete', receiptId} = {}) => {
+  const query = new URL(url).searchParams, id = Number(query.get('id'));
+  return Response.json({schema: 'njc-agent-title/v1', chainId: 4663, agentId: id, complete,
+    observedAt: new Date(now).toISOString(), ...(complete ? {} : {unavailable: ['allowances']}),
+    refreshReceipt: {id: receiptId ?? query.get('refresh_id'), agentId: id, observed: now, status}},
+  {status: status === 'stored' ? 200 : 503});
+};
+
 test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spare slots from the backlog', async t => {
   const {db, put} = fullTitlesDb(t), calls = [];
   for (const [id, hours] of [[26026, 30], [11, 80], [12, 70], [13, 60], [14, 0], [15, 50], [16, 90]]) put(id, NOW - hours * HOUR);
@@ -117,16 +125,17 @@ test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spa
   await noteTitleRead(db, 12, NOW - 7 * DAY - 1);
   await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:15', String(NOW - 10 * 60_000)).run();
   await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:16', String(NOW - HOUR)).run();
-  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async url => {
+  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async (url, init) => {
+    assert.equal(init.cache, 'no-store');
     const parsed = new URL(url), id = Number(parsed.searchParams.get('id'));
     calls.push(id);
     assert.equal(parsed.origin, 'https://newjazzcity.pages.dev');
     assert.equal(parsed.searchParams.get('fresh'), '1');
     if (id === 26026) put(id, NOW);
-    return titleResponse(id, NOW, id !== 11);
+    return refreshResponse(url, NOW, {complete: id !== 11});
   }});
-  assert.deepEqual(calls, [13, 26026, 11, 12, 16]);
-  assert.deepEqual(r, {attempted: 5, refreshed: 1});
+  assert.deepEqual(calls, [13, 26026, 11, 12]);
+  assert.deepEqual(r, {attempted: 4, refreshed: 1, failures: {incomplete: 1, 'missing-allowances': 1, 'worker-write-unconfirmed': 2}});
 });
 
 test('full-title cron caps count and paces RPC load while prioritizing a recently read title', async t => {
@@ -139,7 +148,7 @@ test('full-title cron caps count and paces RPC load while prioritizing a recentl
     const id = Number(new URL(url).searchParams.get('id'));
     calls.push(id);
     put(id, NOW + elapsed);
-    return titleResponse(id, NOW + elapsed);
+    return refreshResponse(url, NOW + elapsed);
   }});
   assert.equal(calls[0], FULL_TITLES_PER_RUN + 3);
   assert.equal(elapsed, (FULL_TITLES_PER_RUN - 1) * 15_000);
@@ -150,7 +159,7 @@ test('a requested old title starts one fresh read, while fresh titles and overla
   const {db, put} = fullTitlesDb(t);
   put(1, NOW - DAY - 1); put(2, NOW - DAY);
   let requests = 0;
-  const fetcher = async () => { requests++; return titleResponse(1, NOW); };
+  const fetcher = async url => { requests++; return refreshResponse(url, NOW); };
   const results = await Promise.all([1, 1, 2].map(id => refreshRequestedTitle(db, id, undefined, {now: NOW, fetcher})));
   assert.equal(requests, 1);
   assert.equal(results.filter(Boolean).length, 1);
@@ -183,7 +192,7 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
       if (id === 503) return titleResponse(id, Date.now());
       assert.equal(url.searchParams.get('fresh'), '1');
       refreshes.push(id);
-      return titleResponse(id, Date.now());
+      return refreshResponse(url, Date.now());
     }
     if (/rpc|thirdweb/.test(url.hostname) && init?.body) {
       const body = JSON.parse(init.body);
@@ -221,8 +230,31 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
 test('an explicit stale title can still read Pages if D1 cannot write the claim', async () => {
   const db = {prepare: () => ({bind: () => ({run: async () => {throw Error('D1 unavailable');}})})};
   let fetched = 0;
-  const fetcher = async () => { fetched++; return titleResponse(1, NOW); };
+  const fetcher = async url => { fetched++; return refreshResponse(url, NOW); };
   await assert.rejects(refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher}), /D1 unavailable/);
   assert.equal((await refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher, allowWithoutClaim: true})).agentId, 1);
   assert.equal(fetched, 1);
+});
+
+test('a cron round rejects HTTP 200 replays and confirms only a matching receipt and primary write', async t => {
+  const {db, put} = fullTitlesDb(t);
+  for (const id of [1, 2, 3, 4]) put(id, NOW - DAY);
+  const primaryReads = [];
+  db.withSession = mode => {
+    assert.equal(mode, 'first-primary');
+    return {prepare: sql => ({bind: id => ({first: async () => {
+      primaryReads.push(id);
+      return db.prepare(sql).bind(id).first();
+    }})})};
+  };
+  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async url => {
+    const id = Number(new URL(url).searchParams.get('id'));
+    if (id === 1) return titleResponse(id, NOW);
+    if (id === 2) return refreshResponse(url, NOW, {receiptId: 'replayed-receipt'});
+    if (id === 3) return refreshResponse(url, NOW, {status: 'store-unconfirmed'});
+    put(id, NOW);
+    return refreshResponse(url, NOW);
+  }});
+  assert.deepEqual(primaryReads, [4]);
+  assert.deepEqual(r, {attempted: 4, refreshed: 1, failures: {'receipt-missing-or-mismatched': 2, 'pages-write-unconfirmed': 1}});
 });
