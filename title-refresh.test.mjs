@@ -281,3 +281,18 @@ test('cron uses the Workers-supported redirect mode and refuses 3xx without foll
     {attempted: 1, refreshed: 0, failures: {redirected: 1}});
   assert.equal(calls, 1);
 });
+
+test('cron puts exception names and safe messages in the refresh-error bucket', async t => {
+  const {db, put} = fullTitlesDb(t);
+  put(7, NOW - DAY);
+  const fetcher = async () => {
+    throw new TypeError('Invalid redirect value; token=private-example at https://user:pw@example.com/?s=private');
+  };
+  assert.deepEqual(await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, fetcher}), {
+    attempted: 1, refreshed: 0,
+    failures: {'invalid-redirect-option': 1, 'refresh-error': 1},
+    failureDetails: {'refresh-error': [{
+      stage: 'fetch', name: 'TypeError', message: 'Invalid redirect value; [credential] at [url]',
+    }]},
+  });
+});
