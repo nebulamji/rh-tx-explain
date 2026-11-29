@@ -51,9 +51,9 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     'lastgood:burns': {observedAt, rows: [], leaders: [], season: {n: 1}},
   };
   const original = globalThis.fetch;
-  let returned = '0x' + '1'.padStart(64, '0'), reads = 0;
+  let returned = '0x' + '1'.padStart(64, '0'), reads = 0, proofReady = false;
   globalThis.fetch = async (url, init) => {
-    if (String(url).includes('/api/city/holder')) return Response.json({});
+    if (String(url).includes('/api/city/holder')) return Response.json(proofReady ? {catPremium: true} : {});
     reads++;
     const batch = JSON.parse(init.body);
     assert.equal(batch.length, 1);
@@ -65,13 +65,18 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
   try {
     const request = () => worker.fetch(new Request('https://example.com/holder-pass?address=' + wallet),
       {USAGE: {get: async key => stored[key] ?? null, put: async () => {}}}, {waitUntil() {}});
+    const beforePages = await (await request()).json();
+    assert.equal(beforePages.tier.name, 'Member');
+    assert.equal(beforePages.catPerks, 'awaiting-holder-proof');
+    assert.equal(beforePages.unlocks.freePaidReadsPerDay, 0);
+    proofReady = true;
     const cat = await (await request()).json();
     assert.equal(cat.tier.name, 'Member');
     assert.equal(cat.tier.by, '1 Cat');
     assert.deepEqual(cat.next, {name: 'Player', hold: 100_000, toNext: 100_000});
     assert.equal(cat.unlocks.freePaidReadsPerDay, 20);
     assert.equal(cat.unlocks.meowsPerDay, 3);
-    assert.ok(cat.tiers.every(tier => tier.meowsPerDayBy === 'wallet balance'));
+    assert.ok(cat.tiers.every(tier => tier.meowsPerDayBy === 'wallet + staked'));
     assert.equal(cat.cats, 1);
     assert.equal(cat.catRead, 'live');
     returned = '0x';
@@ -79,6 +84,6 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     assert.equal(failed.tier.name, 'none');
     assert.equal(failed.cats, null);
     assert.equal(failed.catRead, 'unavailable');
-    assert.equal(reads, 2);
+    assert.equal(reads, 3);
   } finally { globalThis.fetch = original; }
 });

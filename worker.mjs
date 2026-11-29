@@ -1860,7 +1860,7 @@ async function holderPassFor(env, ctx, address) {
   ]);
   const count = rawCats === null ? null : Number(rawCats);
   const cats = Number.isSafeInteger(count) ? count : null;
-  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats});
+  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: key?.catPremium === true});
 }
 const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its tier from $JAZZ standing and live JazzCats held by that wallet, plus seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, first pick of new jobs and fee-free job posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
