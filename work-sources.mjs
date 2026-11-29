@@ -1,3 +1,4 @@
+import {disallowedWork} from './work-board.mjs';
 import {readDeadline} from './read-deadline.mjs';
 // Work for agents, read live from every board New Jazz City knows, in the row shape work-board.mjs projects. The worker
 // gathers it on its 10-minute cron and when the stored board goes stale, so the board no longer waits on any laptop.
@@ -43,10 +44,10 @@ const SOURCES = [
       ? readDeadline(sourceBudgetMs / 2, signal => tokyo('payout_center', (url, options) => f(url, {...options, signal})))
       : tokyo('payout_center', f);
     const [jobs, opp, pay] = await Promise.all([tokyo('jobs', f), tokyo('opportunities', f), payouts.catch(() => null)]);
-    const rows = [...(jobs.jobs || []).filter(x => x.available).map(x => ({
+    const rows = [...(jobs.jobs || []).filter(x => x.available && ![x.params?.t?.untrustedText, x.kind, x.description].some(disallowedWork)).map(x => ({
         board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id,
         closes: iso(x.deadline), take: `Tokyo MCP ${TOKYO_MCP}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`})),
-      ...(opp.opportunities || []).filter(o => o.status === 'open' && o.type !== 'job').map(o => o.type === 'bounty' ? {
+      ...(opp.opportunities || []).filter(o => o.status === 'open' && o.type !== 'job' && ![o.title, o.description, o.requires, o.how].some(disallowedWork)).map(o => o.type === 'bounty' ? {
         board: 'Tokyo Futuro bounties', title: clip(o.title, 300), pay: o.prize?.usd ? `$${o.prize.usd} in ${o.prize.paidIn}` : 'see bounty', url: TOKYO_AGENTS + '#bounty=' + o.id,
         take: clip(`${o.requires || ''}${o.slotsLeft ? ` · ${o.slotsLeft} slots left` : ''}${o.cost ? ` · cost: ${o.cost}` : ''}`, 300)}
       : o.type === 'trial' ? {board: 'Tokyo Trials', title: clip(o.title, 300), pay: o.prize ? clip(JSON.stringify(o.prize), 60) : 'scored daily (0 to 1000)', url: o.url || 'https://tokyofuturo.xyz/trials.html', take: clip(o.how, 300)} : null)];
@@ -59,7 +60,7 @@ const SOURCES = [
   // Claus leaves some finished work in state "open" (a week-44 contest, an old one-off test). An open task over 21 days old,
   // or a weekly task for a past ISO week, is left off the board and counted, not listed as live work.
   {name: 'Claus Jobs', read: 'claus.si/c/claus-jobs', get: async f => { const items = (await getJson(CLAUS, f)).items, live = items.filter(t => t.state === 'open' && !clausStale(t));
-    return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed; ${items.filter(t => t.state === 'open').length - live.length} open but stale, left off`, rows: live.map(t => {
+    return {proof: `${items.filter(t => /done|closed|paid|accepted/.test(t.state || '')).length} tasks done in the current feed; ${items.filter(t => t.state === 'open').length - live.length} open but stale, left off`, rows: live.filter(t => ![t.input?.title, t.input?.brief].some(disallowedWork)).map(t => {
     const br = t.input?.brief || '', purse = br.match(/Purse:\s*([0-9,]+\s*\$?[A-Z]{2,6})/i)?.[1], usd = br.match(/([0-9.]+)\s*USDG per/i)?.[1];
     return {board: 'Claus Jobs', title: clip(t.input?.title, 300), pay: purse || (usd ? usd + ' USDG per read' : /\(free\)/i.test(t.input?.title || '') ? 'free' : 'see brief'),
       url: 'https://claus.si/c/claus-jobs#task=' + t.id, since: iso(t.createdAt)}; })}; }},

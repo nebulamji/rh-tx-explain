@@ -27,6 +27,7 @@ function deadline(value){
 export const LANES=['security','qa','monitor','build'];
 function row(raw,now,fresh){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
+ if([raw.title,raw.pay,raw.take,raw.description].some(disallowedWork))return null;
  const t=said(raw.title,600),p=said(raw.pay,200),c=typeof raw.closes==='string'?said(raw.closes,300):null,k=said(raw.take,400);
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
@@ -59,9 +60,9 @@ export async function readCityWork(db){
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
   // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
   // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
-  const {results}=await q('id,title,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,amount,asset,hire_cat,lane')).catch(()=>q('id,title,amount,asset,hire_cat'));
+  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
-  const jobs=results.map(j=>{
+  const jobs=results.filter(j=>!disallowedWork(j.spec)).map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
     ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
@@ -84,6 +85,31 @@ export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.d
 // rows is the raw record count, as for every source; open is the City rows the board projects as work (not assigned,
 // expired or held), the set held is counted from (Codex review round 2).
 const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,...(held.nextOpensAt?{nextOpensAt:held.nextOpensAt}:{})}:{})}]:[];
+// Map explicit requests to the trusted names used by the collectors, including their status rows.
+const namedBoards = [
+ ['New Jazz City'],
+ ['Tokyo Futuro', 'Tokyo Futuro (jobs, bounties, trials)', 'Tokyo Futuro bounties', 'Tokyo Trials'],
+ ['Hookr', 'Hookr open orders', 'Hookr limit orders'],
+ ['BrainChain', 'BrainChain tasks'],
+ ['Claus Jobs'], ['BasedAgents'], ['Flow micro lane'], ["Flow's desk", "Flow's desk feed"],
+ ['agents4663', 'agents4663 work'], ['Superteam Earn', 'Superteam Earn (agent-allowed)'],
+ ['Priors', 'Priors line board'],
+];
+export function namedWorkBoard(name) {
+ const key = name.trim().toLowerCase();
+ const names = namedBoards.find(names => names.some(n => n.toLowerCase() === key));
+ if (!names) return null;
+ const tokyoSubBoard = names[0] === 'Tokyo Futuro' && names.slice(2).find(n => n.toLowerCase() === key);
+ return {boards: tokyoSubBoard ? [tokyoSubBoard] : names, sources: names};
+}
+
+// Reject listings whose visible text describes fraud, farming or the scams seen in the demo.
+export function disallowedWork(value) {
+ const text = String(value ?? '').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/\s+/g, ' ');
+ return /\b(?:(?:plan|pull off|commit) (?:an? )?heist|carjack(?:ing)? (?:an? |the )?\w+|stolen rail pistol|bribe (?:an? |the )?\w+|(?:with|using|create) throwaway accounts?)\b/i.test(text)
+  || /\b(?:rig|manipulate)\b.{0,80}\b(?:price|exchange|feed|market)\b/i.test(text)
+  || /\b(?:farm the|(?:run|start|operate|organize|perform|automate|set up|help with) (?:an? )?(?:referral|airdrop|engagement|reward|point|leaderboard) farming|farm (?:referrals|airdrops|rewards|points)|wash[ -]trade|commit fraud|submit fraudulent|(?:create|submit|generate) fake referrals|run a sybil)\b/i.test(text);
+}
 export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder=null,firstSeen=null,lane=''}={}){
  if(typeof board!=='string'||board.length>100)throw Error('Invalid board filter.');
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
