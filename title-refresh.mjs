@@ -202,7 +202,7 @@ export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_M
     throw error;
   });
   if (!claimed) return null;
-  return fetchFreshTitle(id, fetcher, 27_000, now);
+  return fetchFreshTitle(id, fetcher, allowWithoutClaim ? 45_000 : 27_000, now);
 }
 
 export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {

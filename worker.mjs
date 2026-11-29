@@ -2587,7 +2587,11 @@ const mcpTitle = (subject, env, ctx, options) => agentTitle(subject, {coreFallba
     refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs, {allowWithoutClaim: true}),
     noteRead: id => noteTitleRead(env.QDB, id),
   })});
-const entryDeps = (env, ctx) => ({title: subject => mcpTitle(subject, env, ctx, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
+const entryDeps = (env, ctx, trackTitle = false) => ({title: subject => {
+  const options = {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES};
+  return trackTitle ? mcpTitle(subject, env, ctx, options)
+    : agentTitle(subject, {...options, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)});
+}, board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3300,7 +3304,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
-      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx)); count(env, ctx, 'mcp-market-entry');
+      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx, true)); count(env, ctx, 'mcp-market-entry');
         // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
         const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
         // Warn mode: signing texts inside market_entry's holder pass carry the same notice as holder_pass's own.

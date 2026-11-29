@@ -174,8 +174,9 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === '/api/public/agent') {
-      assert.equal(url.searchParams.get('fresh'), '1');
       const id = Number(url.searchParams.get('id'));
+      if (id === 503) return titleResponse(id, Date.now());
+      assert.equal(url.searchParams.get('fresh'), '1');
       refreshes.push(id);
       return titleResponse(id, Date.now());
     }
@@ -197,6 +198,11 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
     assert.ok(Number((await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:' + id).first())?.v) >= now, name);
   }
   assert.deepEqual(refreshes, [501, 502, 26026]);
+  const jobs = [];
+  const entry = await worker.fetch(new Request('https://fixture.example/entry?id=503'), {QDB: db}, {waitUntil: p => jobs.push(p)});
+  assert.equal(entry.status, 200);
+  await Promise.allSettled(jobs);
+  assert.equal(await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:503').first(), undefined);
 });
 
 test('an explicit stale title can still read Pages if D1 cannot write the claim', async () => {
