@@ -1033,3 +1033,17 @@ test('one @JAZZCAT1_NFA clock (laptop 11-28, AGENTS.md): replies, quotes and own
   db.prepare = prep;
   assert.equal((await call('1', quote('2126116520992379002'))).tool, 'social.post', 'and the retry goes');
 });
+
+test('reasoning (laptop 11-29): a capped thinking budget or thinking off is forwarded; the answer always has room; bad shapes are refused', async t => {
+  const f = fixture(t); await connected(f);
+  await orbioAsk('7', {messages: [{role: 'user', content: 'a thesis'}], max_tokens: 8192, reasoning: {max_tokens: 1024}}, f.deps, {runtime: true});
+  let chat = spent(f).at(-1).body;
+  assert.deepEqual(chat.reasoning, {max_tokens: 1024}); assert.ok(chat.max_tokens > 4096, 'the cap is 8,192 now: ' + chat.max_tokens);
+  await orbioAsk('7', {messages: [{role: 'user', content: 'again, no thinking'}], max_tokens: 4096, reasoning: {enabled: false}}, f.deps, {runtime: true});
+  assert.deepEqual(spent(f).at(-1).body.reasoning, {enabled: false});
+  await orbioAsk('7', {messages: [{role: 'user', content: 'plain'}]}, f.deps, {runtime: true});
+  assert.equal('reasoning' in spent(f).at(-1).body, false, 'no reasoning asked, none sent');
+  for (const bad of [{max_tokens: 5000}, {max_tokens: -1}, {max_tokens: 1.5}, {enabled: 'no'}, {effort: 'high'}, [1], 'x'])
+    await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 8192, reasoning: bad}, f.deps, {runtime: true}), /reasoning/);
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 1000, reasoning: {max_tokens: 1000}}, f.deps, {runtime: true}), /below max_tokens/);
+});

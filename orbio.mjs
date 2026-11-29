@@ -20,7 +20,9 @@ export const SCOPE = 'openid wallet balance inference tools';
 export const CONNECT_WINDOW_S = 900, STATE_TTL_S = 600, ASK_WINDOW_S = 600, LEASE_S = 30;
 // Renew a session this long before it expires; the cron sweep renews anything expiring within its window.
 export const REFRESH_EARLY_S = 300, SWEEP_WINDOW_S = 900, SWEEP_LIMIT = 10, KEY_TTL_S = 60, MODELS_TTL_S = 3600;
-export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, MIN_TOKENS = 16, MAX_PROMPT_CHARS = 60000, MAX_ARGS_BYTES = 32768;
+// MAX_TOKENS 8,192 (laptop 11-29): a reasoning model can spend 4,096 thinking and write nothing (the 11-29 06:30Z thesis);
+// with a capped thinking budget (reasoning.max_tokens) the text always has room. The cost cap still bounds every call.
+export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 8192, MIN_TOKENS = 16, MAX_PROMPT_CHARS = 60000, MAX_ARGS_BYTES = 32768;
 // The tools a Cat may run on its holder's balance, by Orbio's exact names (orbio.so/api/v1/tools), each with its own
 // cap in micro-USD: web search and scrape, X reads, chain reads, text.decide, image generation and collecting a slow
 // image. Publishing is the social tools below, never video or infrastructure.
@@ -406,10 +408,12 @@ export async function preflight(cat, {at, signature} = {}, model, deps, runtime 
   return model == null ? null : checkModel(model, deps);
 }
 // The body of one chat call: for an orbio/* model, only the parameters it lists.
-export function chatRequest(model, info, {messages, maxTokens, maxCost}) {
-  if (!info.own || !info.params) return {model, messages, max_tokens: maxTokens, max_cost: credit(maxCost)};
+// reasoning (optional): {max_tokens: N} caps the thinking budget, {enabled: false} turns thinking off. Sent as is to models
+// on Orbio's gateway, and to Orbio's own models only when they list 'reasoning' among their parameters.
+export function chatRequest(model, info, {messages, maxTokens, maxCost, reasoning = null}) {
+  if (!info.own || !info.params) return {model, messages, max_tokens: maxTokens, max_cost: credit(maxCost), ...(reasoning ? {reasoning} : {})};
   return {model, messages, ...(info.params.has('max_tokens') ? {max_tokens: maxTokens} : {max_completion_tokens: maxTokens}),
-    ...(info.params.has('max_cost') ? {max_cost: credit(maxCost)} : {})};
+    ...(info.params.has('max_cost') ? {max_cost: credit(maxCost)} : {}), ...(reasoning && info.params.has('reasoning') ? {reasoning} : {})};
 }
 async function modelPrice(model, deps) {
   const now = sec(deps.clock()); let c = modelCache.get(deps.fetcher);
@@ -652,13 +656,23 @@ export async function orbioDisconnect(cat, {at, signature} = {}, deps) {
 // The Cat asks a model on its holder's Orbio balance. The cost is capped before the call: the prompt is priced at an
 // upper bound of its tokens (UTF-8 bytes / 2, plus 8 a message) and the model's highest per-token rate, and max_tokens
 // is cut so the prompt and the whole answer fit under the cap, which is sent as max_cost as well.
-export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, signature} = {}, deps, {runtime = false} = {}) {
+// reasoning: {max_tokens: 0..4096} and/or {enabled: boolean}, nothing else; it must leave the answer room inside max_tokens.
+export function reasoningOption(r, maxTokens) {
+  if (r == null) return null;
+  if (typeof r !== 'object' || Array.isArray(r) || Object.keys(r).some(k => k !== 'max_tokens' && k !== 'enabled')) throw fail('reasoning is {max_tokens: 0-4096} and/or {enabled: true|false}.', 400);
+  const out = {};
+  if ('enabled' in r) { if (typeof r.enabled !== 'boolean') throw fail('reasoning.enabled is true or false.', 400); out.enabled = r.enabled; }
+  if ('max_tokens' in r) { const n = r.max_tokens; if (!Number.isInteger(n) || n < 0 || n > 4096) throw fail('reasoning.max_tokens is a whole number, 0 to 4096.', 400);
+    if (maxTokens != null && n >= Number(maxTokens)) throw fail('reasoning.max_tokens must be below max_tokens, so the answer has room.', 400); out.max_tokens = n; }
+  return Object.keys(out).length ? out : null;
+}
+export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, at, signature} = {}, deps, {runtime = false} = {}) {
   configured(deps);
   const via = await authorize(cat, {at, signature}, deps, runtime);
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
     throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
   if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw fail('messages are over ' + MAX_PROMPT_CHARS + ' characters.', 400);
-  const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
+  const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL, reasoningOpt = reasoningOption(reasoningIn, max_tokens);
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
   // The prompt's cost at most. With Orbio's max_cost on the call, bytes / 2 is a fair bound, since Orbio stops the call at
@@ -677,11 +691,12 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
     },
     send: (token, p) => orbioCall(deps, ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
-      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost}))}),
+      // Codex P2: the cost cap can cut max_tokens below the asked thinking budget; the budget then shrinks so the text keeps room
+      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost, reasoning: reasoningOpt && reasoningOpt.max_tokens != null && reasoningOpt.max_tokens >= p.maxTokens ? {...reasoningOpt, max_tokens: Math.max(0, Math.floor(p.maxTokens / 2))} : reasoningOpt}))}),
     done: res => Array.isArray(res.j?.choices) && res.j.choices.length > 0}, deps);
   const j = res.j, answer = j.choices[0].message?.content ?? '', reasoning = Number(j.usage?.completion_tokens_details?.reasoning_tokens) || 0;
   // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
-  const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens.` : undefined;
+  const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens, a capped reasoning.max_tokens, or reasoning.enabled false.` : undefined;
   return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer, usage: j.usage ?? null,
     maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }
