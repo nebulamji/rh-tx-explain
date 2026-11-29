@@ -3660,7 +3660,7 @@ export default {
     const titleRoundStarted = Date.now();
     ctx.waitUntil(refreshFullTitles(env).then(({attempted, refreshed, failures}) => {
       const result = {attempted, refreshed, ...(failures ? {failures} : {}), wallMs: Date.now() - titleRoundStarted};
-      if (refreshed < attempted) console.warn('Full title refresh incomplete', result);
+      if (failures || refreshed < attempted) console.warn('Full title refresh incomplete', result);
       else if (attempted) console.log('Full title refresh complete', result);
     }).catch(() => console.warn('Full title refresh could not read its schedule.')));
     ctx.waitUntil(appendTransfers(env).catch(() => {})); // chain of title: new ERC-8004 transfers
