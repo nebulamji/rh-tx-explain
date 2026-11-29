@@ -1960,7 +1960,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
   if (trackTitle && env.QDB && ctx?.waitUntil && (live || catWalletOf)) {
     const db = env.QDB;
     ctx.waitUntil((async () => {
-      const id = Number(agent ?? await catAgentOf(n));
+      const id = Number(agent ?? await catAgentPending.get(n));
       if (!Number.isSafeInteger(id) || id < 1) return;
       await Promise.all([noteTitleRead(db, id), refreshRequestedTitle(db, id)]);
     })().catch(() => {}));

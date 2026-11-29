@@ -161,18 +161,23 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
   const {default: worker} = await import('./worker.mjs');
   const {db} = fullTitlesDb(t);
   const now = Date.now(), wallet = '0x' + '1'.repeat(40), refreshes = [];
+  let unboundLookups = 0;
   for (const id of [26026, 501, 502]) {
     const body = await titleResponse(id, now - 2 * DAY).json();
     await db.prepare('INSERT INTO agent_titles VALUES (?,?,?)').bind(id, now - 2 * DAY, JSON.stringify(body)).run();
   }
   const realFetch = globalThis.fetch, previousCaches = globalThis.caches;
   globalThis.caches = {default: {match: async key => String(key.url ?? key).includes('record') ?
-    Response.json({wallet, reputation: {agent: 26026}, paidWork: {rows: 0}, anchors: {rows: 0}, inKind: [], tokenPaid: {rows: 0},
+    Response.json({wallet, reputation: {agent: new URL(key.url).pathname.endsWith('/1') ? 26026 : null}, paidWork: {rows: 0}, anchors: {rows: 0}, inKind: [], tokenPaid: {rows: 0},
       compute: {error: 'not read'}}) : key instanceof Request ?
     Response.json({holder: wallet, ownershipEpoch: '9', legs: [{network: 'rh', account: wallet}]}) : null,
   }};
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/public/title' && url.searchParams.get('cat') === '171') {
+      unboundLookups++;
+      return Response.json({transfers: {agent: null}});
+    }
     if (url.pathname === '/api/public/agent') {
       const id = Number(url.searchParams.get('id'));
       if (id === 503) return titleResponse(id, Date.now());
@@ -197,6 +202,14 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
     await Promise.allSettled(jobs);
     assert.ok(Number((await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:' + id).first())?.v) >= now, name);
   }
+  for (let i = 0; i < 2; i++) {
+    const jobs = [];
+    await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST',
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'cat_self', arguments: {cat: 171}}})}),
+      {QDB: db}, {waitUntil: p => jobs.push(p)});
+    await Promise.allSettled(jobs);
+  }
+  assert.equal(unboundLookups, 1);
   assert.deepEqual(refreshes, [501, 502, 26026]);
   const jobs = [];
   const entry = await worker.fetch(new Request('https://fixture.example/entry?id=503'), {QDB: db}, {waitUntil: p => jobs.push(p)});
