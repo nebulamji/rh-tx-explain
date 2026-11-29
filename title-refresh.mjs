@@ -157,7 +157,7 @@ export const REQUESTED_TITLE_MAX_AGE_MS = 24 * FULL_TITLE_MAX_AGE_MS;
 const TITLE_DEMAND_WINDOW_MS = 7 * REQUESTED_TITLE_MAX_AGE_MS;
 const REQUEST_RETRY_MS = 2 * 60_000;
 const CRON_RETRY_MS = 30 * 60_000;
-export const FULL_TITLES_PER_RUN = 24;
+export const FULL_TITLES_PER_RUN = 4; // Start at rollback load until a deployed round confirms writes.
 const TITLE_SPACING_MS = 15_000;
 const CRON_WALL_MS = 8 * 60_000;
 const TITLE_FETCH_MS = 50_000;
@@ -184,15 +184,31 @@ async function claimTitleRefresh(db, id, now, retryMs, maxAgeMs) {
   return r?.meta?.changes === 1;
 }
 
-async function fetchFreshTitle(id, fetcher, budget, now) {
+async function fetchFreshTitle(id, fetcher, budget, now, requireReceipt = false) {
   return readDeadline(budget, async signal => {
-    const response = await fetcher(`https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`, {
-      redirect: 'error', signal, headers: {accept: 'application/json'},
+    const nonce = requireReceipt ? crypto.randomUUID() : null;
+    const url = `https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`;
+    const response = await fetcher(nonce ? url + '&refresh_id=' + nonce : url, {
+      cache: 'no-store', redirect: 'error', signal, headers: {accept: 'application/json'},
     });
-    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
-    const data = await readCapped(response);
-    return data?.schema === 'njc-agent-title/v1' && data.chainId === 4663 && data.agentId === id &&
-      data.complete === true && Date.parse(data.observedAt) >= now - 60_000 ? data : null;
+    if (!response.headers.get('content-type')?.includes('application/json')) return {status: 'non-json'};
+    const data = await readCapped(response), receipt = data?.refreshReceipt;
+    if (response.status === 404) return {status: 'not-found'};
+    if (response.status === 503 && !receipt) return {status: 'source-unavailable'};
+    const observed = Date.parse(data?.observedAt);
+    const live = data?.schema === 'njc-agent-title/v1' && data.chainId === 4663 && data.agentId === id &&
+      data.complete === true && !data.stored && observed >= now - 60_000;
+    if (!requireReceipt) return response.ok && live ? {status: 'live', title: data} : {status: 'invalid-title'};
+    if (receipt?.id !== nonce || receipt?.agentId !== id) return {status: 'receipt-missing-or-mismatched'};
+    if (receipt.status === 'incomplete') return {status: 'incomplete', missing: (Array.isArray(data.unavailable) ? data.unavailable : []).flatMap(source => {
+      if (typeof source === 'string' && source.startsWith('Priors credit for agent ')) return ['credit'];
+      return ['allowances', 'balances', 'control'].includes(source) ? [source] : [];
+    })};
+    if (receipt.status === 'store-unconfirmed') return {status: 'pages-write-unconfirmed'};
+    if (!response.ok || receipt.status !== 'stored' || !live ||
+        !Number.isSafeInteger(receipt.observed) || receipt.observed < observed) return {status: 'invalid-title'};
+    const {refreshReceipt, ...title} = data;
+    return {status: 'stored', observed, title};
   });
 }
 
@@ -202,7 +218,7 @@ export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_M
     throw error;
   });
   if (!claimed) return null;
-  return fetchFreshTitle(id, fetcher, allowWithoutClaim ? 45_000 : 27_000, now);
+  return (await fetchFreshTitle(id, fetcher, allowWithoutClaim ? 45_000 : 27_000, now)).title ?? null;
 }
 
 export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
@@ -219,6 +235,8 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
     LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all();
   const rows = results || [];
   let attempted = 0, refreshed = 0, nextStart = 0;
+  const failures = {};
+  const count = reason => { failures[reason] = (failures[reason] ?? 0) + 1; };
   for (const {id} of rows) {
     if (!Number.isSafeInteger(id) || id < 1) continue;
     if (Math.max(nextStart, clock()) + TITLE_FETCH_MS > deadline) break;
@@ -229,12 +247,19 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
       if (!await claimTitleRefresh(db, id, started, CRON_RETRY_MS, FULL_TITLE_MAX_AGE_MS)) continue;
       attempted++;
       nextStart = clock() + TITLE_SPACING_MS;
-      const data = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started);
-      if (data) {
-        const saved = await db.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
-        if (saved?.observed >= Date.parse(data.observedAt)) refreshed++;
+      const result = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started, true);
+      if (result.status === 'stored') {
+        const primary = db.withSession?.('first-primary') ?? db;
+        const saved = await primary.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
+        if (saved?.observed >= result.observed) refreshed++;
+        else count('worker-write-unconfirmed');
+      } else {
+        count(result.status);
+        for (const source of new Set(result.missing)) count('missing-' + source);
       }
-    } catch {}
+    } catch (error) {
+      count(error?.name === 'TimeoutError' ? 'timeout' : 'refresh-error');
+    }
   }
-  return {attempted, refreshed};
+  return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {})};
 }
