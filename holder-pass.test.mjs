@@ -71,6 +71,7 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     assert.deepEqual(cat.next, {name: 'Player', hold: 100_000, toNext: 100_000});
     assert.equal(cat.unlocks.freePaidReadsPerDay, 20);
     assert.equal(cat.unlocks.meowsPerDay, 3);
+    assert.ok(cat.tiers.every(tier => tier.meowsPerDayBy === 'wallet balance'));
     assert.equal(cat.cats, 1);
     assert.equal(cat.catRead, 'live');
     returned = '0x';

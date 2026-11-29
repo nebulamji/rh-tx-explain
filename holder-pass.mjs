@@ -6,7 +6,7 @@ import {MEOWS_PER_DAY, linkMessage, meowTier} from './meows.mjs';
 import {FIRST_LOOK_MS} from './work-board.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
 const CAT_RULE = 'Holding a JazzCat NFT in this wallet moves you up one tier, up to Headliner. A Cat holder with no $JAZZ is a Member.';
-const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? FIRST_LOOK_MS / 60_000 : 0, meowsPerDay: MEOWS_PER_DAY[t.level],
+const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? FIRST_LOOK_MS / 60_000 : 0, meowsPerDay: MEOWS_PER_DAY[t.level], meowsPerDayBy: 'wallet balance',
   // City Jobs first call follows the site's tier table (functions/_lib/tiers.js): Bandleader and Headliner only.
   cityJobs: t.level >= 1 ? (t.level >= 3 ? 'first pick of every new job, and post jobs with no city fee' : 'post jobs with no city fee') : null,
   cityJobsFirstCall: t.level >= 3, catPriority: t.level >= 1 ? 'your Cats with more $JAZZ in their own wallet take City work first' : null});
