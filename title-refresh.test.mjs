@@ -1,7 +1,8 @@
 // Title refresh: aggregate3 encodes and decodes, and a round re-reads the stalest agents and adds new ones up to the first gap.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {decodeAggregate3, encodeAggregate3, refreshTitles} from './title-refresh.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {decodeAggregate3, encodeAggregate3, FULL_TITLES_PER_RUN, noteTitleRead, refreshFullTitles, refreshRequestedTitle, refreshTitles} from './title-refresh.mjs';
 const w = n => BigInt(n).toString(16).padStart(64, '0');
 
 test('aggregate3: request layout and a decoded response', () => {
@@ -94,28 +95,134 @@ test('price at transfer: ETH the transaction sent, and USDG paid by its sender o
   assert.deepEqual(ran, [['0', '10000000', '0xa']]);
 });
 
-test('the full title cron refreshes due snapshots separately from registry core rows', async () => {
-  const {refreshFullTitles, FULL_TITLE_MAX_AGE_MS} = await import('./title-refresh.mjs');
-  const now = 1_800_000_000_000, calls = [], attempts = [], source = new Map();
-  const db = {prepare: sql => ({bind: (...values) => ({
-    all: async () => {
-      assert.match(sql, /agent_titles/);
-      assert.match(sql, /full_title_attempt/);
-      assert.equal(values[0], now - FULL_TITLE_MAX_AGE_MS);
-      return {results: [{id: 26026}, {id: 26063}]};
-    },
-    run: async () => { assert.match(sql, /title_meta/); attempts.push(values); },
-    first: async () => ({observed: source.get(values[0]) ?? 0}),
+const NOW = 1_800_000_000_000, HOUR = 3_600_000, DAY = 24 * HOUR;
+function fullTitlesDb(t) {
+  const sqlite = new DatabaseSync(':memory:'); t.after(() => sqlite.close());
+  sqlite.exec('CREATE TABLE title_meta(k TEXT PRIMARY KEY, v TEXT); CREATE TABLE agent_titles(id INTEGER PRIMARY KEY, observed INTEGER, body TEXT)');
+  const db = {prepare: sql => ({bind: (...a) => ({
+    all: async () => ({results: sqlite.prepare(sql).all(...a)}),
+    first: async () => sqlite.prepare(sql).get(...a),
+    run: async () => ({meta: sqlite.prepare(sql).run(...a)}),
   })})};
-  const r = await refreshFullTitles({QDB: db}, {now, fetcher: async url => {
+  const put = (id, observed) => sqlite.prepare('INSERT OR REPLACE INTO agent_titles VALUES (?, ?, ?)').run(id, observed, '{}');
+  return {db, put};
+}
+const titleResponse = (id, now, complete = true) => Response.json({schema: 'njc-agent-title/v1', chainId: 4663,
+  agentId: id, complete, observedAt: new Date(now).toISOString()});
+
+test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spare slots from the backlog', async t => {
+  const {db, put} = fullTitlesDb(t), calls = [];
+  for (const [id, hours] of [[26026, 30], [11, 80], [12, 70], [13, 60], [14, 0], [15, 50], [16, 90]]) put(id, NOW - hours * HOUR);
+  for (const id of [26026, 13, 14, 15]) await noteTitleRead(db, id, NOW - 7 * DAY);
+  await noteTitleRead(db, 12, NOW - 7 * DAY - 1);
+  await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:15', String(NOW - 10 * 60_000)).run();
+  await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:16', String(NOW - HOUR)).run();
+  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async url => {
     const parsed = new URL(url), id = Number(parsed.searchParams.get('id'));
     calls.push(id);
     assert.equal(parsed.origin, 'https://newjazzcity.pages.dev');
     assert.equal(parsed.searchParams.get('fresh'), '1');
-    if (id === 26026) source.set(id, now);
-    return Response.json({schema: 'njc-agent-title/v1', agentId: id, complete: id === 26026, observedAt: new Date(now).toISOString()});
+    if (id === 26026) put(id, NOW);
+    return titleResponse(id, NOW, id !== 11);
   }});
-  assert.deepEqual(calls.sort(), [26026, 26063]);
-  assert.equal(attempts.length, 2);
-  assert.deepEqual(r, {attempted: 2, refreshed: 1});
+  assert.deepEqual(calls, [13, 26026, 11, 12, 16]);
+  assert.deepEqual(r, {attempted: 5, refreshed: 1});
+});
+
+test('full-title cron caps count and paces RPC load while prioritizing a recently read title', async t => {
+  const {db, put} = fullTitlesDb(t);
+  for (let id = 1; id <= FULL_TITLES_PER_RUN + 3; id++) put(id, NOW - DAY + id);
+  await noteTitleRead(db, FULL_TITLES_PER_RUN + 3, NOW);
+  const calls = [];
+  let elapsed = 0;
+  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW + elapsed, pause: async ms => {elapsed += ms;}, fetcher: async url => {
+    const id = Number(new URL(url).searchParams.get('id'));
+    calls.push(id);
+    put(id, NOW + elapsed);
+    return titleResponse(id, NOW + elapsed);
+  }});
+  assert.equal(calls[0], FULL_TITLES_PER_RUN + 3);
+  assert.equal(elapsed, (FULL_TITLES_PER_RUN - 1) * 15_000);
+  assert.deepEqual(r, {attempted: FULL_TITLES_PER_RUN, refreshed: FULL_TITLES_PER_RUN});
+});
+
+test('a requested old title starts one fresh read, while fresh titles and overlapping requests do not', async t => {
+  const {db, put} = fullTitlesDb(t);
+  put(1, NOW - DAY - 1); put(2, NOW - DAY);
+  let requests = 0;
+  const fetcher = async () => { requests++; return titleResponse(1, NOW); };
+  const results = await Promise.all([1, 1, 2].map(id => refreshRequestedTitle(db, id, undefined, {now: NOW, fetcher})));
+  assert.equal(requests, 1);
+  assert.equal(results.filter(Boolean).length, 1);
+  assert.equal(results[0].agentId, 1);
+});
+
+test('MCP agent_title, market_entry and a warm cat_self record demand and refresh old full titles', async t => {
+  const {default: worker} = await import('./worker.mjs');
+  const {db} = fullTitlesDb(t);
+  const now = Date.now(), wallet = '0x' + '1'.repeat(40), refreshes = [];
+  let unboundLookups = 0;
+  for (const id of [26026, 501, 502]) {
+    const body = await titleResponse(id, now - 2 * DAY).json();
+    await db.prepare('INSERT INTO agent_titles VALUES (?,?,?)').bind(id, now - 2 * DAY, JSON.stringify(body)).run();
+  }
+  const realFetch = globalThis.fetch, previousCaches = globalThis.caches;
+  globalThis.caches = {default: {match: async key => String(key.url ?? key).includes('record') ?
+    Response.json({wallet, reputation: {agent: new URL(key.url).pathname.endsWith('/1') ? 26026 : null}, paidWork: {rows: 0}, anchors: {rows: 0}, inKind: [], tokenPaid: {rows: 0},
+      compute: {error: 'not read'}}) : key instanceof Request ?
+    Response.json({holder: wallet, ownershipEpoch: '9', legs: [{network: 'rh', account: wallet}]}) : null,
+  }};
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/public/title' && url.searchParams.get('cat') === '171') {
+      unboundLookups++;
+      return Response.json({transfers: {agent: null}});
+    }
+    if (url.pathname === '/api/public/agent') {
+      const id = Number(url.searchParams.get('id'));
+      if (id === 503) return titleResponse(id, Date.now());
+      assert.equal(url.searchParams.get('fresh'), '1');
+      refreshes.push(id);
+      return titleResponse(id, Date.now());
+    }
+    if (/rpc|thirdweb/.test(url.hostname) && init?.body) {
+      const body = JSON.parse(init.body);
+      if (Array.isArray(body)) return Response.json(body.map(q => ({id: q.id, jsonrpc: '2.0',
+        result: '0x' + (q.params?.[0]?.data?.startsWith('0x6352211e') ? wallet.slice(2) : '9').padStart(64, '0')})));
+    }
+    return Response.json({}, {status: 503});
+  };
+  t.after(() => {globalThis.fetch = realFetch; globalThis.caches = previousCaches;});
+  for (const [name, args, id] of [['agent_title', {id: 501}, 501], ['market_entry', {id: 502}, 502], ['cat_self', {cat: 1}, 26026]]) {
+    const jobs = [];
+    const response = await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST',
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}})}), {QDB: db}, {waitUntil: p => jobs.push(p)});
+    const {result} = await response.json();
+    assert.ok(!result.isError, JSON.stringify(result));
+    await Promise.allSettled(jobs);
+    assert.ok(Number((await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:' + id).first())?.v) >= now, name);
+  }
+  for (let i = 0; i < 2; i++) {
+    const jobs = [];
+    await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST',
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'cat_self', arguments: {cat: 171}}})}),
+      {QDB: db}, {waitUntil: p => jobs.push(p)});
+    await Promise.allSettled(jobs);
+  }
+  assert.equal(unboundLookups, 1);
+  assert.deepEqual(refreshes, [501, 502, 26026]);
+  const jobs = [];
+  const entry = await worker.fetch(new Request('https://fixture.example/entry?id=503'), {QDB: db}, {waitUntil: p => jobs.push(p)});
+  assert.equal(entry.status, 200);
+  await Promise.allSettled(jobs);
+  assert.equal(await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:503').first(), undefined);
+});
+
+test('an explicit stale title can still read Pages if D1 cannot write the claim', async () => {
+  const db = {prepare: () => ({bind: () => ({run: async () => {throw Error('D1 unavailable');}})})};
+  let fetched = 0;
+  const fetcher = async () => { fetched++; return titleResponse(1, NOW); };
+  await assert.rejects(refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher}), /D1 unavailable/);
+  assert.equal((await refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher, allowWithoutClaim: true})).agentId, 1);
+  assert.equal(fetched, 1);
 });

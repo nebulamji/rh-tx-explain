@@ -20,7 +20,8 @@ test('an old stored title is read again live', async () => {
 test('an old title whose live read fails comes back marked stale, loudly', async () => {
   const f = fake({...base, stored: {observedAt: '2026-11-26T15:01:32Z', ageMinutes: 1977, refreshing: true}}, null);
   const t = await agentTitle({id: 26026}, f);
-  assert.equal(t.stale, true); assert.match(t.warning, /33 hours old and a live read failed/); assert.equal(t.freshness.stale, true);
+  assert.equal(t.stale, true); assert.match(t.warning, /33 hours old and the live refresh has not produced a complete title yet/); assert.equal(t.freshness.stale, true);
+  assert.match(t.next.do, /Retry agent_title before relying/);
   assert.ok(Object.keys(t).indexOf('stale') < Object.keys(t).indexOf('schema'), 'the warning comes first');
 });
 test('the threshold is 6 hours', () => assert.equal(TITLE_MAX_AGE_MIN, 360));

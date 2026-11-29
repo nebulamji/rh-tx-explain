@@ -12,14 +12,14 @@ export const AGENT_TITLE_TOOL = {name: 'agent_title', title: 'Read the title of 
   description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, Pons creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
   inputSchema: {type: 'object', properties: {id: {type: 'integer', minimum: 1}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 
-async function readCapped(r, cap = 131072) {
+export async function readCapped(r, cap = 131072) {
   const reader = r.body?.getReader(); if (!reader) throw Error('Empty title');
   let n = 0, s = ''; const d = new TextDecoder();
   try { for (;;) { const {done, value} = await reader.read(); if (done) break; n += value.length; if (n > cap) throw Error('Oversized title'); s += d.decode(value, {stream: true}); } s += d.decode(); }
   finally { void reader.cancel().catch(() => {}); }
   return JSON.parse(s);
 }
-export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 45000, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false, waitUntil} = {}) {
+export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 45000, maxAgeMinutes = TITLE_MAX_AGE_MIN, coreFallback = false, waitUntil, storedTitle, refreshTitle, noteRead} = {}) {
   const {id, address} = agentRef(args, {tool: 'agent_title'});
   const byId = id != null, byAddr = address != null;
   const src = byId ? `${SITE}/api/public/agent?id=${id}` : `${SITE}/api/public/agents?address=${address}`;
@@ -41,8 +41,13 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     waitUntil(inFlight.catch(() => null));
     return readDeadline(timeoutMs, () => inFlight);
   };
+  const recordRead = () => {
+    if (!byId || !noteRead) return;
+    const pending = noteRead(id).catch(() => {});
+    waitUntil?.(pending);
+  };
   let data, freshness;
-  try { data = await titleRead(src, byId); } catch (error) {
+  try { data = (byId && storedTitle ? await storedTitle(id).catch(() => null) : null) ?? await titleRead(src, byId); } catch (error) {
     if (!byId || !coreFallback || error.status === 404) throw error;
     const core = await readDeadline(1800, async signal => {
       const response = await fetcher(`${SITE}/api/public/agents?id=${id}`, {redirect: 'manual', signal, headers: {accept: 'application/json'}});
@@ -50,16 +55,20 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
       return readCapped(response);
     }).catch(() => null);
     if (core?.schema !== 'njc-agent-core/v1' || core.chainId !== 4663 || (core.agentId ?? core.id) !== id) throw error;
+    recordRead();
     return {schema: 'njc-agent-title-pending/v1', chainId: 4663, agentId: id, partial: true, page: `${SITE}/title/${id}`,
       next: {do: 'The registry has this agent. Retry agent_title in about 30 seconds for the full title before relying on its wallet or control.',
         call: {tool: 'agent_title', arguments: {id}}}};
   }
+  recordRead();
   const age = Number(data.stored?.ageMinutes);
   if (byId && Number.isFinite(age) && age > maxAgeMinutes) {
-    const live = await titleRead(src + '&fresh=1', true).catch(() => null);
-    if (live) { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
+    const managed = refreshTitle ? refreshTitle(id, maxAgeMinutes * 60_000).catch(() => null) : null;
+    if (managed) waitUntil?.(managed);
+    const live = await (managed ? readDeadline(timeoutMs, () => managed) : titleRead(src + '&fresh=1', true)).catch(() => null);
+    if (live && live.complete !== false && live.verdict !== 'INCOMPLETE') { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
     else freshness = {observedAt: data.stored.observedAt ?? null, ageMinutes: age, stale: true,
-      warning: `This title is ${Math.round(age / 60)} hours old and a live read failed: recent changes (a sale, new allowances, payments) may be missing. Read it again before you rely on it.`};
+      warning: `This title is ${Math.round(age / 60)} hours old and the live refresh has not produced a complete title yet. Retry before relying on control, allowances or payments.`};
   } else if (byId) freshness = {observedAt: data.stored?.observedAt ?? data.observedAt ?? null, ageMinutes: Number.isFinite(age) ? age : 0, refreshed: !data.stored};
   // A BrainChain worker's paid and refunded tasks, read from BrainChain itself; a failed read leaves the title as it is.
   const readBrainchain = () => coreFallback
