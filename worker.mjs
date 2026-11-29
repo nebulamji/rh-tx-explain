@@ -25,7 +25,7 @@ import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
 import {FRESH_MINUTES, MARKET_ENTRY_TOOL, marketEntry} from './market-entry.mjs';
 import {lookalike as lookalikeAddr} from './lookalike.mjs';
-import {appendTransfers, priceTransfers, refreshFullTitles, refreshTitles} from './title-refresh.mjs';
+import {appendTransfers, localStoredTitle, noteTitleRead, priceTransfers, refreshFullTitles, refreshRequestedTitle, refreshTitles} from './title-refresh.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND} from './cat-record.mjs';
 import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} from './wallet-actions.mjs';
@@ -1934,7 +1934,7 @@ function findTool(query) {
 export const legsCacheKey = (n, live) => live?.owner && live.epoch != null ? `https://cat-legs.cache/v2/${n}/${String(live.owner).toLowerCase()}/${live.epoch}` : null;
 // Legs are stored only when they were computed under the same hands as the live read that keyed them.
 export const legsCacheable = (v, live) => !!(v && !v.error && live && String(v.holder || '').toLowerCase() === String(live.owner).toLowerCase() && String(v.ownershipEpoch) === String(live.epoch));
-async function catSelf(cat, env, origin, ctx = null) {
+async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
   const n = String(cat ?? '');
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
   const pend = [];
@@ -1956,8 +1956,17 @@ async function catSelf(cat, env, origin, ctx = null) {
   // record's, else the Robinhood Chain payout leg's account (the same ERC-6551 wallet), else the computed wallet.
   const catWalletOf = record.wallet ?? (legs.legs || []).find(l => l.network === 'rh' && /^0x[0-9a-fA-F]{40}$/.test(l.account || ''))?.account
     ?? await within(catWallet(n).catch(() => null), 3000, 'wallet', []).then(v => v === PENDING ? null : v);
+  const agent = rep?.agent ?? catAgentNow(n) ?? null;
+  if (trackTitle && env.QDB && ctx?.waitUntil && (live || catWalletOf)) {
+    const db = env.QDB;
+    ctx.waitUntil((async () => {
+      const id = Number(agent ?? await catAgentOf(n));
+      if (!Number.isSafeInteger(id) || id < 1) return;
+      await Promise.all([noteTitleRead(db, id), refreshRequestedTitle(db, id)]);
+    })().catch(() => {}));
+  }
   return {schema: 'njc-cat-self/v1', cat: Number(n),
-    identity: {collection: GENESIS, officialName: named?.name ?? null, displayName: displayName(n, named?.name), wallet: catWalletOf, agent: rep?.agent ?? catAgentNow(n) ?? null, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
+    identity: {collection: GENESIS, officialName: named?.name ?? null, displayName: displayName(n, named?.name), wallet: catWalletOf, agent, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
@@ -2572,7 +2581,13 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
   } catch { return c; }
 }
 // market_entry's reads, all existing City reads: agent_title, the City blocklist and look-alike rule, jobs_board, holder_pass.
-const entryDeps = (env, ctx) => ({title: subject => agentTitle(subject, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
+const mcpTitle = (subject, env, ctx, options) => agentTitle(subject, {coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx), ...options,
+  ...(env.QDB && {
+    storedTitle: id => readDeadline(1000, () => localStoredTitle(env.QDB, id)),
+    refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs),
+    noteRead: id => noteTitleRead(env.QDB, id),
+  })});
+const entryDeps = (env, ctx) => ({title: subject => mcpTitle(subject, env, ctx, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3270,7 +3285,7 @@ async function routeRequest(req, env, ctx) {
       const {cat, error} = catArg(m.params.arguments);
       if (error) return ok(onboardingError(error, 'Call cat_self with your Cat number in cat, or call njc_self to learn about the City.'));
       try {
-        const answer = await catSelf(cat, env, url.origin, ctx);
+        const answer = await catSelf(cat, env, url.origin, ctx, true);
         const needsRetry = answer.pending?.length || answer.payTo?.error || answer.record?.error || !answer.identity?.wallet;
         const missingCat = /^No JazzCat #/.test(answer.payTo?.error || answer.record?.error || '');
         const next = missingCat ? {do: 'Check that this Cat number exists on Robinhood Chain before retrying cat_self.'}
@@ -3297,7 +3312,7 @@ async function routeRequest(req, env, ctx) {
         : onboardingError('The market entry read is temporarily unavailable.', 'Retry market_entry or call jobs_board for open work.')); }
     }
     if (m.method === 'tools/call' && m.params?.name === AGENT_TITLE_TOOL.name) {
-      try { const r = await agentTitle(m.params.arguments, {timeoutMs: 7500, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await mcpTitle(m.params.arguments, env, ctx, {timeoutMs: 7500}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) {
         if (e.status === 400) return ok(onboardingError(e.message, 'Call agent_title with one ERC-8004 id or one full 0x wallet in address.'));
         if (e.status === 404) return ok(onboardingError(e.message, 'Check the ID or wallet on Robinhood Chain. If you have the wallet, look it up with address.'));

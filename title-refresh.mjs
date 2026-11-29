@@ -1,3 +1,6 @@
+import {readDeadline} from './read-deadline.mjs';
+import {readCapped} from './agent-title.mjs';
+
 // Title for AI agents (KB 11-24): keep the stored core title of every ERC-8004 agent on Robinhood Chain current.
 // Each round re-reads the stalest agents, plus any new ones past the highest stored id, in Multicall3 batches:
 // holder, agent wallet, controller (DoJ Standard No. 1), and the wallet's ETH, USDG and $JAZZ. Holds no key, signs nothing.
@@ -148,35 +151,84 @@ export async function priceTransfers(env, {rpc = rpcAny} = {}) {
   return {read: rows.length, priced};
 }
 
-// The registry scan above writes agent_core. Refresh the already-enrolled full titles through
-// Pages, which owns validation and only stores a complete source observation in the shared D1.
+// Full observations live in the Pages database. Track only the public ID and last demand time.
 export const FULL_TITLE_MAX_AGE_MS = 60 * 60_000;
-const FULL_TITLE_RETRY_MS = 30 * 60_000;
-export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now()} = {}) {
+export const REQUESTED_TITLE_MAX_AGE_MS = 24 * FULL_TITLE_MAX_AGE_MS;
+const TITLE_DEMAND_WINDOW_MS = 7 * REQUESTED_TITLE_MAX_AGE_MS;
+const REQUEST_RETRY_MS = 2 * 60_000;
+const CRON_RETRY_MS = 30 * 60_000;
+export const FULL_TITLES_PER_RUN = 24;
+const TITLE_SPACING_MS = 15_000;
+const CRON_WALL_MS = 8 * 60_000;
+const TITLE_FETCH_MS = 50_000;
+
+export async function noteTitleRead(db, id, now = Date.now()) {
+  await db.prepare(`INSERT INTO title_meta (k,v) VALUES (?,?)
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(excluded.v AS INTEGER)>CAST(title_meta.v AS INTEGER)`)
+    .bind(`full_title_read:${id}`, String(now)).run();
+}
+
+export async function localStoredTitle(db, id, now = Date.now()) {
+  const row = await db.prepare('SELECT body, observed FROM agent_titles WHERE id=?').bind(id).first();
+  if (!Number.isSafeInteger(row?.observed) || row.observed <= 0 || row.observed > now) return null;
+  const title = JSON.parse(row.body);
+  if (title?.schema !== 'njc-agent-title/v1' || title.chainId !== 4663 || title.agentId !== id || title.complete === false) return null;
+  return {...title, stored: {observedAt: new Date(row.observed).toISOString(), ageMinutes: (now - row.observed) / 60_000, refreshing: false}};
+}
+
+async function claimTitleRefresh(db, id, now, retryMs, maxAgeMs) {
+  const r = await db.prepare(`INSERT INTO title_meta (k,v)
+    SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM agent_titles WHERE id=? AND observed>=?)
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(title_meta.v AS INTEGER)<=?`)
+    .bind(`full_title_attempt:${id}`, String(now), id, now - maxAgeMs, now - retryMs).run();
+  return r?.meta?.changes === 1;
+}
+
+async function fetchFreshTitle(id, fetcher, budget, now) {
+  return readDeadline(budget, async signal => {
+    const response = await fetcher(`https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`, {
+      redirect: 'error', signal, headers: {accept: 'application/json'},
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
+    const data = await readCapped(response);
+    return data?.schema === 'njc-agent-title/v1' && data.chainId === 4663 && data.agentId === id &&
+      data.complete === true && Date.parse(data.observedAt) >= now - 60_000 ? data : null;
+  });
+}
+
+export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_MAX_AGE_MS, {now = Date.now(), fetcher = globalThis.fetch} = {}) {
+  if (!await claimTitleRefresh(db, id, now, REQUEST_RETRY_MS, maxAgeMs)) return null;
+  return fetchFreshTitle(id, fetcher, 27_000, now);
+}
+
+export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
   const db = env.QDB;
   if (!db) return {attempted: 0, refreshed: 0};
+  const deadline = clock() + CRON_WALL_MS;
   const {results} = await db.prepare(`SELECT t.id FROM agent_titles t
-    LEFT JOIN title_meta m ON m.k = 'full_title_attempt:' || t.id
-    WHERE t.observed < ? AND (m.v IS NULL OR CAST(m.v AS INTEGER) < ?)
-    ORDER BY COALESCE(CAST(m.v AS INTEGER), 0), t.observed, t.id LIMIT 4`).bind(now - FULL_TITLE_MAX_AGE_MS, now - FULL_TITLE_RETRY_MS).all();
+    LEFT JOIN title_meta demand ON demand.k = 'full_title_read:' || t.id
+    LEFT JOIN title_meta attempt ON attempt.k = 'full_title_attempt:' || t.id
+    WHERE t.observed < ? AND (attempt.v IS NULL OR CAST(attempt.v AS INTEGER) <= ?)
+    ORDER BY CASE WHEN CAST(demand.v AS INTEGER) >= ? THEN 0 ELSE 1 END, t.observed, t.id
+    LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all();
   const rows = results || [];
-  let refreshed = 0;
-  for (let i = 0; i < rows.length; i += 2) {
-    await Promise.all(rows.slice(i, i + 2).map(async ({id}) => {
-      if (!Number.isSafeInteger(id) || id < 1) return;
-      try {
-        await db.prepare('INSERT OR REPLACE INTO title_meta (k,v) VALUES (?,?)').bind(`full_title_attempt:${id}`, String(now)).run();
-        const res = await fetcher(`https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`, {
-          redirect: 'error', signal: AbortSignal.timeout(50000), headers: {accept: 'application/json'},
-        });
-        const data = res.ok ? await res.json() : null;
-        if (data?.schema === 'njc-agent-title/v1' && data.agentId === id && data.complete === true &&
-            Date.parse(data.observedAt) >= now - 60_000) {
-          const saved = await db.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
-          if (saved?.observed >= now) refreshed++;
-        }
-      } catch {}
-    }));
+  let attempted = 0, refreshed = 0, nextStart = 0;
+  for (const {id} of rows) {
+    if (!Number.isSafeInteger(id) || id < 1) continue;
+    if (Math.max(nextStart, clock()) + TITLE_FETCH_MS > deadline) break;
+    const delay = nextStart - clock();
+    if (delay > 0) await pause(delay);
+    try {
+      const started = Math.max(now, clock());
+      if (!await claimTitleRefresh(db, id, started, CRON_RETRY_MS, FULL_TITLE_MAX_AGE_MS)) continue;
+      attempted++;
+      nextStart = clock() + TITLE_SPACING_MS;
+      const data = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started);
+      if (data) {
+        const saved = await db.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
+        if (saved?.observed >= Date.parse(data.observedAt)) refreshed++;
+      }
+    } catch {}
   }
-  return {attempted: rows.length, refreshed};
+  return {attempted, refreshed};
 }
