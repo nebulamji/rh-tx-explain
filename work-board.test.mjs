@@ -36,9 +36,9 @@ test('board filtering applies across lanes and exact repeated rows are deduplica
  assert.throws(()=>projectWorkBoard(null,{now,board:{}}),/filter/);
 });
 test('bound City source reads public fields only and preserves named-Cat eligibility',async()=>{
- const db={prepare(sql){assert.match(sql,/^SELECT id,title,amount,asset,hire_cat/);assert.doesNotMatch(sql,/UPDATE|signature|spec|\bbody\b/);
-  return {all:async()=>({results:[{id:'abcdef012345',title:'For one Cat',amount:'1',asset:'USDG',hire_cat:3}]})};}};
- const city=await readCityWork(db),b=projectWorkBoard(null,{city,now});assert.equal(b.jobs[0].targetCat,3);
+ const db={prepare(sql){assert.match(sql,/^SELECT id,title,spec,amount,asset,hire_cat/);assert.doesNotMatch(sql,/UPDATE|signature|\bbody\b/);
+  return {all:async()=>({results:[{id:'abcdef012345',title:'For one Cat',spec:'Check a payment',amount:'1',asset:'USDG',hire_cat:3}]})};}};
+ const city=await readCityWork(db),b=projectWorkBoard(null,{city,now});assert.equal(b.jobs[0].targetCat,3);assert.ok(!JSON.stringify(b).includes('Check a payment'));
  assert.match(b.jobs[0].eligibility,/Restricted to JazzCat #3/);
  assert.equal((await readCityWork(null)).status,'unavailable');
  assert.equal((await readCityWork({prepare(){throw Error('down');}})).status,'unavailable');
@@ -57,7 +57,7 @@ test('work lanes: only a lane the poster signed counts; other boards carry none,
  const by=Object.fromEntries(b.jobs.map(j=>[j.title,j.lane]));
  assert.equal(by['Fix the faucet'],'security');
  assert.equal(by['AUDIT: confirm or deny the dates of a finished job'],null,'no lane guessed from a title');
- assert.equal(by['[C30] Bribe a Ledger auditor r2'],null);
+ assert.ok(!Object.hasOwn(by,'[C30] Bribe a Ledger auditor r2'));
  const sec=projectWorkBoard(cache([r({title:'AUDIT: confirm or deny the dates of a finished job'})]),{now,city,lane:'security'});
  assert.deepEqual(sec.jobs.map(j=>j.title),['Fix the faucet']);
  assert.throws(()=>projectWorkBoard(cache([]),{now,lane:'marketing'}),/lane is/);
