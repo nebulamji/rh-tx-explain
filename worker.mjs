@@ -1446,7 +1446,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const refuse = async why => {
     if (!isShortReason(why)) return offer(why);
     const payer = payload.payload?.authorization?.from || pick.v.payer || null;
-    const have = onSol ? null : await usdBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
+    const have = onSol ? null : await liveTokenBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
     const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
       rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
     return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holder: next402()})});
@@ -1484,8 +1484,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
 }
 
-// The payer's USDG/USDC balance, for the shortfall message only (never for a payment decision): null if unreadable in 4 s.
-async function usdBalance(chain, asset, owner) {
+// Same-wallet ERC-20 or ERC-721 balance. Null when the live read is unavailable in four seconds.
+async function liveTokenBalance(chain, asset, owner) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(owner || '') || !/^0x[0-9a-fA-F]{40}$/.test(asset || '')) return null;
   const data = '0x70a08231' + owner.slice(2).toLowerCase().padStart(64, '0'), q = [{to: asset, data}, 'latest'];
   const read = chain === 'base' ? baseRpc('eth_call', q) : rpcBatch([['eth_call', q]], OFFICIAL).then(x => x[0]);
@@ -1852,13 +1852,17 @@ async function meowLink(env, body) {
 // Holder pass: tier, seniority, unlocks, staking position and next steps for one wallet.
 async function holderPassFor(env, ctx, address) {
   const row = holderRow(await jazzHoldersCached(env, ctx), address);
-  let staking = null;
-  // These tools prepare no new $JAZZ stake (the vault itself is permissionless and cannot be paused), so the pass offers no stake step.
-  const key = await fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null);
-  const burned = await jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0);
-  return holderPassCard(row, {staking, sign: key?.sign || null, at: key?.at ?? null, burned});
+  // No new $JAZZ stake step. The existing vault's positions still count toward standing.
+  const [key, burned, rawCats] = await Promise.all([
+    fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null),
+    jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0),
+    liveTokenBalance('rh', GENESIS, row.address),
+  ]);
+  const count = rawCats === null ? null : Number(rawCats);
+  const cats = Number.isSafeInteger(count) ? count : null;
+  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: key?.catPremium === true});
 }
-const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its $JAZZ tier by amount (hold 100K, 1M, 10M or 30M $JAZZ) and seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, first pick of new jobs and fee-free job posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
+const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its tier from $JAZZ standing and live JazzCats held by that wallet, plus seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, first pick of new jobs and fee-free job posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
 const MEOW_TOOL = {name: 'meow_board', title: 'Meow board: who posts about $JAZZ, and their share of the week', description: 'Free. Every public X post (meow) this week that carries $JAZZ\'s contract address, names New Jazz City or JazzCats, or names $JAZZ with Robinhood Chain or agents, scored on reach (views, likes, reposts, quotes), with each account\'s share of the week\'s fee-funded pot, its linked payout wallet and the rules. Linked $JAZZ holders get a higher daily meow limit. Agents count and are labelled. Link a wallet with POST /meows/link.',
   inputSchema: {type: 'object', properties: {handle: {type: 'string', description: 'X handle for one account'}}, additionalProperties: false}};

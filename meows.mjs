@@ -10,6 +10,7 @@ const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothin
 const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
 // Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Headliner).
 export const MEOWS_PER_DAY = [MAX_PER_DAY, 4, 5, 6, 8];
+export const meowTier = balance => tierOf(BigInt(Math.floor(balance || 0)) * 10n ** 18n);
 export const linkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
 export const RULES = [
   'A post counts when it carries the contract address ' + CA + ', names New Jazz City, JazzCats or @JAZZWORLDPEACE, or names $JAZZ with Robinhood Chain, agents or Pons ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
@@ -36,7 +37,7 @@ export function projectMeows(store, {now = Date.now(), pot = null, links = {}, h
   // holders: address -> whole-token balance (jazz_holders rows); a linked handle takes its wallet's tier.
   const bal = new Map((holders || []).map(h => [String(h.address).toLowerCase(), h.balance]));
   const tierFor = handle => { const l = links?.[String(handle).toLowerCase()], b = l ? bal.get(String(l.address).toLowerCase()) : 0;
-    return b ? tierOf(BigInt(Math.floor(b)) * 10n ** 18n) : {level: 0, name: 'none'}; };
+    return meowTier(b); };
   const posts = Object.values(store?.posts || {}).filter(p => p && Date.parse(p.at) >= s && Date.parse(p.at) < e && !OWN.test(p.handle || ''))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const scored = posts.map(p => {

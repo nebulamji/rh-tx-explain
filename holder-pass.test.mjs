@@ -41,3 +41,49 @@ test('holder pass: tier, seniority, unlocks, staking off until switched on, and 
   assert.equal(s.tier.name, 'none'); assert.equal(s.unlocks.firstLookOnNewJobsMinutes, 0); assert.equal(s.staking.live, true);
   assert(s.next_steps.some(x => x.call?.tool === 'stake_kit_tx' && x.call.arguments.vault === '0x2'));
 });
+
+test('holder_pass reads the Cat count live for the exact wallet and fails closed when the read is unavailable', async () => {
+  const {default: worker} = await import('./worker.mjs');
+  const wallet = '0x' + 'c'.repeat(40), collection = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
+  const observedAt = new Date().toISOString();
+  const stored = {
+    'lastgood:holders': {observedAt, rows: []},
+    'lastgood:burns': {observedAt, rows: [], leaders: [], season: {n: 1}},
+  };
+  const original = globalThis.fetch;
+  let returned = '0x' + '1'.padStart(64, '0'), reads = 0, proofReady = false;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/api/city/holder')) return Response.json(proofReady ? {catPremium: true} : {});
+    reads++;
+    const batch = JSON.parse(init.body);
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0].method, 'eth_call');
+    assert.deepEqual(batch[0].params.map(x => x?.to ? {...x, to: x.to.toLowerCase()} : x),
+      [{to: collection, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']);
+    return Response.json([{id: 0, result: returned}]);
+  };
+  try {
+    const request = () => worker.fetch(new Request('https://example.com/holder-pass?address=' + wallet),
+      {USAGE: {get: async key => stored[key] ?? null, put: async () => {}}}, {waitUntil() {}});
+    const beforePages = await (await request()).json();
+    assert.equal(beforePages.tier.name, 'Member');
+    assert.equal(beforePages.catPerks, 'awaiting-holder-proof');
+    assert.equal(beforePages.unlocks.freePaidReadsPerDay, 0);
+    proofReady = true;
+    const cat = await (await request()).json();
+    assert.equal(cat.tier.name, 'Member');
+    assert.equal(cat.tier.by, '1 Cat');
+    assert.deepEqual(cat.next, {name: 'Player', hold: 100_000, toNext: 100_000});
+    assert.equal(cat.unlocks.freePaidReadsPerDay, 20);
+    assert.equal(cat.unlocks.meowsPerDay, 3);
+    assert.ok(cat.tiers.every(tier => tier.meowsPerDayBy === 'wallet + staked'));
+    assert.equal(cat.cats, 1);
+    assert.equal(cat.catRead, 'live');
+    returned = '0x';
+    const failed = await (await request()).json();
+    assert.equal(failed.tier.name, 'none');
+    assert.equal(failed.cats, null);
+    assert.equal(failed.catRead, 'unavailable');
+    assert.equal(reads, 3);
+  } finally { globalThis.fetch = original; }
+});
