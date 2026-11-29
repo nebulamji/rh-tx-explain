@@ -691,7 +691,8 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reas
     },
     send: (token, p) => orbioCall(deps, ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
-      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost, reasoning: reasoningOpt}))}),
+      // Codex P2: the cost cap can cut max_tokens below the asked thinking budget; the budget then shrinks so the text keeps room
+      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost, reasoning: reasoningOpt && reasoningOpt.max_tokens != null && reasoningOpt.max_tokens >= p.maxTokens ? {...reasoningOpt, max_tokens: Math.max(0, Math.floor(p.maxTokens / 2))} : reasoningOpt}))}),
     done: res => Array.isArray(res.j?.choices) && res.j.choices.length > 0}, deps);
   const j = res.j, answer = j.choices[0].message?.content ?? '', reasoning = Number(j.usage?.completion_tokens_details?.reasoning_tokens) || 0;
   // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
