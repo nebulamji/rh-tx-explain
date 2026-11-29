@@ -159,7 +159,12 @@ test('a requested old title starts one fresh read, while fresh titles and overla
   const {db, put} = fullTitlesDb(t);
   put(1, NOW - DAY - 1); put(2, NOW - DAY);
   let requests = 0;
-  const fetcher = async url => { requests++; return refreshResponse(url, NOW); };
+  const fetcher = async (url, init) => {
+    requests++;
+    assert.equal(init.cache, 'no-store');
+    assert.equal(new URL(url).searchParams.has('refresh_id'), false);
+    return titleResponse(1, NOW);
+  };
   const results = await Promise.all([1, 1, 2].map(id => refreshRequestedTitle(db, id, undefined, {now: NOW, fetcher})));
   assert.equal(requests, 1);
   assert.equal(results.filter(Boolean).length, 1);
@@ -192,7 +197,7 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
       if (id === 503) return titleResponse(id, Date.now());
       assert.equal(url.searchParams.get('fresh'), '1');
       refreshes.push(id);
-      return refreshResponse(url, Date.now());
+      return titleResponse(id, Date.now());
     }
     if (/rpc|thirdweb/.test(url.hostname) && init?.body) {
       const body = JSON.parse(init.body);
@@ -230,7 +235,7 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
 test('an explicit stale title can still read Pages if D1 cannot write the claim', async () => {
   const db = {prepare: () => ({bind: () => ({run: async () => {throw Error('D1 unavailable');}})})};
   let fetched = 0;
-  const fetcher = async url => { fetched++; return refreshResponse(url, NOW); };
+  const fetcher = async () => { fetched++; return titleResponse(1, NOW); };
   await assert.rejects(refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher}), /D1 unavailable/);
   assert.equal((await refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher, allowWithoutClaim: true})).agentId, 1);
   assert.equal(fetched, 1);

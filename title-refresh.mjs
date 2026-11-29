@@ -184,25 +184,28 @@ async function claimTitleRefresh(db, id, now, retryMs, maxAgeMs) {
   return r?.meta?.changes === 1;
 }
 
-async function fetchFreshTitle(id, fetcher, budget, now) {
+async function fetchFreshTitle(id, fetcher, budget, now, requireReceipt = false) {
   return readDeadline(budget, async signal => {
-    const nonce = crypto.randomUUID();
-    const response = await fetcher(`https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1&refresh_id=${nonce}`, {
+    const nonce = requireReceipt ? crypto.randomUUID() : null;
+    const url = `https://newjazzcity.pages.dev/api/public/agent?id=${id}&fresh=1`;
+    const response = await fetcher(nonce ? url + '&refresh_id=' + nonce : url, {
       cache: 'no-store', redirect: 'error', signal, headers: {accept: 'application/json'},
     });
     if (!response.headers.get('content-type')?.includes('application/json')) return {status: 'non-json'};
     const data = await readCapped(response), receipt = data?.refreshReceipt;
     if (response.status === 404) return {status: 'not-found'};
     if (response.status === 503 && !receipt) return {status: 'source-unavailable'};
+    const observed = Date.parse(data?.observedAt);
+    const live = data?.schema === 'njc-agent-title/v1' && data.chainId === 4663 && data.agentId === id &&
+      data.complete === true && !data.stored && observed >= now - 60_000;
+    if (!requireReceipt) return response.ok && live ? {status: 'live', title: data} : {status: 'invalid-title'};
     if (receipt?.id !== nonce || receipt?.agentId !== id) return {status: 'receipt-missing-or-mismatched'};
-    if (receipt.status === 'incomplete') return {status: 'incomplete', missing: (data.unavailable || []).flatMap(source => {
+    if (receipt.status === 'incomplete') return {status: 'incomplete', missing: (Array.isArray(data.unavailable) ? data.unavailable : []).flatMap(source => {
       if (typeof source === 'string' && source.startsWith('Priors credit for agent ')) return ['credit'];
       return ['allowances', 'balances', 'control'].includes(source) ? [source] : [];
     })};
     if (receipt.status === 'store-unconfirmed') return {status: 'pages-write-unconfirmed'};
-    const observed = Date.parse(data.observedAt);
-    if (!response.ok || receipt.status !== 'stored' || data.schema !== 'njc-agent-title/v1' || data.chainId !== 4663 ||
-        data.agentId !== id || data.complete !== true || data.stored || !(observed >= now - 60_000) ||
+    if (!response.ok || receipt.status !== 'stored' || !live ||
         !Number.isSafeInteger(receipt.observed) || receipt.observed < observed) return {status: 'invalid-title'};
     const {refreshReceipt, ...title} = data;
     return {status: 'stored', observed, title};
@@ -244,7 +247,7 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
       if (!await claimTitleRefresh(db, id, started, CRON_RETRY_MS, FULL_TITLE_MAX_AGE_MS)) continue;
       attempted++;
       nextStart = clock() + TITLE_SPACING_MS;
-      const result = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started);
+      const result = await fetchFreshTitle(id, fetcher, TITLE_FETCH_MS, started, true);
       if (result.status === 'stored') {
         const primary = db.withSession?.('first-primary') ?? db;
         const saved = await primary.prepare('SELECT observed FROM agent_titles WHERE id=?').bind(id).first();
