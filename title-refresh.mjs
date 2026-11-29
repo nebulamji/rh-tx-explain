@@ -196,8 +196,12 @@ async function fetchFreshTitle(id, fetcher, budget, now) {
   });
 }
 
-export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_MAX_AGE_MS, {now = Date.now(), fetcher = globalThis.fetch} = {}) {
-  if (!await claimTitleRefresh(db, id, now, REQUEST_RETRY_MS, maxAgeMs)) return null;
+export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_MAX_AGE_MS, {now = Date.now(), fetcher = globalThis.fetch, allowWithoutClaim = false} = {}) {
+  const claimed = await claimTitleRefresh(db, id, now, REQUEST_RETRY_MS, maxAgeMs).catch(error => {
+    if (allowWithoutClaim) return true;
+    throw error;
+  });
+  if (!claimed) return null;
   return fetchFreshTitle(id, fetcher, 27_000, now);
 }
 
@@ -205,11 +209,13 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
   const db = env.QDB;
   if (!db) return {attempted: 0, refreshed: 0};
   const deadline = clock() + CRON_WALL_MS;
+  // An unsuccessful source read rotates within its demand tier instead of camping at the head of the backlog.
   const {results} = await db.prepare(`SELECT t.id FROM agent_titles t
     LEFT JOIN title_meta demand ON demand.k = 'full_title_read:' || t.id
     LEFT JOIN title_meta attempt ON attempt.k = 'full_title_attempt:' || t.id
     WHERE t.observed < ? AND (attempt.v IS NULL OR CAST(attempt.v AS INTEGER) <= ?)
-    ORDER BY CASE WHEN CAST(demand.v AS INTEGER) >= ? THEN 0 ELSE 1 END, t.observed, t.id
+    ORDER BY CASE WHEN CAST(demand.v AS INTEGER) >= ? THEN 0 ELSE 1 END,
+      MAX(t.observed, COALESCE(CAST(attempt.v AS INTEGER), 0)), t.observed, t.id
     LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all();
   const rows = results || [];
   let attempted = 0, refreshed = 0, nextStart = 0;

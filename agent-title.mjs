@@ -68,7 +68,7 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     const live = await (managed ? readDeadline(timeoutMs, () => managed) : titleRead(src + '&fresh=1', true)).catch(() => null);
     if (live && live.complete !== false && live.verdict !== 'INCOMPLETE') { data = live; freshness = {observedAt: live.observedAt ?? null, ageMinutes: 0, refreshed: true, from: `a ${Math.round(age / 60)}h-old stored title`}; }
     else freshness = {observedAt: data.stored.observedAt ?? null, ageMinutes: age, stale: true,
-      warning: `This title is ${Math.round(age)} minutes old and the live refresh has not produced a complete title yet. Retry before relying on control, allowances or payments.`};
+      warning: `This title is ${Math.round(age / 60)} hours old and the live refresh has not produced a complete title yet. Retry before relying on control, allowances or payments.`};
   } else if (byId) freshness = {observedAt: data.stored?.observedAt ?? data.observedAt ?? null, ageMinutes: Number.isFinite(age) ? age : 0, refreshed: !data.stored};
   // A BrainChain worker's paid and refunded tasks, read from BrainChain itself; a failed read leaves the title as it is.
   const readBrainchain = () => coreFallback

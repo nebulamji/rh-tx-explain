@@ -2584,7 +2584,7 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
 const mcpTitle = (subject, env, ctx, options) => agentTitle(subject, {coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx), ...options,
   ...(env.QDB && {
     storedTitle: id => readDeadline(1000, () => localStoredTitle(env.QDB, id)),
-    refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs),
+    refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs, {allowWithoutClaim: true}),
     noteRead: id => noteTitleRead(env.QDB, id),
   })});
 const entryDeps = (env, ctx) => ({title: subject => mcpTitle(subject, env, ctx, {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES}), board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
@@ -3653,8 +3653,11 @@ export default {
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly
     ctx.waitUntil(refreshAirportChecks(env).catch(() => {})); // airport: outpost chain reads (Bittensor EVM, Elysium), at most hourly
     ctx.waitUntil(refreshTitles(env).catch(() => {})); // Refresh registry core rows separately from full title snapshots.
+    const titleRoundStarted = Date.now();
     ctx.waitUntil(refreshFullTitles(env).then(({attempted, refreshed}) => {
-      if (attempted && refreshed < attempted) console.warn('Full title refresh incomplete', {attempted, refreshed});
+      const result = {attempted, refreshed, wallMs: Date.now() - titleRoundStarted};
+      if (refreshed < attempted) console.warn('Full title refresh incomplete', result);
+      else if (attempted) console.log('Full title refresh complete', result);
     }).catch(() => console.warn('Full title refresh could not read its schedule.')));
     ctx.waitUntil(appendTransfers(env).catch(() => {})); // chain of title: new ERC-8004 transfers
     ctx.waitUntil(priceTransfers(env).catch(() => {})); // price at transfer: money in the same transaction as each change of hands

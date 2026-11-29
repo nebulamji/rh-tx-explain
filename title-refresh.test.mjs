@@ -112,10 +112,11 @@ const titleResponse = (id, now, complete = true) => Response.json({schema: 'njc-
 
 test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spare slots from the backlog', async t => {
   const {db, put} = fullTitlesDb(t), calls = [];
-  for (const [id, hours] of [[26026, 30], [11, 80], [12, 70], [13, 60], [14, 0], [15, 50]]) put(id, NOW - hours * HOUR);
+  for (const [id, hours] of [[26026, 30], [11, 80], [12, 70], [13, 60], [14, 0], [15, 50], [16, 90]]) put(id, NOW - hours * HOUR);
   for (const id of [26026, 13, 14, 15]) await noteTitleRead(db, id, NOW - 7 * DAY);
   await noteTitleRead(db, 12, NOW - 7 * DAY - 1);
   await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:15', String(NOW - 10 * 60_000)).run();
+  await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:16', String(NOW - HOUR)).run();
   const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async url => {
     const parsed = new URL(url), id = Number(parsed.searchParams.get('id'));
     calls.push(id);
@@ -124,8 +125,8 @@ test('cron prioritizes seven-day demand, breaks ties oldest first, and fills spa
     if (id === 26026) put(id, NOW);
     return titleResponse(id, NOW, id !== 11);
   }});
-  assert.deepEqual(calls, [13, 26026, 11, 12]);
-  assert.deepEqual(r, {attempted: 4, refreshed: 1});
+  assert.deepEqual(calls, [13, 26026, 11, 12, 16]);
+  assert.deepEqual(r, {attempted: 5, refreshed: 1});
 });
 
 test('full-title cron caps count and paces RPC load while prioritizing a recently read title', async t => {
@@ -196,4 +197,13 @@ test('MCP agent_title, market_entry and a warm cat_self record demand and refres
     assert.ok(Number((await db.prepare('SELECT v FROM title_meta WHERE k=?').bind('full_title_read:' + id).first())?.v) >= now, name);
   }
   assert.deepEqual(refreshes, [501, 502, 26026]);
+});
+
+test('an explicit stale title can still read Pages if D1 cannot write the claim', async () => {
+  const db = {prepare: () => ({bind: () => ({run: async () => {throw Error('D1 unavailable');}})})};
+  let fetched = 0;
+  const fetcher = async () => { fetched++; return titleResponse(1, NOW); };
+  await assert.rejects(refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher}), /D1 unavailable/);
+  assert.equal((await refreshRequestedTitle(db, 1, undefined, {now: NOW, fetcher, allowWithoutClaim: true})).agentId, 1);
+  assert.equal(fetched, 1);
 });
