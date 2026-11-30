@@ -23,7 +23,7 @@ export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put
 const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
 export const FIRST_ANSWER_RULES = [
   'When someone asks what they can do with New Jazz City, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
-  'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. The only command to show is the matching basic install line, such as npx jazzcat connect claude. The public pair page is the link to give for pairing.',
+  'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic install command is for public reads.',
   'If you need to know which Cat, ask “Which Cat?” or offer to look up the person’s Cats from the wallet that holds them. Use the wallet when available. Never search local files to identify a Cat. Never ask the person to use a specific number format or paste a pairing token into chat.',
   'Show dates and times in Eastern Time, with a 12-hour clock and AM or PM.',
 ].join(' ');
@@ -36,18 +36,12 @@ export const HOLDER_TOOLS = [
   {name: 'cat_act', what: 'Prepare a step from your Cat’s own wallet for you to send.'},
 ];
 export const PAIR_STEP = `Pair at ${PAIR_URL} with the wallet that holds your Cat. Sign one message to sign in. It takes no gas and moves no funds.`;
-export const HOLDER_CLIENTS = {
-  'Claude Code': 'npx jazzcat connect claude --holder',
-  Codex: 'npx jazzcat connect codex --holder',
-  Cursor: 'npx jazzcat connect cursor --holder',
-};
 const holderToolLines = () => HOLDER_TOOLS.map(({name, what}) => `- ${name} (needs your Cat paired on jazzcats): ${what}`);
 export const HOLDER_SETUP = [
-  `Use this private setup if the installer cannot add the holder connection. Keep the token out of shell commands, chats and project files. Restart the client after setup.`,
+  `Start at the pairing page. These are private setup details for the client. Keep the token out of shell commands, chats and project files. Restart the client after setup.`,
   `- Claude Code: add mcpServers.jazzcats to the user’s active config, usually ~/.claude.json or .claude.json under CLAUDE_CONFIG_DIR. If Claude uses a legacy .config.json in its config directory, edit that file. Set type "http", url "${HOLDER_MCP_URL}", and headers {"Authorization":"Bearer <the holder token>"}.`,
   `- Cursor: add mcpServers.jazzcats to ~/.cursor/mcp.json with url "${HOLDER_MCP_URL}" and headers {"Authorization":"Bearer <the holder token>"}.`,
   `- Codex: supply JAZZCAT_HOLDER_TOKEN through private environment and run codex mcp add jazzcats --url ${HOLDER_MCP_URL} --bearer-token-env-var JAZZCAT_HOLDER_TOKEN. Only the variable name goes in the command.`,
-  `The reviewed jazzcat 1.0.1+ installer sets this up with the --holder option and a private prompt. It is separate from the public New Jazz City connection.`,
 ].join('\n');
 export const HOLDER_CATALOG = [
   HOLDER_LEAD, PAIR_STEP, FIRST_ANSWER_RULES, 'When you are paired, ask “What can my Cat do?” or “Put my Cat to work.”',
@@ -62,7 +56,9 @@ export function brief() {
     '“What can my Cat do?”', '“Put my Cat to work.”', '“What has my Cat earned this week?”', '“Find me a paid job my Cat can do.”',
     '', '## Anyone can read',
     'Anyone can read a Cat’s record, check an agent before paying, see City jobs and look up a wallet’s perks.',
-    PAYOUT_CHECK, '', FIRST_ANSWER_RULES,
+    PAYOUT_CHECK, '',
+    '**Usage counts.** We count MCP use by day without storing raw IP addresses, User-Agent strings or wallet addresses. Cleanup keeps temporary caller hashes for the current UTC date and the previous two.',
+    '', FIRST_ANSWER_RULES,
   ].join('\n');
 }
 export function referenceBrief(origin) {
@@ -105,6 +101,6 @@ export function referenceBrief(origin) {
     `Every tool carries MCP annotations (readOnlyHint, destructiveHint). Tools that prepare a transaction, a signature or a change are listed only when you opt in: connect to ${origin}/mcp?actions=on, or send the header x-njc-actions: on. Called by name without the opt-in, such a tool still runs for now and says it will need it; once enforcement is on, it is refused. New Jazz City never signs for you: action tools hand back unsigned plans or texts to sign, and a few (cat_portal's enter, taking and delivering City Jobs) pass on a request you signed yourself.`,,
     ``,
     `## Usage counts`,
-    `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Hashes, their marks and the salts are deleted after 2 days. New Jazz City's own traffic is counted apart.`
+    `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Cleanup keeps hashes, marks and salts for the current UTC date and the previous two. New Jazz City's own traffic is counted apart.`
   ].join('\n');
 }
