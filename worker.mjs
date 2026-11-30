@@ -3643,7 +3643,7 @@ async function routeRequest(req, env, ctx) {
             // pool through Uniswap's published contracts (jazz-v4.mjs). Bad arguments still fail above, before any route.
             if (e?.status !== 503) throw e; // only 'unavailable' (no QHooks plan, or no ETH price for a usdg buy) falls through
             const call = async (to, data, block = 'latest') => (await rpcBatch([['eth_call', [{to, data}, block]]], OFFICIAL))[0];
-            const blockNumber = async () => (await rpcBatch([['eth_blockNumber', []]], OFFICIAL))[0];
+            const blockNumber = async () => { const b = (await rpcBatch([['eth_blockNumber', []]], OFFICIAL))[0]; return typeof b === 'string' ? b : null; }; // null: refused in jazzBuyV4
             r = await jazzBuyV4({usdgAtoms: a.eth == null ? parseJazzUsdg(String(a.usdg)) : null, ethWei: a.eth != null ? parseJazzEth(String(a.eth)) : null,
               trader: String(a.trader || '').toLowerCase(), slippageBps: a.slippageBps ?? 100}, {call, blockNumber});
           }

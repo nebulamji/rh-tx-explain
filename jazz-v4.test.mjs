@@ -76,4 +76,7 @@ test('refusals: one amount, an exact trader, slippage 0-500', async () => {
   await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: 'ABAB'}, {call}), /trader/);
   await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T, slippageBps: 501}, {call}), /slippageBps/);
   assert.equal(fmt(46223267915917478355005n, 18), '46,223.267915');
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T}, {call, blockNumber: async () => null}), /did not give a block/, 'no block, no plan');
+  const tiny = await jazzBuyV4({ethWei: 1_900_000_000_000n, trader: T}, {call, now: () => NOW});
+  assert.match(tiny.transactions[0].what, /for exactly 0\.0000019 ETH/, 'the exact ETH, not truncated');
 });

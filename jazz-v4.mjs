@@ -88,6 +88,8 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
   if (!/^0x[0-9a-f]{40}$/.test(trader) || /^0x0{40}$/.test(trader)) throw Error('Exact nonzero trader address required');
   if (!Number.isSafeInteger(slippageBps) || slippageBps < 0 || slippageBps > 500) throw Error('slippageBps must be an integer from 0 to 500');
   const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), block = await blockNumber();
+  // Every read pins to this block; without a real one there is no plan (Codex b160747 P2).
+  if (block !== 'latest' && !/^0x[0-9a-f]+$/i.test(String(block))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
   let usdgIn = usdgAtoms, ethLeg = null;
   if (ethWei != null) {
     const usdgOut = await quoteV3EthToUsdg(call, ethWei, block);
@@ -124,7 +126,7 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
     const pathEnc = bytes(path);
     const v3 = '0x' + wa(ADDRESS_THIS) + w(ethWei) + w(BigInt(ethLeg.usdgMinimum)) + w(6 * 32) + w(0) + w(6 * 32 + pathEnc.length / 2) + pathEnc + w(0);
     transactions = [tx(ROUTER, execute([CMD.WRAP_ETH, CMD.V3_SWAP_EXACT_IN, CMD.V4_SWAP], [wrap, v3, v4], deadline), ethWei,
-      `Buy at least ${fmt(minOut, 18)} $JAZZ for ${fmt(ethWei, 18)} ETH (ETH to USDG, then USDG to $JAZZ on $JAZZ's pool), in one transaction`)];
+      `Buy at least ${fmt(minOut, 18)} $JAZZ for exactly ${fmtExact(ethWei, 18)} ETH (ETH to USDG, then USDG to $JAZZ on $JAZZ's pool), in one transaction`)];
   }
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'uniswap-v4-direct', graduated: true,
     why: 'Buys official $JAZZ on its own pool through Uniswap\'s published Robinhood Chain contracts.',
@@ -136,6 +138,11 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
     inPlainWords: `Pons's pool hook takes about ${hookPct}% of a $JAZZ buy (an estimate from live quotes). At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
     transactions, execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
     warning: `Unsigned preparation only. Check chain 4663, the amounts and the minimum output in your signer, simulate, then sign in order. Official $JAZZ is ${JAZZ} and USDG is ${USDG}: fake USDG tokens exist, so check every full address before you approve. The plan expires at its deadline; re-request after that.`};
+}
+// The exact amount a wallet is asked to send (no truncation): Codex b160747 P2.
+export function fmtExact(atoms, dec) {
+  const s = BigInt(atoms).toString().padStart(dec + 1, '0'), i = s.slice(0, -dec), f = s.slice(-dec).replace(/0+$/, '');
+  return Number(i).toLocaleString('en-US') + (f ? '.' + f : '');
 }
 export function fmt(atoms, dec) {
   const s = BigInt(atoms).toString().padStart(dec + 1, '0'), i = s.slice(0, -dec), f = s.slice(-dec).replace(/0+$/, '');
