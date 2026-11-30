@@ -37,7 +37,7 @@ async function nomadRow(b, now) {
   return {board: NOMAD_BOARD, title: b.title.slice(0, 300), termsHash,
     pay: /^\d{1,12}(?:\.\d{1,6})?$/.test(amount) && /^[A-Z0-9]{1,12}$/.test(token) ? amount + ' ' + token : 'See bounty',
     url: NOMAD + '/bounties/' + b.id, since: new Date(opens).toISOString(), closes: new Date(closes).toISOString(),
-    take: 'Nomad requires the entrant wallet to be linked before signing an entry. Check the bounty rules at the source.'};
+    take: 'Your Cat takes the job when it can do the work. Check the bounty rules at the source.'};
 }
 
 export async function nomadRows(fetcher, now) {

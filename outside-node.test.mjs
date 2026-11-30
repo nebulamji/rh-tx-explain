@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
+import {outsideNodeRound, prizeSplit} from './outside-node.mjs';
+import {NOMAD, NOMAD_BOARD} from './outside-work.mjs';
+
+test('the node takes one claim through confirmed entry, work, hand-in, award and Bull payment', async () => {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec('CREATE TABLE city_cats(cat INTEGER, holder TEXT, control TEXT, grant_json TEXT, expires INTEGER, active INTEGER)');
+  const db = {prepare: (statement, args = []) => ({
+    statement, bind: (...values) => db.prepare(statement, values),
+    all: async () => ({results: sql.prepare(statement).all(...args)}),
+    first: async () => sql.prepare(statement).get(...args),
+    run: async () => ({changes: sql.prepare(statement).run(...args).changes}),
+  }), batch: async list => {
+    const results = [];
+    for (const item of list) results.push(await (/^SELECT/i.test(item.statement) ? item.all() : item.run()));
+    return results;
+  }};
+  const now = Date.now();
+  const holder = '0x' + 'b'.repeat(40), wallet = '0x' + 'c'.repeat(40), control = '0x' + 'd'.repeat(64);
+  const cat = {cat: 3, holder, control, grant_json: '{}', expires: Math.floor(now / 1000) + 3600};
+  sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?,1)').run(cat.cat, holder, control, cat.grant_json, cat.expires);
+  const id = 'verify-published-proof', termsHash = 'a'.repeat(64);
+  const rows = [{board: NOMAD_BOARD, url: NOMAD + '/bounties/' + id, termsHash, closes: new Date(now + 3600_000).toISOString()}];
+  const options = {rows, candidates: [{...cat, cat: 4, house: true}, cat], now, current: async () => true, holder: async () => true,
+    walletOf: async () => wallet, feeBps: async () => 200};
+  const calls = [];
+  let rev = null;
+  const binding = {fetch: async (url, init) => {
+    const phase = url.split('/').at(-1), body = JSON.parse(init.body);
+    assert.equal(body.nodeCat, 1);
+    if (phase === 'ready') return Response.json({capable: true, idempotent: true, revisionGuard: true, nodeCat: 1});
+    if (phase === 'capability') return Response.json({capable: true, revision: rev});
+    assert.equal(body.cat, 3);
+    assert.equal(body.payee, wallet);
+    assert.equal(body.receipts.revision, rev);
+    assert.equal(init.redirect, 'manual');
+    calls.push(phase);
+    const receipt = '0x' + 'e'.repeat(64);
+    if (phase === 'award') return Response.json({confirmed: true, phase, receipt, asset: 'JAZZ', amount: '10000'});
+    if (phase === 'payment') {
+      assert.deepEqual(body.split, {gross: '10000', fee: '200', net: '9800'});
+      assert.equal(body.feeDestination, 'burn');
+      return Response.json({confirmed: true, phase, receipt, rail: 'Bull', payee: wallet, amount: '9800', fee: '200', feeReceipt: receipt});
+    }
+    return Response.json({confirmed: true, phase, receipt});
+  }};
+  const env = {QDB: db, OUTSIDE_NODE_ENTRIES: 'on', OUTSIDE_NODE_TERMS: JSON.stringify({[id]: termsHash}), OUTSIDE_NODE_OPERATOR: binding};
+  assert.deepEqual(await outsideNodeRound({...env, OUTSIDE_NODE_ENTRIES: 'off'}, options), []);
+  assert.deepEqual(await outsideNodeRound(env, options), [], 'no source revision means no claim');
+  rev = '"fixture-revision"';
+  assert.deepEqual(await outsideNodeRound(env, {...options, holder: async () => false}), [], 'first look requires holder status');
+  assert.deepEqual(await outsideNodeRound(env, options), [{cat: 3, phase: 'claim', text: 'Your Cat takes the job.'}]);
+  sql.prepare('UPDATE city_cats SET grant_json=?').run('{"replaced":true}');
+  assert.deepEqual(await outsideNodeRound(env, options), [], 'a replaced grant cannot enter');
+  sql.prepare('UPDATE city_cats SET grant_json=?').run(cat.grant_json);
+  for (const phase of ['entry', 'work', 'hand-in', 'award', 'payment']) {
+    const [result] = await outsideNodeRound(env, options);
+    assert.equal(result.phase, phase);
+  }
+  assert.deepEqual(await outsideNodeRound(env, options), []);
+  assert.deepEqual(calls, ['entry', 'work', 'hand-in', 'award', 'payment']);
+  assert.equal(prizeSplit('100', 2001), null);
+});

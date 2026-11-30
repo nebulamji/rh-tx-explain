@@ -1,0 +1,121 @@
+import {FIRST_LOOK_MS} from './work-board.mjs';
+import {NOMAD, NOMAD_BOARD, observeOutside, outsideKey} from './outside-work.mjs';
+import {readDeadline} from './read-deadline.mjs';
+
+const address = /^0x[0-9a-f]{40}$/i;
+const hash = /^0x[0-9a-f]{64}$/i;
+const termsHash = /^[a-f0-9]{64}$/;
+const slug = /^[a-z0-9-]{1,100}$/;
+const prefix = NOMAD + '/bounties/';
+const stages = ['claim', 'entry', 'work', 'hand-in', 'award', 'payment'];
+const readOnly = new Set(['moving-day-take-your-agent-to-tokyo-kkt3', 'pay-a-stoa-agent-service-gaslessly-with--8whb']);
+const schema = `CREATE TABLE IF NOT EXISTS city_node_jobs (
+  listing TEXT PRIMARY KEY, terms TEXT NOT NULL, cat INTEGER NOT NULL, payee TEXT NOT NULL,
+  holder TEXT NOT NULL, control TEXT NOT NULL, grant_json TEXT NOT NULL, expires INTEGER NOT NULL,
+  phase TEXT NOT NULL, receipts TEXT NOT NULL, updated INTEGER NOT NULL
+)`;
+
+async function callOperator(operator, route, payload) {
+  return readDeadline(6000, async signal => {
+    const res = await operator.fetch('https://operator.internal/city-outside/' + route, {
+      method: 'POST', redirect: 'manual', signal, headers: {'content-type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    return res.ok ? await res.json() : null;
+  }).catch(() => null);
+}
+
+export function prizeSplit(amount, bps) {
+  if (typeof amount !== 'string' || !/^[1-9]\d{0,77}$/.test(amount) || !Number.isInteger(bps) || bps < 0 || bps > 2000) return null;
+  const gross = BigInt(amount), fee = gross * BigInt(bps) / 10_000n;
+  return {gross: String(gross), fee: String(fee), net: String(gross - fee)};
+}
+
+async function roundFee() {
+  return readDeadline(6000, async signal => {
+    const r = await fetch('https://newjazzcity.pages.dev/api/city/economics', {redirect: 'manual', signal});
+    return r.ok ? (await r.json()).feeBps : null;
+  }).catch(() => null);
+}
+
+async function advance(db, operator, job, feeBps, current) {
+  const i = stages.indexOf(job.phase);
+  if (i < 0 || i >= stages.length - 1) return null;
+  const target = stages[i + 1], receipts = JSON.parse(job.receipts);
+  if (target === 'entry') {
+    const active = await db.prepare(`SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=?
+      AND grant_json=? AND expires=? AND active=1 AND expires>CAST(strftime('%s','now') AS INTEGER)`)
+      .bind(job.cat, job.holder, job.control, job.grant_json, job.expires).first();
+    if (!active || !await current(job)) return null;
+  }
+  const prize = receipts.award;
+  const split = target === 'payment' ? prizeSplit(prize?.amount, await feeBps()) : null;
+  if (target === 'payment' && !split) return null;
+  const result = await callOperator(operator, target, {
+    idempotencyKey: 'nomad:' + job.listing + ':' + target,
+    nodeCat: 1, listing: job.listing, termsHash: job.terms, cat: job.cat, payee: job.payee, receipts,
+    ...(split ? {split, feeDestination: prize.asset === 'JAZZ' ? 'burn' : 'city', rail: 'Bull'} : {}),
+  });
+  if (result?.confirmed !== true || result.phase !== target || !hash.test(result.receipt || '')) return null;
+  const receipt = {receipt: result.receipt};
+  if (target === 'award') {
+    if (!['USDG', 'JAZZ'].includes(result.asset) || !prizeSplit(result.amount, 0)) return null;
+    Object.assign(receipt, {asset: result.asset, amount: result.amount});
+  }
+  if (target === 'payment') {
+    if (result.rail !== 'Bull' || result.payee?.toLowerCase() !== job.payee || result.amount !== split.net ||
+        result.fee !== split.fee || (split.fee !== '0' && !hash.test(result.feeReceipt || ''))) return null;
+    Object.assign(receipt, {amount: result.amount, ...(split.fee === '0' ? {} : {feeReceipt: result.feeReceipt})});
+  }
+  receipts[target] = receipt;
+  const update = await db.prepare('UPDATE city_node_jobs SET phase=?, receipts=?, updated=? WHERE listing=? AND phase=?')
+    .bind(target, JSON.stringify(receipts), Date.now(), job.listing, job.phase).run();
+  return (update.meta?.changes ?? update.changes) ? {cat: job.cat, phase: target, receipt: result.receipt} : null;
+}
+
+export async function outsideNodeRound(env, {rows, candidates, current, holder, walletOf, feeBps = roundFee, now = Date.now()}) {
+  const operator = env.OUTSIDE_NODE_OPERATOR;
+  if (env.OUTSIDE_NODE_ENTRIES !== 'on' || !operator || !env.QDB) return [];
+  const db = typeof env.QDB.withSession === 'function' ? env.QDB.withSession('first-primary') : env.QDB;
+  const readiness = await callOperator(operator, 'ready', {nodeCat: 1, source: 'nomad'});
+  if (readiness?.capable !== true || readiness.idempotent !== true || readiness.revisionGuard !== true || readiness.nodeCat !== 1) return [];
+  await db.prepare(schema).run();
+  const report = [];
+  const existing = (await db.prepare("SELECT * FROM city_node_jobs WHERE phase<>'payment' ORDER BY updated LIMIT 2").all()).results;
+  for (const job of existing) {
+    const result = await advance(db, operator, job, feeBps, current);
+    if (result) report.push(result);
+  }
+
+  let approved;
+  try { approved = JSON.parse(env.OUTSIDE_NODE_TERMS || '{}'); } catch { return report; }
+  if (!approved || typeof approved !== 'object' || Array.isArray(approved)) return report;
+  const ready = rows.filter(row => row.board === NOMAD_BOARD && row.url?.startsWith(prefix) &&
+    termsHash.test(row.termsHash || '') && approved[row.url.slice(prefix.length)] === row.termsHash &&
+    Date.parse(row.closes) > now + 120_000);
+  if (!ready.length || !candidates.length) return report;
+  const firstSeen = await observeOutside(db, ready, now);
+  const ranked = [...candidates].sort((a, b) => Number(!!a.house) - Number(!!b.house));
+  for (const row of ready.slice(0, 2)) {
+    const listing = row.url.slice(prefix.length), first = firstSeen.get(outsideKey(row));
+    if (!slug.test(listing) || readOnly.has(listing) || !Number.isSafeInteger(first) || await db.prepare('SELECT 1 FROM city_node_jobs WHERE listing=?').bind(listing).first()) continue;
+    for (const candidate of ranked) {
+      const qualifies = now - first >= FIRST_LOOK_MS || await holder(candidate);
+      if (!qualifies || !await current(candidate)) continue;
+      const payee = await walletOf(candidate.cat);
+      if (!address.test(payee || '') || /^0x0{40}$/i.test(payee)) continue;
+      const ready = await callOperator(operator, 'capability', {nodeCat: 1, listing, termsHash: row.termsHash, cat: candidate.cat, payee});
+      if (ready?.capable !== true || !/^"[!#-~]{1,200}"$/.test(ready.revision || '') || !await current(candidate)) continue;
+      const result = await db.prepare(`INSERT OR IGNORE INTO city_node_jobs
+        SELECT ?,?,?,?,?,?,?,?,'claim',?,? WHERE EXISTS (
+          SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND grant_json=? AND expires=? AND active=1
+        ) AND NOT EXISTS (SELECT 1 FROM city_node_jobs WHERE cat=? AND phase<>'payment')`)
+        .bind(listing, row.termsHash, candidate.cat, payee.toLowerCase(), candidate.holder, candidate.control, candidate.grant_json, candidate.expires,
+          JSON.stringify({revision: ready.revision}), now, candidate.cat, candidate.holder,
+          candidate.control, candidate.grant_json, candidate.expires, candidate.cat).run();
+      if (result.meta?.changes ?? result.changes) report.push({cat: candidate.cat, phase: 'claim', text: 'Your Cat takes the job.'});
+      break;
+    }
+  }
+  return report;
+}

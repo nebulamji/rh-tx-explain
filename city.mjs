@@ -293,8 +293,8 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         // awaits above can outlast the deadline); it counts as taken only if it landed.
         // the deadline is compared with the database's own clock when the insert runs (Codex P2)
         // and only for the very enrollment this round checked (same expiry, holder and control), never one that replaced it
-        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)
-          ${protectReservations ? `AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=city_cats.cat AND ${OUTSIDE_BUSY_SQL})` : ''}`;
+        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)${
+          protectReservations ? ` AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=city_cats.cat AND ${OUTSIDE_BUSY_SQL})` : ''}`;
         const ins = await db.prepare(`INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (${still})`)
           .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, ...enrollmentArgs(c)).run();
         if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) {

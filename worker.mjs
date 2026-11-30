@@ -51,7 +51,6 @@ button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;borde
 <button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
 <p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
 }
-import {tierOf} from './tiers.mjs';
 import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
@@ -95,7 +94,10 @@ import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile,
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
-import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn, outsideRound} from './outside-work.mjs';
+import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn} from './outside-work.mjs';
+import {manualCityRound} from './city-manual.mjs';
+import {outsideNodeRound} from './outside-node.mjs';
+import {tierOf} from './tiers.mjs';
 import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
@@ -2972,6 +2974,9 @@ export function setGlobals(env) {
 // Every request goes through routeRequest; POST /mcp is wrapped by the privacy-preserving usage counts (telemetry.mjs).
 async function routeRequest(req, env, ctx) {
     setGlobals(env);
+    if (new URL(req.url).pathname === '/internal/city/round') {
+      return manualCityRound(req, env, () => runCityWork(env, refreshWork(env).catch(() => null)));
+    }
     const url = new URL(req.url);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
@@ -4021,6 +4026,24 @@ export async function mcpFairUse(req, env) {
   return {ok, policy: `${MCP_POLICY.limit};w=${MCP_POLICY.windowSeconds}`};
 }
 const withPolicy = (res, policy) => { const h = new Headers(res.headers); h.set('RateLimit-Policy', policy); return new Response(res.body, {status: res.status, statusText: res.statusText, headers: h}); };
+async function runCityWork(env, work) {
+  const outside = outsideOn(env) ? async deps => {
+    const snapshot = await work;
+    const rows = projectWorkBoard(snapshot, {sourceIds: true}).jobs;
+    if (rows.length) await observeOutside(env.QDB, rows);
+    const available = new Set(rows.map(outsideKey));
+    const eligible = (snapshot?.jobs || []).filter(row => available.has(outsideKey(row)));
+    const holder = async ({holder: address}) => {
+      const [cats, jazz] = await Promise.all([
+        liveTokenBalance('rh', GENESIS, address),
+        liveTokenBalance('rh', OFFICIAL_JAZZ, address),
+      ]);
+      return BigInt(cats ?? 0) > 0n || tierOf(jazz ?? 0).level > 0;
+    };
+    return outsideNodeRound(env, {...deps, rows: eligible, holder});
+  } : undefined;
+  return cityRound(env, {run: PAID_RUN, catWallet, outside});
+}
 export default {
   async fetch(req, env, ctx) {
     const fair = await mcpFairUse(req, env);
@@ -4035,23 +4058,7 @@ export default {
     if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
     const work = refreshWork(env).catch(() => null);
     ctx.waitUntil(work);
-    const outside = outsideOn(env) ? async deps => {
-      const snapshot = await work;
-      const rows = projectWorkBoard(snapshot, {sourceIds: true}).jobs;
-      if (rows.length) await observeOutside(env.QDB, rows);
-      const allowedRows = new Map(rows.map(row => [outsideKey(row), row]));
-      const entries = (snapshot?.jobs || []).filter(row => allowedRows.has(outsideKey(row)));
-      const holder = async ({holder: address}) => {
-        const [cats, jazz] = await Promise.all([
-          liveTokenBalance('rh', GENESIS, address),
-          liveTokenBalance('rh', OFFICIAL_JAZZ, address),
-        ]);
-        // A live Cat earns Member access. A liquid balance can independently prove the same tier.
-        return BigInt(cats ?? 0) > 0n || tierOf(jazz ?? 0).level > 0;
-      };
-      return outsideRound(env, {...deps, rows: entries, holder, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
-    } : undefined;
-    ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet, outside}));
+    ctx.waitUntil(runCityWork(env, work));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly
     ctx.waitUntil(refreshAirportChecks(env).catch(() => {})); // airport: outpost chain reads (Bittensor EVM, Elysium), at most hourly
     ctx.waitUntil(refreshTitles(env).catch(() => {})); // Refresh registry core rows separately from full title snapshots.
