@@ -250,3 +250,75 @@ test('round 2: unwatched pools are evicted after 6 hours; seeds and watched pool
   h.tick(7 * 3600_000); h.doo.evict();
   assert.deepEqual([...h.doo.tracked].sort(), [JAZZ_POOL, kept].sort());
 });
+
+test('round 3: a refused live read is split and the cursor stops at what was read; marks behind the cursor repair after restart; caches stay bounded', async () => {
+  const T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const a = {rpc: (m, p) => {
+    if (m === 'eth_blockNumber') return '0x' + (1400).toString(16);
+    if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + Number(BigInt(p[0]))).toString(16)};
+    if (m === 'eth_getLogs') {
+      const from = Number(BigInt(p[0].fromBlock)), to = Number(BigInt(p[0].toBlock));
+      if (to - from > 150) throw Object.assign(Error('query returned more than 10000 results'), {rpc: true});
+      if (from > 1300) throw Object.assign(Error('header not found'), {rpc: true});
+      return p[0].address === PM && from <= 1250 && to >= 1250 ? [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 1250, 0)] : [];
+    }
+    return null;
+  }, dex: () => ({pairs: []})};
+  const store = new Map();
+  const doo = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map(k.filter(x => store.has(x)).map(x => [x, store.get(x)])) : store.get(k)), put: async o => { for (const [k, v] of Object.entries(o)) store.set(k, v); },
+    getAlarm: async () => null, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async (u, init) => {
+    const body = JSON.parse(init.body);
+    return Response.json(body.map(c => { try { return {jsonrpc: '2.0', id: c.id, result: a.rpc(c.method, c.params)}; } catch (e) { return {jsonrpc: '2.0', id: c.id, error: {message: e.message}}; } }));
+  }});
+  await doo.ready;
+  doo.cursor = 1000; doo.tracked.add(JAZZ_POOL); doo.candles.set(JAZZ_POOL, {}); doo.upTo.set(JAZZ_POOL, 1000);
+  await doo.tick();
+  assert.ok(doo.cursor >= 1250 && doo.cursor <= 1300, `the cursor stopped inside what was read (${doo.cursor})`);
+  assert.equal(doo.trades.get(JAZZ_POOL).length, 1);
+  assert.equal(doo.upTo.get(JAZZ_POOL), doo.cursor);
+  // restart with a pool mark behind the saved cursor: it is queued for repair
+  store.set('tracked', [JAZZ_POOL]); store.set('cursor', 2000); store.set('u:' + JAZZ_POOL, 1500);
+  const again = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map(k.filter(x => store.has(x)).map(x => [x, store.get(x)])) : store.get(k)), put: async () => {}, getAlarm: async () => null, setAlarm: async () => {}},
+    blockConcurrencyWhile: f => f()}, {});
+  await again.ready;
+  assert.ok(again.lag.has(JAZZ_POOL));
+  // bounded caches
+  for (let i = 0; i < 2500; i++) again.tokenPool.set('0x' + i.toString(16).padStart(40, '0'), {pool: null, at: Date.now()});
+  again.prune();
+  assert.ok(again.tokenPool.size <= 2000);
+});
+
+test('round 3: a cost basis older than the live balance is unknown', async () => {
+  const h = harness({rpc: (m) => (m === 'eth_getBalance' ? '0x0' : m === 'eth_call' ? '0x' + w(5n * 10n ** 18n) : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), positions: {[JAZZ]: {amount: 10, cost: 1, realized: 0, unpricedMoves: 0}}})};
+  h.doo.candles.set(JAZZ_POOL, {'1m': [[0, 1, 1, 1, 0.5, 0, 1]]});
+  const n = await h.doo.catNow(7);
+  const j = n.positions.find(x => x.token === JAZZ);
+  assert.equal(j.amount, 5); assert.equal(j.costUsd, null, 'moved since the backfill: unknown, not a fake loss'); assert.equal(j.unrealizedUsd, null);
+});
+
+test('calls feed: sealed, revealed and settled events, outcomes only, pushed to call viewers and served by seq', async () => {
+  const {callEvent, CALL_BOOK} = await import('./charts-live.mjs');
+  const by = '0x000000000000000000000000ff122dfec6029510aa36996ec6f5a67c84d75bdb';
+  const sealed = {address: CALL_BOOK, topics: [TOPIC.sealed, '0x' + w(101n), by], data: data(0, 3, 1796070000, 0), blockNumber: '0x10', logIndex: '0x0', transactionHash: '0x' + 'aa'.repeat(32)};
+  const scored = {address: CALL_BOOK, topics: [TOPIC.scored, '0x' + w(101n), '0x' + w(4n)], data: data(2, 7, -100, 55, 1), blockNumber: '0x11', logIndex: '0x0', transactionHash: '0x' + 'bb'.repeat(32)};
+  const forfeit = {...scored, data: data(1, 7, -100, 0, 0)};
+  assert.deepEqual(callEvent(sealed, 1).type, 'sealed'); assert.equal(callEvent(sealed, 1).house, true); assert.equal(callEvent(sealed, 1).calls, 3); assert.equal(callEvent(sealed, 1).mode, 'paper');
+  const e = callEvent(scored, 2);
+  assert.equal(e.cat, 4); assert.equal(e.outcome, 'wrong'); assert.equal(e.index, 2);
+  assert.ok(!('asset' in e) && !('up' in e) && !('size' in e) && !('moveBps' in e), 'no strategy in the feed');
+  assert.equal(callEvent(forfeit, 3).outcome, 'forfeit');
+  assert.equal(callEvent({...scored, data: '0x1234'}, 3), null);
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const sent = [];
+  h.doo.sockets.set({send: m => sent.push(JSON.parse(m))}, {pools: new Set(), cats: new Set(), trending: false, calls: true});
+  h.doo.call(sealed, 1); h.doo.call(scored, 2);
+  assert.deepEqual(sent.map(x => `${x.type}:${x.event}:${x.seq}`), ['call:sealed:1', 'call:settled:2']);
+  const r = await (await h.doo.fetch(new Request('https://x.test/charts/calls?since=1'))).json();
+  assert.equal(r.items.length, 1); assert.equal(r.items[0].outcome, 'wrong');
+  h.doo.env.USAGE = {get: async k => (k === 'calls:ranking' ? {window: {}, board: {status: 'empty', ranked: [], building: [], pending: []}} : {board: {ranked: [{cat: 4, n: 60, rank: 1}], building: [], pending: []}})};
+  const c = await (await h.doo.fetch(new Request('https://x.test/charts/calls/cat/4'))).json();
+  assert.equal(c.season.status, 'empty'); assert.equal(c.season.row, null); assert.equal(c.allCalls.row.rank, 1); assert.equal(c.recent.length, 1);
+});
