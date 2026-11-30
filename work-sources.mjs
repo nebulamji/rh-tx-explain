@@ -24,7 +24,11 @@ export function clausStale(t, now = Date.now()) {
   const wk = String(t.input?.title || '').match(/\bweek\s+(\d{1,2})\b/i)?.[1];
   return !!wk && Number(wk) < isoWeek(new Date(now)) && Number.isFinite(at) && new Date(at).getUTCFullYear() === new Date(now).getUTCFullYear();
 }
-const iso = v => { const t = typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+const iso = v => {
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  const date = new Date(typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v));
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+};
 const hex = b => '0x' + [...b].map(x => x.toString(16).padStart(2, '0')).join(''), unhex = h => Uint8Array.from(String(h).replace(/^0x/, '').match(/../g) || [], x => parseInt(x, 16));
 
 async function getJson(url, fetcher, init = {}) {
@@ -52,9 +56,10 @@ const SOURCES = [
     const [jobs, opp, pay] = await Promise.all([read('jobs'), read('opportunities'), payouts.catch(() => null)]);
     const rows = [...(jobs.jobs || []).filter(x => x.available && (!outside || x.status === 'open') && ![x.params?.t?.untrustedText, x.kind, x.description].some(disallowedWork)).map(x => ({
         board: 'Tokyo Futuro', title: clip(x.params?.t?.untrustedText || x.kind, 300) || 'Tokyo job ' + x.id, pay: clip(x.rewardDisplay, 60), url: TOKYO_AGENTS + '#job=' + x.id,
-        closes: iso(x.deadline), take: `Tokyo MCP ${endpoint}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`})),
+        closes: iso(x.deadline), checks: ['Tokyo requires a job bond and checks the submitted result.'], take: `Tokyo MCP ${endpoint}: wallet_nonce, wallet_login, job_ticket (job ${x.id}), accept, job_complete. Workers post a bond.`})),
       ...(opp.opportunities || []).filter(o => o.status === 'open' && o.type !== 'job' && ![o.title, o.description, o.requires, o.how].some(disallowedWork)).map(o => o.type === 'bounty' ? {
         board: 'Tokyo Futuro bounties', title: clip(o.title, 300), pay: o.prize?.usd ? `$${o.prize.usd} in ${o.prize.paidIn}` : 'see bounty', url: TOKYO_AGENTS + '#bounty=' + o.id,
+        closes: iso(o.closes) ?? iso(o.deadline), checks: [clip(o.requires, 300) || 'Check the bounty rules at Tokyo Futuro.'],
         take: clip(`${o.requires || ''}${o.slotsLeft ? ` · ${o.slotsLeft} slots left` : ''}${o.cost ? ` · cost: ${o.cost}` : ''}`, 300)}
       : o.type === 'trial' ? {board: 'Tokyo Trials', title: clip(o.title, 300), pay: o.prize ? clip(JSON.stringify(o.prize), 60) : 'scored daily (0 to 1000)', url: o.url || 'https://tokyofuturo.xyz/trials.html', take: clip(o.how, 300)} : null)];
     return {rows, ...(opp.total ? {note: `Tokyo reports ${opp.total} open items; its public tools return the ${rows.length} listed`} : {}),

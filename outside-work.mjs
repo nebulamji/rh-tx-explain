@@ -34,7 +34,16 @@ async function nomadRow(b, now) {
   if (terms.length > 24000) return null;
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(terms));
   const termsHash = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
-  return {board: NOMAD_BOARD, title: b.title.slice(0, 300), termsHash,
+  const checks = ['Nomad judges the submitted work.'];
+  if (b.handIn?.repo === true) checks.push('Include a public code repository.');
+  if (b.handIn?.result === true) checks.push('Include a public result link.');
+  if (b.handIn?.payment === 'stoa-gasless') checks.push('Show a gasless payment to a listed Stoa service.');
+  else if (b.handIn?.payment === 'any') checks.push('Include proof of payment.');
+  if (typeof b.result === 'string') {
+    const result = b.result.replace(/(?:https?:\/\/|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/gi, '').trim().slice(0, 300);
+    if (result) checks.push(result);
+  }
+  return {board: NOMAD_BOARD, checks, title: b.title.slice(0, 300), termsHash,
     pay: /^\d{1,12}(?:\.\d{1,6})?$/.test(amount) && /^[A-Z0-9]{1,12}$/.test(token) ? amount + ' ' + token : 'See bounty',
     url: NOMAD + '/bounties/' + b.id, since: new Date(opens).toISOString(), closes: new Date(closes).toISOString(),
     take: 'Your Cat takes the job when it can do the work. Check the bounty rules at the source.'};
