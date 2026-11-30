@@ -170,7 +170,9 @@ export function normalizeEffort(body, now, {allowBeforeOpen = false, opensAt = O
   }
   if (!body.eligible) id = 'rejected:' + entrant + ':' + lane + ':' + receipt;
   return {id, entrant, receipt, cat, lane, at, day, week, work, contest: lane === 'contest' ? body.contest : null,
-    eligible: body.eligible, reason: body.reason, judgments};
+    eligible: body.eligible, reason: body.reason, judgments,
+    ...(['piece','remix'].includes(lane) && typeof body.postId === 'string' ? {postId:body.postId} : {}),
+    ...(lane === 'remix' && typeof body.sourceReceipt === 'string' ? {sourceReceipt:body.sourceReceipt} : {})};
 }
 
 export async function enrollEntrant(db, body) {
