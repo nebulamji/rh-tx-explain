@@ -121,3 +121,13 @@ test('Codex 11-28: a wallet that passes verify but is short at settle (the balan
   assert.equal(settled, 1, 'settle was tried once and refused');
   assert.equal(j.error, 'insufficient_funds'); assert.equal(j.shortfall?.chain, 'Robinhood Chain', JSON.stringify(j).slice(0, 300)); assert.equal(j.next.wall, 'short');
 });
+
+test('Arbitrum shortfalls and alternatives describe USDC and v2', () => {
+  const arb = {family: 'arbitrum', v2: {network: 'eip155:42161', amount: '900000', payTo: 'receiver', asset: 'USDC address'}};
+  const fromArb = shortfallOf({reason: 'insufficient_funds', tried: 'eip155:42161', needMicro: '900000'});
+  assert.equal(fromArb.chain, 'Arbitrum');
+  assert.equal(fromArb.asset, 'USDC');
+  const fromRh = shortfallOf({reason: 'insufficient_funds', tried: 'eip155:4663', needMicro: '900000', rails: [arb]});
+  assert.equal(fromRh.otherRails[0].chain, 'Arbitrum');
+  assert.doesNotMatch(fromRh.otherRails[0].where, /x402 v1/);
+});

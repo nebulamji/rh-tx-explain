@@ -18,7 +18,7 @@ export const X402_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS x402_claims (id TEXT 
 export const STALE_MS = 10 * 60 * 1000;
 
 const family = net => { const n = String(net ?? '').toLowerCase();
-  return n === 'base' || n === 'eip155:8453' ? 'base' : n === 'solana' || n.startsWith('solana:') ? 'solana' : 'robinhood'; };
+  return n === 'base' || n === 'eip155:8453' ? 'base' : n === 'eip155:42161' ? 'arbitrum' : n === 'solana' || n.startsWith('solana:') ? 'solana' : 'robinhood'; };
 const hash = bytes => bytesToHex(sha256(bytes));
 function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes per signature, then the signed message
   const tx = Uint8Array.from(atob(b64), c => c.charCodeAt(0));

@@ -91,6 +91,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
+import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
 import {CITY_SOURCE,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
@@ -1403,7 +1404,47 @@ let HOLDER_ENV = null;
 async function holderPass(req) {
   return consumeHolderRead(req,HOLDER_ENV);
 }
-async function paidTerms(url, reqOf) {
+// The opt-in rails use only legs signed by the current holder and foreign-account key.
+async function catPaymentLegs(cat, env, selected) {
+  if (!env.QDB?.prepare) throw Error('Cat binding storage unavailable.');
+  // Read from a new primary session after each ownership RPC so a concurrent rebind is visible.
+  const readScope = () => readDeadline(4000, async () => {
+    const live = await ownerEpochOf(cat);
+    const db = env.QDB.withSession?.('first-primary') || env.QDB;
+    return [live, await loadLegs(db, cat)];
+  });
+  let scope = await readScope();
+  const binding = ([live, rows], chain) => rows.find(row => row.chain === chain &&
+    row.holder === live.owner && String(row.epoch) === live.epoch);
+  const key = (current, chain) => {
+    const row = binding(current, chain);
+    return row && JSON.stringify([row.holder, String(row.epoch), row.account, row.at]);
+  };
+  const sol = !selected || selected === 'solana' ? binding(scope, 'solana')?.account : null;
+  let solana = null;
+  if (sol) {
+    const tokenProgram = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const encode = getAddressEncoder();
+    const [ata] = await getProgramDerivedAddress({
+      programAddress: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+      seeds: [sol, tokenProgram, SOL_USDC].map(address => encode.encode(address)),
+    });
+    const account = await readDeadline(3500, () => solRpc('getAccountInfo',
+      [ata, {encoding: 'jsonParsed', commitment: 'finalized'}])).catch(() => null);
+    const info = account?.value?.data?.parsed?.info;
+    const current = await readScope();
+    if (!sameHands(current[0], scope[0])) return null;
+    if (account?.value?.owner === tokenProgram && info?.owner === sol &&
+        info.mint === SOL_USDC && info.state === 'initialized' && key(current, 'solana') === key(scope, 'solana'))
+      solana = sol;
+    scope = current;
+  }
+  return {base: binding(scope, 'base')?.account, arb: binding(scope, 'arb')?.account, solana,
+    keys: {base: key(scope, 'base'), arb: key(scope, 'arb'), solana: solana && key(scope, 'solana')}};
+}
+const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
+  (await boundLeg(cat, 'base').catch(() => null)) || holder;
+async function paidTerms(url, reqOf, env = null, selected = null) {
   // One fresh holder read per offer (HEY retest: it was read twice, about six node requests per unpaid 402). A failed read
   // throws here, so paid() answers 503 and no payment is attempted; the paid path re-reads the receiver before settling.
   const cat = url.searchParams.get('cat'), holderNow = await catHolderEOA(cat || '1');
@@ -1413,13 +1454,20 @@ async function paidTerms(url, reqOf) {
   const base = reqOf(url.origin + url.pathname + url.search), requirement = seller ? {...base, payTo: seller, extra: {name: base.extra.name, version: base.extra.version, ...(toCity ? {erc8004: NJC_8004()} : {})}} : base;
   // Base USDC goes to a plain wallet that holds the same key on Base: the city's wallet for house Cats, else the holder's
   // bound Base account if they set one, else the holder.
-  const holder = toCity ? CITY_WALLET : (await boundLeg(cat, 'base').catch(() => null)) || holderNow;
+  const boundOnly = !!cat && env?.CAT_BOUND_PAYMENT_RAILS === '1';
+  const legs = boundOnly && selected !== 'robinhood' ? await catPaymentLegs(cat, env, selected).catch(() => null) : null;
+  const legacyBasePayTo = () => legacyBaseReceiver(cat, holderNow, toCity);
+  const holder = boundOnly ? legs?.base : await legacyBasePayTo();
   const baseReq = holder ? {...requirement, network: 'base', payTo: holder, asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null, base2 = baseReq && {...v2Of(baseReq), network: 'eip155:8453'};
   // Solana: the house receiver for house Cats; for holder Cats, only an account their current holder bound (cat_bind_leg).
-  const solTo = projectOwned ? SOL_PAYTO : await boundLeg(cat, 'solana').catch(() => null);
+  const solTo = boundOnly ? legs?.solana : projectOwned ? SOL_PAYTO : await boundLeg(cat, 'solana').catch(() => null);
   const solReq = solTo ? {...requirement, network: 'solana', payTo: solTo, asset: SOL_USDC, extra: {feePayer: SOL_FEEPAYER}} : null, sol2 = solReq && {...v2Of(solReq), network: SOL_V2};
+  // The Arbitrum rollout needs a positive verification against PayAI, the facilitator used below.
+  const arbReq = env?.CAT_BOUND_ARBITRUM_PAYAI_VERIFIED === '1' && legs?.arb ? {...requirement, network: 'eip155:42161', payTo: legs.arb, asset: EVM.arb.usd.address,
+    extra: {name: 'USD Coin', version: '2'}} : null;
+  const arb2 = arbReq && {...v2Of(arbReq), network: arbReq.network};
   const req2 = v2Of(requirement);
-  return {requirement, baseReq, base2, solReq, sol2, req2,
+  return {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, boundOnly, legacyBasePayTo, bindingKeys: legs?.keys,
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
 }
 // Guard reads (poison check, send check) are free for JazzCat holders, Cats' own wallets and $JAZZ holders, keyed to
@@ -1427,6 +1475,17 @@ async function paidTerms(url, reqOf) {
 const GUARD = {'poison-check': q => q.get('address'), 'send-check': q => q.get('from')};
 const guardFor = (route, q) => GUARD[route] ? guardPass(HOLDER_ENV, GUARD[route](q), {rpc: readChain}).catch(() => null) : null;
 const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk: perk.kind, freeGuardReadsLeftToday: perk.left});
+function paymentPayload(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(decodeURIComponent(escape(atob(value)))); } catch { return null; }
+}
+const paymentNetwork = payload => payload?.accepted?.network ?? payload?.network ?? '';
+const boundRail = network => {
+  if (network === 'base' || network === 'eip155:8453') return 'base';
+  if (network === 'eip155:42161') return 'arb';
+  if (network === 'solana' || network === SOL_V2) return 'solana';
+  return null;
+};
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(url.pathname.replace('/x402/', ''), url.searchParams) : null;
@@ -1444,16 +1503,22 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (pass) { let result; try { result = await work(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
+  const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+  const payload = paymentPayload(header);
+  const net = paymentNetwork(payload), selected = boundRail(net);
+  const onBase = selected === 'base', onSol = selected === 'solana', onArb = selected === 'arb';
+  // A signed EVM retry must not depend on the live Solana account read.
   let terms;
-  try { terms = await paidTerms(url, reqOf); }
+  try { terms = await paidTerms(url, reqOf, HOLDER_ENV, selected); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
-  const {requirement, baseReq, base2, solReq, sol2, req2, accepts} = terms;
+  const {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, accepts} = terms;
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = tokens ? parsePaymentTx(req.headers.get('x-payment-tx')) : null;
   const payToken = tokens ? parsePayToken(req.headers.get('x-pay-token')) : null;
-  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payToken, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? baseReq?.payTo : requirement.payTo});
-  if (payToken && !req.headers.get('x-payment')) return anyCoinOffer(url, {usd, payToken, payTo: payToken.chain === 'base' ? baseReq?.payTo : requirement.payTo});
-  const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+  // Redeem Base transfers against the pre-existing direct-transfer terms. Bound rails are x402 authorizations only.
+  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payToken, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? (terms.boundOnly ? await terms.legacyBasePayTo() : baseReq?.payTo) : requirement.payTo});
+  if (payToken && !req.headers.get('x-payment')) return anyCoinOffer(url, {usd, payToken, payTo: payToken.chain === 'base' ? (terms.boundOnly ? null : baseReq?.payTo) : requirement.payTo});
+  const baseTokenPayTo = terms.boundOnly ? null : baseReq?.payTo;
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
   const route = url.pathname.replace('/x402/', ''), paidTool = PAID_TOOLS.find(t => t.route === route);
@@ -1461,25 +1526,37 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, perks, address: route === 'send-check' ? url.searchParams.get('from') : route === 'poison-check' ? url.searchParams.get('address') : null});
   // x402-order.mjs: the body's accepts only lists networks the reference v1 client knows (Robinhood Chain moves to
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
-  const offer = (error, status = 402, alternatives = null, extra = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), ...bodyAccepts(accepts, {tokenPay: tokens}), ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {}), ...(extra || {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: v2Order([req2, base2, sol2]), ...extensions})}});
+  const offer = (error, status = 402, alternatives = null, extra = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), ...bodyAccepts(accepts, {tokenPay: tokens, baseTokens: !!baseTokenPayTo}), ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {}), ...(extra || {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: v2Order([req2, base2, sol2, arb2]), ...extensions})}});
   if (!header && !tokens) return offer('Payment required');
-  if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseReq?.payTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
-    {token: 'any coin', chains: ['robinhood', 'base'], how: `Any ERC-20 on Robinhood Chain or Base whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
-  let payload; try { payload = JSON.parse(decodeURIComponent(escape(atob(header)))); } catch { return offer('Bad payment header'); }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return offer('Bad payment header'); // HEY I-2: base64 "null" was a 500
-  const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
-  if (onBase && !baseReq) return offer('This Cat takes Base USDC only when its holder is a plain wallet; pay on Robinhood Chain');
+  if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseTokenPayTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
+    {token: 'any coin', chains: baseTokenPayTo ? ['robinhood', 'base'] : ['robinhood'], how: `Any ERC-20 on Robinhood Chain${baseTokenPayTo ? ' or Base' : ''} whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return offer('Bad payment header');
+  if (onBase && !baseReq) return offer('No current Base receiver is available for this Cat; use an advertised payment alternative');
   if (onSol && !solReq) return offer('No holder-authorized Solana receiver is bound for this Cat; use an advertised payment alternative');
-  // HEY I-3: a payment on a network this read never offered is refused here, never forwarded to a facilitator.
-  if (![...accepts.map(a => a.network), req2?.network, base2?.network, sol2?.network].includes(net)) return offer('Network ' + String(net).slice(0, 40) + ' was not offered for this read');
-  const shape = payloadShapeError(payload); if (shape) return offer(shape); // HEY retest note: before verify, one spelling per authorization
-  const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net), chosen = onSol ? solReq : onBase ? baseReq : requirement, facilitator = onSol || onBase ? BASE_FACILITATOR : FACILITATOR;
-  const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: onSol ? sol2 : onBase ? base2 : req2} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
+  if (![...accepts, req2, base2, sol2, arb2].some(entry => entry?.network === net))
+    return offer('Network ' + String(net).slice(0, 40) + ' was not offered for this read');
+  const shape = payloadShapeError(payload); if (shape) return offer(shape);
+  const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net);
+  const chosenFrom = t => onSol ? t.solReq : onBase ? t.baseReq : onArb ? t.arbReq : t.requirement;
+  const chosen = chosenFrom(terms);
+  const requirementV2 = onSol ? sol2 : onBase ? base2 : onArb ? arb2 : req2;
+  const external = onSol || onBase || onArb;
+  const network = onSol ? 'solana' : onBase ? 'base' : onArb ? 'arbitrum' : 'robinhood';
+  if (onArb && payload.x402Version !== 2) return offer('Use the x402 v2 Arbitrum challenge.');
+  if (terms.boundOnly && (onBase || onArb)) {
+    const authorization = payload.payload?.authorization;
+    if (String(authorization?.to).toLowerCase() !== chosen.payTo.toLowerCase() ||
+        String(authorization?.value) !== chosen.maxAmountRequired)
+      return offer('Payment receiver or amount changed. Sign a fresh challenge.');
+  }
+  const facilitator = external ? BASE_FACILITATOR : FACILITATOR;
+  const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: requirementV2}
+    : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
   // on the Cat's Priors record and in its find_services listing; Toll stays the fallback and settles every other Cat.
   const via = async f => { const headers = {'content-type': 'application/json', ...(f === PRIORS_FACILITATOR ? {authorization: 'Bearer ' + PRIORS_KEY} : {})};
     const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(r => r.json()).catch(e => ({isValid: false, invalidReason: e.message})); return {f, headers, v}; };
-  let pick = !onBase && !onSol && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
+  let pick = !external && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
   if (!pick?.v.isValid) pick = await via(facilitator);
   // payment-shortfall.mjs: a short payer (refused at verify, or at settle after the balance moved during the read) gets the
   // facilitator's code as error plus by how much, on which chain, and which other rails this read accepts (journey 14:41Z;
@@ -1487,23 +1564,38 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const refuse = async why => {
     if (!isShortReason(why)) return offer(why);
     const payer = payload.payload?.authorization?.from || pick.v.payer || null;
-    const have = onSol ? null : await liveTokenBalance(onBase ? 'base' : 'robinhood', chosen.asset, payer);
+    const have = onSol || onArb ? null : await liveTokenBalance(network, chosen.asset, payer);
     const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
-      rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}]});
+      rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}, arb2 && {family: 'arbitrum', v2: arb2}]});
     return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holder: next402()})});
   };
   if (!pick.v.isValid) return refuse(pick.v.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
+  async function recheckReceiver() {
+    let current;
+    try { current = await paidTerms(url, reqOf, HOLDER_ENV, selected || 'robinhood'); }
+    catch { await claim.release(); return offer('Seller ownership unavailable; request a fresh challenge.', 503); }
+    const receiver = current && chosenFrom(current);
+    if (receiver?.payTo === chosen.payTo && receiver.asset === chosen.asset &&
+        receiver.maxAmountRequired === chosen.maxAmountRequired &&
+        (!external || terms.bindingKeys?.[selected] === current.bindingKeys?.[selected])) return null;
+    await claim.release();
+    return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.', 409);
+  }
   // settleFirst (review 2026-11-28 #6): work that spends someone else's balance (a sold set plays on the SELLER's Orbio
   // balance) runs only after the buyer's payment has settled, so an authorization that expires or a payer whose USDG
   // moves mid-play gets nothing. If the work then fails, the buyer has paid: paidButFailed answers (a one-time credit).
   if (settleFirst) {
+    if (terms.boundOnly && external) {
+      const changed = await recheckReceiver();
+      if (changed) return changed;
+    }
     const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
     if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed; nothing was played.'); }
     await claim.settled(st.transaction);
-    const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)};
+    const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network, cat: Number(cat || 1)};
     const after = {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}};
     let result; try { result = await work(); } catch (e) { return paidButFailed ? paidButFailed(payment, e.message) : json({error: e.message, paid: true, payment}, 502); }
     if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
@@ -1511,18 +1603,12 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   }
   let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
-  // Work may outlive an NFT transfer. Re-resolve the signed receiver before
-  // settlement; never charge an old owner/treasury route or silently reroute it.
-  let current;
-  try { current=await paidTerms(url,reqOf); } catch { await claim.release(); return offer('Seller ownership unavailable; request a fresh challenge.',503); }
-  const currentChosen=current&&(onSol?current.solReq:onBase?current.baseReq:current.requirement);
-  if(!currentChosen||currentChosen.payTo!==chosen.payTo||currentChosen.asset!==chosen.asset||
-    currentChosen.maxAmountRequired!==chosen.maxAmountRequired)
-    { await claim.release(); return offer('Seller receiver changed; request a fresh challenge. No settlement attempted.',409); }
+  const changed = await recheckReceiver();
+  if (changed) return changed;
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
   if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
-  return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network: onSol ? 'solana' : onBase ? 'base' : 'robinhood', cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
+  return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});
 }
 
 // Same-wallet ERC-20 or ERC-721 balance. Null when the live read is unavailable in four seconds.
@@ -3820,7 +3906,7 @@ async function routeRequest(req, env, ctx) {
       const cat = url.searchParams.get('cat') || '1';
       const q = new URLSearchParams(Object.entries(m.params.arguments || {}).map(([k, v]) => [k, String(v)]));
       q.delete('cat'); // Cat seller scope comes from the MCP URL, not a tool argument.
-      if (cat !== '1') q.set('cat', cat);
+      if (cat !== '1' || (env.CAT_BOUND_PAYMENT_RAILS === '1' && url.searchParams.get('cat') === '1')) q.set('cat', cat);
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
@@ -3843,13 +3929,13 @@ async function routeRequest(req, env, ctx) {
       if (free?.pending) return ok({content: [{type: 'text', text: 'PENDING: still checking whether this wallet reads free (JazzCat or $JAZZ holder) and reading its history. Ask again in about 30 seconds. Nothing was charged.'}], isError: true, structuredContent: {pending: true, retryAfter: 30}});
       const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
       let terms;
-      try { terms = await paidTerms(resource, run[1]); } catch { terms = null; }
+      try { terms = await paidTerms(resource, run[1], env, boundRail(paymentNetwork(paymentPayload(payment)))); } catch { terms = null; }
       if (!terms) return ok({content: [{type: 'text', text: 'Cannot resolve the receiver for this tool.'}], isError: true});
       const payTo = terms.requirement.payTo;
       const pay = {url: resource.href, price: pt.price + ' USDG', payTo, rail: 'x402; use the exact challenge for your network. House Cats route settlement to the City treasury where configured.', seller: 'JazzCat #' + cat};
       // x402 in-band over MCP: a client with a wallet sends the signed payment in _meta and gets the read in the same call
       // x402 MCP transport (x402-mcp.mjs): structuredContent is the v2 PaymentRequired; the v1 list stays in _meta and acceptsV1.
-      const {accepts, requirement, req2, base2, sol2} = terms, v2 = v2Order([req2, base2, sol2]), resourceV2 = v2Resource(pay.url, requirement.description);
+      const {accepts, requirement, req2, base2, sol2, arb2} = terms, v2 = v2Order([req2, base2, sol2, arb2]), resourceV2 = v2Resource(pay.url, requirement.description);
       const challenge = (error, extra = {}, offer = {accepts: v2, resource: resourceV2}, summary = pay) => mcpChallenge(paymentRequiredV2({error, resource: offer.resource || resourceV2, accepts: offer.accepts, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: summary, ...extra, acceptsV1: extra.acceptsV1 || accepts},
         prose: `Paid read, ${summary.price}${railsText(offer.accepts) ? ' (' + railsText(offer.accepts) + ')' : ''}, to the settlement address each accepts entry names (${summary.payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
       // _meta keeps the full legacy v1 list, Robinhood Chain included: existing MCP clients read it (Codex 11-28). Only the

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const f=readFileSync(new URL('./worker.mjs',import.meta.url),'utf8');
-const a=f.indexOf('async function paidTerms('),b=f.indexOf('async function paid(req',a);
+const a=f.indexOf('const legacyBaseReceiver'),b=f.indexOf('async function paid(req',a);
 const source=f.slice(a,b);
 const CITY='0xCity', CAT='0xCat1', NONHOUSE='0xCat2', HOLDER='0xHolder2';
 const reqOf=resource=>({scheme:'exact',network:'robinhood',resource,payTo:CAT,maxAmountRequired:'900000',extra:{name:'USDG',version:'2'}});
@@ -26,8 +26,8 @@ test('house default uses same known treasury for HTTP and exported challenge',as
   assert.equal(r.baseReq.payTo,CITY);
   assert.equal(r.solReq.payTo,'solana-wallet');
   assert.equal(r.requirement.maxAmountRequired,'900000');
-  assert.match(f,/await paidTerms\(url, reqOf\)/);
-  assert.match(f,/await paidTerms\(resource, run\[1\]\)/);
+  assert.match(f,/await paidTerms\(url, reqOf, HOLDER_ENV, selected\)/);
+  assert.match(f,/await paidTerms\(resource, run\[1\], env, boundRail/);
   assert.match(f,/const \{accepts[^}]*\} = terms/); // the MCP challenge quotes the same terms (demand lane: plus their v2 entries)
 });
 test('nonhouse routes its existing Cat and holder, unknown refuses, absent city preserves legacy',async()=>{

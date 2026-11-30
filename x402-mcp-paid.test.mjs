@@ -95,3 +95,120 @@ test('Codex 11-28: a reused authorization (claim 409) is not told "nothing was c
   assert.equal(again.structuredContent.x402Version, undefined); assert.equal(again.structuredContent.retry, undefined, JSON.stringify(again.structuredContent));
   assert.doesNotMatch(JSON.stringify(again), /Nothing was charged/);
 });
+
+test('dark per-Cat terms use current signed bindings and stop an Arbitrum payment after a sale', async () => {
+  const {saveLeg} = await import('./legs.mjs');
+  const {SOLANA, EVM} = await import('./chains.mjs');
+  const {paymentRequiredFromHeader} = await import('./x402-mcp.mjs');
+  const holder = '0xff122dfec6029510aa36996ec6f5a67c84d75bdb';
+  const base = '0x' + 'b'.repeat(40), arb = '0x' + 'a'.repeat(40);
+  const sol = 'BifYmwXuP9jBY4YZSACwcNAhcNabKcxzgkMxCUJZq8gL';
+  const mint = SOLANA.usd.mint;
+  const tokenProgram = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  const qdb = d1(new DatabaseSync(':memory:'));
+  qdb.withSession = mode => {
+    assert.equal(mode, 'first-primary');
+    let queries = 0;
+    return {prepare(sql) {
+      assert.equal(++queries, 1, 'each binding read must reach the primary');
+      return qdb.prepare(sql);
+    }};
+  };
+  const scope = {cat: 1, epoch: BigInt(holder).toString(), holder, at: 1, agent_id: null, message: 'fixture', holder_sig: 'fixture', account_sig: 'fixture'};
+  for (const [chain, account] of [['base', base], ['arb', arb], ['solana', sol]])
+    await saveLeg(qdb, {...scope, chain, account});
+  const request = (flags, pay) => worker.fetch(new Request('https://fixture.example/x402/income-read?agent=26063&cat=1',
+    {headers: pay ? {'payment-signature': Buffer.from(JSON.stringify(pay)).toString('base64')} : {}}),
+  {...ENV, QDB: qdb, ...flags}, {});
+  const active = {CAT_BOUND_PAYMENT_RAILS: '1', CAT_BOUND_ARBITRUM_PAYAI_VERIFIED: '1'};
+  const normalFetch = globalThis.fetch;
+  let v = 0, solReads = 0, v2Body, flip = false, sale = false, ataReady = true, sellDuringSolRecheck = false, rebindDuringOwnerRead = false;
+  globalThis.fetch = async (input, init) => {
+    const body = JSON.parse(init.body), target = String(input);
+    if (body.method === 'getAccountInfo') {
+      solReads++;
+      if (sellDuringSolRecheck && v === 2) ownerChanged = sale = true;
+      return Response.json({result: {value: ataReady ? {owner: tokenProgram,
+        data: {parsed: {info: {owner: sol, mint, state: 'initialized'}}}} : null}});
+    }
+    if (target.endsWith('/verify')) { v++; v2Body = body; if (flip) ownerChanged = sale = true; }
+    if (sale && Array.isArray(body)) ownerChanged = true;
+    if (rebindDuringOwnerRead && v === 3 && Array.isArray(body) &&
+        body.some(call => call.params?.[0]?.data?.startsWith('0x957b389a'))) {
+      // Allow a parallel D1 lookup to finish before the bind commits.
+      await new Promise(resolve => setImmediate(resolve));
+      await saveLeg(qdb, {...scope, chain: 'arb', account: base, at: 2});
+      rebindDuringOwnerRead = false;
+    }
+    return normalFetch(input, init);
+  };
+  verify = true; settled = 0; ownerChanged = false;
+  try {
+    const dark = paymentRequiredFromHeader((await request({})).headers.get('payment-required'));
+    assert.equal(dark.accepts.find(x => x.network === 'eip155:8453').payTo, CITY);
+    assert.equal(dark.accepts.some(x => x.network === 'eip155:42161'), false);
+
+    const baseAndSol = await request({...active, CAT_BOUND_ARBITRUM_PAYAI_VERIFIED: '0'});
+    assert.equal(paymentRequiredFromHeader(baseAndSol.headers.get('payment-required')).accepts.some(x => x.network === 'eip155:42161'), false);
+
+    const response = await request(active);
+    const terms = paymentRequiredFromHeader(response.headers.get('payment-required')).accepts;
+    const expected = [['eip155:8453', base, EVM.base.usd.address], ['eip155:42161', arb, EVM.arb.usd.address], [SOLANA.caip2, sol, mint]];
+    for (const [network, payTo, asset] of expected) {
+      const rail = terms.find(x => x.network === network);
+      assert.equal(rail.payTo, payTo);
+      assert.equal(rail.asset.toLowerCase(), asset.toLowerCase());
+    }
+    const offer = await response.json();
+    assert.equal(offer.accepts.some(x => x.network === 'eip155:42161'), false);
+    assert(offer.alternatives.every(x => x.chain !== 'base' && !x.chains?.includes('base')));
+    const dbDown = await request({...active, QDB: null});
+    const fallback = paymentRequiredFromHeader(dbDown.headers.get('payment-required')).accepts;
+    assert.deepEqual(fallback.map(x => x.network), ['eip155:4663']);
+    const mcp = await worker.fetch(new Request('https://fixture.example/mcp?cat=1', {method: 'POST',
+      headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1,
+        method: 'tools/call', params: {name: 'poison_check', arguments: {address: A}}})}), {...ENV, QDB: qdb, ...active}, {});
+    const mcpTerms = (await mcp.json()).result.structuredContent.accepts;
+    assert.deepEqual(mcpTerms.map(({network, payTo, asset}) => [network, payTo, asset]),
+      terms.map(({network, payTo, asset}) => [network, payTo, asset]));
+
+    ataReady = false;
+    assert.equal(paymentRequiredFromHeader((await request(active)).headers.get('payment-required')).accepts.some(x => x.network === SOLANA.caip2), false);
+
+    const arbTerms = terms.find(x => x.network === 'eip155:42161');
+    const pay = payment(arbTerms.network);
+    pay.payload.authorization.to = base;
+    pay.payload.authorization.value = arbTerms.amount;
+    assert.equal((await request(active, pay)).status, 402);
+    assert.equal(v, 0);
+    pay.payload.authorization.to = arb;
+    flip = true;
+    ataReady = true;
+    const beforeArb = solReads;
+    assert.equal((await request(active, pay)).status, 409);
+    assert.equal(solReads - beforeArb, 0, 'Arbitrum retries never wait for Solana');
+    assert.deepEqual(v2Body.paymentRequirements, arbTerms);
+    assert.equal(v, 1);
+    assert.equal(settled, 0);
+    const stale = paymentRequiredFromHeader((await request(active)).headers.get('payment-required')).accepts;
+    assert.deepEqual(stale.map(x => x.network), ['eip155:4663']);
+
+    ownerChanged = sale = flip = false;
+    sellDuringSolRecheck = true;
+    const solTerms = terms.find(x => x.network === SOLANA.caip2);
+    const solPay = {x402Version: 2, accepted: solTerms, payload: {transaction: Buffer.from([0, 1, 2]).toString('base64')}};
+    assert.equal((await request(active, solPay)).status, 409);
+    assert.equal(v, 2);
+    assert.equal(settled, 0, 'a sale during the Solana account read blocks settlement');
+
+    ownerChanged = sale = sellDuringSolRecheck = false;
+    rebindDuringOwnerRead = true;
+    assert.equal((await request(active, pay)).status, 409);
+    assert.equal(rebindDuringOwnerRead, false, 'the binding changed during the owner/epoch read');
+    assert.equal(v, 3);
+    assert.equal(settled, 0, 'a concurrent rebind blocks settlement to the old account');
+  } finally {
+    ownerChanged = false;
+    globalThis.fetch = normalFetch;
+  }
+});
