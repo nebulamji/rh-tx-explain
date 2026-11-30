@@ -108,8 +108,8 @@ const checkoutResult = (row, origin, proof) => Object.defineProperty(track(row, 
 
 async function submit(deps, id, prompt) {
   // Claim only when ready to call the provider. A crash before this transition leaves the paid order recoverable.
-  const claim = await deps.db.prepare("UPDATE cat_music_jobs SET state='sending',checked=? WHERE id=? AND state='paid'")
-    .bind(deps.now(),id).run();
+  const claim = await deps.db.prepare("UPDATE cat_music_jobs SET state='sending',checked=?,submitted=? WHERE id=? AND state='paid'")
+    .bind(deps.now(),deps.now(),id).run();
   if (!claim.meta.changes) return;
   try {
     const data = await api(deps, 'generate', {model: MODEL, gpt_description_prompt: prompt, make_instrumental: true});
@@ -227,7 +227,7 @@ async function poll(deps, row) {
     await markComplete();
     return;
   }
-  if (now - row.started > 24 * 3600_000) {
+  if (now - (row.submitted ?? row.started) > 24 * 3600_000) {
     await deps.db.prepare("UPDATE cat_music_jobs SET state='failed' WHERE id=? AND state='rendering'").bind(row.id).run();
     return;
   }
@@ -259,7 +259,7 @@ async function reconcileMusicPayments(deps) {
     AND auth_nonce IS NOT NULL AND scan_block IS NOT NULL ORDER BY payment_checked LIMIT 3`).all();
   if (!results.length) return;
   const [head] = await deps.rpc([['eth_getBlockByNumber', ['finalized', false]]]);
-  const finalized = Number.parseInt(head?.number,16);
+  const finalized = Number.parseInt(head?.number,16), finalizedTime = Number.parseInt(head?.timestamp,16);
   if (!Number.isSafeInteger(finalized)) return;
   for (const row of results) {
     if (row.scan_block > finalized) continue;
@@ -270,7 +270,14 @@ async function reconcileMusicPayments(deps) {
       const block = n => '0x' + n.toString(16);
       const tx = await payTxByNonce(row.payer,row.auth_nonce,deps.rpc,{fromBlock:block(row.scan_block),toBlock:block(end)});
       if (!tx) {
-        await deps.db.prepare("UPDATE cat_music_jobs SET scan_block=MAX(scan_block,?) WHERE id=? AND state='unknown'").bind(end+1,row.id).run();
+        if (end === finalized && Number.isSafeInteger(finalizedTime) && row.auth_expires && finalizedTime >= row.auth_expires) {
+          // The whole authorization window is finalized and contains no payment; return both reservations.
+          await deps.db.prepare(`DELETE FROM cat_music_jobs WHERE id=? AND state='unknown' AND payment IS NULL
+            AND EXISTS (SELECT 1 FROM x402_claims WHERE id=? AND path=? AND tx IS NULL)`)
+            .bind(row.id,row.claim_id,'/x402/cat-music/' + row.cat + '/' + row.id).run();
+        } else {
+          await deps.db.prepare("UPDATE cat_music_jobs SET scan_block=MAX(scan_block,?) WHERE id=? AND state='unknown'").bind(end+1,row.id).run();
+        }
       } else if (await exactAuthorizationPayment(tx,{payer:row.payer,to:row.auth_recipient,amount:MUSIC_PRICE,nonce:row.auth_nonce},deps.rpc)) {
         // Link the chain proof to the same payment claim. Never start settlement a second time.
         const path = '/x402/cat-music/' + row.cat + '/' + row.id;

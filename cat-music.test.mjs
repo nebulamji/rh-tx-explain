@@ -321,7 +321,7 @@ test('cron reconciles the exact settled payment claim if checkout stops before r
   }});
   assert.equal(attempt.status,'unknown');
   assert.equal(received.length,0);
-  advance(601_000);
+  advance(25 * 3600_000);
   await finishMusic(deps);
   const reconciled = await buy(q,{charge:async () => assert.fail('payment should not be repeated')});
   assert.equal(reconciled.status,'complete');
@@ -370,4 +370,29 @@ test('lost settlement response is recovered from the exact finalized authorizati
   assert.equal(reconciled.status,'complete');
   assert.equal(reconciled.payment,tx);
   assert.equal(received.length,1);
+});
+
+
+test('finalized absence through expiry releases the reservation without starting generation', async t => {
+  const {deps,quote,buy,received} = fixture(t,4980);
+  const q = await quote();
+  const expiry = Math.floor(deps.now()/1000)+60;
+  let finalizedTime = expiry-1, finalized = 170;
+  deps.rpc = async ([[method]]) => method === 'eth_getBlockByNumber'
+    ? [{number:'0x'+finalized.toString(16),timestamp:'0x'+finalizedTime.toString(16)}] : [[]];
+  await deps.db.prepare(X402_CLAIMS_SQL).run();
+  await buy(q,{charge:async () => {
+    await deps.db.prepare("UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,auth_expires=?,scan_block=? WHERE id=?")
+      .bind('no-tx','0x'+'dd'.repeat(32),treasury,expiry,170,q.job).run();
+    await deps.db.prepare('INSERT INTO x402_claims (id,path,at,token) VALUES (?,?,?,?)')
+      .bind('no-tx','/x402/cat-music/1/'+q.job,deps.now(),'claim-token').run();
+    throw Error('settlement timeout');
+  }});
+  await finishMusic(deps);
+  await assert.rejects(buy(await quote()),/total spending limit/);
+  finalized++;
+  finalizedTime++;
+  await finishMusic(deps);
+  assert.equal(received.length,0);
+  assert.equal((await buy(await quote())).status,'rendering');
 });

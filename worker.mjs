@@ -2922,9 +2922,9 @@ async function routeRequest(req, env, ctx) {
             const [head] = await deps.rpc([['eth_blockNumber', []]]);
             const block = Number.parseInt(head, 16);
             if (!Number.isSafeInteger(block) || block < 1) throw Error('The City could not verify the payment starting block. Try again.');
-            const linked = await deps.db.prepare(`UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,scan_block=?
+            const linked = await deps.db.prepare(`UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,auth_expires=?,scan_block=?
               WHERE id=? AND cat=? AND state='paying'`)
-              .bind(claim.id,authorization.nonce,deps.payTo,block,job,cat).run();
+              .bind(claim.id,authorization.nonce,deps.payTo,Number(authorization.validBefore),block,job,cat).run();
             if (!linked.meta.changes) throw Error('The music request could not be reserved. No payment was taken.');
           });
           return settled instanceof Response ? settled : {tx: settled.tx, receipt: b64(settled.st)};
