@@ -28,3 +28,17 @@ test('deliver_job with result sends the result\'s hash on the signed post, so a 
   await cityJobTool('deliver_job', {job: 'j1', resultHash: '0x' + 'b'.repeat(64)});
   assert.equal(sent[0].body.resultHash, '0x' + 'b'.repeat(64), 'a hash alone still goes through');
 });
+
+test('the open-audit Cat number travels with both the message and signed take', async t => {
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    sent.push({url, args: JSON.parse(init.body)});
+    return Response.json({message:'sign this', at:1});
+  });
+  const args = {job:'job', agentId:42, auditCat:1};
+  await cityJobTool('take_job',args);
+  await cityJobTool('take_job',{...args,at:1,signature:'0xsig'});
+  assert.deepEqual(sent.map(x=>x.args.auditCat),[1,1]);
+  assert.match(sent[0].url,/\/message$/);
+  assert.match(sent[1].url,/\/job\/take$/);
+});

@@ -2,7 +2,7 @@
 // negotiated mark, and reputation naming the registration it scores. Synthetic inputs only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catRecord, IN_KIND, RCPT} from './cat-record.mjs';
+import {catRecord, IN_KIND, RCPT, stableUnits} from './cat-record.mjs';
 import {renderPublicCat} from './public-cat.mjs';
 const A = '0x' + 'a'.repeat(40), B = '0x' + 'b'.repeat(40), W = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', TX = '0x' + '1'.repeat(64);
 const rows = [{buyer: A, amount: 3, chainId: 4663, payTx: TX, label: 'audit (A)'}, {buyer: A, amount: 1, chainId: 4663, payTx: TX, label: 'trail (A)'},
@@ -57,7 +57,6 @@ test('compute spent joins the record in order: paid -> settled -> spent, or name
 });
 
 test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in USD are left out (laptop 11-29)', async () => {
-  const {stableUnits} = await import('./cat-record.mjs');
   const cached = {rule: 'USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
     paidWork: {usdgReported: 31.55, byPayer: [{payer: '0x' + 'a'.repeat(40), usdg: 2}]}, chain: {usdg: 5},
     reputation: {trust: {rung: 'Earning', level: 3, payers30d: 4, income30dUsd: 24.51, suggestedLimitUsd: 45, verdict: 'Trusted'}},
@@ -106,4 +105,18 @@ test('joinInflight: an entry past maxAgeMs (a stalled read that never settles) i
   t = 29999; const b = joinInflight(map, '1', never, p => p, {now}); assert.equal(b.joined, true); assert.equal(starts, 1);
   t = 30000; const c = joinInflight(map, '1', never, p => p, {now}); assert.equal(c.joined, false); assert.equal(starts, 2); assert.notEqual(c.p, a.p);
   t = 30001; assert.equal(joinInflight(map, '1', never, p => p, {now}).p, c.p, 'later callers join the fresh read');
+});
+
+test('a job audit appears on the Cat record before the job is paid', () => {
+  const audit = {job: 'job-1', resultHash: 'hash-1', acceptance: 'Private acceptance criteria.',
+    winner: {wallet: 'auditor-wallet', verdict: 'fail', reasons: 'Auditor text.', reasonsHash: 'reasons-hash', payoutTx: null, signature: 'proof'}};
+  const r = catRecord({cat: '1', wallet: 'cat-wallet', rows: [], income: null, title: null, cityJobs: [], jobAudits: [audit]});
+  const item = stableUnits(r).cityJobAudits.audits[0];
+  assert.equal(item.receipt, 'https://newjazzcity.pages.dev/api/jobs/job-1/audit');
+  assert.equal(item.winner.reasonsHash, 'reasons-hash');
+  assert.equal(item.winner.verdict, 'fail');
+  assert.equal(item.acceptance, undefined);
+  assert.equal(item.winner.reasons, undefined);
+  assert.equal(item.winner.signature, undefined);
+  assert.equal(r.cityJobs.released, 0);
 });
