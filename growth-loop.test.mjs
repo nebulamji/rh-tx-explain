@@ -8,7 +8,9 @@ import {growthRoute, publicReceipt} from './growth-routes.mjs';
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
-  sql.exec(readFileSync(new URL('./migrations/0017-growth-loop.sql', import.meta.url), 'utf8'));
+  for (const name of ['0017-growth-loop.sql','0018-growth-canaries.sql']) {
+    sql.exec(readFileSync(new URL('./migrations/'+name, import.meta.url), 'utf8'));
+  }
   return {prepare(query) {
     const statement = sql.prepare(query);
     return {all:async () => ({results:statement.all()}), bind(...values) {
@@ -43,7 +45,7 @@ test('holder signs a public receipt, opaque link resolves and records one connec
   assert.equal((await recordConnection(db,{principal:hash(1),holder:addr(1),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
   t.mock.method(Date, 'now', () => AT);
   const secret = 'connector-fixture'.padEnd(32,'x');
-  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_CONNECTOR_SECRET:secret};
+  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SHARE:'1',GROWTH_LANES:'invite',GROWTH_CONNECTOR_SECRET:secret};
   const init = auth => worker.fetch(new Request('https://worker.invalid/mcp?join='+handoff, {
     method:'POST',headers: auth ? {authorization:'Bearer '+secret} : {},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{_meta:{'newjazzcity/verified-connection':{
@@ -89,6 +91,7 @@ test('season boundaries, late filing, caps, duplicates and approved judges', () 
   assert.equal(result.decisions.find(x=>x.lane==='wear').points,1);
   assert.equal(result.decisions.find(x=>x.lane==='contest').points,0);
   assert.deepEqual(scoreSeason([...rows].reverse()),scoreSeason(rows));
+  assert.equal(SEASON.closesAt,'2026-12-21T00:00:00.000Z');
   const close = Date.parse(SEASON.closesAt), late = 48*3600000;
   assert.throws(()=>normalizeEffort(effort({at:close}),close),{status:409});
   assert.doesNotThrow(()=>normalizeEffort(effort({at:close-1}),close+late-1));
@@ -105,8 +108,12 @@ test('dark flag, trusted writer gate and public projection',async ()=>{
     method:'POST',body:JSON.stringify(body),headers:secret ? {authorization:'Bearer '+secret} : {}} : {});
   const db = fixture(), key = 'fixture-secret'.padEnd(32,'x'), env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SCORER_SECRET:key};
   assert.equal((await growthRoute(request('season/1'),{QDB:db},{})).status,404);
+  const boardOnly = await growthRoute(request('season/1'),{...env,GROWTH_LANES:'raid,invite'}, {});
+  assert.deepEqual((await boardOnly.json()).activeLanes,['raid']);
+  assert.equal((await growthRoute(request('resolve',{code:'a'.repeat(32)}),env,{})).status,404);
+  assert.equal((await growthRoute(request('effort',effort(),key),env,{})).status,409);
   const preflight = new Request('https://worker.invalid/growth/resolve',{method:'OPTIONS',headers:{origin:'https://newjazzcity.pages.dev'}});
-  assert.equal((await growthRoute(preflight,env,{})).status,204);
+  assert.equal((await growthRoute(preflight,{...env,GROWTH_SHARE:'1'},{})).status,204);
   assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'}),env,{})).status,404);
   assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'},key),env,{})).status,200);
   assert.equal((await growthRoute(request('connection',{principal:entrant},key),env,{})).status,404);
@@ -131,4 +138,55 @@ test('dark flag, trusted writer gate and public projection',async ()=>{
   assert.deepEqual(judged.quality,{average:4,kb:4});
   assert.equal(publicReceipt({music:[{internal:true,status:'complete',job:'x',track:'valid'}]},'track:x'),null);
   assert.deepEqual(publicReceipt({cityJobs:{receipts:[{job:'a',releaseTx:'paid'}]}},'job:a'),{kind:'paid-job'});
+});
+
+test('production-shaped canary proves scoring without changing the public board', async () => {
+  const db=fixture(), key='canary-scorer'.padEnd(32,'x'), entrant=hash(121);
+  const env={QDB:db,GROWTH_LOOP:'0',GROWTH_CANARY:'1',GROWTH_LANES:'wear',GROWTH_SCORER_SECRET:key};
+  const invoke=(path,body,auth=key)=>growthRoute(new Request('https://worker.invalid/growth/'+path,body?{
+    method:'POST',headers:{authorization:'Bearer '+auth},body:JSON.stringify(body)
+  }:{}),env,{});
+  const body=effort({entrant,lane:'wear',receipt:'wear:fixture',at:Date.parse('2026-11-24T20:00:00Z')});
+  assert.equal((await invoke('canary',body,'wrong')).status,404);
+  assert.equal((await invoke('canary',body)).status,409);
+  await db.prepare('INSERT INTO growth_season_canaries VALUES (?,?)').bind(entrant,AT).run();
+  assert.equal((await invoke('canary',{...body,at:body.at+60000})).status,409);
+  assert.deepEqual(await (await invoke('canary',body)).json(),{verifiedCanary:true,dryRun:true,lane:'wear',points:1});
+  assert.equal((await invoke('season/1')).status,404);
+  env.GROWTH_LOOP='1';
+  const board=await (await invoke('season/1')).json();
+  assert.deepEqual(board.entries,[]);
+  assert.deepEqual(board.decisions,[]);
+});
+
+test('contest points come from accepted source receipts and the real media fingerprint',async(t)=>{
+  const db=fixture(), at=Date.parse('2026-12-02T20:00:00Z');
+  t.mock.method(Date,'now',()=>at+10000);
+  const secret='contest-entrant-fixture'.padEnd(32,'x'), x='4412345678';
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const entrant=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('njc-growth-x-v1\n'+x))).toString('hex');
+  const env={QDB:db,GROWTH_LOOP:'1',GROWTH_LANES:'contest,raid',GROWTH_ENTRANT_KEY:secret};
+  const read=async()=> (await growthRoute(new Request('https://worker.invalid/growth/season/1'),env,{})).json();
+  const pending=await read();
+  assert.deepEqual(pending.activeLanes,['raid']);
+  assert.deepEqual(pending.unavailableLanes,['contest']);
+  const run=q=>db.prepare(q).bind().run();
+  await run('CREATE TABLE contest_entries(id,cat,x_id,entered_at,wallet,proof,checks,withdrawn,section,ref)');
+  await run('CREATE TABLE njc_texel_works(id,cat,sha256,payer,proof_id)');
+  const media=hash(141), checks=JSON.stringify({holdsCat:true,jazzOk:true,pfp:{matched:true}});
+  await db.prepare('INSERT INTO njc_texel_works VALUES (?,?,?,?,?)').bind('job',1,media,addr(1),'proof').run();
+  const insert=async (id,wallet,status) => db.prepare('INSERT INTO contest_entries VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .bind(id,1,x,at+1000,wallet,'proof',checks,status,'works','job').run();
+  await insert(1,addr(1),0);
+  await insert(2,addr(2),0);
+  await insert(3,addr(1),1);
+  assert.deepEqual((await read()).decisions,[]);
+  await enrollEntrant(db,{entrant,label:'ArtHolder'});
+  assert.equal((await read()).entries[0].points,5);
+  assert.equal((await read()).decisions[0].receipt,'contest:1');
+  // An earlier independently accepted piece and a contest entry for the same media earn points once.
+  await fileEffort(db,effort({entrant,media,at}),at);
+  const overlap=await read();
+  assert.equal(overlap.entries[0].points,10);
+  assert.equal(overlap.decisions.find(row=>row.lane==='contest').points,0);
 });

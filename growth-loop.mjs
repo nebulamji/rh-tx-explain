@@ -2,7 +2,7 @@ const HOUR = 3600000;
 const DAY = 24 * HOUR;
 const LIFETIME = 30 * DAY;
 const OPEN = Date.parse('2026-12-01T05:00:00Z');
-const CLOSE = Date.parse('2027-03-01T05:00:00Z');
+const CLOSE = Date.parse('2026-12-21T00:00:00Z');
 const CONTEST_CLOSE = Date.parse('2026-12-18T05:00:00Z');
 export const SEASON = Object.freeze({id: 1, opensAt: new Date(OPEN).toISOString(), closesAt: new Date(CLOSE).toISOString(), timezone: 'America/New_York', lateHours: 48});
 const LANES = Object.freeze({piece: [10, 3], remix: [5, 5], invite: [15, 5], wear: [1, 7], contest: [5, 3], raid: [2, 10]});
@@ -142,12 +142,12 @@ export function contestQuality(judgments) {
   };
 }
 
-export function normalizeEffort(body, now) {
+export function normalizeEffort(body, now, {allowBeforeOpen = false} = {}) {
   const {lane, entrant, receipt, cat, at} = body;
   if (!Object.hasOwn(LANES, lane) || !HASH.test(entrant) || !source(receipt) || !catOk(cat) || !instant(at) || at > now
     || typeof body.eligible !== 'boolean' || !text(body.reason, 300)) throw fail(400, 'A verified effort receipt and public decision reason are required.');
   const end = lane === 'contest' && body.contest === 'dec20' ? CONTEST_CLOSE : CLOSE;
-  if (at < OPEN || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
+  if ((!allowBeforeOpen && at < OPEN) || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
   const judgments = judgmentsOf(body.judgments ?? []);
   const {day, week, hour} = etParts(at);
   let id = lane + ':' + receipt;
@@ -244,7 +244,7 @@ export function scoreSeason(rows) {
   return {total, decisions};
 }
 
-export async function readSeason(db, offset = 0) {
+export async function readSeason(db, offset = 0, additional = []) {
   // One database read gives the standings and their labels a single snapshot.
   const out = await db.prepare(`SELECT e.id AS entrant,e.label,s.body,
     (SELECT json_group_array(json(j.body)) FROM growth_judgments j WHERE j.effort=s.id ORDER BY j.judge) AS judgments
@@ -255,7 +255,7 @@ export async function readSeason(db, offset = 0) {
     labels.set(row.entrant, row.label);
     if (row.body) rows.push({...JSON.parse(row.body), judgments:JSON.parse(row.judgments)});
   }
-  const {total, decisions} = scoreSeason(rows);
+  const {total, decisions} = scoreSeason([...rows, ...additional.filter(row=>labels.has(row.entrant))]);
   const ranked = [...total].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   let rank = 0;
   const entries = ranked.map(([entrant,points],i) => {
