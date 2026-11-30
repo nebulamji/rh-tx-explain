@@ -75,4 +75,12 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   ended = true;
   assert.deepEqual(await outsideNodeRound(env, second), []);
   assert.equal(sql.prepare('SELECT phase FROM city_node_jobs WHERE listing=?').get(lost).phase, 'closed');
+  const transfer = 'proof-after-transfer';
+  env.OUTSIDE_NODE_TERMS = JSON.stringify({[transfer]: termsHash});
+  const third = {...options, rows: [{...rows[0], url: NOMAD + '/bounties/' + transfer}]};
+  assert.equal((await outsideNodeRound(env, third))[0].phase, 'claim');
+  assert.equal((await outsideNodeRound(env, third))[0].phase, 'entry');
+  sql.prepare('UPDATE city_cats SET grant_json=?').run('{"sold":true}');
+  assert.deepEqual(await outsideNodeRound(env, third), []);
+  assert.equal(sql.prepare('SELECT phase FROM city_node_jobs WHERE listing=?').get(transfer).phase, 'closed');
 });

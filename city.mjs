@@ -324,20 +324,22 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     }
   }
   if (partnerReady && newWork && nodeEnabled) {
-    const candidates = env.OUTSIDE_WORK_NO_DUES === 'on' ? live.filter(c => !ended.has(c.cat)) : takers;
-    const busy = new Set(reserved.map(row => row.cat));
-    const bids = await db.prepare("SELECT DISTINCT b.cat FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded')").all();
-    for (const row of bids.results) busy.add(row.cat);
-    const available = candidates.filter(c => !busy.has(c.cat) && ![1, 2, 3].includes(c.cat) &&
-      !HOUSE.has(c.holder.toLowerCase()) && allows(modes.get(c.cat), {}));
-    for (let offset = 0; offset < available.length; offset += 8) {
-      const chunk = await Promise.all(available.slice(offset, offset + 8).map(async c => {
-        const wallet = await catWallet(String(c.cat));
-        const balance = await jazzOf(wallet);
-        return /^0x[0-9a-f]{64}$/i.test(balance || '') ? {...c, priorityTier: tierOf(BigInt(balance)).level} : null;
-      }).map(p => p.catch(() => null)));
-      outsideCandidates.push(...chunk.filter(Boolean));
-    }
+    try {
+      const candidates = env.OUTSIDE_WORK_NO_DUES === 'on' ? live.filter(c => !ended.has(c.cat)) : takers;
+      const busy = new Set(reserved.map(row => row.cat));
+      const bids = await db.prepare("SELECT DISTINCT b.cat FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded')").all();
+      for (const row of bids.results) busy.add(row.cat);
+      const available = candidates.filter(c => !busy.has(c.cat) && ![1, 2, 3].includes(c.cat) &&
+        !HOUSE.has(c.holder.toLowerCase()) && allows(modes.get(c.cat), {}));
+      for (let offset = 0; offset < available.length; offset += 8) {
+        const chunk = await Promise.all(available.slice(offset, offset + 8).map(async c => {
+          const wallet = await catWallet(String(c.cat));
+          const balance = await jazzOf(wallet);
+          return /^0x[0-9a-f]{64}$/i.test(balance || '') ? {...c, priorityTier: tierOf(BigInt(balance)).level} : null;
+        }).map(p => p.catch(() => null)));
+        outsideCandidates.push(...chunk.filter(Boolean));
+      }
+    } catch { report.errors.push({partnerWork: 'Could not rank Cats for partner work this round.'}); }
   }
   // 3. Deliver for Cats whose pay is locked, or, on x402 jobs (nothing locks), as soon as the Cat is awarded; the city
   //    withholds an x402 result until the poster pays the Cat at the worker's /x402/job/<id>.

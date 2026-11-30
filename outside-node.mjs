@@ -47,15 +47,15 @@ async function advance(db, operator, job, feeBps, current, approved, now, noDues
   const i = stages.indexOf(job.phase);
   if (i < 0 || i >= stages.length - 1) return null;
   const target = stages[i + 1], receipts = JSON.parse(job.receipts);
-  if (target === 'entry') {
+  if (['entry', 'work', 'hand-in'].includes(target)) {
     const active = await db.prepare(`SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=?
       AND grant_json=? AND expires=? AND active=1 AND expires>CAST(strftime('%s','now') AS INTEGER)`)
       .bind(job.cat, job.holder, job.control, job.grant_json, job.expires).first();
     if (!active || now >= job.closes || approved[job.listing] !== job.terms) {
-      await db.prepare("UPDATE city_node_jobs SET phase='closed', updated=? WHERE listing=? AND phase='claim'").bind(now, job.listing).run();
+      await db.prepare("UPDATE city_node_jobs SET phase='closed', updated=? WHERE listing=? AND phase=?").bind(now, job.listing, job.phase).run();
       return null;
     }
-    const dues = noDues || await db.prepare(`SELECT 1 FROM cat_calls_on WHERE cat=? AND paid_until>CAST(strftime('%s','now') AS INTEGER)`).bind(job.cat).first();
+    const dues = target !== 'entry' || noDues || await db.prepare(`SELECT 1 FROM cat_calls_on WHERE cat=? AND paid_until>CAST(strftime('%s','now') AS INTEGER)`).bind(job.cat).first();
     if (!dues || !await current(job)) return null;
   }
   const prize = receipts.award;
