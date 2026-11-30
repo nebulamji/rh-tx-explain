@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {SEASON, catInvites, contestQuality, enrollEntrant, fileEffort, issueInvite, normalizeEffort, readSeason, recordConnection, resolveInvite, revokeInvite, scoreSeason} from './growth-loop.mjs';
 import worker from './worker.mjs';
-import {growthRoute, publicReceipt} from './growth-routes.mjs';
+import {growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
@@ -229,28 +229,64 @@ test('board-only opens at the season boundary, reads approved lanes and hides ev
   }
 });
 
-test('public Season 1 accepts new receipts on Nov 30 and serves the full-mode feed', async t => {
-  const open = LIVE_START;
+test('public Season 1 scores a verified post from the holder of its paid, proven Cat piece', async t => {
+  const open = LIVE_START, at = open + 2000;
   assert.equal(Date.parse(SEASON.closesAt), Date.parse('2026-12-21T00:00:00Z'));
-  t.mock.method(Date, 'now', () => open + 1000);
+  t.mock.method(Date, 'now', () => at);
   const db = fixture(), key = 'fixture-scorer'.padEnd(32, 'x');
-  const env = {QDB: db, GROWTH_LOOP: '1', GROWTH_LANES: 'piece,raid,wear', GROWTH_SCORER_SECRET: key};
+  const secret = 'fixture-entrant'.padEnd(32, 'x'), x = '1234567890';
+  const hmac = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
+  const id = Buffer.from(await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode('njc-growth-x-v1\n' + x))).toString('hex');
+  const env = {QDB: db, GROWTH_LOOP: '1', GROWTH_LANES: 'piece,raid,wear', GROWTH_SCORER_SECRET: key, GROWTH_ENTRANT_KEY: secret};
+  const owner = addr(8), epoch = '7';
+  let live = {owner, epoch}, house = false;
   const call = (path, data) => growthRoute(new Request('https://worker.invalid/growth/' + path, data && {
     method: 'POST', headers: {authorization: 'Bearer ' + key}, body: JSON.stringify(data),
-  }), env, {});
-  assert.equal((await call('enroll', {entrant, label: 'Holder'})).status, 200);
-  await launch(db,null);
-  const pending = await (await call('season/1')).json();
-  assert.equal(pending.season.opensAt, null);
-  assert.equal(pending.season.message,'Season 1 starts with the launch post.');
-  assert.equal((await call('effort', effort({at:open}))).status,409);
+  }), env, {controlOf: async () => live, isHouse: () => house});
+  const run = q => db.prepare(q).bind().run();
   await launch(db,open);
-
-  assert.equal((await call('effort', effort({at: open - 1}))).status, 409);
-  assert.equal((await call('effort', effort({at: open}))).status, 200);
+  await run('CREATE TABLE xlinks(x_user_id TEXT, cat_holder TEXT, wallet TEXT, at INTEGER)');
+  await run('CREATE TABLE njc_texel_works(id,cat,holder,epoch,kind,via,sha256,paid_at,done_at,pay_tx,payer,status,pay_checked,proof_id)');
+  const work = 'tx_' + 'a'.repeat(24), media = hash(23);
+  const [{receipt}] = receiptShares({works:{pieces:[{job:work,status:'proven',proof:{id:'proof'}}]}}, 1);
+  await db.prepare('INSERT INTO xlinks VALUES (?,?,?,?)').bind(x, null, owner, open).run();
+  await db.prepare('INSERT INTO njc_texel_works VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(work, 1, owner, epoch, 'image', 'holder', media, new Date(open).toISOString(), open/1000+1, '0x'+hash(18), owner, 'proven', 1, 'proof').run();
+  const post = {id:'123456789123', author:x, receipt, at, text:'Jazz art #NewJazzCity'};
+  const verified = effort({entrant:id, receipt, at, post, cat:1, media:hash(42)});
+  assert.equal((await call('enroll', {entrant:id, label:'Holder'})).status, 200);
+  assert.equal((await call('effort', {...verified, post:undefined})).status, 400);
+  assert.equal((await call('effort', {...verified, post:{...post,text:'#NewJazzCityFake'}})).status, 400);
+  assert.equal((await call('effort', {...verified, lane:'remix',post:{...post,sourceReceipt:receipt,sourcePost:post.id}})).status, 409);
+  assert.equal((await call('effort', {...verified, cat:2})).status, 409);
+  assert.equal((await call('effort', {...verified, entrant:hash(3)})).status, 409);
+  house = true;
+  assert.equal((await call('effort', verified)).status, 409);
+  house = false;
+  live = {...live, epoch:'8'};
+  assert.equal((await call('effort', verified)).status, 409);
+  live = {owner,epoch};
+  await db.prepare("UPDATE njc_texel_works SET pay_checked=0").bind().run();
+  assert.equal((await call('effort', verified)).status, 409, 'a direct quote must have a checked payment');
+  await db.prepare("UPDATE njc_texel_works SET via='proved'").bind().run();
+  assert.equal((await call('effort', {...verified, eligible:false, reason:'The post does not meet the lane rules.'})).status, 200);
+  assert.equal((await call('effort', verified)).status, 200, 'an attached proof already verifies payment');
+  assert.equal((await (await call('effort', verified)).json()).recorded, false);
   const board = await (await call('season/1')).json();
-  assert.deepEqual(board.activeLanes, ['piece', 'wear', 'raid']);
+  assert.deepEqual(board.activeLanes, ['piece','wear','raid']);
+  assert.equal(board.decisions.find(row => row.points === 0).reason, 'The post does not meet the lane rules.');
   assert.equal(board.entries[0].points, 10);
   const feed = await (await call('season/1/feed')).json();
-  assert.deepEqual(feed.receipts.map(row => row.receipt), ['piece:a']);
+  assert.deepEqual(feed.receipts.map(row=>row.receipt), [receipt]);
+  assert.doesNotMatch(JSON.stringify(feed), new RegExp(x));
+  const second = 'tx_' + 'b'.repeat(24), secondReceipt = 'piece:' + second;
+  await run('CREATE TABLE growth_cat_social_posts(id,cat,holder,epoch)');
+  await db.prepare('INSERT INTO njc_texel_works SELECT ?,cat,holder,epoch,kind,via,?,paid_at,done_at,pay_tx,payer,status,pay_checked,proof_id FROM njc_texel_works WHERE id=?')
+    .bind(second,hash(24),work).run();
+  const orbio = {...verified, receipt:secondReceipt, post:{...post,id:'123456789124',author:'987654321',receipt:secondReceipt,
+    orbio:true,linkedAuthor:x}};
+  assert.equal((await call('effort',orbio)).status,409);
+  await db.prepare('INSERT INTO growth_cat_social_posts VALUES (?,?,?,?)').bind(orbio.post.id,1,owner,epoch).run();
+  assert.equal((await call('effort',orbio)).status,200);
+
 });

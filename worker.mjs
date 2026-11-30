@@ -2977,6 +2977,8 @@ async function routeRequest(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
+        isHouse: houseHolder,
+        catWalletOf: cat => catWallet(String(cat)),
         controlOf: cat => ownerEpochOf(String(cat)),
         signedBy: (holder, text, signature) => signedBy('rh', holder, text, signature),
         readReceipt: async (cat, receipt) => {

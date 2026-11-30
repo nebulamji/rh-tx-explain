@@ -1,3 +1,4 @@
+import {ownCatPiece} from './growth-piece.mjs';
 import {contestEffort} from './growth-contest.mjs';
 import {catInvites, normalizeEffort, scoreSeason, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, SEASON, shareMessage} from './growth-loop.mjs';
 
@@ -151,7 +152,8 @@ export async function growthRoute(req, env, deps) {
       const body = await bodyOf(req);
       if (!activeLanes(env).includes(body.lane)) return json({error:'This effort lane is not open yet.'},409);
       if (body.lane === 'contest') return json({error:'Contest points come from the verified City contest record.'},409);
-      return json(await fileEffort(db, body, Date.now(), {opensAt:launch.at}));
+      const effort = ['piece','remix'].includes(body.lane) ? await ownCatPiece(db, env.GROWTH_ENTRANT_KEY, body, deps) : body;
+      return json(await fileEffort(db, effort, Date.now(), {opensAt:launch.at}));
     }
     return json({error:'Not found.'}, 404);
   }

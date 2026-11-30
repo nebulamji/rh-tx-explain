@@ -462,7 +462,7 @@ async function authorizePost(cat, {name, args, at, signature}, deps, runtime) {
     const sign = postMessage({cat, holder: facts.owner, at: now, digest});
     throw fail(`To publish this post, JazzCat #${cat}'s holder (${facts.owner}) personal_signs exactly the text below and sends the same arguments with {at: ${now}, signature} within 10 minutes. Nothing was posted or charged.\n\n${sign}`, 401, {sign, at: now, digest});
   }
-  return {via: 'holder', id: `${Number(cat)}:${lower(facts.owner)}:${t}:${digest}`, at: t};
+  return {via: 'holder', id: `${Number(cat)}:${lower(facts.owner)}:${t}:${digest}`, at: t, holder: lower(facts.owner), epoch: String(facts.epoch)};
 }
 // Each signed post is used once (a retry signs again with a new time), so a signature can never post twice.
 async function usePost(cat, post, deps) {
@@ -749,6 +749,13 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     const pls = Array.isArray(j.result?.platforms) ? j.result.platforms : [];
     if ((j.result?.status === 'failed' || (pls.length && pls.every(p => p?.status === 'failed'))) && !pls.some(p => p?.platformPostId))
       await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {});
+  }
+  if (name === 'social.post' && !house && post) {
+    for (const p of Array.isArray(j.result?.platforms) ? j.result.platforms : []) {
+      if (!['twitter','x'].includes(p?.platform) || p.status === 'failed' || !/^\d{5,25}$/.test(p.platformPostId || '')) continue;
+      await deps.db.prepare('INSERT OR IGNORE INTO growth_cat_social_posts(id,cat,holder,epoch) VALUES (?,?,?,?)')
+        .bind(p.platformPostId, Number(cat), post.holder, post.epoch).run().catch(() => {});
+    }
   }
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
     result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
