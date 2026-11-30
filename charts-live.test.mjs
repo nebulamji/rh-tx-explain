@@ -487,3 +487,21 @@ test('round 9: ETH-quoted pools wait for the WETH/USDG repair; the alarm never w
   await h.doo.alarm();
   assert.ok(resolved, 'the alarm finished its tick and rescheduled without waiting on history');
 });
+
+test('round 10: a pool quoted in a fake USDG is refused and flagged; daily ETH candles end at New York midnight; ETH-quoted loads wait for WETH repair', async () => {
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const fakePool = '0x' + 'fa'.repeat(32), FAKE_USDG = '0x' + '0f'.repeat(20);
+  h.doo.meta.set(fakePool, {kind: 'v4', token0: FAKE_USDG, token1: '0x' + 'f1'.repeat(20), dec0: 6, dec1: 18, sym0: 'USDG', sym1: 'PEPE'});
+  h.doo.tracked.add(fakePool); h.doo.candles.set(fakePool, {});
+  const r = await h.doo.fetch(new Request(`https://x.test/charts/candles?pool=${fakePool}&tf=5m`));
+  assert.equal(r.status, 400); const j = await r.json(); assert.equal(j.lookalike, true); assert.equal(j.fakes[0].token, FAKE_USDG);
+  const day = Date.parse('2026-11-01T04:00:00Z') / 1000;   // Nov 1 midnight EDT; the day is 25 h long
+  h.doo.candles.set(WETH_POOL, {'1d': [[day, 1, 1, 1, 1600, 0, 1]]});
+  assert.equal(h.doo.ethAt(day + 86400 + 1800), null, '24.5 h in: the 25-hour day has not ended');
+  assert.equal(h.doo.ethAt(day + 90000 + 1), 1600);
+  const ethPool = '0x' + '5f'.repeat(32);
+  h.doo.meta.set(ethPool, {kind: 'v4', token0: '0x0000000000000000000000000000000000000000', token1: '0x' + '78'.repeat(20), dec0: 18, dec1: 18, sym0: 'ETH', sym1: 'Y'});
+  h.doo.tracked.add(WETH_POOL); h.doo.lag.add(WETH_POOL);
+  await assert.rejects(h.doo.track(ethPool), /catching up/);
+});

@@ -479,9 +479,11 @@ export class ChartsLive {
     const c = this.candles.get(WETH_POOL) || {};
     for (const tf of ['1m', '5m', '1h', '1d']) {
       const l = c[tf], span = TF[tf];
-      if (!l?.length || l[0][0] + span > t) continue;
+      // a candle's end is the next one's start: for 6 h and up, the next New York boundary (a 23- or 25-hour day included)
+      const end = c0 => (span < 21600 ? c0 + span : bucket(c0 + span + 3600, tf));
+      if (!l?.length || end(l[0][0]) > t) continue;
       let lo = 0, hi = l.length - 1;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (l[mid][0] + span <= t) lo = mid; else hi = mid - 1; }
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (end(l[mid][0]) <= t) lo = mid; else hi = mid - 1; }
       return l[lo][4];
     }
     return null;
@@ -615,7 +617,10 @@ export class ChartsLive {
     if (!m || m.unknown) throw Object.assign(Error('this pool is not named yet; try again in a minute'), {status: 503});
     if (!m.kind) throw Object.assign(Error('this pool is not a Uniswap v2, v3 or v4 pool'), {status: 404});
     const sd = sides(m), quote = sd && (sd.quote ? m.token1 : m.token0);
-    if (pool !== WETH_POOL && quote !== USDG) await this.track(WETH_POOL);   // ETH-quoted history is priced at its own time
+    if (pool !== WETH_POOL && quote !== USDG) {
+      await this.track(WETH_POOL);   // ETH-quoted history is priced at its own time…
+      if (this.lag.has(WETH_POOL)) throw Object.assign(Error('the ETH price history is catching up; try again in a minute'), {status: 503});   // …never at a stale one
+    }
     let back = null;
     try { back = this.env.USAGE ? await this.env.USAGE.get('charts:backfill:' + pool, 'json') : null; } catch { back = null; }
     const into = {pool, candles: this.candles.get(pool) || {}, trades: this.trades.get(pool) || []};
@@ -725,7 +730,8 @@ export class ChartsLive {
     const wallet = back.wallet || await this.walletOf(n);
     let hit = this.catCache.get(n);
     if (!hit || hit.at < this.now() - 15_000 || hit.asOfBlock !== (back.asOfBlock ?? null)) {
-      const toks = [JAZZ, USDG, WETH, ...Object.values(PARTNERS)];
+      // The tracked coins plus every coin the wallet backfill has seen; anything else is outside this read (said in `coverage`).
+      const toks = [...new Set([JAZZ, USDG, WETH, ...Object.values(PARTNERS), ...Object.keys(back.positions || {}).filter(isAddr), ...(back.tokens || []).filter(isAddr)])];
       const pad = '0x000000000000000000000000' + wallet.slice(2).toLowerCase(), padData = pad.slice(2);
       // One block for everything: the balances and the transfer check both read at `head`.
       const head = await rpcBatch([['eth_blockNumber', []]], this.fetch_).then(r => Number(BigInt(r[0]))).catch(() => 0);
@@ -762,7 +768,8 @@ export class ChartsLive {
       return {token: a, amount: q, price: p ?? null, valueUsd: p != null ? q * p : null, costUsd: cost, unrealizedUsd: p != null && cost != null ? q * p - cost : null, realizedUsd: realized};
     });
     const value = positions.reduce((s, x) => s + (x.valueUsd || 0), 0);
-    return {cat: n, wallet, at: Math.floor(this.now() / 1000), valueUsd: value, positions, unpriced: positions.filter(x => x.price == null).map(x => x.token)};
+    return {cat: n, wallet, at: Math.floor(this.now() / 1000), valueUsd: value, positions, unpriced: positions.filter(x => x.price == null).map(x => x.token),
+      coverage: 'partial: ETH, $JAZZ, USDG, WETH, the partner coins and every coin the wallet backfill has seen; another coin sent to this wallet since is not in this total'};
   }
 
   // A Cat's wallet: its ERC-6551 account (Tokenbound AccountV3, salt 0, Robinhood Chain), the same address cat_self gives.
@@ -843,6 +850,10 @@ export class ChartsLive {
       if (!pool) return json({error: 'no Robinhood Chain pool against USDG or WETH found for this coin'}, 404);
       await this.track(pool);
       const m = this.meta.get(pool), sd = m && sides(m);
+      if (m && !sd) {   // neither side is the real USDG, WETH or ETH: refuse, and say if a side impersonates one
+        const fakes = [[m.token0, m.sym0, m.name0], [m.token1, m.sym1, m.name1]].filter(([a, sy, nm]) => lookalike(sy, a, nm)).map(([a, sy]) => ({token: a, symbol: sy}));
+        return json({error: 'this pool is not quoted in USDG, WETH or ETH, so it is not charted', pool, lookalike: fakes.length > 0, fakes}, 400);
+      }
       const base = m && sd ? {token: sd.base === 0 ? m.token0 : m.token1, symbol: sd.base === 0 ? m.sym0 : m.sym1, quote: sd.quote ? m.sym1 : m.sym0,
         quoteToken: sd.quote ? m.token1 : m.token0} : null;   // the unit's own contract: only USDG, WETH or native ETH by address
       const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token, sd.base === 0 ? m.name0 : m.name1) : false, liveSince: this.since};
