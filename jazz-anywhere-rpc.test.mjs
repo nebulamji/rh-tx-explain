@@ -19,8 +19,9 @@ test('a JSON-RPC rate-limit error from the first node falls through to the secon
 });
 
 test('a provider busy message on HTTP 200 (capacity, credits, quota) falls through too', async () => {
-  for (const message of ['out of capacity, try again', 'monthly request limit reached', 'quota exhausted', 'compute units per second capacity exceeded']) {
-    const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code: -32000, message}})], [B]: [ok('0x')]});
+  for (const [code, message] of [[-32000, 'out of capacity, try again'], [-32000, 'monthly request limit reached'], [-32000, 'quota exhausted'], [-32000, 'compute units per second capacity exceeded'],
+    [-32005, 'request rate exceeds your quota'], [-32000, 'request rate exceeds your quota'], [-32016, 'invalid request: too many'], [-32090, 'execution throttled']]) {
+    const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code, message}})], [B]: [ok('0x')]});
     assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x', message);
     assert.deepEqual(n.calls, [A, B]);
   }
