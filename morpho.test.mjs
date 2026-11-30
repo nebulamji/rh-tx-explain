@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from './worker.mjs';
-import {runMorpho, readMorpho, catalogStatus} from './morpho.mjs';
+import {runMorpho, readMorpho, catalogStatus, meetsLiquidityMinimum} from './morpho.mjs';
 
 const rpc = async (method, params, options = '') => {
   const r = await worker.fetch(new Request('https://mcp.example/mcp' + options, {
@@ -45,4 +45,12 @@ test('a catalog market needs supply, available liquidity and a recognized oracle
   assert.equal(catalogStatus([10n, 10n, 1n], 'unrecognized'), 'oracle needs review');
   assert.equal(catalogStatus([10n, 10n, 1n], 'verification unavailable'), 'oracle needs review');
   assert.equal(catalogStatus([10n, 10n, 1n], 'factory-verified'), 'active');
+});
+
+
+test('the liquidity threshold includes exactly 100 USDG for both supported quotes', () => {
+  assert.equal(meetsLiquidityMinimum(99_999_999n), false);
+  assert.equal(meetsLiquidityMinimum(100_000_000n), true);
+  assert.equal(meetsLiquidityMinimum(49_999_999_999_999_999n, 2000n, 1n), false);
+  assert.equal(meetsLiquidityMinimum(50_000_000_000_000_000n, 2000n, 1n), true);
 });

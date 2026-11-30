@@ -115,7 +115,7 @@ const catalogRpc = !archiveMode ? rpc : async calls => {
   }
   return out;
 };
-const catalog = await readMorpho({includeInactive: true}, catalogRpc);
+const catalog = await readMorpho({all: true}, catalogRpc);
 assert.equal(catalog.blockNumber, forkBlock);
 assert.equal(catalog.marketContract, MORPHO);
 assert.ok(catalog.discoveredMarkets > 0);
