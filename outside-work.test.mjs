@@ -102,6 +102,13 @@ test('default MCP and site projection share the outside first-look clock and kee
   assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_WORK = 'on';
   assert.equal((await read()).structuredContent.firstLook.held, 1);
+  const desk = await worker.fetch(new Request('https://example.com/desks/nomad'), env, ctx);
+  assert.equal(desk.status, 200);
+  assert.equal(desk.headers.get('cache-control'), 'private, no-store');
+  const {feed, takingJobs} = await desk.json();
+  assert.equal(feed, 'live');
+  assert.equal(takingJobs, 'held');
+
   assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_PARTNER_JOBS = 'on';
   assert.equal((await read()).structuredContent.firstLook.held, 3);

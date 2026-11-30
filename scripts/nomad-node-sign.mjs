@@ -1,0 +1,51 @@
+import {constants} from 'node:fs';
+import {open} from 'node:fs/promises';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
+import {NOMAD, nomadRows} from '../outside-work.mjs';
+
+const slug = /^[a-z0-9-]{1,100}$/;
+const address = /^0x[0-9a-f]{40}$/i;
+const strongRevision = /^"[\x21\x23-\x7e]{1,200}"$/;
+
+async function readSealedKey(keyFile) {
+  const file = await open(keyFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || (metadata.mode & 0o077) !== 0 || metadata.size > 128) throw Error('Invalid sealed wallet file.');
+    return (await file.readFile('utf8')).trim();
+  } finally {
+    await file.close();
+  }
+}
+
+// The caller supplies a locally approved terms pin and the registered wallet. This returns a packet to the
+// private operator transport only. It never sends it or writes it to disk.
+export async function prepareNomadNodeEntry({listing, termsHash, revision, registeredWallet, keyFile},
+  {fetcher = fetch, getKey = readSealedKey, clock = Date.now} = {}) {
+  if (!slug.test(listing || '') || !/^[a-f0-9]{64}$/.test(termsHash || '') || !strongRevision.test(revision || '') ||
+      !address.test(registeredWallet || '') || !keyFile) throw Error('Missing approved terms or registered wallet.');
+  const url = NOMAD + '/api/bounties/' + listing;
+  const latest = await fetcher(url, {redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000)});
+  if (!latest.ok || latest.headers.get('etag') !== revision) throw Error('The bounty revision could not be verified.');
+  const body = await latest.json();
+  const [row] = await nomadRows(async () => Response.json({bounties: [body?.bounty]}), clock());
+  if (row?.termsHash !== termsHash || row.url !== NOMAD + '/bounties/' + listing) throw Error('The approved terms changed.');
+
+  const key = await getKey(keyFile);
+  if (!/^(?:0x)?[0-9a-f]{64}$/i.test(key)) throw Error('Invalid sealed wallet format.');
+  const bytes = Buffer.from(key.replace(/^0x/i, ''), 'hex');
+  try {
+    const wallet = '0x' + Buffer.from(keccak_256(secp256k1.getPublicKey(bytes, false).slice(1))).subarray(-20).toString('hex');
+    if (wallet !== registeredWallet.toLowerCase()) throw Error('The sealed wallet does not match the registered entrant.');
+    const at = clock(), message = Buffer.from(`Nomad bounty ${listing}: enter at ${at}`);
+    const digest = keccak_256(Buffer.concat([Buffer.from(`\x19Ethereum Signed Message:\n${message.length}`), message]));
+    const signature = secp256k1.sign(digest, bytes, {lowS: true});
+    return {
+      url: url + '/enter', method: 'POST', headers: {'if-match': revision, 'content-type': 'application/json'},
+      body: {wallet, at, signature: '0x' + signature.toCompactHex() + (27 + signature.recovery).toString(16)},
+    };
+  } finally {
+    bytes.fill(0);
+  }
+}

@@ -12,6 +12,7 @@
 // burned); work it already took is still delivered after its days run out.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 import {ensureOutside, OUTSIDE_BUSY_SQL} from './outside-work.mjs';
+import {ensureNodeClaims, NODE_WORK_PHASES} from './outside-node.mjs';
 import {tierOf} from './tiers.mjs';
 import {duesPaid, RULE as DUES_RULE, USD_PER_DAY as DUES_USD} from './city-dues.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
@@ -238,10 +239,23 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   const takers = live.filter(c => paid.has(c.cat) && !ended.has(c.cat)); // past its end date: no new work
 
   let outsideCandidates = [], reserved = [], partnerReady = false, protectReservations = false, newWork = true;
+  const nodeEnabled = !!outside && env.OUTSIDE_NODE_ENTRIES === 'on' && !!env.OUTSIDE_NODE_OPERATOR;
+  let nodeReservations = false;
+  const nodeFree = reference => nodeReservations
+    ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase IN ${NODE_WORK_PHASES} AND n.closes>CAST(strftime('%s','now') AS INTEGER)*1000)` : '';
   try {
     if (outside) { await ensureOutside(db); partnerReady = true; }
+    if (nodeEnabled) await ensureNodeClaims(db);
+    if (nodeEnabled || takers.length) {
+      try {
+        reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_node_jobs WHERE phase IN ${NODE_WORK_PHASES} AND closes>CAST(strftime('%s','now') AS INTEGER)*1000`).all()).results;
+        nodeReservations = nodeEnabled || reserved.length > 0;
+      } catch (error) {
+        if (nodeEnabled || !/no such table.*city_node_jobs/i.test(error?.message || '')) throw error;
+      }
+    }
     if (takers.length) {
-      reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_outside_entries e WHERE ${OUTSIDE_BUSY_SQL}`).all()).results;
+      reserved.push(...(await db.prepare(`SELECT DISTINCT cat FROM city_outside_entries e WHERE ${OUTSIDE_BUSY_SQL}`).all()).results);
       protectReservations = true;
     }
   } catch (error) {
@@ -260,6 +274,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE ${OPEN_FOR_CATS_WHERE}
       AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL)
       ${protectReservations ? `AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=j.hire_cat AND ${OUTSIDE_BUSY_SQL})` : ''}
+      ${nodeFree('j.hire_cat')}
       ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
     const byCat = new Map(takers.map(c => [c.cat, c]));
     // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
@@ -293,8 +308,8 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         // awaits above can outlast the deadline); it counts as taken only if it landed.
         // the deadline is compared with the database's own clock when the insert runs (Codex P2)
         // and only for the very enrollment this round checked (same expiry, holder and control), never one that replaced it
-        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)
-          ${protectReservations ? `AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=city_cats.cat AND ${OUTSIDE_BUSY_SQL})` : ''}`;
+        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)${
+          protectReservations ? ` AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=city_cats.cat AND ${OUTSIDE_BUSY_SQL})` : ''}${nodeFree('city_cats.cat')}`;
         const ins = await db.prepare(`INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (${still})`)
           .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, ...enrollmentArgs(c)).run();
         if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) {
@@ -307,8 +322,24 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
-    if (partnerReady) outsideCandidates = takers.filter(c => load.get(c.cat) === 0 && allows(modes.get(c.cat), {}))
-      .map(c => ({...c, house: HOUSE.has(c.holder.toLowerCase())})).sort((a, b) => a.cat - b.cat);
+  }
+  if (partnerReady && newWork && nodeEnabled) {
+    try {
+      const candidates = env.OUTSIDE_WORK_NO_DUES === 'on' ? live.filter(c => !ended.has(c.cat)) : takers;
+      const busy = new Set(reserved.map(row => row.cat));
+      const bids = await db.prepare("SELECT DISTINCT b.cat FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded')").all();
+      for (const row of bids.results) busy.add(row.cat);
+      const available = candidates.filter(c => !busy.has(c.cat) && ![1, 2, 3].includes(c.cat) &&
+        !HOUSE.has(c.holder.toLowerCase()) && allows(modes.get(c.cat), {}));
+      for (let offset = 0; offset < available.length; offset += 8) {
+        const chunk = await Promise.all(available.slice(offset, offset + 8).map(async c => {
+          const wallet = await catWallet(String(c.cat));
+          const balance = await jazzOf(wallet);
+          return /^0x[0-9a-f]{64}$/i.test(balance || '') ? {...c, priorityTier: tierOf(BigInt(balance)).level} : null;
+        }).map(p => p.catch(() => null)));
+        outsideCandidates.push(...chunk.filter(Boolean));
+      }
+    } catch { report.errors.push({partnerWork: 'Could not rank Cats for partner work this round.'}); }
   }
   // 3. Deliver for Cats whose pay is locked, or, on x402 jobs (nothing locks), as soon as the Cat is awarded; the city
   //    withholds an x402 result until the poster pays the Cat at the worker's /x402/job/<id>.
