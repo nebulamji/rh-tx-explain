@@ -1,5 +1,4 @@
-// post_job over the MCP passes graded and judge to the site (laptop 11-27: graded City Jobs are graded by BrainChain by
-// default, through our MCP), in both the unsigned call (the text to sign) and the signed post; the tool descriptions say so.
+// post_job keeps legacy signed grade fields and directs new code work to tests and open audit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from './worker.mjs';
@@ -20,8 +19,11 @@ test('post_job sends graded and judge to the site, unsigned and signed',async t=
  await rpc('post_job',{...args,judge:'poster'});assert.equal(seen[2].b.judge,'poster');
  await rpc('post_job',{...args,graded:undefined});assert.equal('graded' in seen[3].b,false,'no graded unless asked');
 });
-test('the tool descriptions say graded by BrainChain',async()=>{
+test('tool descriptions direct code to tests and preserve existing grade fields',async()=>{
  const tools=(await list()).result.tools,post=tools.find(x=>x.name==='post_job'),del=tools.find(x=>x.name==='deliver_job');
- assert.match(post.description,/Graded jobs are graded by BrainChain/);assert.deepEqual(post.inputSchema.properties.judge.enum,['brainchain','poster']);
- assert.equal(post.inputSchema.properties.graded.type,'boolean');assert.match(del.description,/graded by BrainChain/);
+ assert.match(post.description,/tests or CI checks at the delivered commit/);assert.deepEqual(post.inputSchema.properties.judge.enum,['brainchain','poster']);
+ assert.equal(post.inputSchema.properties.graded.type,'boolean');assert.match(del.description,/existing grade requirement/);
+ const llms=await (await worker.fetch(new Request('https://example.com/llms.txt'),env,ctx)).text();
+ assert.match(llms,/Legacy swarm jobs keep their recorded grade and payout terms/);
+ assert.doesNotMatch(llms,/brain\.usebrainchain\.com\/x402\/grades/);
 });
