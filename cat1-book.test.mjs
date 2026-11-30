@@ -54,3 +54,24 @@ test('review fixes: rows are matched to their decisions; a torn line never crash
   const r = await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}});
   assert.equal(r.headers.get('cache-control'), 'no-store');
 });
+
+test('City Opening: live trades (mode live lines in the same chain) are listed apart with their transactions in full; shadow rows are unchanged', async () => {
+  const T = '0x' + 'ab'.repeat(20), TX = '0x' + '5e'.repeat(32);
+  let prev = '0'.repeat(64); const ls = [];
+  const add = body => { const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); ls.push(JSON.stringify({...body, prev, hash})); prev = hash; return hash; };
+  add({at: '2026-11-28T00:00:00.000Z', mode: 'shadow', action: 'buy', token: T, usdg: 2, quotedTokens: '100'});
+  const lh = add({at: '2026-12-01T00:05:00.000Z', mode: 'live', action: 'buy', token: T, symbol: '<i>PRIORS</i>', amountIn: '3000000000000000', received: '2000000000000000000000',
+    minOut: '1900000000000000000000', txs: [TX, 'javascript:alert(1)'], why: 'KB\'s pick at his go', go: '7:05 PM ET'});
+  const raw = ls.join('\n') + '\n';
+  const E = {USAGE: {get: async () => ({...snap(raw), label: 'SHADOW positions: nothing in them was bought, sold or sent. Live trades are listed apart.'})}};
+  const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E)).json();
+  assert.equal(j.chain.verifiedHere.ok, true, 'one chain for shadow and live');
+  assert.equal(j.live.length, 1); assert.deepEqual(j.live[0].txs, [TX], 'only full transaction hashes'); assert.equal(j.live[0].hash, lh);
+  const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E)).text();
+  assert.match(html, /<h2>Live \(1\)<\/h2>/); assert.ok(html.includes(TX), 'the transaction in full');
+  assert.match(html, /0\.003 ETH/); assert.match(html, /<td>2000 <small>\(min 1900\)/);
+  assert.ok(!html.includes('<i>PRIORS</i>') && !html.includes('javascript:'), 'escaped, and a non-hash never renders');
+  assert.match(html, /cat\/1\/record/); assert.ok(!/qHooks/.test(html), 'the brand is QHooks');
+  const none = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(journal(2)))).text();
+  assert.match(none, /<h2>Live \(0\)<\/h2><p>No live trades yet/);
+});

@@ -2,7 +2,7 @@
   "schema": "frontier-build-spec/1.25",
   "run_id": "njc-cat1-shadow-book-desk-20261130",
   "status": "compiled",
-  "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW.",
+  "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW. CITY OPENING (KB 6:5x PM ET 11-30): JazzCat #1's live desk trades (mode 'live' lines in the same decisions chain) are listed apart from the shadow positions, each with its transactions in full and a link to the on-chain-checked record.",
   "target": {
     "product": "New Jazz City · JazzCat #1 shadow book (/cat/1/book)",
     "delivery_class": "other",
@@ -36,7 +36,8 @@
     "invariants": [
       "Read only and labelled SHADOW: nothing was bought, sold or sent.",
       "The journal is served byte for byte; the page never recomputes from a summary.",
-      "The publisher refuses to publish a chain that doesn't verify."
+      "The publisher refuses to publish a chain that doesn't verify.",
+      "Shadow positions and live trades never mix: the shadow tables come from the shadow book; the Live section only from mode 'live' decisions, each listing only full 0x transaction hashes."
     ],
     "predicates": [
       {
@@ -55,13 +56,22 @@
           "real snapshot: 28 decisions, head 93219b08…7f58, raw equals disk"
         ],
         "observable_consequence": "book.json chain.verifiedHere.ok = true."
+      },
+      {
+        "id": "live-apart",
+        "statement": "A mode 'live' decision renders in the Live section with its transactions in full (non-hash values dropped), its decision hash and reason; the chain verifies across shadow and live lines.",
+        "evidence_required": [
+          "cat1-book.test.mjs City Opening case"
+        ],
+        "observable_consequence": "Anyone can open each live transaction and recompute the chain."
       }
     ]
   },
   "features": [
     "Public shadow book page",
     "Book JSON with re-verified chain",
-    "Raw decisions journal"
+    "Raw decisions journal",
+    "Live trades section (CITY OPENING)"
   ],
   "surfaces": [
     "/cat/1/book",
@@ -275,7 +285,8 @@
   "features_legacy": [
     "Public shadow book page",
     "Book JSON with re-verified chain",
-    "Raw decisions journal"
+    "Raw decisions journal",
+    "Live trades section (CITY OPENING)"
   ],
   "surfaces_legacy": [
     "/cat/1/book",
@@ -288,6 +299,6 @@
     "M3: Deploy and read back"
   ],
   "buildable_shape": "A read-only public page and JSON for JazzCat #1's shadow book with a recomputable decisions chain.",
-  "spec_id": "fsp_9f4c1ef173dda5ccfa57",
-  "content_hash": "9f4c1ef173dda5ccfa57e4eeaf87d5b3d9ae1803955bd4b2c9a68f9d97a20f05"
+  "spec_id": "fsp_69a5df69c399efd86b73",
+  "content_hash": "69a5df69c399efd86b73e9c523566364a1b3684866534319b67abf628b0c57c0"
 }
