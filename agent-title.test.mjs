@@ -69,3 +69,12 @@ test('a cold full title is allowed to finish after a confirmed pending reply', a
   resolveCold(res(200, {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164, complete: true}));
   assert.equal((await background.at(-1)).complete, true);
 });
+
+
+test('stored title fee prose is normalized only in the returned view', async () => {
+  const stored = {schema: 'njc-agent-title/v1', chainId: 4663, agentId: 164,
+    lines: ['Pons creator fees: 0 USDG in 7 days.', 'Unrelated work receipt.']};
+  const result = await agentTitle({id: 164}, {storedTitle: async () => stored});
+  assert.deepEqual(result.lines, ['Launch creator fees: 0 USDG in 7 days.', 'Unrelated work receipt.']);
+  assert.match(stored.lines[0], /^Pons creator fees/);
+});

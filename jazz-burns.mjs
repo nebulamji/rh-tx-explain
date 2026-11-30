@@ -189,7 +189,7 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
     season: {n: season.n, start: new Date(season.start).toISOString(), end: new Date(season.end).toISOString(), burned: whole(seasonBurned),
       pool: {usd: usd(inWallet), inWalletUsdg: usd(inWallet), accruedUsdg: usd(accrued), awaitingTransferUsdg: usd(accrued > inWallet ? accrued - inWallet : 0n), creditedUsdg: usd(credited), credits: credits.length,
         inWalletEth: poolEth ? whole(BigInt(poolEth)) : '0', wallet: SEASON_POOL, split: PRIZE_SPLIT,
-        how: 'usd is what the rewards pool wallet holds now, read from chain. accruedUsdg is 5% of the $JAZZ creator fees credited to New Jazz City since the season started (Pons fee escrow credits); awaitingTransferUsdg is the part not yet sent to the wallet (weekly). Nothing leaves the pool until season end.',
+        how: 'usd is what the rewards pool wallet holds now, read from chain. accruedUsdg is 5% of the $JAZZ creator fees credited to New Jazz City since the season started (creator fee escrow credits); awaitingTransferUsdg is the part not yet sent to the wallet (weekly). Nothing leaves the pool until season end.',
         txs: [...new Set(credits.map(l => l.transactionHash))].slice(-50)},
       prizes: PRIZES, formula: FORMULA},
     leaders: leaders.slice(0, 100),

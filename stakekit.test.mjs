@@ -55,7 +55,7 @@ test('setup names the real recipient when someone else asks; bad inputs are refu
   assert.equal(r.transactions[1].from, OTHER); assert.match(r.signers, /current fee recipient/);
   await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 0}), /holderBps/);
   await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: COIN, from: CREATOR, holderBps: 10001}), /holderBps/);
-  await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /Not a Pons, Ripples or FOBO coin: pass quote/);
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500}), /No launch record.*pass quote/);
   const push = await stakeKitSetup({open: true, rpc: chain(), coin: OTHER, from: CREATOR, holderBps: 2500, quote: USDG});
   assert.equal(push.launchpad, 'push'); assert.equal(push.transactions.length, 1); assert.ok(push.push);
   assert.equal(push.transactions[0].data.slice(-192, -64), u(0) + u(0));
@@ -165,7 +165,7 @@ test('every Ripples hook is a full 20-byte address', () => {
   for (const h of RIPPLES_HOOKS) assert.match(h, /^0x[0-9a-f]{40}$/);
 });
 test('a FOBO key that does not pair (quote, coin) is never used: no splitter, no fee move', async () => {
-  await assert.rejects(stakeKitSetup({open: true, rpc: chain({foboReversed: true}), coin: FCOIN, from: CREATOR, holderBps: 2000}), /Not a Pons, Ripples or FOBO coin/);
+  await assert.rejects(stakeKitSetup({open: true, rpc: chain({foboReversed: true}), coin: FCOIN, from: CREATOR, holderBps: 2000}), /No launch record/);
 });
 test('one unreadable splitter is reported, never breaks the status of the others', async () => {
   const BAD = '0x' + '9'.repeat(40), base = chain({splitters: [SPLITTER, BAD], recipient: SPLITTER});

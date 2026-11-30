@@ -59,7 +59,7 @@ test('burns to the dead address count as burned and leave circulation; a curve o
   assert.equal(v.burned, '1500000', '1,000,000 to the zero address + 500,000 at the dead address');
   assert.equal(v.circulatingSupply, String(999_000_000 - 500_000 - 100_000 - 25));
   assert.equal(v.method.excluded.length, 2);
-  assert.match(v.method.circulatingSupply, /Subtracted: 100000 unsold supply held by the Pons launch curve; 25 held by the JazzLiquidityLock/);
+  assert.match(v.method.circulatingSupply, /Subtracted: 100000 unsold supply held by the launch curve; 25 held by the JazzLiquidityLock/);
 });
 
 test('any failed or impossible read refuses: a listing site never gets a wrong number', async () => {

@@ -16,7 +16,7 @@ export const RAILS = () => [
   {rail: 'jobs (hire a Cat)', assets: 'USDG in Bull escrow, or $JAZZ in QHooks escrow (city fee burned; none for jobs posted by $JAZZ holders)'},
   {rail: 'payout addresses (cat_legs)', assets: 'any coin on ' + LEG_CHAINS.filter(c => c !== 'rh').map(c => NAMES[c] || c).join(', ') + ', at the account the Cat\'s holder bound'},
   {rail: 'the Cat\'s own wallet', assets: 'any token on Robinhood Chain (ERC-6551); it goes with the Cat when it sells'},
-  {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, Pons creator fees'}];
+  {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, launch creator fees'}];
 export const PAIR_URL = 'https://newjazzcity.pages.dev/pair/';
 export const HOLDER_MCP_URL = 'https://newjazzcity.pages.dev/mcp';
 export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put to work. Activate it, set its limits, and enroll it in the City so it can take paid jobs. When the poster approves and releases the pay, it lands in the Cat’s own wallet.';

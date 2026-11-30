@@ -13,7 +13,7 @@ export const MEOWS_PER_DAY = [MAX_PER_DAY, 4, 5, 6, 8];
 export const meowTier = balance => tierOf(BigInt(Math.floor(balance || 0)) * 10n ** 18n);
 export const linkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
 export const RULES = [
-  'A post counts when it carries the contract address ' + CA + ', names New Jazz City, JazzCats or @JAZZWORLDPEACE, or names $JAZZ with Robinhood Chain, agents or Pons ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
+  'Ways to qualify include carrying the contract address ' + CA + ', naming New Jazz City, JazzCats or @JAZZWORLDPEACE, or naming $JAZZ with Robinhood Chain or agents ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
   'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',
   'Replies under New Jazz City\'s own posts count at a quarter. Original posts and quotes count in full.',
   'Accounts under 30 days old or under 25 followers do not score; the same text from two accounts counts once. 3 meows a day score; an account linked to a $JAZZ holder wallet scores 4 (holds 100K $JAZZ), 5 (1M), 6 (10M) or 8 (30M).',

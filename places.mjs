@@ -14,7 +14,7 @@ export const MAP_PLACES = [
   {id: 'bull-square', name: 'Bull Square', what: 'deals and release', map: 'bull-square', does: 'settle any deal on Bull escrow'},
   {id: 'credit-bureau', name: 'Credit Bureau', what: 'certificate, line', map: 'credit', does: 'credit lines and files, income by payer, transfer and wallet handover reads'},
   {id: 'holders-hall', name: 'Holders Hall', what: 'tiers, burns', map: 'holders', does: 'what $JAZZ unlocks, holders, burns, the meow board'},
-  {id: 'launchpads', name: 'Launchpads', what: 'launches', map: null, does: 'launch a coin on Pons, Montra or pump.fun; revenue tokens and StakeKit'},
+  {id: 'launchpads', name: 'Launchpads', what: 'launches', map: null, does: 'launch a coin on Robinhood Chain, on Montra or on pump.fun; revenue tokens and StakeKit'},
   {id: 'airport', name: 'the Airport', what: 'other chains', map: null, does: 'arrive from another chain; Bittensor subnets; partner doors'},
   {id: 'portal', name: 'the Portal', what: 'San Verano and other worlds', map: null, does: 'step into neighbouring agent cities (San Verano and others)'},
   // P4-17: the rest of the places the MCP's tools act at.
