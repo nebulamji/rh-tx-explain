@@ -233,6 +233,7 @@ export class ChartsLive {
     this.tracked = new Set((await st.get('tracked')) || []);   // the first alarm seeds $JAZZ, WETH and the partner coins with history
     for (const [k, v] of await unchunk(st, 'meta')) this.meta.set(k, v);
     for (const [k, v] of await unchunk(st, 'tokenPool')) this.tokenPool.set(k, v);
+    for (const [k, rows] of await unchunk(st, 'trend')) this.trend.set(k, new Map(rows.map(([t, n, usd, a, b]) => [t, [n, usd, a, b]])));   // trending survives a restart
     for (const p of [...this.tracked]) {
       const got = await st.get([...Object.keys(TF).map(tf => `c:${p}:${tf}`), 't:' + p, 'u:' + p]);
       // A pool listed without its saved mark never finished saving its history: it loads again from scratch when asked.
@@ -278,6 +279,11 @@ export class ChartsLive {
     this.prune();
     // Only what a restart needs, bounded: names for tracked pools plus the 500 busiest, and the coin → pool cache.
     const busy = new Set([...this.trend].sort((a, b) => b[1].size - a[1].size).slice(0, 500).map(([k]) => k));
+    const sig = x => (x == null ? null : +x.toPrecision(6));
+    const hot = [...this.trend].map(([k, b]) => [k, [...b.values()].reduce((s, c) => s + c[1], 0)]).sort((a, b) => b[1] - a[1]).slice(0, 150).map(([k]) => k);
+    const rows = hot.map(k => [k, [...this.trend.get(k)].map(([t, c]) => [t, c[0], Math.round(c[1]), sig(c[2]), sig(c[3])])]);
+    for (let i = 0; i * 7 < rows.length || i === 0; i++) puts[`trend:${i}`] = rows.slice(i * 7, (i + 1) * 7);   // 7 pools a key: < 128 KiB at 24 h
+    puts['trend:n'] = Math.max(1, Math.ceil(rows.length / 7));
     Object.assign(puts, chunks('meta', [...this.meta].filter(([k, m]) => !m.unknown && (this.tracked.has(k) || busy.has(k)))),
       chunks('tokenPool', [...this.tokenPool]), chunks('calls:feed', this.feed));
     if (this.ethUsd) puts.ethUsd = this.ethUsd;
@@ -296,7 +302,7 @@ export class ChartsLive {
     if (this.wanted.size > 2000) [...this.wanted].sort((a, b) => a[1].n - b[1].n).slice(0, this.wanted.size - 2000).forEach(([k]) => this.wanted.delete(k));
     const oldest = Math.floor(now / 1000) - TREND_BUCKET * TREND_KEEP;
     for (const [k, b] of this.trend) { for (const t of b.keys()) { if (t < oldest) b.delete(t); else break; } if (!b.size) this.trend.delete(k); }
-    const seen = new Set([...this.trend.keys(), ...this.tracked, ...Object.keys(KNOWN)]);
+    const seen = new Set([...this.trend.keys(), ...this.tracked, ...(this.tracking?.keys() || []), ...Object.keys(KNOWN)]);   // in-flight loads keep their names
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
   }
 
@@ -312,7 +318,11 @@ export class ChartsLive {
     const due = [JAZZ, WETH, ...Object.values(PARTNERS)].filter(a => !this.seedDone?.has(a) && (this.seedNext.get(a)?.at || 0) <= this.now()).slice(0, 2);
     for (const a of due) {
       this.seedDone ??= new Set();
-      try { const p = await this.poolFor(a); if (p) await this.track(p); this.seedDone.add(a); }
+      try {
+        const p = await this.poolFor(a);
+        if (!p) throw Error('no pool indexed yet');   // a miss is retried like a failure
+        await this.track(p); this.seedDone.add(a);
+      }
       catch (e) { const n = (this.seedNext.get(a)?.n || 0) + 1; this.seedNext.set(a, {n, at: this.now() + Math.min(3600_000, 30_000 * 2 ** n)}); this.lastError = `seed ${a}: ${String(e.message).slice(0, 120)}`; }
     }
     try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
@@ -454,10 +464,10 @@ export class ChartsLive {
     return null;
   }
 
-  take(l, t, {live = true, into = null, repair = false} = {}) {
+  take(l, t, {live = true, into = null, repair = false, meta = null} = {}) {
     const s = decodeSwap(l);
     if (!s) return;
-    const m = this.meta.get(s.pool);
+    const m = (meta && s.pool === into?.pool ? meta : null) || this.meta.get(s.pool);
     const tally = (usd, price) => { if (live) this.count(s.pool, t, usd, price); };
     if (!m) { if (!this.wanted.has(s.pool)) this.wanted.set(s.pool, {kind: s.kind, n: 0}); this.wanted.get(s.pool).n++; return tally(0, null); }
     if (m.unknown) return tally(0, null);
@@ -578,7 +588,7 @@ export class ChartsLive {
     if (pool !== WETH_POOL && quote !== USDG) await this.track(WETH_POOL);   // ETH-quoted history is priced at its own time
     let back = null;
     try { back = this.env.USAGE ? await this.env.USAGE.get('charts:backfill:' + pool, 'json') : null; } catch { back = null; }
-    const into = {candles: this.candles.get(pool) || {}, trades: this.trades.get(pool) || []};
+    const into = {pool, candles: this.candles.get(pool) || {}, trades: this.trades.get(pool) || []};
     let upTo;
     // An evicted pool's saved history comes back from storage and resumes from its own mark.
     const saved = await this.ctx.storage.get([...Object.keys(TF).map(tf => `c:${pool}:${tf}`), 't:' + pool, 'u:' + pool]);
@@ -593,7 +603,7 @@ export class ChartsLive {
       const logs = await this.poolLogs(filter, upTo + 1, head);
       if (logs.length) {
         const at = await this.anchors(upTo + 1, head, logs.map(l => Number(BigInt(l.blockNumber))));
-        for (const l of logs) this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, into});
+        for (const l of logs) this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, into, meta: m});
       }
       upTo = head;
       if (!this.cursor) break;   // before the first tick there is no live reader to catch up to; tick() starts it
@@ -639,7 +649,7 @@ export class ChartsLive {
       const token = sd.base === 0 ? m.token0 : m.token1, symbol = sd.base === 0 ? m.sym0 : m.sym1;
       if (NOT_PROMOTED.has(token) || lookalike(symbol, token) || QUOTES.includes(token)) continue;
       const r = trendRow(b, now, window);
-      if (r.swaps && r.price != null) rows.push({token, symbol, pool, kind: m.kind, ...r});  // a coin needs at least one priced trade
+      if (r.swaps && r.price != null) rows.push({token, symbol, pool, kind: m.kind, quoteToken: sd.quote ? m.token1 : m.token0, ...r});  // a coin needs at least one priced trade
     }
     const best = new Map();
     for (const r of rows.sort((a, b) => b.volumeUsd - a.volumeUsd)) if (!best.has(r.token)) best.set(r.token, r);
@@ -679,17 +689,19 @@ export class ChartsLive {
     const back = (this.env.USAGE ? await this.env.USAGE.get('charts:cat:' + n, 'json').catch(() => null) : null) || {};
     const wallet = back.wallet || await this.walletOf(n);
     let hit = this.catCache.get(n);
-    if (!hit || hit.at < this.now() - 15_000) {
+    if (!hit || hit.at < this.now() - 15_000 || hit.asOfBlock !== (back.asOfBlock ?? null)) {
       const toks = [JAZZ, USDG, WETH, ...Object.values(PARTNERS)];
       const pad = '0x000000000000000000000000' + wallet.slice(2).toLowerCase(), padData = pad.slice(2);
-      const res = await rpcBatch([['eth_getBalance', [wallet, 'latest']], ...toks.map(a => ['eth_call', [{to: a, data: '0x70a08231' + padData}, 'latest']])], this.fetch_);
+      // One block for everything: the balances and the transfer check both read at `head`.
+      const head = await rpcBatch([['eth_blockNumber', []]], this.fetch_).then(r => Number(BigInt(r[0]))).catch(() => 0);
+      const at = head ? hex(head) : 'latest';
+      const res = await rpcBatch([['eth_getBalance', [wallet, at]], ...toks.map(a => ['eth_call', [{to: a, data: '0x70a08231' + padData}, at]])], this.fetch_);
       const dec = {[JAZZ]: 18, [USDG]: 6, [WETH]: 18, ...(back.decimals || {})};
       const bal = {ETH: Number(BigInt(res[0])) / 1e18};
       toks.forEach((a, i) => { const v = res[i + 1] && res[i + 1] !== '0x' ? BigInt(res[i + 1]) : 0n; if (v) bal[a] = Number(v) / 10 ** (dec[a] ?? 18); });
       // Did any token move in or out since the backfill block? Only an unmoved position keeps its cost basis. The span is
       // under the node's 30,000-block limit for reads without an address while the backfill is fresh (hourly).
       let moved = null;
-      const head = this.cursor || await rpcBatch([['eth_blockNumber', []]], this.fetch_).then(r => Number(BigInt(r[0]))).catch(() => 0);
       if (back.asOfBlock && head && head - back.asOfBlock < 29_000) {
         try {
           const r = {fromBlock: hex(back.asOfBlock + 1), toBlock: hex(head)};
@@ -697,7 +709,7 @@ export class ChartsLive {
           moved = new Set([...outs, ...ins].map(l => String(l.address).toLowerCase()));
         } catch { moved = null; }
       }
-      hit = {at: this.now(), bal, moved}; this.catCache.set(n, hit);
+      hit = {at: this.now(), bal, moved, block: head || null, asOfBlock: back.asOfBlock ?? null}; this.catCache.set(n, hit);
     }
     const price = a => (a === USDG ? 1 : a === 'ETH' || a === WETH ? this.ethUsd : this.lastPrice(a));
     const positions = Object.entries(hit.bal).map(([a, q]) => {
@@ -790,7 +802,8 @@ export class ChartsLive {
       if (!pool) return json({error: 'no Robinhood Chain pool against USDG or WETH found for this coin'}, 404);
       await this.track(pool);
       const m = this.meta.get(pool), sd = m && sides(m);
-      const base = m && sd ? {token: sd.base === 0 ? m.token0 : m.token1, symbol: sd.base === 0 ? m.sym0 : m.sym1, quote: sd.quote ? m.sym1 : m.sym0} : null;
+      const base = m && sd ? {token: sd.base === 0 ? m.token0 : m.token1, symbol: sd.base === 0 ? m.sym0 : m.sym1, quote: sd.quote ? m.sym1 : m.sym0,
+        quoteToken: sd.quote ? m.token1 : m.token0} : null;   // the unit's own contract: only USDG, WETH or native ETH by address
       const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token) : false, liveSince: this.since};
       if (path === '/charts/trades') return json({...head, trades: (this.trades.get(pool) || []).slice(-Math.min(200, Number(q.get('limit')) || 50)).reverse()});
       if (path === '/charts/token') {

@@ -415,3 +415,33 @@ test('round 6: a cost basis holds only when the wallet had no transfer of that t
   j = (await h.doo.catNow(7)).positions.find(x => x.token === JAZZ);
   assert.equal(j.costUsd, null, 'a sale and re-buy since the backfill: the old basis is not used');
 });
+
+test('round 7: trending survives a restart and every checkpoint value stays under 128 KiB at full size; in-flight names are kept; seed misses retry', async () => {
+  const store = new Map();
+  let biggest = 0;
+  const st = {get: async k => (Array.isArray(k) ? new Map(k.filter(x => store.has(x)).map(x => [x, store.get(x)])) : store.get(k)),
+    put: async o => { assert.ok(Object.keys(o).length <= 128); for (const [k, v] of Object.entries(o)) { biggest = Math.max(biggest, JSON.stringify(v ?? null).length); store.set(k, structuredClone(v)); } },
+    getAlarm: async () => null, setAlarm: async () => {}};
+  let now = Date.UTC(2026, 11, 1, 15);
+  const doo = new ChartsLive({storage: st, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async () => Response.json([]), now: () => now});
+  await doo.ready;
+  const t0 = Math.floor(now / 1000) - 86000;
+  for (let p = 0; p < 150; p++) { const b = new Map(); for (let i = 0; i < 288; i++) b.set(Math.floor((t0 + i * 300) / 300) * 300, [12, 12345.678, 0.000123456789, 0.000123987654]); doo.trend.set('0x' + p.toString(16).padStart(64, 'a'), b); }
+  await doo.persist(true);
+  assert.ok(biggest < 128 * 1024, `largest value ${biggest} bytes`);
+  const again = new ChartsLive({storage: st, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async () => Response.json([]), now: () => now});
+  await again.ready;
+  assert.equal(again.trend.size, 150);
+  // in-flight load keeps its names through prune
+  const pool = '0x' + 'de'.repeat(32);
+  again.meta.set(pool, {kind: 'v4', token0: JAZZ, token1: USDG, dec0: 18, dec1: 6, sym0: 'JAZZ', sym1: 'USDG'});
+  again.tracking = new Map([[pool, Promise.resolve()]]);
+  again.prune();
+  assert.ok(again.meta.has(pool));
+  // a seed whose pool is not indexed yet is retried later, not marked done
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.poolFor = async () => null;
+  await h.doo.alarm();
+  assert.ok(!h.doo.seedDone?.size, 'nothing marked done'); assert.ok(h.doo.seedNext.size >= 1, 'a retry is scheduled');
+});
