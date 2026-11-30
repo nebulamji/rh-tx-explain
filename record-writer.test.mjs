@@ -114,4 +114,8 @@ test('Bull v5 (11-30): its USDG and ETH releases into the Cat wallet count like 
   const eth = decodeAction(A, {status: '0x1', to: V5, blockNumber: '0x71', logs: [{address: V5, topics: [RELEASED, '0x' + word(4), pad(A)], data: '0x' + word(10n ** 15n)}]});
   assert.equal(eth.received.length, 1); assert.equal(eth.received[0].bullAgreement, '4'); assert.equal(eth.received[0].from, V5);
   assert.deepEqual(decodeAction(A, {status: '0x1', to: ATTACKER, blockNumber: '0x72', logs: [{address: ATTACKER, topics: [RELEASED, '0x' + word(4), pad(A)], data: '0x' + word(10n ** 15n)}]}).received, []);
+  // a v5 release whose send failed: Released plus Owed (the payee claims later) is a credit, not pay
+  const OWED = '0x7db67ca0eaf1eb1df6356349ae960f6d765d6ac9107e8ba57035a12bab0d5290';
+  assert.deepEqual(decodeAction(A, {status: '0x1', to: V5, blockNumber: '0x73', logs: [{address: V5, topics: [OWED, pad(A), pad('0x' + '0'.repeat(40))], data: '0x' + word(10n ** 15n)},
+    {address: V5, topics: [RELEASED, '0x' + word(5), pad(A)], data: '0x' + word(10n ** 15n)}]}).received, []);
 });

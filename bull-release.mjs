@@ -68,7 +68,8 @@ export async function bullRelease(args = {}, {fetch: f = globalThis.fetch, rpc, 
     conditions: Array.isArray(bull?.conditions) ? bull.conditions.map(c => ({index: c.index, type: c.type, met: !!c.met, by: ADDR.test(low(c.target)) ? low(c.target) : null})) : null,
     custody: false, execution: false,
     note: 'Bull often releases a deal itself; this step is for the ones it hasn\'t. Every transaction here is built by New Jazz City on Bull\'s agreements contract; send it from your own wallet.'};
-  if (st === 2) return {...base, next: 'done', line: `Bull agreement #${id} is already released: the payee has the pay.`};
+  if (st === 2) return {...base, next: 'done', line: `Bull agreement #${id} is already released: the payee has the pay.`,
+    ...(contract === BULL_RH_AGREEMENTS[0] ? {owedNote: `Bull's v5 contract sends the pay on release; if that send failed it holds it for the payee as owed (an Owed event on ${contract}), and the payee claims it there.`} : {})};
   if (st === 3) return {...base, next: 'done', line: `Bull agreement #${id} was refunded to the payer.`};
   if (st !== 1) return {...base, next: 'unknown', line: `Bull agreement #${id} has status ${st}; nothing to send.`};
   // Held. Ready to release? Simulate it on chain: a revert means a condition is still open.

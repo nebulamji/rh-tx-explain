@@ -87,3 +87,7 @@ test('ids start again on each Bull contract: one match is used, several need con
   await assert.rejects(bullRelease({id: 12, contract: V1}, two.deps), e => e.status === 404 && e.message.includes(V1));
   assert.equal(BULL_AGREEMENTS_RH, '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed'); assert.ok(BULL_RELEASE_TOOL.inputSchema.properties.contract);
 });
+test('a released v5 deal says where an unsent payout waits (owed, claimed by the payee); v4 has no such path', async () => {
+  const v5 = await bullRelease({id: 12}, setup({status: 2}).deps); assert.equal(v5.next, 'done'); assert.match(v5.owedNote, new RegExp(`Owed event on ${V5}`));
+  assert.equal((await bullRelease({id: 12}, setup({status: 2, at: V4}).deps)).owedNote, undefined);
+});
