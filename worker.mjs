@@ -51,6 +51,7 @@ button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;borde
 <button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
 <p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
 }
+import {tierOf} from './tiers.mjs';
 import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
@@ -4036,7 +4037,15 @@ export default {
       if (rows.length) await observeOutside(env.QDB, rows);
       const allowedRows = new Map(rows.map(row => [outsideKey(row), row]));
       const entries = (snapshot?.jobs || []).filter(row => allowedRows.has(outsideKey(row)));
-      return outsideRound(env, {...deps, rows: entries, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
+      const holder = async ({holder: address}) => {
+        const [cats, jazz] = await Promise.all([
+          liveTokenBalance('rh', GENESIS, address),
+          liveTokenBalance('rh', OFFICIAL_JAZZ, address),
+        ]);
+        // A live Cat earns Member access. A liquid balance can independently prove the same tier.
+        return BigInt(cats ?? 0) > 0n || tierOf(jazz ?? 0).level > 0;
+      };
+      return outsideRound(env, {...deps, rows: entries, holder, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
     } : undefined;
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet, outside}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly

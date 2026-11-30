@@ -135,7 +135,7 @@ async function submitNomad(listing, wallet, at, signature, revision, fetcher) {
   } catch { return 'needs-confirmation'; }
 }
 
-export async function outsideRound(env, {rows, candidates, verify, current, holder = () => true, walletOf,
+export async function outsideRound(env, {rows, candidates, verify, current, holder = () => false, walletOf,
   fetcher = fetch, now = Date.now()}) {
   if (!outsideOn(env) || !env.OUTSIDE_WORK_OPERATOR || !candidates.length || !rows.length) return [];
   const bounded = fn => (...args) => readDeadline(4000, () => fn(...args)).catch(() => null);
@@ -176,8 +176,8 @@ export async function outsideRound(env, {rows, candidates, verify, current, hold
           SELECT 'nomad', ?, ?, ?, 'reserved', ?, ? WHERE NOT EXISTS
           (SELECT 1 FROM city_outside_entries e WHERE e.cat=? AND ${OUTSIDE_BUSY_SQL}) AND NOT EXISTS
           (SELECT 1 FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat=? AND j.status IN ('open','awarded','funded')) AND EXISTS
-          (SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND active=1 AND expires=? AND expires>?)`)
-          .bind(listing, c.cat, wallet, at, Date.parse(row.closes), c.cat, c.cat, c.cat, c.holder, c.control, c.expires, Math.floor(Date.now() / 1000)).run();
+          (SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND active=1 AND expires=? AND grant_json=? AND expires>?)`)
+          .bind(listing, c.cat, wallet, at, Date.parse(row.closes), c.cat, c.cat, c.cat, c.holder, c.control, c.expires, c.grant_json, Math.floor(Date.now() / 1000)).run();
         if (!(reserve.meta?.changes ?? reserve.changes)) continue;
         const release = () => db.prepare("DELETE FROM city_outside_entries WHERE source='nomad' AND listing=? AND wallet=? AND created=? AND state IN ('reserved','dispatching')")
           .bind(listing, wallet, at).run();
@@ -189,7 +189,7 @@ export async function outsideRound(env, {rows, candidates, verify, current, hold
         }
         const dispatch = await db.prepare(`UPDATE city_outside_entries SET state='dispatching'
           WHERE source='nomad' AND listing=? AND wallet=? AND created=? AND state='reserved'
-          AND EXISTS (SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND expires=? AND active=1
+          AND EXISTS (SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND expires=? AND grant_json=? AND active=1
             AND expires>${CLOCK_SQL})
           AND EXISTS (SELECT 1 FROM cat_calls_on WHERE cat=? AND paid_until>${CLOCK_SQL})
           AND NOT EXISTS (SELECT 1 FROM cat_modes m WHERE m.cat=? AND lower(m.epoch)=lower(?) AND CASE
@@ -197,7 +197,7 @@ export async function outsideRound(env, {rows, candidates, verify, current, hold
             WHEN json_type(m.params,'$.work')='array' THEN NOT EXISTS
               (SELECT 1 FROM json_each(m.params,'$.work') WHERE value='city_jobs')
             ELSE 0 END)`)
-          .bind(listing, wallet, at, c.cat, c.holder, c.control, c.expires, c.cat, c.cat, c.control).run();
+          .bind(listing, wallet, at, c.cat, c.holder, c.control, c.expires, c.grant_json, c.cat, c.cat, c.control).run();
         if (!nomadEntry(row, Date.now(), approved)) { await release(); used.delete(c.cat); break; }
         if (!(dispatch.meta?.changes ?? dispatch.changes) || Date.now() >= consent.expires || Date.now() - at >= 60_000) {
           await release(); used.delete(c.cat); continue;

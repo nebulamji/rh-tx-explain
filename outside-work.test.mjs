@@ -12,13 +12,13 @@ const now = Date.now(), expires = Math.floor(now / 1000) + 3600;
 const bounty = {id: listing, title: 'Check a public receipt', brief: 'Read a public receipt', opens: new Date(now - 1000).toISOString(),
   closes: new Date(now + 86400_000).toISOString(), state: 'open', prize: {amount: '2', token: 'USDG'}};
 const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
-const cat = {cat: 1, control, holder, expires};
+const cat = {cat: 1, control, holder, expires, grant_json: '{}'};
 
 function database() {
   const sql = new DatabaseSync(':memory:');
-  sql.exec('CREATE TABLE city_jobs (id TEXT, status TEXT); CREATE TABLE city_bids (job TEXT, cat INT); CREATE TABLE cat_calls_on (cat INT, paid_until INT); CREATE TABLE city_cats (cat INT, holder TEXT, control TEXT, active INT, expires INT)');
+  sql.exec('CREATE TABLE city_jobs (id TEXT, status TEXT); CREATE TABLE city_bids (job TEXT, cat INT); CREATE TABLE cat_calls_on (cat INT, paid_until INT); CREATE TABLE city_cats (cat INT, holder TEXT, control TEXT, active INT, expires INT, grant_json TEXT)');
   for (const num of [1, 2]) {
-    sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?)').run(num, holder, control, 1, expires);
+    sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?,?)').run(num, holder, control, 1, expires, cat.grant_json);
     sql.prepare('INSERT INTO cat_calls_on VALUES (?,?)').run(num, expires);
   }
   const db = {prepare: (q, args = []) => ({
@@ -121,7 +121,7 @@ test('repeated partner titles keep their own first-look clocks', async () => {
 
 test('round requires approved terms, first look, link, wallet proof, fresh control and one operator slot', async () => {
   const db = database();
-  let approvedByHolder = false, linked = false, current = true, eligible = false, sendCount = 0, authCount = 0, changeTerms = false, stopEnrollment = false, lapseDues = false, manualMode = false, reads = 0;
+  let approvedByHolder = false, linked = false, current = true, eligible = false, sendCount = 0, authCount = 0, changeTerms = false, stopEnrollment = false, replaceGrant = false, lapseDues = false, manualMode = false, reads = 0;
   const env = {QDB: db, OUTSIDE_WORK: 'on', OUTSIDE_WORK_NOMAD_ENTRIES: JSON.stringify({[listing]: {hash: row.termsHash, ifMatch: true}}),
     OUTSIDE_WORK_OPERATOR: {fetch: async (url, init) => {
       authCount++;
@@ -139,6 +139,7 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
       if (init.method !== 'POST') {
         const final = ++reads === 2;
         if (stopEnrollment && final) await db.prepare('UPDATE city_cats SET active=0').run();
+        if (replaceGrant && final) await db.prepare("UPDATE city_cats SET grant_json=?").bind('{"new":true}').run();
         if (lapseDues && final) await db.prepare('UPDATE cat_calls_on SET paid_until=0').run();
         if (manualMode && final) for (const n of [1, 2]) {
           await db.prepare('INSERT INTO cat_modes VALUES (?,?,?,?,?,?)').bind(n, holder, control, '{"work":[]}', proof, now).run();
@@ -155,6 +156,7 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
   assert.deepEqual(await outsideRound(env, {...options, rows: [{...row, termsHash: 'b'.repeat(64)}]}), []);
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(authCount, 0);
+  assert.deepEqual(await outsideRound(env, {...options, holder: undefined}), []);
   eligible = true;
   assert.deepEqual(await outsideRound(env, options), []);
   linked = true; current = false;
@@ -170,7 +172,11 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(sendCount, 0, 'a stop during the last source read releases the reservation');
   await db.prepare('UPDATE city_cats SET active=1').run();
-  stopEnrollment = false; lapseDues = true; reads = 0;
+  stopEnrollment = false; replaceGrant = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'a grant replacement during the last source read prevents dispatch');
+  await db.prepare('UPDATE city_cats SET grant_json=?').bind(cat.grant_json).run();
+  replaceGrant = false; lapseDues = true; reads = 0;
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(sendCount, 0, 'dues must still be paid at dispatch');
   await db.prepare('UPDATE cat_calls_on SET paid_until=?').bind(expires).run();
