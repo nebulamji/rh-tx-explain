@@ -12,7 +12,10 @@ CREATE TABLE IF NOT EXISTS cat_music_jobs (
   day TEXT NOT NULL,
   checked INTEGER NOT NULL DEFAULT 0,
   credits INTEGER NOT NULL CHECK (credits > 0),
-  state TEXT NOT NULL CHECK (state IN ('paying','sending','rendering','complete','failed','unknown')),
+  state TEXT NOT NULL CHECK (state IN ('paying','paid','sending','rendering','complete','failed','unknown')),
+  proof TEXT NOT NULL,
+  payer TEXT NOT NULL,
+  claim_id TEXT,
   payment TEXT,
   payment_response TEXT,
   work_id TEXT

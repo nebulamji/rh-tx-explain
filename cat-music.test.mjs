@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash} from './legs.mjs';
+import {X402_CLAIMS_SQL} from './x402-claim.mjs';
 import {finishMusic,musicAudio,musicOrder,musicPrompt,musicQuote,musicRecord,musicStatus} from './cat-music.mjs';
 import worker, {isActionCall} from './worker.mjs';
 
@@ -251,6 +252,9 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
   assert.equal((await paid.json()).payment,tx);
   const receipt = paid.headers.get('payment-response');
   assert.ok(receipt);
+  const anonymous = await worker.fetch(new Request(another.checkout,{method:'POST'}),env,ctx);
+  assert.equal(anonymous.headers.has('payment-response'),false);
+  assert.equal((await anonymous.json()).payment,tx);
   const replay = await checkout(another,pay(address,'14'));
   assert.equal(replay.headers.get('payment-response'),receipt);
   assert.equal(replay.headers.get('x-payment-response'),receipt);
@@ -280,4 +284,48 @@ test('all completed tracks remain discoverable and an already stored clip surviv
   await finishMusic(deps);
   assert.equal((await musicStatus('1',first,deps,origin)).status,'complete');
   assert.equal(await (await musicAudio('1',first,deps)).text(),'mp3');
+});
+
+
+test('a payment survives interruption before its generation claim and cron submits it once', async t => {
+  const {deps,quote,buy,received} = fixture(t);
+  const prepare = deps.db.prepare;
+  let interrupted = true;
+  deps.db.prepare = sql => {
+    if (interrupted && sql.includes("SET state='sending',checked")) throw Error('worker interrupted before dispatch');
+    return prepare(sql);
+  };
+  const q = await quote();
+  const accepted = await buy(q);
+  assert.equal(accepted.status,'paid');
+  assert.equal(accepted.payment,tx);
+  assert.equal(received.length,0);
+  interrupted = false;
+  await Promise.all([finishMusic(deps),finishMusic(deps)]);
+  await buy(q,{charge:async () => assert.fail('payment should not be repeated')});
+  assert.equal(received.length,1);
+  assert.equal((await musicStatus('1',q.job,deps,origin)).status,'complete');
+});
+
+
+test('cron reconciles the exact settled payment claim if checkout stops before recording payment', async t => {
+  const {deps,quote,buy,advance,received} = fixture(t);
+  const q = await quote();
+  await deps.db.prepare(X402_CLAIMS_SQL).run();
+  const claim = 'matched-payment';
+  const attempt = await buy(q,{charge:async () => {
+    await deps.db.prepare("UPDATE cat_music_jobs SET claim_id=? WHERE id=?").bind(claim,q.job).run();
+    await deps.db.prepare('INSERT INTO x402_claims (id,path,at,token,tx) VALUES (?,?,?,?,?)')
+      .bind(claim,'/x402/cat-music/1/' + q.job,deps.now(),'claim-token',tx).run();
+    throw Error('worker interrupted before recording payment in the music job');
+  }});
+  assert.equal(attempt.status,'unknown');
+  assert.equal(received.length,0);
+  advance(601_000);
+  await finishMusic(deps);
+  const reconciled = await buy(q,{charge:async () => assert.fail('payment should not be repeated')});
+  assert.equal(reconciled.status,'complete');
+  assert.equal(reconciled.payment,tx);
+  assert.equal(JSON.parse(atob(reconciled.receipt)).transaction,tx);
+  assert.equal(received.length,1);
 });

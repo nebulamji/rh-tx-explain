@@ -55,6 +55,7 @@ const track = (row, origin) => ({
   ...(row.state === 'complete' ? {track: `${origin}/cat/${row.cat}/music/${row.id}/audio`} : {}),
   next: {
     paying: 'Payment is being checked. Check this request again before paying anything else.',
+    paid: 'Your payment was recorded. Your Cat will start the track shortly.',
     sending: 'Your payment was recorded. Check this request again before paying anything else.',
     rendering: 'Your Cat is making the track. Check this request again in a minute.',
     complete: 'Play the track from your Cat’s record.',
@@ -91,17 +92,47 @@ export async function musicQuote(cat, brief, deps, origin) {
     next: 'Ask the holder to approve this track and pay 0.25 USDG from the same wallet. The track goes on the Cat’s public record.'};
 }
 
-// This receipt is a checkout header. It stays out of public track and record JSON.
-const checkoutResult = (row, origin) => Object.defineProperty(track(row, origin), 'receipt', {value: row.payment_response});
+const proofOf = async signature => {
+  if (typeof signature !== 'string' || signature.length > 4096) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2,'0')).join('');
+};
+// A public track ID allows status reads. Checkout receipt recovery requires the original approval.
+const checkoutResult = (row, origin, proof) => Object.defineProperty(track(row, origin), 'receipt', {
+  value: proof && proof === row.proof && row.payment
+    ? row.payment_response || btoa(JSON.stringify({success:true,transaction:row.payment,network:'eip155:4663',payer:row.payer}))
+    : null,
+});
+
+async function submit(deps, id, prompt) {
+  // Claim only when ready to call the provider. A crash before this transition leaves the paid order recoverable.
+  const claim = await deps.db.prepare("UPDATE cat_music_jobs SET state='sending',checked=? WHERE id=? AND state='paid'")
+    .bind(deps.now(),id).run();
+  if (!claim.meta.changes) return;
+  try {
+    const data = await api(deps, 'generate', {model: MODEL, gpt_description_prompt: prompt, make_instrumental: true});
+    if (typeof data.workId !== 'string' || !/^[\w-]{1,100}$/.test(data.workId)) throw failure(503, 'The submitted track needs checking.');
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='rendering',work_id=?,checked=0 WHERE id=? AND state='sending'").bind(data.workId,id).run();
+  } catch {
+    // The provider may have accepted the POST. Automatic retries could buy another generation.
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE id=? AND state='sending'").bind(id).run();
+  }
+}
+
 export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
   checkCat(cat);
   if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
+  const {expires, signature, brief} = order || {};
+  const proof = await proofOf(signature);
   const existing = await rowOf(deps.db, cat, id);
-  if (existing) return checkoutResult(existing, origin);
-  const now = deps.now(), {expires, signature, brief} = order || {};
+  if (existing) {
+    if (existing.state === 'paid' && proof === existing.proof) await submit(deps,id,existing.prompt).catch(() => {});
+    return checkoutResult(await rowOf(deps.db, cat, id), origin, proof);
+  }
+  const now = deps.now();
   if (!Number.isSafeInteger(expires) || expires <= now || expires > now + QUOTE_MS ||
-      typeof signature !== 'string' || signature.length > 4096) throw failure(400, 'Ask for a fresh quote and approve it with the Cat holder’s wallet.');
+      !proof) throw failure(400, 'Ask for a fresh quote and approve it with the Cat holder’s wallet.');
   const {owner, epoch} = await deps.owner(cat), prompt = musicPrompt(brief);
   if (!publicHolder(owner, deps) || !await deps.signedBy(owner, signingText(cat, id, expires, owner, epoch, prompt), signature))
     throw failure(403, 'Approve this track with the Cat’s current holder wallet.');
@@ -120,11 +151,11 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
   }
   // D1 serializes this statement across requests. Paying, failed and uncertain sends all count until
   // we know no charge was attempted or definitively refused before settlement.
-  const reservation = await deps.db.prepare(`INSERT OR IGNORE INTO cat_music_jobs (id,cat,prompt,started,day,credits,state)
-    SELECT ?,?,?,?,?,?,'paying' WHERE EXISTS (${quota})`).bind(id,cat,prompt,now,day,GENERATION,...limits).run();
+  const reservation = await deps.db.prepare(`INSERT OR IGNORE INTO cat_music_jobs (id,cat,prompt,started,day,credits,proof,payer,state)
+    SELECT ?,?,?,?,?,?,?,?,'paying' WHERE EXISTS (${quota})`).bind(id,cat,prompt,now,day,GENERATION,proof,owner,...limits).run();
   if (!reservation.meta.changes) {
     const row = await rowOf(deps.db, cat, id);
-    if (row) return checkoutResult(row, origin);
+    if (row) return checkoutResult(row, origin, proof);
     throw await limitError();
   }
   const current = await deps.owner(cat).catch(() => null);
@@ -139,15 +170,13 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
       return payment;
     }
     if (!payment?.tx) throw failure(503, 'The payment needs checking.');
-    await deps.db.prepare("UPDATE cat_music_jobs SET state='sending', payment=?, payment_response=? WHERE id=?").bind(payment.tx,payment.receipt ?? null,id).run();
-    const data = await api(deps, 'generate', {model: MODEL, gpt_description_prompt: prompt, make_instrumental: true});
-    if (!/^[\w-]{1,100}$/.test(data.workId ?? '')) throw failure(503, 'The submitted track needs checking.');
-    await deps.db.prepare("UPDATE cat_music_jobs SET state='rendering', work_id=? WHERE id=?").bind(data.workId,id).run();
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='paid', payment=?, payment_response=? WHERE id=? AND state='paying'")
+      .bind(payment.tx,payment.receipt ?? null,id).run();
   } catch {
-    // No automatic repeat after an ambiguous settlement or provider POST.
-    await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE id=?").bind(id).run();
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE id=? AND state='paying'").bind(id).run();
   }
-  return checkoutResult(await rowOf(deps.db, cat, id), origin);
+  await submit(deps,id,prompt).catch(() => {}); // Cron will resume a settled order if this invocation stops before the claim.
+  return checkoutResult(await rowOf(deps.db, cat, id), origin, proof);
 }
 
 async function saveAudio(deps, row, source) {
@@ -224,8 +253,23 @@ export async function musicStatus(cat, id, deps, origin, ctx) {
 
 export async function finishMusic(deps) {
   if (!enabled(deps)) return;
-  await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE state IN ('paying','sending') AND started<?")
-    .bind(deps.now() - 600_000).run();
+  // If the checkout stopped after settlement, recover from its exact, already-settled payment claim.
+  try {
+    await deps.db.prepare(`WITH settled AS (
+      SELECT job.id, claim.tx FROM cat_music_jobs AS job JOIN x402_claims AS claim ON claim.id=job.claim_id
+      WHERE job.state IN ('paying','unknown') AND job.payment IS NULL AND job.started<?
+        AND claim.path='/x402/cat-music/' || job.cat || '/' || job.id
+        AND length(claim.tx)=66 AND substr(claim.tx,1,2)='0x'
+    ) UPDATE cat_music_jobs SET state='paid',payment=(SELECT tx FROM settled WHERE settled.id=cat_music_jobs.id)
+      WHERE id IN (SELECT id FROM settled)`).bind(deps.now() - 600_000).run();
+  } catch {
+    // The shared claim table is created on the first payment. No pending claims exist before then.
+  }
+  await deps.db.prepare(`UPDATE cat_music_jobs SET state='unknown'
+    WHERE (state='paying' AND started<?) OR (state='sending' AND checked<?)`)
+    .bind(deps.now() - 600_000,deps.now() - 600_000).run();
+  const ready = await deps.db.prepare("SELECT id,prompt FROM cat_music_jobs WHERE state='paid' ORDER BY started LIMIT 5").all();
+  for (const row of ready.results) await submit(deps,row.id,row.prompt).catch(() => {});
   const {results} = await deps.db.prepare("SELECT * FROM cat_music_jobs WHERE state='rendering' ORDER BY checked,started LIMIT 5").all();
   for (const row of results) await poll(deps, row).catch(() => {});
 }
