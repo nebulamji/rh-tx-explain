@@ -57,16 +57,18 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
           let j; try { j = JSON.parse(text); } catch { j = null; }
           if (j?.error) {
             const msg = String(j.error.message || 'rpc error').slice(0, 200);
-            if (!/revert/i.test(msg) && (r.status === 429 || r.status >= 500 || NODE_BUSY.test(msg) || [-32005, -32016, -32090, -32603].includes(j.error.code))) throw new Error(`node busy (HTTP ${r.status}): ${msg}`);
+            if (!/revert/i.test(msg) && (r.status === 429 || r.status >= 500 || NODE_BUSY.test(msg) || [-32005, -32016, -32090, -32603].includes(j.error.code))) throw Object.assign(new Error(`node busy (HTTP ${r.status}): ${msg}`), {kind: 'busy', status: r.status, code: j.error.code});
             const e = new Error(msg); e.rpc = true; throw e;
           }
-          if (!r.ok) throw new Error(`HTTP ${r.status}: ${text.slice(0, 80)}`);
-          if (j?.result === undefined) throw new Error('no result');
+          if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}: ${text.slice(0, 80)}`), {kind: j ? 'http' : 'http, not JSON', status: r.status});
+          if (j?.result === undefined) throw Object.assign(new Error('no result'), {kind: j ? 'no result' : 'not JSON', status: r.status});
           return j.result;
         } catch (e) {
           if (e.rpc) throw e;
           last = e;
-          log?.(`jsonRpc ${method} ${new URL(u).host}: ${String(e?.message || e).slice(0, 160)}`);
+          // typed redaction: method, host, status and a fixed category only, never the node's text (it can echo request fields)
+          const kind = e?.kind || (e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network');
+          log?.(`jsonRpc ${method} ${new URL(u).host}: ${kind}${e?.status ? ' HTTP ' + e.status : ''}${Number.isInteger(e?.code) ? ' code ' + e.code : ''}`);
         }
       }
     }

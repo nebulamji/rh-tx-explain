@@ -65,3 +65,12 @@ test('a thrown fetch (network error or abort) moves to the next node', async () 
   assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
   assert.deepEqual(n.calls, [A, B]);
 });
+
+test('the failure log names method, host, status and a category, never the node text (typed redaction)', async () => {
+  const lines = [], echo = '0x' + 'ab'.repeat(20);
+  const n = nodes({[A]: [() => reply(429, {jsonrpc: '2.0', id: 1, error: {code: -32005, message: `rate limit for ${echo}`}}), ok('0x')],
+    [B]: [() => reply(502, `<html>bad gateway ${echo}</html>`)]});
+  const r = await jsonRpc([A, B], {fetcher: n.fetcher, log: l => lines.push(l), sleep: async () => {}})('eth_getCode', [echo, 'latest']);
+  assert.equal(r, '0x'); assert.deepEqual(n.calls, [A, B, A]);
+  assert.deepEqual(lines, ['jsonRpc eth_getCode a.example: busy HTTP 429 code -32005', 'jsonRpc eth_getCode b.example: http, not JSON HTTP 502']);
+});
