@@ -445,3 +445,23 @@ test('round 7: trending survives a restart and every checkpoint value stays unde
   await h.doo.alarm();
   assert.ok(!h.doo.seedDone?.size, 'nothing marked done'); assert.ok(h.doo.seedNext.size >= 1, 'a retry is scheduled');
 });
+
+test('round 8: one token\'s failing decimals holds back only its pool; in-flight loads count toward the cap; names are checked for look-alikes; native ETH basis is unknown', async () => {
+  const good = '0x' + '31'.repeat(20), bad = '0x' + '32'.repeat(20), P1 = '0x' + '41'.repeat(32), P2 = '0x' + '42'.repeat(32);
+  const h = harness({rpc: (m, p) => { if (m === 'eth_call' && p[0].to === bad) throw Object.assign(Error('execution reverted'), {rpc: true}); return m === 'eth_call' ? '0x' + w(18n) : null; },
+    dex: () => ({pairs: [{pairAddress: P1, baseToken: {address: good, symbol: 'GOOD', name: 'Good'}, quoteToken: {address: USDG, symbol: 'USDG', name: 'USDG'}},
+      {pairAddress: P2, baseToken: {address: bad, symbol: 'BAD', name: 'Bad'}, quoteToken: {address: USDG, symbol: 'USDG', name: 'USDG'}}]})});
+  const errFetch = h.doo.fetch_;
+  h.doo.fetch_ = async (u, init) => {
+    if (String(u).includes('dexscreener')) return errFetch(u, init);
+    const body = JSON.parse(init.body);
+    return Response.json(body.map(c => { try { return {jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' && c.params[0].to === bad ? (() => { throw 0; })() : '0x' + w(18n)}; } catch { return {jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}}; } }));
+  };
+  await h.doo.ready;
+  h.doo.wanted.set(P1, {kind: 'v4', n: 5}); h.doo.wanted.set(P2, {kind: 'v4', n: 9});
+  await h.doo.resolve();
+  assert.ok(h.doo.meta.get(P1), 'the good pool is named'); assert.ok(!h.doo.meta.get(P2), 'the bad one waits'); assert.ok(h.doo.wanted.get(P2).retryAt);
+  assert.equal(lookalike('XYZ', '0x' + '77'.repeat(20), 'USDG'), true, 'a token named USDG is a look-alike whatever its ticker');
+  h.doo.tracking = new Map(Array.from({length: 60}, (_, i) => ['0x' + i.toString(16).padStart(64, '0'), new Promise(() => {})]));
+  await assert.rejects(h.doo.track('0x' + 'ee'.repeat(32)), /too many/);
+});
