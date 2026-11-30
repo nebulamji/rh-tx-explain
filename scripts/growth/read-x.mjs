@@ -39,8 +39,11 @@ if (kind === 'profile') {
   const author = tweet?.core?.user_results?.result?.rest_id;
   const data = tweet?.legacy, long = tweet?.note_tweet?.note_tweet_results?.result;
   if (!author || !data) throw Error('Post or author missing.');
-  const links = [...(data.entities?.urls || []), ...(long?.entity_set?.urls || [])].map(x=>x.expanded_url).filter(x=>typeof x==='string');
-  console.log(JSON.stringify({id,author,text:long?.text ?? data.full_text,at:Date.parse(data.created_at),links,replyTo:data.in_reply_to_status_id_str ?? null,quote:data.quoted_status_id_str ?? null,media:(data.extended_entities?.media || data.entities?.media || []).length>0,readAt:Date.now()}));
+  const entities = (long?.text ? long.entity_set : data.entities)?.urls || [];
+  const urlEntities = entities.filter(x=>typeof x.url==='string' && typeof x.expanded_url==='string')
+    .map(x=>({short:x.url,expanded:x.expanded_url}));
+  const links = urlEntities.map(x=>x.expanded);
+  console.log(JSON.stringify({id,author,text:long?.text ?? data.full_text,at:Date.parse(data.created_at),links,urlEntities,replyTo:data.in_reply_to_status_id_str ?? null,quote:data.quoted_status_id_str ?? null,media:(data.extended_entities?.media || data.entities?.media || []).length>0,readAt:Date.now()}));
 }
 `;
 
