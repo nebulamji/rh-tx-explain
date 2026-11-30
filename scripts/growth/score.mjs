@@ -7,6 +7,7 @@ import {readX} from './read-x.mjs';
 const ROOT = 'https://njc-tx-explain.departmentofjazz.workers.dev';
 const CITY = 'https://newjazzcity.pages.dev';
 const JOB = /^piece:(tx_[a-f0-9]{24})$/;
+const MUSIC = /^track:([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/;
 const CAT = /^[1-9]\d{0,3}$/;
 const XID = /^\d{1,25}$/;
 const text = new TextEncoder();
@@ -34,11 +35,12 @@ export async function entrantFor(key, author) {
   return Buffer.from(await crypto.subtle.sign('HMAC',hmac,text.encode('njc-growth-x-v1\n'+author))).toString('hex');
 }
 
-function linksPiece(url, cat, receipt, job) {
+function linksPiece(url, cat, receipt, job, track) {
   try {
     const u = new URL(url);
     if (u.username || u.password) return false;
-    return (u.origin === ROOT && u.pathname === '/cat/' + cat + '/texel' && u.searchParams.get('read') === job) ||
+    return (track && u.origin === ROOT && u.pathname === '/cat/' + cat + '/music/' + track + '/audio') ||
+      (job && u.origin === ROOT && u.pathname === '/cat/' + cat + '/texel' && u.searchParams.get('read') === job) ||
       (u.origin === CITY && u.pathname === '/guide/share/' && u.searchParams.get('cat') === String(cat) &&
         u.searchParams.get('receipt') === receipt);
   } catch { return false; }
@@ -53,14 +55,15 @@ function linksPost(url, id) {
 
 export async function artEvidence({cat, receipt, post, sourceReceipt, sourcePost, linkedAuthor}, {key, reader = readX} = {}) {
   const job = JOB.exec(receipt || '')?.[1];
-  if (!job || !CAT.test(String(cat)) || Number(cat) > 5678 || !XID.test(post)) throw Error('Expected Cat number, piece receipt and X post ID.');
+  const track = MUSIC.exec(receipt || '')?.[1];
+  if (!(job || track) || !CAT.test(String(cat)) || Number(cat) > 5678 || !XID.test(post)) throw Error('Expected Cat number, piece receipt and X post ID.');
   const observed = await reader('post', post);
-  const recordLink = observed.links?.some(url => linksPiece(url,cat,receipt,job));
+  const recordLink = observed.links?.some(url => linksPiece(url,cat,receipt,job,track));
   const orbioPointer = typeof linkedAuthor === 'string' && XID.test(linkedAuthor) &&
     observed.media === true && observed.text?.split(/\s+/).includes(receipt);
   if (observed.id !== post || (!recordLink && !orbioPointer))
     throw Error('The X post does not link this exact Cat piece.');
-  if (sourceReceipt && (!JOB.test(sourceReceipt) || !XID.test(sourcePost) || !observed.links.some(url => linksPost(url,sourcePost))))
+  if (sourceReceipt && (!(JOB.test(sourceReceipt) || MUSIC.test(sourceReceipt)) || !XID.test(sourcePost) || !observed.links.some(url => linksPost(url,sourcePost))))
     throw Error('The remix post does not link the original X post.');
   const entrant = await entrantFor(key,linkedAuthor ?? observed.author);
   return {lane:sourceReceipt ? 'remix' : 'piece', entrant, cat:Number(cat), receipt, at:observed.at,
@@ -110,7 +113,7 @@ export async function wearDay({db, roster, catOf, match, reader = readX, key, fi
 }
 
 async function main([kind, ...args]) {
-  const secrets = process.env.NJC_GROWTH_SECRET_DIR || '/srv/njc/private/ops/growth-season1';
+  const secrets = process.env.NJC_GROWTH_SECRET_DIR || '/run/njc-private/ops/growth-season1';
   const key = (await readFile(join(secrets,'entrant-key'),'utf8')).trim();
   const preview = args.includes('--check');
   const file = async body => fileScore(body,(await readFile(join(secrets,'scorer-secret'),'utf8')).trim());
