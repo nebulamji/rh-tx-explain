@@ -2911,21 +2911,20 @@ async function routeRequest(req, env, ctx) {
       if (match && req.method === 'POST') {
         const [, cat, job] = match, deps = musicDeps(env);
         const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
-        let settled;
         const charge = async owner => {
-          settled = await x402Charge(req, new URL(url.origin + url.pathname), {
+          const settled = await x402Charge(req, new URL(url.origin + url.pathname), {
             micro: MUSIC_PRICE, payTo: deps.payTo, description: 'Make and save one original JazzCat track for 0.25 USDG.',
             robinhoodOnly: true, exactPayer: owner.owner,
           }, {db: deps.db}, async () => {
             const current = await ownerEpochOf(cat).catch(() => null);
             if (!current || !sameHands(owner, current)) throw Error('The Cat’s holder could not be rechecked. Ask for a new quote.');
           });
-          return settled;
+          return settled instanceof Response ? settled : {tx: settled.tx, receipt: b64(settled.st)};
         };
         try {
           const out = await musicOrder(cat, job, await req.json().catch(() => null), deps, {paying, charge, origin: url.origin});
           if (out instanceof Response) return out;
-          const receipt = settled?.st ? b64(settled.st) : null;
+          const receipt = out.receipt;
           return new Response(JSON.stringify(out), {headers: {...H402, ...(receipt ? {'payment-response': receipt, 'x-payment-response': receipt} : {})}});
         } catch (e) {
           return json({error: e.status && e.status < 500 ? e.message : 'The music request could not be checked. Check the request status before trying again.'}, e.status || 503);

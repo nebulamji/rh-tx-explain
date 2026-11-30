@@ -43,7 +43,7 @@ export function musicPrompt(brief) {
   if (Object.keys(brief).some(field => !(Object.hasOwn(MUSIC_FIELDS, field)))) throw failure(400, 'Describe the music using the provided musical choices.');
   const [style, feel, harmony, solo, voicings] = settings;
   const progression = harmony === choices.harmony[0] && key.endsWith(' minor') ? 'iiø–V–i turnarounds' : harmony;
-  return `Instrumental lo-fi jazz, inspired by ${style}. ${key}, ${bpm} BPM, ${feel} feel. ${progression} with ${voicings}. ${solo} improvises a melodic solo over brushed drums and a warm bass line. Mellow room sound, no vocals.`;
+  return `Instrumental lo-fi jazz, inspired by ${style}. ${key}, ${bpm} BPM, ${feel} feel. ${progression} with ${voicings}. ${solo} improvises a melodic solo over brushed drums and a warm bass line. Earthy room sound and a reflective, spiritual mood. No vocals.`;
 }
 const signingText = (cat, job, expires, owner, epoch, prompt) => [
   'New Jazz City — make one track', `JazzCat #${cat}`, `Holder: ${owner}`, `Ownership: ${epoch}`,
@@ -91,12 +91,14 @@ export async function musicQuote(cat, brief, deps, origin) {
     next: 'Ask the holder to approve this track and pay 0.25 USDG from the same wallet. The track goes on the Cat’s public record.'};
 }
 
+// This receipt is a checkout header. It stays out of public track and record JSON.
+const checkoutResult = (row, origin) => Object.defineProperty(track(row, origin), 'receipt', {value: row.payment_response});
 export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
   checkCat(cat);
   if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
   const existing = await rowOf(deps.db, cat, id);
-  if (existing) return track(existing, origin);
+  if (existing) return checkoutResult(existing, origin);
   const now = deps.now(), {expires, signature, brief} = order || {};
   if (!Number.isSafeInteger(expires) || expires <= now || expires > now + QUOTE_MS ||
       typeof signature !== 'string' || signature.length > 4096) throw failure(400, 'Ask for a fresh quote and approve it with the Cat holder’s wallet.');
@@ -122,7 +124,7 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
     SELECT ?,?,?,?,?,?,'paying' WHERE EXISTS (${quota})`).bind(id,cat,prompt,now,day,GENERATION,...limits).run();
   if (!reservation.meta.changes) {
     const row = await rowOf(deps.db, cat, id);
-    if (row) return track(row, origin);
+    if (row) return checkoutResult(row, origin);
     throw await limitError();
   }
   const current = await deps.owner(cat).catch(() => null);
@@ -137,7 +139,7 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
       return payment;
     }
     if (!payment?.tx) throw failure(503, 'The payment needs checking.');
-    await deps.db.prepare("UPDATE cat_music_jobs SET state='sending', payment=? WHERE id=?").bind(payment.tx,id).run();
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='sending', payment=?, payment_response=? WHERE id=?").bind(payment.tx,payment.receipt ?? null,id).run();
     const data = await api(deps, 'generate', {model: MODEL, gpt_description_prompt: prompt, make_instrumental: true});
     if (!/^[\w-]{1,100}$/.test(data.workId ?? '')) throw failure(503, 'The submitted track needs checking.');
     await deps.db.prepare("UPDATE cat_music_jobs SET state='rendering', work_id=? WHERE id=?").bind(data.workId,id).run();
@@ -145,7 +147,7 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
     // No automatic repeat after an ambiguous settlement or provider POST.
     await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE id=?").bind(id).run();
   }
-  return track(await rowOf(deps.db, cat, id), origin);
+  return checkoutResult(await rowOf(deps.db, cat, id), origin);
 }
 
 async function saveAudio(deps, row, source) {

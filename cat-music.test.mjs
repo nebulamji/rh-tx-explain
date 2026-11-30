@@ -249,7 +249,12 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
   const another = await quote();
   const paid = await checkout(another,pay(address,'13'));
   assert.equal((await paid.json()).payment,tx);
-  assert.ok(paid.headers.get('payment-response'));
+  const receipt = paid.headers.get('payment-response');
+  assert.ok(receipt);
+  const replay = await checkout(another,pay(address,'14'));
+  assert.equal(replay.headers.get('payment-response'),receipt);
+  assert.equal(replay.headers.get('x-payment-response'),receipt);
+  assert.equal((await replay.json()).payment,tx);
   assert.equal(attempts,3);
   assert.equal(received.length,1);
 });
