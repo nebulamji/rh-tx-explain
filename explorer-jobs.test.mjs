@@ -77,3 +77,11 @@ test('relay uses its own first look, and poster-written rows use the board text 
   assert.equal((await relayListings('jazz',opened,async()=>'bandleader')).length,0);
   assert.equal((await relayListings('jazz',opened+900000,async()=>'bandleader')).length,1);
 });
+
+test('a new qualifying wallet gets its board without the early listing privilege',async t=>{
+  const req=new Request('https://example.org/jobs',{headers:{cookie:'njc_explorer=test'}});
+  let firstLook=false;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({tier:'jazz',eligibilityVersion:2,firstLook}));
+  assert.deepEqual(await boardAccess(req),{tier:'jazz',eligibilityVersion:2,firstLook:false});
+  firstLook=true;assert.equal((await boardAccess(req)).firstLook,true);
+});

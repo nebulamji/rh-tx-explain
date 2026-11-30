@@ -14,8 +14,8 @@ export async function boardAccess(request, key) {
   if (!r.ok) throw Error('Wallet verification is unavailable. Retry in a moment.');
   const access = await r.json();
   if (!['cat','jazz'].includes(access.tier)) throw Error('Could not verify holder access.');
-  if (access.tier === 'jazz' && access.firstLook !== true) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
-  return access;
+  if (access.tier === 'jazz' && access.eligibilityVersion !== 2) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
+  return {...access,firstLook:access.eligibilityVersion===2 && access.firstLook===true};
 }
 
 // Relay rules are public, but entry, caps and settlement remain with the relay.

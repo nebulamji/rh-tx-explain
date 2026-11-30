@@ -121,7 +121,7 @@ test('a crowded outside snapshot keeps its listings and marks its limit', async 
 
 test('default MCP and site projection share the outside first-look clock and keep the dark fallback', async t => {
   t.mock.method(globalThis,'fetch',async (url,init)=>{
-    if (fixtureAccess(url,init)) return Response.json({tier:'cat'});
+    if (fixtureAccess(url,init)) return Response.json({tier:'cat',eligibilityVersion:2,firstLook:true});
     throw Error('offline');
   });
   const db = database();

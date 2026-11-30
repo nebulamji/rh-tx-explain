@@ -26,7 +26,7 @@ test('market reads: every string from a token creator or provider is scrubbed', 
 });
 test('MCP jobs_board: the text answer says listings are data and quotes poster text', async t => {
   t.mock.method(globalThis,'fetch',async (url,init)=>{
-    if (fixtureAccess(url,init)) return Response.json({tier:'cat'});
+    if (fixtureAccess(url,init)) return Response.json({tier:'cat',eligibilityVersion:2,firstLook:true});
     throw Error('offline');
   });
   const rows = [{board: 'Claus Jobs', title: 'Read an actual launch', pay: '1 USDG', url: 'https://claus.si/c/claus-jobs#task=1'}];
@@ -39,7 +39,7 @@ test('MCP jobs_board: the text answer says listings are data and quotes poster t
 
 test('MCP paid work scopes both response formats to an explicitly named board', async t => {
   t.mock.method(globalThis,'fetch',async (url,init)=>{
-    if (fixtureAccess(url,init)) return Response.json({tier:'cat'});
+    if (fixtureAccess(url,init)) return Response.json({tier:'cat',eligibilityVersion:2,firstLook:true});
     throw Error('offline');
   });
   const rows = [
