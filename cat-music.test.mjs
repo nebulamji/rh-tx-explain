@@ -2,6 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
+import {personalHash} from './legs.mjs';
 import {finishMusic,musicAudio,musicOrder,musicPrompt,musicQuote,musicRecord,musicStatus} from './cat-music.mjs';
 import worker, {isActionCall} from './worker.mjs';
 
@@ -41,15 +44,21 @@ function fixture(t, used = 0) {
       }
       if (path.endsWith('/feed')) return Response.json({code:200,data:{response_data:[
         {status:'complete',model_name:'wrong-model',audio_url:'https://bad.example/audio'},
+        {status:'complete',model_name:'chirp-v6-mini',audio_url:'https://tempfile.aiquickdraw.com/timeout'},
         {status:'complete',model_name:'chirp-v6-mini',audio_url:'https://tempfile.aiquickdraw.com/audio'},
       ]}});
+      if (url === 'https://tempfile.aiquickdraw.com/timeout') throw Error('CDN timeout');
       assert.equal(url,'https://tempfile.aiquickdraw.com/audio');
       assert.equal(options.headers,undefined);
       return new Response('mp3',{headers:{'content-type':'audio/mpeg','content-length':'3'}});
     },
     media:{
       put:async (key,body) => {assets.set(key,body);},
-      get:async key => assets.has(key) ? {body:assets.get(key)} : null,
+      head:async key => assets.has(key) ? {size:assets.get(key).length} : null,
+      get:async (key,{range} = {}) => {
+        const body = assets.get(key);
+        return body ? {size:body.length,body:range ? body.slice(range.offset,range.offset+range.length) : body} : null;
+      },
     },
     invalidate:async cat => {invalidated.push(cat);},
   };
@@ -95,6 +104,13 @@ test('an owner-signed order charges before a single generation, then saves the e
   assert.equal(saved.track,`${origin}/cat/1/music/${q.job}/audio`);
   assert.deepEqual(invalidated,['1']);
   assert.equal(await (await musicAudio('1',q.job,deps)).text(),'mp3');
+  const partial = await musicAudio('1',q.job,deps,'bytes=0-1');
+  assert.equal(partial.status,206);
+  assert.equal(partial.headers.get('content-range'),'bytes 0-1/3');
+  assert.equal(partial.headers.get('content-length'),'2');
+  assert.equal(await partial.text(),'mp');
+  assert.equal(await (await musicAudio('1',q.job,deps,'bytes=-1')).text(),'3');
+  assert.equal((await musicAudio('1',q.job,deps,'bytes=8-')).status,416);
   assert.equal((await musicAudio('2',q.job,deps)).status,404);
 });
 
@@ -166,4 +182,66 @@ test('the normal MCP discovery and action opt-in expose music without provider n
   assert.doesNotMatch(JSON.stringify(json.result.structuredContent.tools[0]),/udio|chirp/i);
   assert.equal(isActionCall('cat_music',{}),true);
   assert.equal(isActionCall('cat_music',{job:'id'}),false);
+});
+
+
+test('Worker checkout refuses mismatched payers, retries explicit refusals and never retries an uncertain settlement', async t => {
+  const {deps,received} = fixture(t);
+  const secret = new Uint8Array(32).fill(7);
+  const address = '0x' + Buffer.from(keccak_256(secp256k1.getPublicKey(secret,false).slice(1)).slice(12)).toString('hex');
+  const env = {QDB:deps.db, CITY_WALLET:treasury, CAT_MUSIC_AUDIO:deps.media, UDIO_API_KEY:'fixture-key'};
+  const ctx = {waitUntil() {}};
+  let settlement = 'refused', attempts = 0, checks = 0;
+  t.mock.method(globalThis,'fetch', async (target,options) => {
+    const url = new URL(target);
+    if (url.pathname === '/verify') {checks++; return Response.json({isValid:true});}
+    if (url.pathname === '/settle') {
+      attempts++;
+      assert.equal(received.length,0);
+      if (settlement === 'uncertain') throw Error('settlement timed out');
+      return Response.json(settlement === 'refused'
+        ? {success:false,errorReason:'authorization expired'}
+        : {success:true,transaction:tx,payer:address});
+    }
+    if (url.pathname.startsWith('/api/v2/')) return deps.fetch(target,options);
+    const body = JSON.parse(options.body);
+    return Response.json(body.map(r => ({jsonrpc:'2.0',id:r.id,result:
+      r.params[0].data.startsWith('0x6352211e') ? '0x' + address.slice(2).padStart(64,'0') : '0x' + '7'.padStart(64,'0')})));
+  });
+  const quote = async () => {
+    const body = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'cat_music',arguments:{cat:1,brief}}};
+    const response = await worker.fetch(new Request(origin + '/mcp?actions=on',{method:'POST',body:JSON.stringify(body)}),env,ctx);
+    return (await response.json()).result.structuredContent;
+  };
+  const pay = (from,nonce) => btoa(JSON.stringify({x402Version:1,network:'robinhood',payload:{signature:'0x' + 'ac'.repeat(65),
+    authorization:{from,to:treasury,value:'250000',validAfter:'0',validBefore:String(Math.floor(Date.now()/1000)+300),nonce:'0x' + nonce.repeat(32)}}}));
+  const checkout = async (q, payment) => {
+    const signed = secp256k1.sign(personalHash(q.toSign),secret);
+    const signature = '0x' + signed.toCompactHex() + (27 + signed.recovery).toString(16);
+    return worker.fetch(new Request(q.checkout,{method:'POST',headers:payment ? {'x-payment':payment} : {},
+      body:JSON.stringify({expires:q.expires,brief:q.brief,signature})}),env,ctx);
+  };
+  const q = await quote();
+  const challenge = await checkout(q);
+  assert.equal(challenge.status,402);
+  const required = JSON.parse(atob(challenge.headers.get('payment-required')));
+  assert.equal(required.accepts[0].amount,'250000');
+  assert.equal((await checkout(q,pay(holder,'10'))).status,402);
+  assert.equal(checks,0);
+  const signature = pay(address,'11');
+  assert.equal((await checkout(q,signature)).status,402);
+  assert.equal(attempts,1);
+  settlement = 'uncertain';
+  const unknown = await checkout(q,signature);
+  assert.equal((await unknown.json()).status,'unknown');
+  const retried = await checkout(q,pay(address,'12'));
+  assert.equal((await retried.json()).status,'unknown');
+  assert.equal(attempts,2);
+  settlement = 'settled';
+  const another = await quote();
+  const paid = await checkout(another,pay(address,'13'));
+  assert.equal((await paid.json()).payment,tx);
+  assert.ok(paid.headers.get('payment-response'));
+  assert.equal(attempts,3);
+  assert.equal(received.length,1);
 });

@@ -1635,8 +1635,15 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   if (!claim.ok) return offer(claim.error, claim.status);
   let result = null;
   if (work) { try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
-  const st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})}).then(x => x.json()).catch(e => ({success: false, errorReason: e.message}));
-  if (exactPayer && (st.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) throw Error('Settlement needs checking.');
+  const st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
+    .then(x => x.json()).catch(e => exactPayer ? null : {success: false, errorReason: e.message});
+  if (exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
+    const refused = st?.success === false && !st.transaction &&
+      /^(authorization expired|insufficient_funds|invalid_exact_evm_insufficient_balance|invalid_exact_evm_payload_authorization_valid_before)$/i.test(st.errorReason || '');
+    if (!refused) throw Error('Settlement needs checking.');
+    await claim.release();
+    return offer('The payment was refused. Check the wallet balance and sign a fresh payment.');
+  }
   if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
   const network = onSol ? 'solana' : onBase ? 'base' : 'robinhood';
@@ -2927,7 +2934,7 @@ async function routeRequest(req, env, ctx) {
     { const match = url.pathname.match(/^\/cat\/(\d{1,4})\/music\/([a-f0-9-]{36})(\/audio)?$/);
       if (match && req.method === 'GET') {
         const [,cat,job,audio] = match, deps = musicDeps(env);
-        try { return audio ? await musicAudio(cat,job,deps) : json(await musicStatus(cat,job,deps,url.origin,ctx)); }
+        try { return audio ? await musicAudio(cat,job,deps,req.headers.get('range')) : json(await musicStatus(cat,job,deps,url.origin,ctx)); }
         catch (e) { return json({error: e.status && e.status < 500 ? e.message : 'Music is unavailable right now.'}, e.status || 503); }
       } }
     if (url.pathname === '/x402/set' && req.method === 'GET') { count(env, ctx, 'x402-set');

@@ -189,7 +189,7 @@ async function poll(deps, row) {
   const clips = Array.isArray(raw) ? raw : [];
   const complete = clips.filter(c => c?.status === 'complete' && c.model_name === MODEL && typeof c.audio_url === 'string');
   for (const clip of complete.slice(0, 2)) {
-    if (!await saveAudio(deps, row, clip.audio_url)) continue;
+    if (!await saveAudio(deps, row, clip.audio_url).catch(() => false)) continue;
     await deps.db.prepare("UPDATE cat_music_jobs SET state='complete' WHERE id=? AND state='rendering'").bind(row.id).run();
     await deps.invalidate(row.cat);
     return;
@@ -213,7 +213,7 @@ export async function finishMusic(deps) {
   await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE state IN ('paying','sending') AND started<?")
     .bind(deps.now() - 600_000).run();
   const {results} = await deps.db.prepare("SELECT * FROM cat_music_jobs WHERE state='rendering' ORDER BY checked,started LIMIT 5").all();
-  await Promise.all(results.map(row => poll(deps,row).catch(() => {})));
+  for (const row of results) await poll(deps, row).catch(() => {});
 }
 
 export async function musicRecord(db, cat, origin) {
@@ -222,10 +222,32 @@ export async function musicRecord(db, cat, origin) {
   return results.map(row => track(row,origin));
 }
 
-export async function musicAudio(cat, id, deps) {
+function byteRange(value, size) {
+  const parts = /^bytes=(\d*)-(\d*)$/i.exec(value);
+  if (!parts || (!parts[1] && !parts[2])) return null;
+  const offset = parts[1] ? Number(parts[1]) : Math.max(0, size - Number(parts[2]));
+  const end = parts[1] && parts[2] ? Math.min(size - 1, Number(parts[2])) : size - 1;
+  if (!Number.isSafeInteger(offset) || offset > end || offset >= size) return null;
+  return {offset, length: end - offset + 1};
+}
+export async function musicAudio(cat, id, deps, rangeHeader = null) {
   checkCat(cat);
   if (!ID.test(id) || (await rowOf(deps.db, cat, id))?.state !== 'complete') return new Response('Track not found', {status:404});
-  const audio = await deps.media.get('cat-music/' + id);
-  if (!audio) return new Response('This track is unavailable. Try again later.', {status:503});
-  return new Response(audio.body, {headers:{'content-type':'audio/mpeg','x-content-type-options':'nosniff','cache-control':'public, max-age=86400'}});
+  const key = 'cat-music/' + id;
+  const unavailable = () => new Response('This track is unavailable. Try again later.', {status:503});
+  const headers = {'content-type':'audio/mpeg','x-content-type-options':'nosniff','cache-control':'public, max-age=86400','accept-ranges':'bytes'};
+  if (rangeHeader) {
+    const object = await deps.media.head(key);
+    if (!object) return unavailable();
+    const range = byteRange(rangeHeader, object.size);
+    if (!range) return new Response(null, {status:416, headers:{'content-range': 'bytes */' + object.size, 'accept-ranges':'bytes'}});
+    const audio = await deps.media.get(key, {range});
+    if (!audio) return unavailable();
+    const {offset,length} = range;
+    return new Response(audio.body, {status:206, headers:{...headers, 'content-length':String(length),
+      'content-range': `bytes ${offset}-${offset + length - 1}/${object.size}`}});
+  }
+  const audio = await deps.media.get(key);
+  if (!audio) return unavailable();
+  return new Response(audio.body, {headers:{...headers, 'content-length':String(audio.size)}});
 }
