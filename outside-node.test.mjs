@@ -6,7 +6,7 @@ import {NOMAD, NOMAD_BOARD} from './outside-work.mjs';
 
 test('the node takes one claim through confirmed entry, work, hand-in, award and Bull payment', async () => {
   const sql = new DatabaseSync(':memory:');
-  sql.exec('CREATE TABLE city_cats(cat INTEGER, holder TEXT, control TEXT, grant_json TEXT, expires INTEGER, active INTEGER)');
+  sql.exec('CREATE TABLE city_cats(cat INTEGER, holder TEXT, control TEXT, grant_json TEXT, expires INTEGER, active INTEGER); CREATE TABLE cat_calls_on(cat INTEGER, paid_until INTEGER); CREATE TABLE city_jobs(id TEXT,status TEXT); CREATE TABLE city_bids(job TEXT,cat INTEGER)');
   const db = {prepare: (statement, args = []) => ({
     statement, bind: (...values) => db.prepare(statement, values),
     all: async () => ({results: sql.prepare(statement).all(...args)}),
@@ -19,11 +19,12 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   }};
   const now = Date.now();
   const holder = '0x' + 'b'.repeat(40), wallet = '0x' + 'c'.repeat(40), control = '0x' + 'd'.repeat(64);
-  const cat = {cat: 3, holder, control, grant_json: '{}', expires: Math.floor(now / 1000) + 3600};
+  const cat = {cat: 5, priorityTier: 2, created: now - 1000, holder, control, grant_json: '{}', expires: Math.floor(now / 1000) + 3600};
   sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?,1)').run(cat.cat, holder, control, cat.grant_json, cat.expires);
+  sql.prepare('INSERT INTO cat_calls_on VALUES (?,?)').run(cat.cat, cat.expires);
   const id = 'verify-published-proof', termsHash = 'a'.repeat(64);
   const rows = [{board: NOMAD_BOARD, url: NOMAD + '/bounties/' + id, termsHash, closes: new Date(now + 3600_000).toISOString()}];
-  const options = {rows, candidates: [{...cat, cat: 4, house: true}, cat], now, current: async () => true, holder: async () => true,
+  const options = {rows, candidates: [{...cat, cat: 1, house: true, priorityTier: 4}, {...cat, cat: 4, priorityTier: 2, created: now}, cat], now, current: async () => true, holder: async () => true,
     walletOf: async () => wallet, feeBps: async () => 200};
   const calls = [];
   let rev = null;
@@ -32,7 +33,7 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
     assert.equal(body.nodeCat, 1);
     if (phase === 'ready') return Response.json({capable: true, idempotent: true, revisionGuard: true, nodeCat: 1});
     if (phase === 'capability') return Response.json({capable: true, revision: rev});
-    assert.equal(body.cat, 3);
+    assert.equal(body.cat, 5);
     assert.equal(body.payee, wallet);
     assert.equal(body.receipts.revision, rev);
     assert.equal(init.redirect, 'manual');
@@ -51,10 +52,10 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   assert.deepEqual(await outsideNodeRound(env, options), [], 'no source revision means no claim');
   rev = '"fixture-revision"';
   assert.deepEqual(await outsideNodeRound(env, {...options, holder: async () => false}), [], 'first look requires holder status');
-  assert.deepEqual(await outsideNodeRound(env, options), [{cat: 3, phase: 'claim', text: 'Your Cat takes the job.'}]);
-  sql.prepare('UPDATE city_cats SET grant_json=?').run('{"replaced":true}');
-  assert.deepEqual(await outsideNodeRound(env, options), [], 'a replaced grant cannot enter');
-  sql.prepare('UPDATE city_cats SET grant_json=?').run(cat.grant_json);
+  assert.deepEqual(await outsideNodeRound(env, options), [{cat: 5, phase: 'claim', text: 'Your Cat takes the job.'}]);
+  sql.prepare('UPDATE cat_calls_on SET paid_until=0').run();
+  assert.deepEqual(await outsideNodeRound(env, options), [], 'unpaid dues prevent entry');
+  env.OUTSIDE_WORK_NO_DUES = 'on';
   for (const phase of ['entry', 'work', 'hand-in', 'award', 'payment']) {
     const [result] = await outsideNodeRound(env, options);
     assert.equal(result.phase, phase);

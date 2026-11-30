@@ -95,7 +95,7 @@ import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
 import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn} from './outside-work.mjs';
-import {manualCityRound} from './city-manual.mjs';
+import {manualCityRound, withCityRoundLease} from './city-manual.mjs';
 import {outsideNodeRound} from './outside-node.mjs';
 import {tierOf} from './tiers.mjs';
 import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
@@ -4042,7 +4042,7 @@ async function runCityWork(env, work) {
     };
     return outsideNodeRound(env, {...deps, rows: eligible, holder});
   } : undefined;
-  return cityRound(env, {run: PAID_RUN, catWallet, outside});
+  return withCityRoundLease(env, () => cityRound(env, {run: PAID_RUN, catWallet, outside}));
 }
 export default {
   async fetch(req, env, ctx) {

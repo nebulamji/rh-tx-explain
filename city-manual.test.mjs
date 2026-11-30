@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {manualCityRound} from './city-manual.mjs';
+import {manualCityRound, withCityRoundLease} from './city-manual.mjs';
 
 test('manual City round is dark, authenticated, expiring and single-use under concurrency', async () => {
   const sqlite = new DatabaseSync(':memory:');
@@ -30,4 +30,25 @@ test('manual City round is dark, authenticated, expiring and single-use under co
   assert.equal(calls[0].headers.get('cache-control'), 'private, no-store');
   assert.equal((await calls.find(r => r.status === 200).json()).round.enrolled, 1);
   assert.equal(runs, 1);
+});
+
+test('manual and scheduled paths share one City round lease', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  const db = {prepare: (query, args = []) => ({
+    bind: (...values) => db.prepare(query, values),
+    run: async () => ({changes: sqlite.prepare(query).run(...args).changes}),
+  })};
+  const env = {CITY_ROUND_MANUAL: 'on', QDB: db};
+  let end;
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const first = withCityRoundLease(env, () => {
+    entered();
+    return new Promise(resolve => { end = resolve; });
+  });
+  await started;
+  assert.equal(await withCityRoundLease(env, () => assert.fail('second round ran')), null);
+  end('first');
+  assert.equal(await first, 'first');
+  assert.equal(await withCityRoundLease(env, async () => 'after'), 'after');
 });

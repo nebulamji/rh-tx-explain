@@ -8,12 +8,16 @@ const termsHash = /^[a-f0-9]{64}$/;
 const slug = /^[a-z0-9-]{1,100}$/;
 const prefix = NOMAD + '/bounties/';
 const stages = ['claim', 'entry', 'work', 'hand-in', 'award', 'payment'];
-const readOnly = new Set(['moving-day-take-your-agent-to-tokyo-kkt3', 'pay-a-stoa-agent-service-gaslessly-with--8whb']);
+// These launch bounties already have a separate work or payment hold.
+const assignedLaunch = new Set(['moving-day-take-your-agent-to-tokyo-kkt3', 'pay-a-stoa-agent-service-gaslessly-with--8whb',
+  'give-your-agent-a-seatbelt-guard-it-with-98o7', 'get-money-past-venin-genes-2nl1']);
 const schema = `CREATE TABLE IF NOT EXISTS city_node_jobs (
   listing TEXT PRIMARY KEY, terms TEXT NOT NULL, cat INTEGER NOT NULL, payee TEXT NOT NULL,
-  holder TEXT NOT NULL, control TEXT NOT NULL, grant_json TEXT NOT NULL, expires INTEGER NOT NULL,
+  holder TEXT NOT NULL, control TEXT NOT NULL, grant_json TEXT NOT NULL, expires INTEGER NOT NULL, closes INTEGER NOT NULL,
   phase TEXT NOT NULL, receipts TEXT NOT NULL, updated INTEGER NOT NULL
 )`;
+
+export const ensureNodeClaims = db => db.prepare(schema).run();
 
 async function callOperator(operator, route, payload) {
   return readDeadline(6000, async signal => {
@@ -38,7 +42,7 @@ async function roundFee() {
   }).catch(() => null);
 }
 
-async function advance(db, operator, job, feeBps, current) {
+async function advance(db, operator, job, feeBps, current, approved, now, noDues) {
   const i = stages.indexOf(job.phase);
   if (i < 0 || i >= stages.length - 1) return null;
   const target = stages[i + 1], receipts = JSON.parse(job.receipts);
@@ -46,11 +50,21 @@ async function advance(db, operator, job, feeBps, current) {
     const active = await db.prepare(`SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=?
       AND grant_json=? AND expires=? AND active=1 AND expires>CAST(strftime('%s','now') AS INTEGER)`)
       .bind(job.cat, job.holder, job.control, job.grant_json, job.expires).first();
-    if (!active || !await current(job)) return null;
+    if (!active || now >= job.closes || approved[job.listing] !== job.terms) {
+      await db.prepare("UPDATE city_node_jobs SET phase='closed', updated=? WHERE listing=? AND phase='claim'").bind(now, job.listing).run();
+      return null;
+    }
+    const dues = noDues || await db.prepare(`SELECT 1 FROM cat_calls_on WHERE cat=? AND paid_until>CAST(strftime('%s','now') AS INTEGER)`).bind(job.cat).first();
+    if (!dues || !await current(job)) return null;
   }
   const prize = receipts.award;
-  const split = target === 'payment' ? prizeSplit(prize?.amount, await feeBps()) : null;
-  if (target === 'payment' && !split) return null;
+  let split = target === 'payment' ? receipts.split : null;
+  if (target === 'payment' && !split) {
+    split = prizeSplit(prize?.amount, await feeBps());
+    if (!split) return null;
+    receipts.split = split;
+    await db.prepare('UPDATE city_node_jobs SET receipts=? WHERE listing=? AND phase=?').bind(JSON.stringify(receipts), job.listing, job.phase).run();
+  }
   const result = await callOperator(operator, target, {
     idempotencyKey: 'nomad:' + job.listing + ':' + target,
     nodeCat: 1, listing: job.listing, termsHash: job.terms, cat: job.cat, payee: job.payee, receipts,
@@ -79,26 +93,29 @@ export async function outsideNodeRound(env, {rows, candidates, current, holder, 
   const db = typeof env.QDB.withSession === 'function' ? env.QDB.withSession('first-primary') : env.QDB;
   const readiness = await callOperator(operator, 'ready', {nodeCat: 1, source: 'nomad'});
   if (readiness?.capable !== true || readiness.idempotent !== true || readiness.revisionGuard !== true || readiness.nodeCat !== 1) return [];
-  await db.prepare(schema).run();
-  const report = [];
-  const existing = (await db.prepare("SELECT * FROM city_node_jobs WHERE phase<>'payment' ORDER BY updated LIMIT 2").all()).results;
-  for (const job of existing) {
-    const result = await advance(db, operator, job, feeBps, current);
-    if (result) report.push(result);
-  }
-
   let approved;
-  try { approved = JSON.parse(env.OUTSIDE_NODE_TERMS || '{}'); } catch { return report; }
-  if (!approved || typeof approved !== 'object' || Array.isArray(approved)) return report;
+  try { approved = JSON.parse(env.OUTSIDE_NODE_TERMS || '{}'); } catch { return []; }
+  if (!approved || typeof approved !== 'object' || Array.isArray(approved)) return [];
+  await ensureNodeClaims(db);
+  const report = [];
+  const existing = (await db.prepare("SELECT * FROM city_node_jobs WHERE phase NOT IN ('payment','closed') ORDER BY updated LIMIT 2").all()).results;
+  for (const job of existing) {
+    const result = await advance(db, operator, job, feeBps, current, approved, now, env.OUTSIDE_WORK_NO_DUES === 'on');
+    if (result) report.push(result);
+    else await db.prepare('UPDATE city_node_jobs SET updated=? WHERE listing=? AND phase=?').bind(Date.now(), job.listing, job.phase).run();
+  }
   const ready = rows.filter(row => row.board === NOMAD_BOARD && row.url?.startsWith(prefix) &&
     termsHash.test(row.termsHash || '') && approved[row.url.slice(prefix.length)] === row.termsHash &&
     Date.parse(row.closes) > now + 120_000);
   if (!ready.length || !candidates.length) return report;
   const firstSeen = await observeOutside(db, ready, now);
-  const ranked = [...candidates].sort((a, b) => Number(!!a.house) - Number(!!b.house));
-  for (const row of ready.slice(0, 2)) {
+  const ranked = candidates.filter(c => !c.house && ![1, 2, 3].includes(c.cat))
+    .sort((a, b) => (b.priorityTier ?? 0) - (a.priorityTier ?? 0) || (a.created ?? 0) - (b.created ?? 0) || a.cat - b.cat);
+  let scanned = 0;
+  for (const row of ready) {
     const listing = row.url.slice(prefix.length), first = firstSeen.get(outsideKey(row));
-    if (!slug.test(listing) || readOnly.has(listing) || !Number.isSafeInteger(first) || await db.prepare('SELECT 1 FROM city_node_jobs WHERE listing=?').bind(listing).first()) continue;
+    if (!slug.test(listing) || assignedLaunch.has(listing) || !Number.isSafeInteger(first) || await db.prepare('SELECT 1 FROM city_node_jobs WHERE listing=?').bind(listing).first()) continue;
+    if (scanned++ >= 2) break;
     for (const candidate of ranked) {
       const qualifies = now - first >= FIRST_LOOK_MS || await holder(candidate);
       if (!qualifies || !await current(candidate)) continue;
@@ -107,12 +124,14 @@ export async function outsideNodeRound(env, {rows, candidates, current, holder, 
       const ready = await callOperator(operator, 'capability', {nodeCat: 1, listing, termsHash: row.termsHash, cat: candidate.cat, payee});
       if (ready?.capable !== true || !/^"[!#-~]{1,200}"$/.test(ready.revision || '') || !await current(candidate)) continue;
       const result = await db.prepare(`INSERT OR IGNORE INTO city_node_jobs
-        SELECT ?,?,?,?,?,?,?,?,'claim',?,? WHERE EXISTS (
+        SELECT ?,?,?,?,?,?,?,?,?,'claim',?,? WHERE EXISTS (
           SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND grant_json=? AND expires=? AND active=1
-        ) AND NOT EXISTS (SELECT 1 FROM city_node_jobs WHERE cat=? AND phase<>'payment')`)
-        .bind(listing, row.termsHash, candidate.cat, payee.toLowerCase(), candidate.holder, candidate.control, candidate.grant_json, candidate.expires,
+        ) AND NOT EXISTS (SELECT 1 FROM city_node_jobs WHERE cat=? AND phase NOT IN ('payment','closed'))
+          AND NOT EXISTS (SELECT 1 FROM city_bids b JOIN city_jobs j ON j.id=b.job
+            WHERE b.cat=? AND j.status IN ('open','awarded','funded'))`)
+        .bind(listing, row.termsHash, candidate.cat, payee.toLowerCase(), candidate.holder, candidate.control, candidate.grant_json, candidate.expires, Date.parse(row.closes),
           JSON.stringify({revision: ready.revision}), now, candidate.cat, candidate.holder,
-          candidate.control, candidate.grant_json, candidate.expires, candidate.cat).run();
+          candidate.control, candidate.grant_json, candidate.expires, candidate.cat, candidate.cat).run();
       if (result.meta?.changes ?? result.changes) report.push({cat: candidate.cat, phase: 'claim', text: 'Your Cat takes the job.'});
       break;
     }

@@ -23,5 +23,25 @@ export async function manualCityRound(request, env, run, now = Date.now()) {
   const reserved = await db.prepare(`INSERT INTO city_manual_round (id,started) VALUES (1,?)
     ON CONFLICT(id) DO UPDATE SET started=excluded.started WHERE started<=?`).bind(now, now - spacingMs).run();
   if (!(reserved.meta?.changes ?? reserved.changes)) return reply({error: 'A manual round already started in this interval.'}, 409);
-  return reply({round: await run()}, 200);
+  const round = await run();
+  return round === null ? reply({error: 'The scheduled round is in progress.'}, 409) : reply({round}, 200);
+}
+
+// Both production entry points share the lease. Workers stop a scheduled
+// invocation after 15 minutes, so a dead invocation cannot retain the lock.
+export async function withCityRoundLease(env, run, now = Date.now()) {
+  if (env.CITY_ROUND_MANUAL !== 'on' && env.OUTSIDE_NODE_ENTRIES !== 'on') return run();
+  if (!env.QDB) return null;
+  const db = typeof env.QDB.withSession === 'function' ? env.QDB.withSession('first-primary') : env.QDB;
+  await db.prepare('CREATE TABLE IF NOT EXISTS city_round_lease (id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, expires INTEGER NOT NULL)').run();
+  const token = crypto.randomUUID();
+  const reserved = await db.prepare(`INSERT INTO city_round_lease VALUES (1,?,?)
+    ON CONFLICT(id) DO UPDATE SET token=excluded.token, expires=excluded.expires WHERE expires<=?`)
+    .bind(token, now + 20 * 60_000, now).run();
+  if (!(reserved.meta?.changes ?? reserved.changes)) return null;
+  try {
+    return await run();
+  } finally {
+    await db.prepare('DELETE FROM city_round_lease WHERE id=1 AND token=?').bind(token).run();
+  }
 }
