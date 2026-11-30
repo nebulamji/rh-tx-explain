@@ -50,8 +50,31 @@ test('compute spent joins the record in order: paid -> settled -> spent, or name
   const r = catRecord({cat: '1', wallet: W, rows, income, title, cityJobs: jobs, compute});
   assert.equal(r.compute.calls, 2); assert.match(r.compute.source, /njc_orbio_spend/); assert.equal(r.compute.head, compute.head);
   assert.equal(r.flow.order, 'paid -> settled -> spent');
-  assert.equal(r.flow.paid.usdg, 4); assert.deepEqual(r.flow.settled.byAsset, {USDG: 3.5}); assert.equal(r.flow.spent.usd, '0.0123');
+  assert.equal(r.flow.paid.usdg, 4); assert.deepEqual(r.flow.settled.byAsset, {USDG: 3.5}); assert.equal(r.flow.spent.usd, undefined); assert.equal(r.flow.spent.calls, 2);
   const none = catRecord({cat: '2', wallet: W, rows: [], income: {error: 'x'}, title: null});
   assert.deepEqual(none.compute, {error: 'not read'}); assert.equal(none.flow.spent, null); assert.equal(none.flow.settled, null);
   assert.ok(!/earn/i.test(JSON.stringify(r.flow)));
+});
+
+test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in USD are left out (laptop 11-29)', async () => {
+  const {stableUnits} = await import('./cat-record.mjs');
+  const cached = {rule: 'USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
+    paidWork: {usdgReported: 31.55, byPayer: [{payer: '0x' + 'a'.repeat(40), usdg: 2}]}, chain: {usdg: 5},
+    reputation: {trust: {rung: 'Earning', level: 3, payers30d: 4, income30dUsd: 24.51, suggestedLimitUsd: 45, verdict: 'Trusted'}},
+    compute: {calls: 90, spentUsd: '10.21', byKind: {model: {calls: 1, usd: '1.08'}, tool: {calls: 89, usd: '9.13'}}},
+    flow: {spent: {usd: '10.21', calls: 90}},
+    daily: {rows: [{dayUtc: '2026-11-30', spentByHolder: {computeUsd: 0.12, worksUsdg: 0}}]},
+    dues: {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days at $0.25 a day in $JAZZ sent to JazzFeeFlow and burned.', payments: [{jazz: 2643, usd: 0.25, days: 1}]},
+    inKind: [{amount: '82465956.9', token: 'RCPT', usd: null, mark: {usdg: 15.2}, note: 'Not counted as USD: RCPT\'s only pool held about 5.54 USDC on 2026-11-24.'}]};
+  const out = stableUnits(cached), text = JSON.stringify(out);
+  assert.doesNotMatch(text, /usd"|Usd"|\bUSD\b|\$0\.25|dollar/i, text);
+  assert.equal(out.paidWork.usdgReported, 31.55); assert.equal(out.chain.usdg, 5); assert.equal(out.inKind[0].mark.usdg, 15.2);
+  assert.deepEqual(out.reputation.trust, {rung: 'Earning', level: 3, payers30d: 4, verdict: 'Trusted'});
+  assert.deepEqual(out.compute, {calls: 90, byKind: {model: {calls: 1}, tool: {calls: 89}}});
+  assert.deepEqual(out.dues.payments, [{jazz: 2643, days: 1}]); assert.match(out.dues.source, /Cat Calls ON days, paid in \$JAZZ, sent to JazzFeeFlow/);
+  assert.match(out.inKind[0].note, /^Not counted in USDG: .*5\.54 USDC/); assert.match(out.rule, /counts in USDG only at what a pool could pay/);
+  assert.deepEqual(out.daily.rows[0].spentByHolder, {worksUsdg: 0});
+  const fresh = JSON.stringify(stableUnits(catRecord({cat: '1', wallet: W, rows, income, title, inKind: IN_KIND[1],
+    compute: {calls: 2, settled: 2, spentUsd: '0.01', head: '0x' + 'ab'.repeat(32), receipts: [], pending: []}})));
+  assert.doesNotMatch(fresh, /usd"|Usd"|\bUSD\b|\$\d/i, 'a record built now carries no USD figure or dollar amount');
 });
