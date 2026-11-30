@@ -28,9 +28,9 @@ const linkKey = raw => {
 const post = await readX('post',process.argv[2]);
 const approvedLinks = (approved?.match(urlPattern) || []).map(linkKey);
 const visibleLinks = (post.text?.match(urlPattern) || []).map(linkKey);
-const expandedLinks = post.links || [];
-const publishedLinks = visibleLinks.map((link, i) => new URL(link).host === 't.co' ?
-  linkKey(expandedLinks[i] || link) : link);
+const expandedLinks = new Map((post.urlEntities || []).map(({short,expanded}) => [linkKey(short),expanded]));
+const publishedLinks = visibleLinks.map(link => new URL(link).host === 't.co' ?
+  linkKey(expandedLinks.get(link) || link) : link);
 const now = Date.now();
 const at = Number((BigInt(post.id) >> 22n) + 1288834974657n);
 if (post.author !== '1446844674036092930' || typeof approved !== 'string' || !/\bseason\s*1\b/i.test(approved) || !/\bis live\b/i.test(approved) ||
