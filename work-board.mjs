@@ -29,6 +29,7 @@ export const LANES=['security','qa','monitor','build'];
 const outsideSources = new Map([
  ['Nomad bounties','Nomad'], ['Tokyo Futuro','Tokyo Futuro'], ['Tokyo Futuro bounties','Tokyo Futuro'],
 ]);
+const checkLink = /(?:https?:\/\/|www\.)\S*|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/gi;
 export function nomadBountyFacts(raw) {
  const {amount,token}=raw.prize??{};
  const prize=typeof amount==='string'&&/^\d{1,12}(?:\.\d{1,6})?$/.test(amount)&&
@@ -50,7 +51,7 @@ function row(raw,now,fresh,sourceIds){
   : [];
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   ...nomad,
-  ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text)}:{}),
+  ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text.replace(checkLink,'').trim()).filter(Boolean)}:{}),
   url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
   closes:c?c.text:null,
   ...(sourceIds && typeof raw.sourceId==='string' && /^[a-zA-Z0-9_.:-]{1,120}$/.test(raw.sourceId)?{sourceId:raw.sourceId}:{}),
