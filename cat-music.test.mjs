@@ -510,3 +510,12 @@ test('an uncertain internal POST conserves the debit and the public checkout can
   assert.equal((await deps.db.prepare('SELECT SUM(credits) AS credits FROM cat_music_jobs').first()).credits,20);
   assert.equal(posts,1);
 });
+
+
+test('the production check refuses to claim readiness without both key and reachable playback storage', async t => {
+  const {deps} = fixture(t);
+  const {musicPlaybackReady} = await import('./cat-music.mjs');
+  assert.equal(await musicPlaybackReady(deps),true);
+  assert.equal(await musicPlaybackReady({...deps,key:''}),false);
+  assert.equal(await musicPlaybackReady({...deps,media:{head:async()=>{throw Error('unavailable');}}}),false);
+});

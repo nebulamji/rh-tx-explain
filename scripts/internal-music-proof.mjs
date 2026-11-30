@@ -33,7 +33,8 @@ try {
   if (!token || !/^[a-f0-9]{32}$/i.test(account ?? '')) throw Error('Load the approved Cloudflare admin credentials.');
   if (flag === '--run') {
     const board = await request(MUSIC_ORIGIN + '/music/challenge?format=json');
-    if (!board.ok || (await board.json()).internalTracksExcluded !== true)
+    const ready = board.ok ? await board.json() : null;
+    if (ready?.internalTracksExcluded !== true || ready?.playbackReady !== true)
       throw Error('The production music Worker is not ready for internal testing.');
     const key = (await readFile('/run/njc-private/ops/UDIO_API_KEY','utf8')).trim();
     if (!key) throw Error('The sealed music key is unavailable.');

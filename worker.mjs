@@ -52,7 +52,7 @@ import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
 import {challengeBoard, challengeHTML, challengeVote, MUSIC_CHALLENGE, MUSIC_ORIGIN} from './music-challenge.mjs';
-import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicQuote, musicRecord, musicStatus} from './cat-music.mjs';
+import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicPlaybackReady, musicQuote, musicRecord, musicStatus} from './cat-music.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {CAT_GRAPH_TOOL, catGraph} from './cat-graph.mjs';
@@ -2914,8 +2914,8 @@ async function routeRequest(req, env, ctx) {
       } }
     if (url.pathname === MUSIC_CHALLENGE && req.method === 'GET') {
       try {
-        const board = await challengeBoard(musicDeps(env).db);
-        if (url.searchParams.get('format') === 'json') return json(board);
+        const deps = musicDeps(env), board = await challengeBoard(deps.db);
+        if (url.searchParams.get('format') === 'json') return json({...board,playbackReady:await musicPlaybackReady(deps)});
         return new Response(challengeHTML(board), {headers:{'content-type':'text/html; charset=utf-8','x-content-type-options':'nosniff'}});
       } catch { return json({error:'The Cat Music Challenge is temporarily unavailable. Try again shortly.'},503); }
     }

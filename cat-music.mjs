@@ -34,6 +34,13 @@ export const MUSIC_FIELDS = {
 };
 const failure = (status, message) => Object.assign(Error(message), {status});
 const enabled = deps => !!(deps.db && deps.key && deps.media && /^0x[0-9a-f]{40}$/i.test(deps.payTo || ''));
+export async function musicPlaybackReady(deps) {
+  if (!enabled(deps)) return false;
+  try {
+    await deps.media.head('cat-music/readiness');
+    return true;
+  } catch { return false; }
+}
 const checkCat = cat => {
   if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) throw failure(400, 'Choose a JazzCat number from 1 through 5678.');
 };
