@@ -45,6 +45,9 @@ const RECEIVE_TYPES = [['from', 'address'], ['to', 'address'], ['value', 'uint25
 // call itself (a revert, bad params) is thrown at once. 11-30: Base eth_getCode from Cloudflare failed about 1 call in 5
 // when a busy node's rate-limit error was taken as final and the second node was never asked.
 const NODE_BUSY = /rate.?limit|too many|capacity|exceeded|busy|overload|unavailable|timeout|timed out|try again|internal error|header not found|upstream|backend/i;
+// typed redaction (AGENTS.md): a node failure is told as a fixed category, HTTP status and JSON-RPC code, never the node's
+// text, which can echo request fields such as wallet addresses. This goes to Worker logs and into a plan's simulation note.
+const typed = e => `${e?.kind || (e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network')}${e?.status ? ' HTTP ' + e.status : ''}${Number.isInteger(e?.code) ? ' code ' + e.code : ''}`;
 export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs = 300, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console.warn} = {}) {
   return async (method, params) => {
     let last; const start = Date.now();
@@ -55,24 +58,24 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
           const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(8000), body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
           const text = await r.text();
           let j; try { j = JSON.parse(text); } catch { j = null; }
+          // a node refusing the request (auth, rate limit, gateway) is a node failure whatever its body says
+          if ([401, 403, 407, 429].includes(r.status) || r.status >= 500) throw Object.assign(new Error('node refused'), {kind: j ? 'refused' : 'refused, not JSON', status: r.status, code: j?.error?.code});
           if (j?.error) {
             const msg = String(j.error.message || 'rpc error').slice(0, 200);
-            if (!/revert/i.test(msg) && (r.status === 429 || r.status >= 500 || NODE_BUSY.test(msg) || [-32005, -32016, -32090, -32603].includes(j.error.code))) throw Object.assign(new Error(`node busy (HTTP ${r.status}): ${msg}`), {kind: 'busy', status: r.status, code: j.error.code});
+            if (!/revert/i.test(msg) && (NODE_BUSY.test(msg) || [-32005, -32016, -32090, -32603].includes(j.error.code))) throw Object.assign(new Error('node busy'), {kind: 'busy', status: r.status, code: j.error.code});
             const e = new Error(msg); e.rpc = true; throw e;
           }
-          if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}: ${text.slice(0, 80)}`), {kind: j ? 'http' : 'http, not JSON', status: r.status});
+          if (!r.ok) throw Object.assign(new Error('node error'), {kind: j ? 'http' : 'http, not JSON', status: r.status});
           if (j?.result === undefined) throw Object.assign(new Error('no result'), {kind: j ? 'no result' : 'not JSON', status: r.status});
           return j.result;
         } catch (e) {
           if (e.rpc) throw e;
-          last = e;
-          // typed redaction: method, host, status and a fixed category only, never the node's text (it can echo request fields)
-          const kind = e?.kind || (e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network');
-          log?.(`jsonRpc ${method} ${new URL(u).host}: ${kind}${e?.status ? ' HTTP ' + e.status : ''}${Number.isInteger(e?.code) ? ' code ' + e.code : ''}`);
+          last = typed(e);
+          log?.(`jsonRpc ${method} ${new URL(u).host}: ${last}`);
         }
       }
     }
-    throw new Error('RPC unavailable: ' + String(last?.message || last).slice(0, 120));
+    throw new Error('RPC unavailable: ' + last);
   };
 }
 export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'];

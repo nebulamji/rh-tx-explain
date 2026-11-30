@@ -37,7 +37,7 @@ test('two failed rounds end in RPC unavailable, and baseWalletCheck still asks f
   const busy = () => reply(429, 'Too Many Requests');
   const n = nodes({[A]: [busy, busy], [B]: [busy, busy]});
   const rpc = jsonRpc([A, B], {fetcher: n.fetcher, ...quiet});
-  await assert.rejects(rpc('eth_getCode', []), /RPC unavailable: HTTP 429/);
+  await assert.rejects(rpc('eth_getCode', []), e => e.message === "RPC unavailable: refused, not JSON HTTP 429");
   const m = nodes({[A]: [busy, busy], [B]: [busy, busy]});
   await assert.rejects(baseWalletCheck({trader: '0x' + 'a'.repeat(40)}, jsonRpc([A, B], {fetcher: m.fetcher, ...quiet})), /could not check your Base wallet type/);
 });
@@ -72,5 +72,21 @@ test('the failure log names method, host, status and a category, never the node 
     [B]: [() => reply(502, `<html>bad gateway ${echo}</html>`)]});
   const r = await jsonRpc([A, B], {fetcher: n.fetcher, log: l => lines.push(l), sleep: async () => {}})('eth_getCode', [echo, 'latest']);
   assert.equal(r, '0x'); assert.deepEqual(n.calls, [A, B, A]);
-  assert.deepEqual(lines, ['jsonRpc eth_getCode a.example: busy HTTP 429 code -32005', 'jsonRpc eth_getCode b.example: http, not JSON HTTP 502']);
+  assert.deepEqual(lines, ['jsonRpc eth_getCode a.example: refused HTTP 429 code -32005', 'jsonRpc eth_getCode b.example: refused, not JSON HTTP 502']);
+});
+
+test('a structured HTTP refusal (403 with a JSON-RPC error body) fails over instead of ending the call', async () => {
+  for (const status of [401, 403]) {
+    const n = nodes({[A]: [() => reply(status, {jsonrpc: '2.0', id: 1, error: {code: -32000, message: 'Forbidden'}})], [B]: [ok('0x')]});
+    assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
+    assert.deepEqual(n.calls, [A, B]);
+  }
+});
+
+test('the final RPC unavailable error carries no node text (it can reach a plan as simulation.error)', async () => {
+  const echo = '0x' + 'cd'.repeat(20), page = () => reply(503, `<html>${echo} upstream down</html>`);
+  const n = nodes({[A]: [page, page], [B]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code: -32005, message: `limit for ${echo}`}}), page]});
+  const e = await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_call', [{from: echo}, 'latest']).then(() => null, x => x);
+  assert.equal(e.message, 'RPC unavailable: refused, not JSON HTTP 503');
+  assert.ok(!e.message.includes(echo));
 });
