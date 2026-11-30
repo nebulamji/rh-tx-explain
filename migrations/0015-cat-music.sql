@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS cat_music_jobs (
   proof TEXT NOT NULL,
   payer TEXT NOT NULL,
   claim_id TEXT,
+  auth_nonce TEXT,
+  auth_recipient TEXT,
+  scan_block INTEGER,
+  payment_checked INTEGER NOT NULL DEFAULT 0,
   payment TEXT,
   payment_response TEXT,
   work_id TEXT

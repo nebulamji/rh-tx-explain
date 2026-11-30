@@ -982,6 +982,7 @@ const musicDeps = env => ({
   db: env.QDB?.withSession?.('first-primary') || env.QDB, key: env.UDIO_API_KEY, media: env.CAT_MUSIC_AUDIO,
   payTo: env.CITY_WALLET, isHouse: houseHolder, fetch: (...args) => fetch(...args), now: Date.now, owner: ownerEpochOf,
   signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
+  rpc: calls => rpcBatch(calls, OFFICIAL),
   invalidate: async cat => {
     recordCache.delete(cat);
     await globalThis.caches?.default?.delete(recordKey(cat)).catch(() => {});
@@ -1634,7 +1635,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
   let result = null;
-  if (work) { try { result = await work(claim); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
+  if (work) { try { result = await work(claim, payload.payload?.authorization); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
   const st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
     .then(x => x.json()).catch(e => exactPayer ? null : {success: false, errorReason: e.message});
   if (exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
@@ -2915,11 +2916,15 @@ async function routeRequest(req, env, ctx) {
           const settled = await x402Charge(req, new URL(url.origin + url.pathname), {
             micro: MUSIC_PRICE, payTo: deps.payTo, description: 'Make and save one original JazzCat track for 0.25 USDG.',
             robinhoodOnly: true, exactPayer: owner.owner,
-          }, {db: deps.db}, async claim => {
+          }, {db: deps.db}, async (claim, authorization) => {
             const current = await ownerEpochOf(cat).catch(() => null);
             if (!current || !sameHands(owner, current)) throw Error('The Cat’s holder could not be rechecked. Ask for a new quote.');
-            const linked = await deps.db.prepare("UPDATE cat_music_jobs SET claim_id=? WHERE id=? AND cat=? AND state='paying'")
-              .bind(claim.id,job,cat).run();
+            const [head] = await deps.rpc([['eth_blockNumber', []]]);
+            const block = Number.parseInt(head, 16);
+            if (!Number.isSafeInteger(block) || block < 1) throw Error('The City could not verify the payment starting block. Try again.');
+            const linked = await deps.db.prepare(`UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,scan_block=?
+              WHERE id=? AND cat=? AND state='paying'`)
+              .bind(claim.id,authorization.nonce,deps.payTo,block,job,cat).run();
             if (!linked.meta.changes) throw Error('The music request could not be reserved. No payment was taken.');
           });
           return settled instanceof Response ? settled : {tx: settled.tx, receipt: b64(settled.st)};

@@ -1,3 +1,5 @@
+import {exactAuthorizationPayment, payTxByNonce} from './texel.mjs';
+
 const API = 'https://udioapi.pro/api/v2/';
 const MODEL = 'chirp-v6-mini';
 const CDN = 'tempfile.aiquickdraw.com';
@@ -251,6 +253,35 @@ export async function musicStatus(cat, id, deps, origin, ctx) {
   return track(row, origin);
 }
 
+async function reconcileMusicPayments(deps) {
+  if (!deps.rpc) return;
+  const {results} = await deps.db.prepare(`SELECT * FROM cat_music_jobs WHERE state='unknown' AND payment IS NULL
+    AND auth_nonce IS NOT NULL AND scan_block IS NOT NULL ORDER BY payment_checked LIMIT 3`).all();
+  if (!results.length) return;
+  const [head] = await deps.rpc([['eth_getBlockByNumber', ['finalized', false]]]);
+  const finalized = Number.parseInt(head?.number,16);
+  if (!Number.isSafeInteger(finalized)) return;
+  for (const row of results) {
+    if (row.scan_block > finalized) continue;
+    const end = Math.min(finalized,row.scan_block + 9_999);
+    const checked = deps.now();
+    await deps.db.prepare("UPDATE cat_music_jobs SET payment_checked=? WHERE id=? AND state='unknown'").bind(checked,row.id).run();
+    try {
+      const block = n => '0x' + n.toString(16);
+      const tx = await payTxByNonce(row.payer,row.auth_nonce,deps.rpc,{fromBlock:block(row.scan_block),toBlock:block(end)});
+      if (!tx) {
+        await deps.db.prepare("UPDATE cat_music_jobs SET scan_block=MAX(scan_block,?) WHERE id=? AND state='unknown'").bind(end+1,row.id).run();
+      } else if (await exactAuthorizationPayment(tx,{payer:row.payer,to:row.auth_recipient,amount:MUSIC_PRICE,nonce:row.auth_nonce},deps.rpc)) {
+        // Link the chain proof to the same payment claim. Never start settlement a second time.
+        const path = '/x402/cat-music/' + row.cat + '/' + row.id;
+        await deps.db.prepare("UPDATE x402_claims SET tx=? WHERE id=? AND path=? AND tx IS NULL").bind(tx,row.claim_id,path).run();
+        await deps.db.prepare(`UPDATE cat_music_jobs SET state='paid',payment=? WHERE id=? AND state='unknown' AND payment IS NULL
+          AND EXISTS (SELECT 1 FROM x402_claims WHERE id=? AND path=? AND tx=?)`).bind(tx,row.id,row.claim_id,path,tx).run();
+      }
+    } catch { /* Leave this range for a later round when the chain answers. */ }
+  }
+}
+
 export async function finishMusic(deps) {
   if (!enabled(deps)) return;
   // If the checkout stopped after settlement, recover from its exact, already-settled payment claim.
@@ -268,6 +299,7 @@ export async function finishMusic(deps) {
   await deps.db.prepare(`UPDATE cat_music_jobs SET state='unknown'
     WHERE (state='paying' AND started<?) OR (state='sending' AND checked<?)`)
     .bind(deps.now() - 600_000,deps.now() - 600_000).run();
+  await reconcileMusicPayments(deps).catch(() => {});
   const ready = await deps.db.prepare("SELECT id,prompt FROM cat_music_jobs WHERE state='paid' ORDER BY started LIMIT 5").all();
   for (const row of ready.results) await submit(deps,row.id,row.prompt).catch(() => {});
   const {results} = await deps.db.prepare("SELECT * FROM cat_music_jobs WHERE state='rendering' ORDER BY checked,started LIMIT 5").all();

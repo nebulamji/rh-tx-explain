@@ -212,7 +212,7 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
     if (url.pathname.startsWith('/api/v2/')) return deps.fetch(target,options);
     const body = JSON.parse(options.body);
     return Response.json(body.map(r => ({jsonrpc:'2.0',id:r.id,result:
-      r.params[0].data.startsWith('0x6352211e') ? '0x' + address.slice(2).padStart(64,'0') : '0x' + '7'.padStart(64,'0')})));
+      r.method === 'eth_blockNumber' ? '0xaa' : r.params[0].data.startsWith('0x6352211e') ? '0x' + address.slice(2).padStart(64,'0') : '0x' + '7'.padStart(64,'0')})));
   });
   const quote = async () => {
     const body = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'cat_music',arguments:{cat:1,brief}}};
@@ -327,5 +327,47 @@ test('cron reconciles the exact settled payment claim if checkout stops before r
   assert.equal(reconciled.status,'complete');
   assert.equal(reconciled.payment,tx);
   assert.equal(JSON.parse(atob(reconciled.receipt)).transaction,tx);
+  assert.equal(received.length,1);
+});
+
+
+test('lost settlement response is recovered from the exact finalized authorization and USDG transfer', async t => {
+  const {deps,quote,buy,advance,received} = fixture(t);
+  const q = await quote(), nonce = '0x' + 'cc'.repeat(32);
+  const asset = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+  const word = x => '0x' + x.slice(2).padStart(64,'0');
+  const auth = {address:asset,topics:['0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5',word(holder),nonce]};
+  const transfer = {address:asset,topics:['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',word(holder),word(treasury)],
+    data:'0x' + (250000).toString(16).padStart(64,'0')};
+  let logs = [auth,{...transfer,data:'0x' + '0'.repeat(64)},transfer];
+  deps.rpc = async ([[method,args]]) => {
+    if (method === 'eth_getBlockByNumber') {assert.equal(args[0],'finalized'); return [{number:'0xbb'}];}
+    if (method === 'eth_getLogs') {
+      assert.deepEqual(args[0].topics,auth.topics);
+      assert.equal(args[0].fromBlock,'0xaa');
+      assert.equal(args[0].toBlock,'0xbb');
+      return [[{transactionHash:tx}]];
+    }
+    assert.deepEqual(args,[tx]);
+    return [{status:'0x1',logs}];
+  };
+  await deps.db.prepare(X402_CLAIMS_SQL).run();
+  const claim = 'lost-settlement';
+  const attempt = await buy(q,{charge:async () => {
+    await deps.db.prepare("UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,scan_block=? WHERE id=?")
+      .bind(claim,nonce,treasury,170,q.job).run();
+    await deps.db.prepare('INSERT INTO x402_claims (id,path,at,token) VALUES (?,?,?,?)')
+      .bind(claim,'/x402/cat-music/1/' + q.job,deps.now(),'claim-token').run();
+    throw Error('facilitator response lost');
+  }});
+  assert.equal(attempt.status,'unknown');
+  await finishMusic(deps);
+  assert.equal(received.length,0,'a different transfer cannot satisfy the recorded nonce');
+  logs = [auth,transfer];
+  advance(600_000);
+  await finishMusic(deps);
+  const reconciled = await buy(q,{charge:async () => assert.fail('payment should not be repeated')});
+  assert.equal(reconciled.status,'complete');
+  assert.equal(reconciled.payment,tx);
   assert.equal(received.length,1);
 });
