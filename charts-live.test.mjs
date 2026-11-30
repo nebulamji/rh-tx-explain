@@ -376,3 +376,42 @@ test('round 5: a repaired event next to a live one is published once; a cold-sta
   assert.equal(g.doo.cursor, 0, 'tick() owns the cursor');
   assert.ok(g.doo.tracked.has(WETH_POOL));
 });
+
+test('round 6: the feed and caches persist in chunks and come back; tracked lists only saved pools; since-paging never skips', async () => {
+  const store = new Map();
+  const st = {get: async k => (Array.isArray(k) ? new Map(k.filter(x => store.has(x)).map(x => [x, store.get(x)])) : store.get(k)),
+    put: async o => { for (const [k, v] of Object.entries(o)) { assert.ok(JSON.stringify(v ?? null).length < 128 * 1024, `${k} under the value limit`); store.set(k, structuredClone(v)); } },
+    getAlarm: async () => null, setAlarm: async () => {}};
+  const {CALL_BOOK} = await import('./charts-live.mjs');
+  const doo = new ChartsLive({storage: st, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async () => Response.json([])});
+  await doo.ready;
+  for (let b = 1; b <= 500; b++) doo.call({address: CALL_BOOK, topics: [TOPIC.sealed, '0x' + w(BigInt(b)), '0x' + w(1n)], data: data(0, 9, 1796070000, 0), blockNumber: '0x' + b.toString(16), logIndex: '0x0', transactionHash: '0x' + b.toString(16).padStart(64, 'f')}, b);
+  doo.tracked.add(JAZZ_POOL); doo.tracked.add(WETH_POOL); doo.upTo.set(JAZZ_POOL, 10); doo.candles.set(JAZZ_POOL, {'1m': [[60, 1, 1, 1, 1, 1, 1]]}); doo.markDirty(JAZZ_POOL);
+  await doo.persist(true);
+  assert.deepEqual(store.get('tracked'), [JAZZ_POOL], 'WETH has no saved history yet, so it is not listed');
+  const again = new ChartsLive({storage: st, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async () => Response.json([])});
+  await again.ready;
+  assert.equal(again.feed.length, 500); assert.equal(again.feedSeq, 500); assert.deepEqual([...again.tracked], [JAZZ_POOL]);
+  const p1 = await (await again.fetch(new Request('https://x.test/charts/calls?since=0&limit=200'))).json();
+  const p2 = await (await again.fetch(new Request(`https://x.test/charts/calls?since=${p1.next}&limit=200`))).json();
+  assert.equal(p1.items[0].seq, 1); assert.equal(p1.next, 200); assert.equal(p2.items[0].seq, 201, 'the next page starts where the last one ended');
+});
+
+test('round 6: a cost basis holds only when the wallet had no transfer of that token since the backfill block', async () => {
+  let moves = [];
+  const h = harness({rpc: (m, p) => {
+    if (m === 'eth_blockNumber') return '0x' + (10_500).toString(16);
+    if (m === 'eth_getBalance') return '0x0';
+    if (m === 'eth_call') return '0x' + w(10n * 10n ** 18n);
+    if (m === 'eth_getLogs') return moves;
+    return null;
+  }, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 10_000, positions: {[JAZZ]: {amount: 10, cost: 1, realized: 0, unpricedMoves: 0}}})};
+  h.doo.candles.set(JAZZ_POOL, {'1m': [[0, 1, 1, 1, 0.5, 0, 1]]});
+  let j = (await h.doo.catNow(7)).positions.find(x => x.token === JAZZ);
+  assert.equal(j.costUsd, 1); assert.equal(j.unrealizedUsd, 4);
+  moves = [{address: JAZZ}]; h.doo.catCache.clear();
+  j = (await h.doo.catNow(7)).positions.find(x => x.token === JAZZ);
+  assert.equal(j.costUsd, null, 'a sale and re-buy since the backfill: the old basis is not used');
+});
