@@ -40,7 +40,7 @@ export function nomadBountyFacts(raw) {
  const sponsor=(name.text&&!name.withheld)||account?{...(name.text&&!name.withheld?{name:name.text}:{}),...(account?{account}:{})}:null;
  return {...(prize?{prize}:{}),...(places?{places}:{}),...(sponsor?{sponsor}:{}),...(name.withheld||raw.withheld===true?{withheld:true}:{})};
 }
-function row(raw,now,fresh,sourceIds){
+function row(raw,now,fresh,sourceIds,city=false){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
  if([raw.title,raw.pay,raw.take,raw.description].some(disallowedWork))return null;
  const t=said(raw.title,600),p=said(raw.pay,200),c=typeof raw.closes==='string'?said(raw.closes,300):null,k=said(raw.take,400);
@@ -51,6 +51,7 @@ function row(raw,now,fresh,sourceIds){
   : [];
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   ...nomad,
+  ...(city && raw.valueUSDG != null ? {valueUSDG:raw.valueUSDG,featured:raw.featured === true}:{}),
   ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text.replace(checkLink,'').trim()).filter(Boolean)}:{}),
   url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
   closes:c?c.text:null,
@@ -83,11 +84,13 @@ export async function readCityWork(db){
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
   // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
   // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
-  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
+  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours,asset_token,poster,funded_block,agreement').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours')).catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
   const jobs=results.filter(j=>!disallowedWork(j.spec)).map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
+    ...(j.asset_token?.toLowerCase() === '0x5fc5360d0400a0fd4f2af552add042d716f1d168' && /^\d{1,15}(?:\.\d{1,6})?$/.test(j.amount) ? {valueUSDG:Number(j.amount),
+     featured: Number(j.amount) === 50 && j.poster?.toLowerCase() === '0xc13d826a266c798062fbdf9376761fbea42c3ad0' && Number(j.funded_block)>0 && j.agreement!=null && /\b(moth|suited apes)\b/i.test(j.title)}:{}),
     ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
     ...(j.mode==='swarm'&&Number.isFinite(Number(j.created))&&Number(j.expiry_hours)>0?{closes:new Date(Number(j.created)+Number(j.expiry_hours)*3600e3).toISOString()}:{})};
   });
@@ -143,13 +146,13 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
  const cached=list(cache?.jobs),at=time(cache?.at),fresh=!!cached&&Number.isFinite(at)&&at<=now+60000&&now-at<=WORK_BOARD_MAX_AGE_MS;
  const cityRows=list(city?.jobs),cityFresh=city?.status==='observed'&&!!cityRows;
- const observed=[...(cached??[]).map(x=>row(x,now,fresh,sourceIds)),...(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds))]
+ const observed=[...(cached??[]).map(x=>row(x,now,fresh,sourceIds)),...(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds,true))]
   .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase())).filter(x=>!lane||x.lane===lane);
  const seen=new Set(),rows=observed.filter(r=>{const key=JSON.stringify(r.sourceId?[r.board,'listing',r.sourceId]:[r.board,r.url,r.title]);if(seen.has(key))return false;seen.add(key);return true;});
  const select=kind=>rows.filter(r=>r.kind===kind&&(kind==='work'||holder||!outsideHidden?.has(workKey(r)))),work=select('work');
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)&&!outsideHidden?.has(workKey(r))),held=work.length-jobs.length;
- const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds)).filter(r=>r?.kind==='work');
+ const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds,true)).filter(r=>r?.kind==='work');
  // Codex review round 5: a held job that closes before its first look ends (a short swarm deadline) is never listed for
  // everyone, so it counts as held but never sets nextOpensAt; with none left, no release time is promised.
  const cityHeldRows=holder?[]:cityWork.filter(early),opensOf=r=>firstSeen[workKey(r)]+FIRST_LOOK_MS;
