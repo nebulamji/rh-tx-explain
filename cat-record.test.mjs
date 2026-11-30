@@ -50,8 +50,60 @@ test('compute spent joins the record in order: paid -> settled -> spent, or name
   const r = catRecord({cat: '1', wallet: W, rows, income, title, cityJobs: jobs, compute});
   assert.equal(r.compute.calls, 2); assert.match(r.compute.source, /njc_orbio_spend/); assert.equal(r.compute.head, compute.head);
   assert.equal(r.flow.order, 'paid -> settled -> spent');
-  assert.equal(r.flow.paid.usdg, 4); assert.deepEqual(r.flow.settled.byAsset, {USDG: 3.5}); assert.equal(r.flow.spent.usd, '0.0123');
+  assert.equal(r.flow.paid.usdg, 4); assert.deepEqual(r.flow.settled.byAsset, {USDG: 3.5}); assert.equal(r.flow.spent.usd, undefined); assert.equal(r.flow.spent.calls, 2);
   const none = catRecord({cat: '2', wallet: W, rows: [], income: {error: 'x'}, title: null});
   assert.deepEqual(none.compute, {error: 'not read'}); assert.equal(none.flow.spent, null); assert.equal(none.flow.settled, null);
   assert.ok(!/earn/i.test(JSON.stringify(r.flow)));
+});
+
+test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in USD are left out (laptop 11-29)', async () => {
+  const {stableUnits} = await import('./cat-record.mjs');
+  const cached = {rule: 'USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
+    paidWork: {usdgReported: 31.55, byPayer: [{payer: '0x' + 'a'.repeat(40), usdg: 2}]}, chain: {usdg: 5},
+    reputation: {trust: {rung: 'Earning', level: 3, payers30d: 4, income30dUsd: 24.51, suggestedLimitUsd: 45, verdict: 'Trusted'}},
+    compute: {calls: 90, spentUsd: '10.21', byKind: {model: {calls: 1, usd: '1.08'}, tool: {calls: 89, usd: '9.13'}},
+      receipts: [{n: 1, kind: 'tool', maxCost: '0.25', cost: '0.01', charged: '0.01', feeBps: 0, hash: '0x' + 'cd'.repeat(32)}],
+      pending: [{n: 2, kind: 'model', maxCost: '0.50', charged: '0.50'}]},
+    works: {pieces: [{cost: 'kept outside compute'}]},
+    flow: {spent: {usd: '10.21', calls: 90}},
+    daily: {rows: [{dayUtc: '2026-11-30', spentByHolder: {computeUsd: 0.12, worksUsdg: 0}}]},
+    dues: {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days at $0.25 a day in $JAZZ sent to JazzFeeFlow and burned.', payments: [{jazz: 2643, usd: 0.25, days: 1}]},
+    inKind: [{amount: '82465956.9', token: 'RCPT', usd: null, mark: {usdg: 15.2}, note: 'Not counted as USD: RCPT\'s only pool held about 5.54 USDC on 2026-11-24.'}]};
+  const out = stableUnits(cached), text = JSON.stringify(out);
+  assert.doesNotMatch(text, /usd"|Usd"|\bUSD\b|\$0\.25|dollar/i, text);
+  assert.equal(out.paidWork.usdgReported, 31.55); assert.equal(out.chain.usdg, 5); assert.equal(out.inKind[0].mark.usdg, 15.2);
+  assert.deepEqual(out.reputation.trust, {rung: 'Earning', level: 3, payers30d: 4, verdict: 'Trusted'});
+  assert.deepEqual(out.compute.byKind, {model: {calls: 1}, tool: {calls: 89}}); assert.equal(out.compute.calls, 90);
+  assert.deepEqual(out.compute.receipts, [{n: 1, kind: 'tool', feeBps: 0, hash: '0x' + 'cd'.repeat(32)}]);
+  assert.deepEqual(out.compute.pending, [{n: 2, kind: 'model'}]); assert.match(out.compute.amounts, /left out of this copy\. Each row's hash still commits to them, but it cannot be recomputed from this copy/);
+  assert.equal(out.works.pieces[0].cost, 'kept outside compute', 'only compute rows lose cost fields');
+  assert.deepEqual(out.dues.payments, [{jazz: 2643, days: 1}]); assert.match(out.dues.source, /Cat Calls ON days, paid in \$JAZZ, sent to JazzFeeFlow/);
+  assert.match(out.inKind[0].note, /^Not counted in USDG: .*5\.54 USDC/); assert.match(out.rule, /counts in USDG only at what a pool could pay/);
+  assert.deepEqual(out.daily.rows[0].spentByHolder, {worksUsdg: 0});
+  const fresh = JSON.stringify(stableUnits(catRecord({cat: '1', wallet: W, rows, income, title, inKind: IN_KIND[1],
+    compute: {calls: 2, settled: 2, spentUsd: '0.01', head: '0x' + 'ab'.repeat(32), receipts: [], pending: []}})));
+  assert.doesNotMatch(fresh, /usd"|Usd"|\bUSD\b|\$\d/i, 'a record built now carries no USD figure or dollar amount');
+});
+
+test('joinInflight: a second read of the same Cat joins the one in flight; a new one starts after it settles (Codex f6eca45)', async () => {
+  const {joinInflight} = await import('./worker.mjs');
+  const map = new Map(); let starts = 0, release;
+  const start = () => { starts++; return new Promise(r => { release = r; }); };
+  const a = joinInflight(map, '1', start), b = joinInflight(map, '1', start), other = joinInflight(map, '2', () => Promise.resolve('two'));
+  assert.equal(starts, 1); assert.equal(a.joined, false); assert.equal(b.joined, true); assert.equal(a.p, b.p); assert.equal(other.joined, false);
+  release('done'); assert.equal(await b.p, 'done'); await new Promise(r => setTimeout(r, 0));
+  assert.equal(map.has('1'), false, 'cleared once settled');
+  const failing = joinInflight(map, '3', () => Promise.reject(Error('rpc'))); await failing.p.catch(() => {}); await new Promise(r => setTimeout(r, 0));
+  assert.equal(map.has('3'), false, 'a failed read clears too');
+  joinInflight(map, '1', start); assert.equal(starts, 2);
+});
+
+test('joinInflight: an entry past maxAgeMs (a stalled read that never settles) is replaced by a fresh read (Codex dbfa7e1)', async () => {
+  const {joinInflight} = await import('./worker.mjs');
+  const map = new Map(); let t = 0, starts = 0; const now = () => t;
+  const never = () => { starts++; return new Promise(() => {}); };
+  const a = joinInflight(map, '1', never, p => p, {now});
+  t = 29999; const b = joinInflight(map, '1', never, p => p, {now}); assert.equal(b.joined, true); assert.equal(starts, 1);
+  t = 30000; const c = joinInflight(map, '1', never, p => p, {now}); assert.equal(c.joined, false); assert.equal(starts, 2); assert.notEqual(c.p, a.p);
+  t = 30001; assert.equal(joinInflight(map, '1', never, p => p, {now}).p, c.p, 'later callers join the fresh read');
 });
