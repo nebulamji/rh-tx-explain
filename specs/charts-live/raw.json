@@ -14,7 +14,9 @@
    "Read only: chain reads, DexScreener names and the box's KV backfill; no keys, no signing, nothing moves.",
    "Outcomes only for Cat Calls: a call's asset, direction and size are never shown.",
    "Fakes are flagged: the City blocklist and look-alike tickers and names (fake-tokens.mjs), on both sides of a pool; $JAZZCAT never trends.",
-   "Prices only from what was known at each swap's time; unknown cost basis stays unknown."
+   "Prices only from what was known at each swap's time; unknown cost basis stays unknown.",
+   "Public input is bounded per client: 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all), at most 40 coins watched live in all, so an HTTP ask can always take an unwatched slot.",
+   "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing."
   ],
   "predicates": [
    {
@@ -51,6 +53,14 @@
      "codex review rounds 1-11"
     ],
     "observable_consequence": "After a restart the same trades appear once."
+   },
+   {
+    "id": "review-da3d8ba",
+    "statement": "The 5 important and 3 minor findings of the Claude review at da3d8ba are fixed: the dropped-pool mark, viewer limits, a reverting balance, the per-client socket cap, the lookup budget, last-asked times kept across restarts, index errors that wait, and bounded trending.",
+    "evidence_required": [
+     "charts-live.test.mjs review at da3d8ba case"
+    ],
+    "observable_consequence": "One client cannot hold every slot or every connection; no saved history has a hole."
    }
   ]
  },
