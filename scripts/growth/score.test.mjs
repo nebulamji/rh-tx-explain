@@ -28,3 +28,30 @@ test('daily PFP checks only rostered entrants, hides their digest and skips an a
   assert(!filed[0].receipt.includes(entrant));
   assert.deepEqual(await wearDay(deps),{eligible:0,matched:0,recorded:0,unread:0});
 });
+
+test('a paid Cat music track scores only with an exact public share and an in-season confirmed payment', async () => {
+  const {ownCatPiece} = await import('../../growth-piece.mjs');
+  const track = '01af7846-20da-4253-a8fe-05f24f120e47';
+  const receipt = 'track:' + track;
+  const holder = '0x' + '1'.repeat(40);
+  const pay_tx = '0x' + '2'.repeat(64);
+  const reader = async () => ({id:post, author:x, text:'My Cat track #NewJazzCity', at,
+    links:[`https://njc-tx-explain.departmentofjazz.workers.dev/cat/7/music/${track}/audio`]});
+  const body = await artEvidence({cat:'7', receipt, post}, {key,reader});
+  const db = {prepare(sql) {
+    assert.match(sql, /FROM cat_music_jobs/);
+    assert.doesNotMatch(sql, /payment_checked/);
+    return {bind(author, id, cat) {
+      assert.deepEqual([author,id,cat], [x,track,'7']);
+      return {first:async () => ({holder, pay_tx, work_id:'provider-work', linked_at:at-2000})};
+    }};
+  }};
+  const paymentTime = async transaction => {
+    assert.equal(transaction,pay_tx);
+    return at-1000;
+  };
+  const deps = {controlOf:async () => ({owner:holder}), paymentTime};
+  assert.match((await ownCatPiece(db,key,body,deps,at-1000)).media, /^[a-f0-9]{64}$/);
+  await assert.rejects(ownCatPiece(db,key,body,deps,at-999), /paid, proven Cat receipt/);
+  await assert.rejects(ownCatPiece(db,key,body,{...deps,paymentTime:async () => null},at-1000), /payment time/);
+});
