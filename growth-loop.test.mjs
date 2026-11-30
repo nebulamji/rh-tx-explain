@@ -8,7 +8,9 @@ import {growthRoute, publicReceipt} from './growth-routes.mjs';
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
-  sql.exec(readFileSync(new URL('./migrations/0017-growth-loop.sql', import.meta.url), 'utf8'));
+  for (const name of ['0017-growth-loop.sql','0018-growth-canaries.sql']) {
+    sql.exec(readFileSync(new URL('./migrations/'+name, import.meta.url), 'utf8'));
+  }
   return {prepare(query) {
     const statement = sql.prepare(query);
     return {all:async () => ({results:statement.all()}), bind(...values) {
@@ -43,7 +45,7 @@ test('holder signs a public receipt, opaque link resolves and records one connec
   assert.equal((await recordConnection(db,{principal:hash(1),holder:addr(1),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
   t.mock.method(Date, 'now', () => AT);
   const secret = 'connector-fixture'.padEnd(32,'x');
-  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SHARE:'1',GROWTH_CONNECTOR_SECRET:secret};
+  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SHARE:'1',GROWTH_LANES:'invite',GROWTH_CONNECTOR_SECRET:secret};
   const init = auth => worker.fetch(new Request('https://worker.invalid/mcp?join='+handoff, {
     method:'POST',headers: auth ? {authorization:'Bearer '+secret} : {},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{_meta:{'newjazzcity/verified-connection':{
@@ -135,4 +137,23 @@ test('dark flag, trusted writer gate and public projection',async ()=>{
   assert.deepEqual(judged.quality,{average:4,kb:4});
   assert.equal(publicReceipt({music:[{internal:true,status:'complete',job:'x',track:'valid'}]},'track:x'),null);
   assert.deepEqual(publicReceipt({cityJobs:{receipts:[{job:'a',releaseTx:'paid'}]}},'job:a'),{kind:'paid-job'});
+});
+
+test('production-shaped canary proves scoring without changing the public board', async () => {
+  const db=fixture(), key='canary-scorer'.padEnd(32,'x'), entrant=hash(121);
+  const env={QDB:db,GROWTH_LOOP:'0',GROWTH_CANARY:'1',GROWTH_LANES:'wear',GROWTH_SCORER_SECRET:key};
+  const invoke=(path,body,auth=key)=>growthRoute(new Request('https://worker.invalid/growth/'+path,body?{
+    method:'POST',headers:{authorization:'Bearer '+auth},body:JSON.stringify(body)
+  }:{}),env,{});
+  const body=effort({entrant,lane:'wear',receipt:'wear:fixture',at:Date.parse('2026-11-24T20:00:00Z')});
+  assert.equal((await invoke('canary',body,'wrong')).status,404);
+  assert.equal((await invoke('canary',body)).status,409);
+  await db.prepare('INSERT INTO growth_season_canaries VALUES (?,?)').bind(entrant,AT).run();
+  assert.equal((await invoke('canary',{...body,at:body.at+60000})).status,409);
+  assert.deepEqual(await (await invoke('canary',body)).json(),{verifiedCanary:true,dryRun:true,lane:'wear',points:1});
+  assert.equal((await invoke('season/1')).status,404);
+  env.GROWTH_LOOP='1';
+  const board=await (await invoke('season/1')).json();
+  assert.deepEqual(board.entries,[]);
+  assert.deepEqual(board.decisions,[]);
 });

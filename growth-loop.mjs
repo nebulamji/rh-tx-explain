@@ -142,12 +142,12 @@ export function contestQuality(judgments) {
   };
 }
 
-export function normalizeEffort(body, now) {
+export function normalizeEffort(body, now, {allowBeforeOpen = false} = {}) {
   const {lane, entrant, receipt, cat, at} = body;
   if (!Object.hasOwn(LANES, lane) || !HASH.test(entrant) || !source(receipt) || !catOk(cat) || !instant(at) || at > now
     || typeof body.eligible !== 'boolean' || !text(body.reason, 300)) throw fail(400, 'A verified effort receipt and public decision reason are required.');
   const end = lane === 'contest' && body.contest === 'dec20' ? CONTEST_CLOSE : CLOSE;
-  if (at < OPEN || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
+  if ((!allowBeforeOpen && at < OPEN) || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
   const judgments = judgmentsOf(body.judgments ?? []);
   const {day, week, hour} = etParts(at);
   let id = lane + ':' + receipt;

@@ -1,4 +1,4 @@
-import {catInvites, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, shareMessage} from './growth-loop.mjs';
+import {catInvites, normalizeEffort, scoreSeason, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, shareMessage} from './growth-loop.mjs';
 
 const HEADERS = {'content-type':'application/json; charset=utf-8', 'cache-control':'private, no-store',
   'referrer-policy':'no-referrer', 'x-content-type-options':'nosniff'};
@@ -48,7 +48,9 @@ const activeLanes = env => EFFORT_LANES.filter(lane => String(env.GROWTH_LANES |
 
 export async function growthRoute(req, env, deps) {
   const url = new URL(req.url);
-  if (env.GROWTH_LOOP !== '1') return json({error:'Not found.'}, 404);
+  if (env.GROWTH_LOOP !== '1' && !(env.GROWTH_CANARY === '1' && url.pathname === '/growth/canary')) {
+    return json({error:'Not found.'}, 404);
+  }
   if (SHARE_PATHS.has(url.pathname) && env.GROWTH_SHARE !== '1') return json({error:'Not found.'},404);
   const db = env.QDB;
   const cors = res => {
@@ -89,9 +91,23 @@ export async function growthRoute(req, env, deps) {
     }
     if (url.pathname === '/growth/connection') {
       if (!await trusted(req, env.GROWTH_CONNECTOR_SECRET)) return json({error:'Not found.'}, 404);
-      return json(await recordConnection(db, await bodyOf(req)));
+      const body = await bodyOf(req);
+      return json(await recordConnection(db, activeLanes(env).includes('invite') ? body : {...body,handoff:null}));
     }
     if (!await trusted(req, env.GROWTH_SCORER_SECRET)) return json({error:'Not found.'}, 404);
+    if (url.pathname === '/growth/canary') {
+      if (env.GROWTH_CANARY !== '1') return json({error:'Not found.'},404);
+      const body = await bodyOf(req);
+      if (typeof body.entrant !== 'string' || !/^[0-9a-f]{64}$/.test(body.entrant)) return json({error:'Expected a private canary identifier.'},400);
+      const row = await db.prepare('SELECT verified_at FROM growth_season_canaries WHERE id=?').bind(body.entrant).first();
+      if (!row) return json({error:'Verified canary enrollment is missing.'},409);
+      if (!activeLanes(env).includes(body.lane)) return json({error:'This effort lane is not open yet.'},409);
+      if (body.lane === 'invite') return json({error:'Invite proof requires its actual first-connect receipt.'},409);
+      // Keep source timestamps and lane checks. Only the future season boundary is relaxed for this private dry run.
+      const event = normalizeEffort(body, Date.now(), {allowBeforeOpen:true});
+      const result = scoreSeason([event]).decisions[0];
+      return json({verifiedCanary:true, dryRun:true, lane:result.lane, points:result.points});
+    }
     if (url.pathname === '/growth/enroll') return json(await enrollEntrant(db, await bodyOf(req)));
     if (url.pathname === '/growth/effort') {
       const body = await bodyOf(req);
@@ -112,7 +128,7 @@ export async function acceptConnectorCompletion(req, message, url, env) {
   if (handoff !== null && (url.searchParams.getAll('join').length !== 1 || !/^[a-f0-9]{32}$/.test(handoff))) {
     throw bad(400, 'The invite handoff is invalid.');
   }
-  return recordConnection(env.QDB, {...event, handoff});
+  return recordConnection(env.QDB, {...event, handoff:activeLanes(env).includes('invite') ? handoff : null});
 }
 
 export async function growthRecord(env, cat) {
