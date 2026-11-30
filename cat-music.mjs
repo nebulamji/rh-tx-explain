@@ -172,15 +172,26 @@ async function saveAudio(deps, row, source) {
     }
   } finally { await reader.cancel().catch(() => {}); }
   if (count !== length) return false;
-  await deps.media.put('cat-music/' + row.id, bytes, {httpMetadata: {contentType: 'audio/mpeg'}});
+  await deps.media.put('cat-music/' + row.id, bytes, {
+    onlyIf: new Headers({'if-none-match': '*'}), httpMetadata: {contentType: 'audio/mpeg'},
+  });
   return true;
 }
 
 async function poll(deps, row) {
   const now = deps.now();
   const claim = await deps.db.prepare("UPDATE cat_music_jobs SET checked=? WHERE id=? AND state='rendering' AND checked<=?")
-    .bind(now,row.id,now-30_000).run();
+    .bind(now,row.id,now-90_000).run();
   if (!claim.meta.changes) return;
+  const markComplete = async () => {
+    const result = await deps.db.prepare("UPDATE cat_music_jobs SET state='complete' WHERE id=? AND state='rendering'").bind(row.id).run();
+    if (result.meta.changes) await deps.invalidate(row.cat);
+  };
+  // A previous invocation may have stored the immutable object just before it stopped.
+  if (await deps.media.head('cat-music/' + row.id)) {
+    await markComplete();
+    return;
+  }
   if (now - row.started > 24 * 3600_000) {
     await deps.db.prepare("UPDATE cat_music_jobs SET state='failed' WHERE id=? AND state='rendering'").bind(row.id).run();
     return;
@@ -190,8 +201,7 @@ async function poll(deps, row) {
   const complete = clips.filter(c => c?.status === 'complete' && c.model_name === MODEL && typeof c.audio_url === 'string');
   for (const clip of complete.slice(0, 2)) {
     if (!await saveAudio(deps, row, clip.audio_url).catch(() => false)) continue;
-    await deps.db.prepare("UPDATE cat_music_jobs SET state='complete' WHERE id=? AND state='rendering'").bind(row.id).run();
-    await deps.invalidate(row.cat);
+    await markComplete();
     return;
   }
   if (clips.length && clips.every(c => String(c?.status).toLowerCase() === 'failed')) {
@@ -218,7 +228,8 @@ export async function finishMusic(deps) {
 
 export async function musicRecord(db, cat, origin) {
   if (!db) return [];
-  const {results} = await db.prepare("SELECT * FROM cat_music_jobs WHERE cat=? AND state='complete' ORDER BY started DESC LIMIT 20").bind(cat).all();
+  // The lifetime budget bounds this list to at most 250 tracks, even if one Cat uses it all.
+  const {results} = await db.prepare("SELECT * FROM cat_music_jobs WHERE cat=? AND state='complete' ORDER BY started DESC,id").bind(cat).all();
   return results.map(row => track(row,origin));
 }
 

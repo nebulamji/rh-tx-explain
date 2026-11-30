@@ -53,7 +53,12 @@ function fixture(t, used = 0) {
       return new Response('mp3',{headers:{'content-type':'audio/mpeg','content-length':'3'}});
     },
     media:{
-      put:async (key,body) => {assets.set(key,body);},
+      put:async (key,body,options) => {
+        assert.equal(options.onlyIf.get('if-none-match'),'*');
+        if (assets.has(key)) return null;
+        assets.set(key,body);
+        return {size:body.length};
+      },
       head:async key => assets.has(key) ? {size:assets.get(key).length} : null,
       get:async (key,{range} = {}) => {
         const body = assets.get(key);
@@ -244,4 +249,27 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
   assert.ok(paid.headers.get('payment-response'));
   assert.equal(attempts,3);
   assert.equal(received.length,1);
+});
+
+
+test('all completed tracks remain discoverable and an already stored clip survives render recovery', async t => {
+  const {deps,quote,buy,advance} = fixture(t);
+  let first;
+  for (let day=0;day<7;day++) {
+    for (let count=0;count<3;count++) {
+      const q = await quote();
+      await buy(q);
+      first ??= q.job;
+    }
+    await finishMusic(deps);
+    advance(24 * 3600_000);
+  }
+  const archive = await musicRecord(deps.db,'1',origin);
+  assert.equal(archive.length,21);
+  assert.ok(archive.some(row => row.job === first));
+  await deps.db.prepare("UPDATE cat_music_jobs SET state='rendering',checked=0 WHERE id=?").bind(first).run();
+  deps.fetch = async () => assert.fail('a durable clip already exists');
+  await finishMusic(deps);
+  assert.equal((await musicStatus('1',first,deps,origin)).status,'complete');
+  assert.equal(await (await musicAudio('1',first,deps)).text(),'mp3');
 });

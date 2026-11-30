@@ -1301,7 +1301,7 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
   if (!joined) ctx?.waitUntil?.(full.then(async v => {
-    if (v.pending?.length) return;
+    if (v.pending?.length || v.musicUnavailable) return;
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
     if (!kv || !v.whole) return;
     const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
@@ -1355,7 +1355,7 @@ async function recordParts(n, env) {
     const value = build(r, title), income = r[1], cityJobs = r[3];
     Object.defineProperty(value, 'whole', {value: r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
   });
   return {rest, title: titleP, build, full};
@@ -2035,7 +2035,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedInUsdg: false})),
-      tokenPaidReads: record.tokenPaid.rows, ...(record.music?.length ? {music: record.music} : {}),
+      tokenPaidReads: record.tokenPaid.rows, ...(record.music?.length ? {music: record.music.slice(0,3)} : {}),
       ...(record.musicUnavailable ? {musicUnavailable: record.musicUnavailable} : {}),
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
       reputation: reputationPending ? {pending: 'still reading the reviews, trust and credit (the title source is slow on a first read); ask again in a few seconds'} : rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
