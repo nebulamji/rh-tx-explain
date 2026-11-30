@@ -1,0 +1,231 @@
+const API = 'https://udioapi.pro/api/v2/';
+const MODEL = 'chirp-v6-mini';
+const CDN = 'tempfile.aiquickdraw.com';
+const MAX_BYTES = 16 * 1024 * 1024;
+const BUDGET = 5000; // 100 credits per USD, including the key's prior usage.
+const GENERATION = 20; // Budget for both returned clips at 10 credits each.
+const DAILY = 3;
+const LIMIT_REACHED = 'Music has reached its total spending limit.';
+const DAILY_REACHED = 'This Cat has made all the music it can today. Try again tomorrow.';
+const publicHolder = (owner, deps) => owner.toLowerCase() !== deps.payTo.toLowerCase() && !deps.isHouse?.(owner);
+const cityDay = new Intl.DateTimeFormat('en-CA', {timeZone: 'America/New_York', dateStyle: 'short'});
+const QUOTE_MS = 5 * 60_000;
+export const MUSIC_PRICE = 250_000; // 0.25 USDG for one saved track.
+const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const choices = {
+  style: ['bebop', 'hard bop', 'cool jazz', 'modal jazz', 'jazz blues'],
+  feel: ['swing', 'straight'],
+  harmony: ['ii–V–I turnarounds', 'modal vamps', 'jazz blues changes'],
+  solo: ['tenor saxophone', 'alto saxophone', 'trumpet', 'piano', 'guitar', 'vibraphone', 'upright bass'],
+  voicings: ['rootless ninth and thirteenth voicings', 'quartal voicings', 'drop-2 voicings'],
+};
+const defaults = ['bebop', 'swing', 'ii–V–I turnarounds', 'tenor saxophone', 'rootless ninth and thirteenth voicings' ];
+export const MUSIC_FIELDS = {
+  key: {type: 'string', description: 'Musical key, such as F minor or Bb major.'},
+  bpm: {type: 'integer', minimum: 40, maximum: 240},
+  ...Object.fromEntries(Object.entries(choices).map(([key, e]) => [key, {type: 'string', enum: e}])),
+};
+const failure = (status, message) => Object.assign(Error(message), {status});
+const enabled = deps => !!(deps.db && deps.key && deps.media && /^0x[0-9a-f]{40}$/i.test(deps.payTo || ''));
+const checkCat = cat => {
+  if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) throw failure(400, 'Choose a JazzCat number from 1 through 5678.');
+};
+export function musicPrompt(brief) {
+  if (!brief || typeof brief !== 'object' || Array.isArray(brief)) throw failure(400, 'Describe the key, tempo, feel, harmony or solo you want.');
+  const key = brief.key ?? 'F minor', bpm = brief.bpm ?? 84;
+  if (typeof key !== 'string' || !/^[A-G][b#]? (major|minor)$/.test(key) || key.includes('\n') ||
+      !Number.isInteger(bpm) || bpm < 40 || bpm > 240) throw failure(400, 'Choose a key like F minor and a tempo from 40 to 240 BPM.');
+  const settings = Object.entries(choices).map(([field, values], i) => {
+    const value = brief[field] ?? defaults[i];
+    if (!values.includes(value)) throw failure(400, 'Describe the music using genre and instrument choices, without naming artists or songs.');
+    return value;
+  });
+  if (Object.keys(brief).some(field => !(Object.hasOwn(MUSIC_FIELDS, field)))) throw failure(400, 'Describe the music using the provided musical choices.');
+  const [style, feel, harmony, solo, voicings] = settings;
+  const progression = harmony === choices.harmony[0] && key.endsWith(' minor') ? 'iiø–V–i turnarounds' : harmony;
+  return `Instrumental lo-fi jazz, inspired by ${style}. ${key}, ${bpm} BPM, ${feel} feel. ${progression} with ${voicings}. ${solo} improvises a melodic solo over brushed drums and a warm bass line. Mellow room sound, no vocals.`;
+}
+const signingText = (cat, job, expires, owner, epoch, prompt) => [
+  'New Jazz City — make one track', `JazzCat #${cat}`, `Holder: ${owner}`, `Ownership: ${epoch}`,
+  `Request: ${job}`, `Expires: ${new Date(expires).toISOString()}`, 'Price: 0.25 USDG', prompt,
+].join('\n');
+const rowOf = (db, cat, id) => db.prepare('SELECT * FROM cat_music_jobs WHERE cat=? AND id=?').bind(cat, id).first();
+const track = (row, origin) => ({
+  job: row.id, status: row.state, prompt: row.prompt, ...(row.payment ? {payment: row.payment} : {}),
+  ...(row.state === 'complete' ? {track: `${origin}/cat/${row.cat}/music/${row.id}/audio`} : {}),
+  next: {
+    paying: 'Payment is being checked. Check this request again before paying anything else.',
+    sending: 'Your payment was recorded. Check this request again before paying anything else.',
+    rendering: 'Your Cat is making the track. Check this request again in a minute.',
+    complete: 'Play the track from your Cat’s record.',
+    failed: 'The track could not be finished. Keep this request ID and ask New Jazz City for help with your payment.',
+    unknown: 'The request needs a payment or generation check. Keep this request ID and ask New Jazz City for help before paying again.',
+  }[row.state],
+});
+async function api(deps, path, body) {
+  const response = await deps.fetch(API + path, {
+    headers: {Authorization: 'Bearer ' + deps.key, Accept: 'application/json', 'User-Agent': 'NewJazzCity/1.0',
+      ...(body ? {'Content-Type': 'application/json'} : {})},
+    ...(body ? {method: 'POST', body: JSON.stringify(body)} : {}),
+    redirect: 'manual', signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw failure(503, 'The music service is unavailable. Check this request again later.');
+  const data = await response.json();
+  if (data?.code !== 200) throw failure(503, 'The music service is unavailable. Check this request again later.');
+  return data;
+}
+async function baseline(deps) {
+  if (await deps.db.prepare('SELECT baseline_credits FROM cat_music_budget WHERE singleton=1').first()) return;
+  const used = (await api(deps, 'credits')).data?.used_credits;
+  if (!Number.isSafeInteger(used) || used < 0) throw failure(503, 'The music budget could not be checked. Try again later.');
+  await deps.db.prepare('INSERT OR IGNORE INTO cat_music_budget VALUES (1,?)').bind(used).run();
+}
+
+export async function musicQuote(cat, brief, deps, origin) {
+  checkCat(cat);
+  if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
+  const prompt = musicPrompt(brief), {owner, epoch} = await deps.owner(cat);
+  if (!publicHolder(owner, deps)) throw failure(403, 'Music payments are available to holders paying from their own wallets.');
+  const job = crypto.randomUUID(), expires = deps.now() + QUOTE_MS;
+  return {job, expires, prompt, brief, checkout: `${origin}/x402/cat-music/${cat}/${job}`, price: '0.25 USDG', toSign: signingText(cat, job, expires, owner, epoch, prompt),
+    next: 'Ask the holder to approve this track and pay 0.25 USDG from the same wallet. The track goes on the Cat’s public record.'};
+}
+
+export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
+  checkCat(cat);
+  if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
+  if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
+  const existing = await rowOf(deps.db, cat, id);
+  if (existing) return track(existing, origin);
+  const now = deps.now(), {expires, signature, brief} = order || {};
+  if (!Number.isSafeInteger(expires) || expires <= now || expires > now + QUOTE_MS ||
+      typeof signature !== 'string' || signature.length > 4096) throw failure(400, 'Ask for a fresh quote and approve it with the Cat holder’s wallet.');
+  const {owner, epoch} = await deps.owner(cat), prompt = musicPrompt(brief);
+  if (!publicHolder(owner, deps) || !await deps.signedBy(owner, signingText(cat, id, expires, owner, epoch, prompt), signature))
+    throw failure(403, 'Approve this track with the Cat’s current holder wallet.');
+  await baseline(deps);
+  const day = cityDay.format(now);
+  const budget = `SELECT 1 FROM cat_music_budget WHERE singleton=1
+    AND baseline_credits + (SELECT COALESCE(SUM(credits),0) FROM cat_music_jobs) + ? <= ?`;
+  const daily = 'SELECT 1 WHERE (SELECT COUNT(*) FROM cat_music_jobs WHERE cat=? AND day=?) < ?';
+  const quota = `SELECT 1 WHERE EXISTS (${budget}) AND EXISTS (${daily})`;
+  const limits = [GENERATION, BUDGET, cat, day, DAILY];
+  const limitError = async () => await deps.db.prepare(budget).bind(GENERATION,BUDGET).first()
+    ? failure(429, DAILY_REACHED) : failure(429, LIMIT_REACHED);
+  if (!paying) {
+    if (!await deps.db.prepare(quota).bind(...limits).first()) throw await limitError();
+    return charge({owner, epoch});
+  }
+  // D1 serializes this statement across requests. Paying, failed and uncertain sends all count until
+  // we know no charge was attempted or definitively refused before settlement.
+  const reservation = await deps.db.prepare(`INSERT OR IGNORE INTO cat_music_jobs (id,cat,prompt,started,day,credits,state)
+    SELECT ?,?,?,?,?,?,'paying' WHERE EXISTS (${quota})`).bind(id,cat,prompt,now,day,GENERATION,...limits).run();
+  if (!reservation.meta.changes) {
+    const row = await rowOf(deps.db, cat, id);
+    if (row) return track(row, origin);
+    throw await limitError();
+  }
+  const current = await deps.owner(cat).catch(() => null);
+  if (!current || current.owner !== owner || String(current.epoch) !== String(epoch)) {
+    await deps.db.prepare('DELETE FROM cat_music_jobs WHERE id=?').bind(id).run();
+    throw failure(409, 'The Cat’s holder could not be rechecked. No payment was taken. Ask for a new quote.');
+  }
+  try {
+    const payment = await charge({owner, epoch});
+    if (payment instanceof Response) {
+      await deps.db.prepare('DELETE FROM cat_music_jobs WHERE id=?').bind(id).run();
+      return payment;
+    }
+    if (!payment?.tx) throw failure(503, 'The payment needs checking.');
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='sending', payment=? WHERE id=?").bind(payment.tx,id).run();
+    const data = await api(deps, 'generate', {model: MODEL, gpt_description_prompt: prompt, make_instrumental: true});
+    if (!/^[\w-]{1,100}$/.test(data.workId ?? '')) throw failure(503, 'The submitted track needs checking.');
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='rendering', work_id=? WHERE id=?").bind(data.workId,id).run();
+  } catch {
+    // No automatic repeat after an ambiguous settlement or provider POST.
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE id=?").bind(id).run();
+  }
+  return track(await rowOf(deps.db, cat, id), origin);
+}
+
+async function saveAudio(deps, row, source) {
+  const url = URL.parse(source);
+  if (!url || url.protocol !== 'https:' || url.host !== CDN || url.username || url.password) return false;
+  const response = await deps.fetch(url.href, {redirect: 'manual', signal: AbortSignal.timeout(20_000)});
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim();
+  const length = Number(response.headers.get('content-length'));
+  if (!response.ok || !['audio/mpeg', 'audio/mp3'].includes(contentType) || !Number.isSafeInteger(length) || length <= 0 || length > MAX_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    return false;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  const bytes = new Uint8Array(length);
+  let count = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (count + value.length > length) return false;
+      bytes.set(value, count);
+      count += value.length;
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  if (count !== length) return false;
+  await deps.media.put('cat-music/' + row.id, bytes, {httpMetadata: {contentType: 'audio/mpeg'}});
+  return true;
+}
+
+async function poll(deps, row) {
+  const now = deps.now();
+  const claim = await deps.db.prepare("UPDATE cat_music_jobs SET checked=? WHERE id=? AND state='rendering' AND checked<=?")
+    .bind(now,row.id,now-30_000).run();
+  if (!claim.meta.changes) return;
+  if (now - row.started > 24 * 3600_000) {
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='failed' WHERE id=? AND state='rendering'").bind(row.id).run();
+    return;
+  }
+  const raw = (await api(deps, 'feed?workId=' + encodeURIComponent(row.work_id))).data?.response_data;
+  const clips = Array.isArray(raw) ? raw : [];
+  const complete = clips.filter(c => c?.status === 'complete' && c.model_name === MODEL && typeof c.audio_url === 'string');
+  for (const clip of complete.slice(0, 2)) {
+    if (!await saveAudio(deps, row, clip.audio_url)) continue;
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='complete' WHERE id=? AND state='rendering'").bind(row.id).run();
+    await deps.invalidate(row.cat);
+    return;
+  }
+  if (clips.length && clips.every(c => String(c?.status).toLowerCase() === 'failed')) {
+    await deps.db.prepare("UPDATE cat_music_jobs SET state='failed' WHERE id=? AND state='rendering'").bind(row.id).run();
+  }
+}
+
+export async function musicStatus(cat, id, deps, origin, ctx) {
+  checkCat(cat);
+  if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
+  const row = await rowOf(deps.db, cat, id);
+  if (!row) throw failure(404, 'This Cat has no track request with that ID.');
+  if (row.state === 'rendering' && enabled(deps)) ctx?.waitUntil(poll(deps, row).catch(() => {}));
+  return track(row, origin);
+}
+
+export async function finishMusic(deps) {
+  if (!enabled(deps)) return;
+  await deps.db.prepare("UPDATE cat_music_jobs SET state='unknown' WHERE state IN ('paying','sending') AND started<?")
+    .bind(deps.now() - 600_000).run();
+  const {results} = await deps.db.prepare("SELECT * FROM cat_music_jobs WHERE state='rendering' ORDER BY checked,started LIMIT 5").all();
+  await Promise.all(results.map(row => poll(deps,row).catch(() => {})));
+}
+
+export async function musicRecord(db, cat, origin) {
+  if (!db) return [];
+  const {results} = await db.prepare("SELECT * FROM cat_music_jobs WHERE cat=? AND state='complete' ORDER BY started DESC LIMIT 20").bind(cat).all();
+  return results.map(row => track(row,origin));
+}
+
+export async function musicAudio(cat, id, deps) {
+  checkCat(cat);
+  if (!ID.test(id) || (await rowOf(deps.db, cat, id))?.state !== 'complete') return new Response('Track not found', {status:404});
+  const audio = await deps.media.get('cat-music/' + id);
+  if (!audio) return new Response('This track is unavailable. Try again later.', {status:503});
+  return new Response(audio.body, {headers:{'content-type':'audio/mpeg','x-content-type-options':'nosniff','cache-control':'public, max-age=86400'}});
+}

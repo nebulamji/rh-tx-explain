@@ -1,0 +1,169 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {finishMusic,musicAudio,musicOrder,musicPrompt,musicQuote,musicRecord,musicStatus} from './cat-music.mjs';
+import worker, {isActionCall} from './worker.mjs';
+
+const sql = readFileSync(new URL('./migrations/0015-cat-music.sql', import.meta.url),'utf8');
+const origin = 'https://city.example';
+const holder = '0x' + '12'.repeat(20);
+const treasury = '0x' + '34'.repeat(20);
+const tx = '0x' + 'ab'.repeat(32);
+const brief = {key:'Bb minor',bpm:96,style:'hard bop',feel:'straight',solo:'vibraphone',harmony:'modal vamps',voicings:'quartal voicings'};
+
+function fixture(t, used = 0) {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  database.exec(sql);
+  const db = {prepare(query) {
+    const statement = database.prepare(query);
+    const bind = (...args) => ({
+      first: async () => statement.get(...args) ?? null,
+      all: async () => ({results: statement.all(...args)}),
+      run: async () => ({meta:{changes:statement.run(...args).changes}}),
+    });
+    return {...bind(),bind};
+  }};
+  const received = [], assets = new Map(), invalidated = [];
+  let now = Date.parse('2026-11-29T23:00:00-05:00');
+  const deps = {
+    db, now: () => now, key:'sealed', payTo:treasury,
+    owner: async () => ({owner:holder,epoch:'7'}),
+    signedBy: async (owner,text,signature) => owner === holder && signature === text,
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/credits')) return Response.json({code:200,data:{used_credits:used}});
+      if (path.endsWith('/generate')) {
+        received.push(JSON.parse(options.body));
+        assert.equal(options.redirect,'manual');
+        return Response.json({code:200,workId:'gen2_test'});
+      }
+      if (path.endsWith('/feed')) return Response.json({code:200,data:{response_data:[
+        {status:'complete',model_name:'wrong-model',audio_url:'https://bad.example/audio'},
+        {status:'complete',model_name:'chirp-v6-mini',audio_url:'https://tempfile.aiquickdraw.com/audio'},
+      ]}});
+      assert.equal(url,'https://tempfile.aiquickdraw.com/audio');
+      assert.equal(options.headers,undefined);
+      return new Response('mp3',{headers:{'content-type':'audio/mpeg','content-length':'3'}});
+    },
+    media:{
+      put:async (key,body) => {assets.set(key,body);},
+      get:async key => assets.has(key) ? {body:assets.get(key)} : null,
+    },
+    invalidate:async cat => {invalidated.push(cat);},
+  };
+  const quote = (cat = '1') => musicQuote(cat,brief,deps,origin);
+  const buy = (q,{cat='1',paying=true,charge=async () => ({tx}),override={}} = {}) =>
+    musicOrder(cat,q.job,{expires:q.expires,brief:q.brief,signature:q.toSign,...override},deps,{paying,charge,origin});
+  return {deps,quote,buy,received,invalidated,advance:ms => {now += ms;}};
+}
+
+test('plain requests map to a theory-rich instrumental prompt, with no arbitrary names or song titles', () => {
+  assert.match(musicPrompt(brief),/hard bop.*Bb minor, 96 BPM, straight.*modal vamps.*quartal.*vibraphone/i);
+  assert.match(musicPrompt({}),/bebop.*F minor.*swing.*iiø–V–i.*tenor saxophone/i);
+  assert.throws(() => musicPrompt({solo:'Artist Name'}),/without naming artists/);
+  assert.throws(() => musicPrompt({prompt:'Known Song'}),/musical choices/);
+  assert.throws(() => musicPrompt({bpm:'84'}),/tempo/);
+  assert.throws(() => musicPrompt({key:'F minor\n'}),/Choose a key/);
+});
+
+test('an owner-signed order charges before a single generation, then saves the exact prompt and playable track', async t => {
+  const {deps,quote,buy,received,invalidated} = fixture(t);
+  const q = await quote();
+  assert.equal(q.price,'0.25 USDG');
+  await assert.rejects(buy(q,{override:{brief:{bpm:91}}}),{status:403});
+  let charged = 0;
+  const challenge = await buy(q,{paying:false,charge:async () => new Response(null,{status:402})});
+  assert.equal(challenge.status,402);
+  assert.equal(received.length,0);
+  const orders = await Promise.all([1,2].map(() => buy(q,{charge:async ownership => {
+    assert.equal(ownership.owner,holder);
+    assert.equal(received.length,0);
+    charged++;
+    return {tx};
+  }})));
+  assert.equal(charged,1);
+  assert.ok(orders.some(o => o.status === 'rendering'));
+  assert.deepEqual(received,[{model:'chirp-v6-mini',gpt_description_prompt:q.prompt,make_instrumental:true}]);
+  const background = [];
+  assert.equal((await musicStatus('1',q.job,deps,origin,{waitUntil: p => background.push(p)})).status,'rendering');
+  await Promise.all(background);
+  const [saved] = await musicRecord(deps.db,'1',origin);
+  assert.equal(saved.prompt,q.prompt);
+  assert.equal(saved.payment,tx);
+  assert.equal(saved.track,`${origin}/cat/1/music/${q.job}/audio`);
+  assert.deepEqual(invalidated,['1']);
+  assert.equal(await (await musicAudio('1',q.job,deps)).text(),'mp3');
+  assert.equal((await musicAudio('2',q.job,deps)).status,404);
+});
+
+test('global spending includes earlier key usage and concurrent requests cannot pass the hard stop', async t => {
+  const {quote,buy,received} = fixture(t,4980);
+  const [a,b] = await Promise.all([quote('1'),quote('2')]);
+  const orders = await Promise.allSettled([buy(a),buy(b,{cat:'2'})]);
+  assert.equal(orders.filter(x => x.status === 'fulfilled').length,1);
+  assert.match(orders.find(x => x.status === 'rejected').reason.message,/total spending limit/);
+  assert.equal(received.length,1);
+});
+
+test('per-Cat cap is shared across holder epochs and resets at Eastern midnight', async t => {
+  const {deps,quote,buy,advance} = fixture(t);
+  for (let i=0;i<3;i++) await buy(await quote());
+  deps.owner = async () => ({owner:holder,epoch:'8'});
+  await assert.rejects(buy(await quote()),/today/);
+  await buy(await quote('2'),{cat:'2'});
+  advance(3600_000);
+  assert.equal((await buy(await quote())).status,'rendering');
+});
+
+test('an explicitly refused charge releases quota, an uncertain charge stays reserved without spending upstream', async t => {
+  const {quote,buy,received} = fixture(t,4980);
+  const q = await quote();
+  const declined = await buy(q,{charge:async () => new Response(null,{status:402})});
+  assert.equal(declined.status,402);
+  const uncertain = await buy(q,{charge:async () => {throw Error('timeout with a private response');}});
+  assert.equal(uncertain.status,'unknown');
+  assert.doesNotMatch(JSON.stringify(uncertain),/private response/);
+  assert.equal((await buy(q)).status,'unknown');
+  await assert.rejects(buy(await quote()),/total spending limit/);
+  assert.equal(received.length,0);
+});
+
+test('a holder change before settlement costs nothing', async t => {
+  const {deps,quote,buy,received} = fixture(t);
+  const q = await quote();
+  let reads = 0;
+  deps.owner = async () => ({owner:holder,epoch:String(++reads === 1 ? 7 : 8)});
+  await assert.rejects(buy(q,{charge:async () => assert.fail('must not charge')}),{status:409});
+  assert.equal(received.length,0);
+  await assert.rejects(musicStatus('1',q.job,deps,origin),{status:404});
+});
+
+test('ambiguous provider POST is never retried, and the payment receipt stays attached', async t => {
+  const {deps,quote,buy} = fixture(t);
+  const fetch = deps.fetch;
+  let attempts = 0;
+  deps.fetch = async (url,opts) => {
+    if (url.endsWith('/generate')) {attempts++; throw Error('timeout');}
+    return fetch(url,opts);
+  };
+  const q = await quote();
+  assert.equal((await buy(q)).payment,tx);
+  assert.equal((await buy(q)).status,'unknown');
+  await finishMusic(deps);
+  assert.equal(attempts,1);
+});
+
+test('the normal MCP discovery and action opt-in expose music without provider names', async () => {
+  const req = new Request(origin + '/mcp',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'find_tool',arguments:{query:'make a lo-fi jazz beat with my Cat'}}}),
+  });
+  const out = await worker.fetch(req,{}, {waitUntil() {}});
+  const json = await out.json();
+  assert.equal(json.result.structuredContent.tools[0].name,'cat_music');
+  assert.doesNotMatch(JSON.stringify(json.result.structuredContent.tools[0]),/udio|chirp/i);
+  assert.equal(isActionCall('cat_music',{}),true);
+  assert.equal(isActionCall('cat_music',{job:'id'}),false);
+});
