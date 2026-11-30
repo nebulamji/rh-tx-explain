@@ -3216,7 +3216,8 @@ async function routeRequest(req, env, ctx) {
       if (c && req.method === 'GET' && Number(c[1]) <= 5678) {
         count(env, ctx, 'cat-record');
         const [r, named, growth] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1]), growthRecord(env, Number(c[1]))]);
-        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...growth, ...(env.GROWTH_LOOP === '1' ? {receiptShares: receiptShares(r.body, Number(c[1]))} : {}), officialName: nameField(c[1], named)}, r.status || 200);
+        const {scoredReceiptShares = [], ...credits} = growth;
+        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...credits, ...(env.GROWTH_LOOP === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named)}, r.status || 200);
       }
     }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }

@@ -158,8 +158,6 @@ export function normalizeEffort(body, now) {
     if (lane === 'contest') {
       if (typeof body.contest !== 'string' || !ID.test(body.contest)) throw fail(400, 'Contest entry needs a contest identifier.');
       id = 'contest:' + body.contest + ':' + receipt;
-    } else {
-      id = 'media:' + body.media;
     }
   } else if (lane === 'wear') {
     if (hour !== 15 || new Date(at).getUTCMinutes() !== 0) throw fail(409, 'Use the scheduled 3 PM ET wear receipt.');

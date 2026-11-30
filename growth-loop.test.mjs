@@ -113,10 +113,13 @@ test('dark flag, trusted writer gate and public projection',async ()=>{
   await assert.rejects(fileEffort(db,effort({entrant:hash(77)}),AT),{status:409});
   assert.equal((await fileEffort(db,effort({eligible:false}),AT)).recorded,true);
   assert.equal((await fileEffort(db,effort(),AT)).recorded,true);
-  assert.equal((await fileEffort(db,effort({receipt:'piece:b'}),AT)).recorded,false);
+  assert.equal((await fileEffort(db,effort(),AT)).recorded,false);
+  assert.equal((await fileEffort(db,effort({receipt:'piece:b',at:AT-1}),AT)).recorded,true);
   const data = await (await growthRoute(request('season/1'),env,{})).json();
   assert.deepEqual(data.entries,[{entrant:'Member',label:'Member',points:10,rank:1}]);
   assert.ok(!JSON.stringify(data).includes(entrant));
+  assert.equal(data.decisions.find(x=>x.receipt==='piece:a').points,0);
+  assert.equal(data.decisions.find(x=>x.receipt==='piece:b').points,10);
   const contest = effort({lane:'contest',contest:'dec20',receipt:'contest:1',at:AT+1});
   await fileEffort(db,contest,AT+1);
   const judge = name => ({judge:name,attestation:'sig-'+name,reason:'Sound work.',scores:{craft:4,originality:4,fit:4,results:4}});

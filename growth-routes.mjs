@@ -107,11 +107,14 @@ export async function acceptConnectorCompletion(req, message, url, env) {
 
 export async function growthRecord(env, cat) {
   if (env.GROWTH_LOOP !== '1') return {};
-  try {
-    return {invites:await catInvites(env.QDB, cat)};
-  } catch {
-    return {invitesUnavailable:'Invite credits could not be read. Try again.'};
-  }
+  const [invites, calls] = await Promise.allSettled([
+    catInvites(env.QDB, cat),
+    env.QDB.prepare('SELECT n FROM njc_callouts WHERE cat=? AND scored_at IS NOT NULL ORDER BY n DESC LIMIT 50').bind(cat).all(),
+  ]);
+  return {
+    ...(invites.status === 'fulfilled' ? {invites:invites.value} : {invitesUnavailable:'Invite credits could not be read. Try again.'}),
+    scoredReceiptShares: calls.status === 'fulfilled' ? (calls.value.results || []).map(row => shareTarget(cat,'call:'+row.n)) : [],
+  };
 }
 
 function shareableReceipts(record) {
@@ -132,8 +135,10 @@ export function publicReceipt(record, receipt) {
   return row ? {kind:row.kind} : null;
 }
 
+function shareTarget(cat, receipt) {
+  return {receipt, share: CITY + '/guide/share/?cat=' + cat + '&receipt=' + encodeURIComponent(receipt)};
+}
+
 export function receiptShares(record, cat) {
-  return [...new Set(shareableReceipts(record).map(row => row.receipt))].map(receipt => ({
-    receipt, share: CITY + '/guide/share/?cat=' + cat + '&receipt=' + encodeURIComponent(receipt),
-  }));
+  return [...new Set(shareableReceipts(record).map(row => row.receipt))].map(receipt => shareTarget(cat,receipt));
 }
