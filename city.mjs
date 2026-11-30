@@ -12,7 +12,7 @@
 // burned); work it already took is still delivered after its days run out.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
 import {ensureOutside, OUTSIDE_BUSY_SQL} from './outside-work.mjs';
-import {ensureNodeClaims} from './outside-node.mjs';
+import {ensureNodeClaims, NODE_WORK_PHASES} from './outside-node.mjs';
 import {tierOf} from './tiers.mjs';
 import {duesPaid, RULE as DUES_RULE, USD_PER_DAY as DUES_USD} from './city-dues.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
@@ -242,13 +242,13 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   const nodeEnabled = !!outside && env.OUTSIDE_NODE_ENTRIES === 'on' && !!env.OUTSIDE_NODE_OPERATOR;
   let nodeReservations = false;
   const nodeFree = reference => nodeReservations
-    ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase NOT IN ('payment','closed'))` : '';
+    ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase IN ${NODE_WORK_PHASES})` : '';
   try {
     if (outside) { await ensureOutside(db); partnerReady = true; }
     if (nodeEnabled) await ensureNodeClaims(db);
     if (nodeEnabled || takers.length) {
       try {
-        reserved = (await db.prepare("SELECT DISTINCT cat FROM city_node_jobs WHERE phase NOT IN ('payment','closed')").all()).results;
+        reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_node_jobs WHERE phase IN ${NODE_WORK_PHASES}`).all()).results;
         nodeReservations = nodeEnabled || reserved.length > 0;
       } catch (error) {
         if (nodeEnabled || !/no such table.*city_node_jobs/i.test(error?.message || '')) throw error;

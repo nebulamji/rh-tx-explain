@@ -53,6 +53,8 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   assert.deepEqual(await outsideNodeRound({...env, OUTSIDE_NODE_ENTRIES: 'off'}, options), []);
   assert.deepEqual(await outsideNodeRound(env, options), [], 'no source revision means no claim');
   rev = '"fixture-revision"';
+  const tooLate = [{...rows[0], closes: new Date(now + 600_000).toISOString()}];
+  assert.deepEqual(await outsideNodeRound(env, {...options, rows: tooLate}), [], 'leave time for work and hand-in');
   assert.deepEqual(await outsideNodeRound(env, {...options, holder: async () => false}), [], 'first look requires holder status');
   assert.deepEqual(await outsideNodeRound(env, options), [{cat: 5, phase: 'claim', text: 'Your Cat takes the job.'}]);
   sql.prepare('UPDATE cat_calls_on SET paid_until=0').run();
