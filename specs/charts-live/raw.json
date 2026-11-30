@@ -1,0 +1,326 @@
+{
+ "objective": "Charts are LIVE in /cat (KB 1:37/1:41/1:44 PM ET) and the Calls feed is live (KB 2:24 PM ET): candles for $JAZZ and any Robinhood Chain coin, built live from the chain's own swaps at 1m/5m/15m/30m/1h/6h/12h/1d; a live trade stream; trending coins; each JazzCat wallet's value, positions and P&L priced live; a live stream of sealed Cat Calls, reveals and settlements with each Cat's Verified Alpha record and rank. Read only, as JSON and a WebSocket the /cat charts read.",
+ "target": {
+  "product": "New Jazz City · live charts + Calls feed (ChartsLive Durable Object in the City worker)",
+  "delivery_class": "feature, read only",
+  "runtime": "rh-tx-explain Worker (charts-live.mjs), Durable Object CHARTS_LIVE, routes /charts/*"
+ },
+ "object_contract": {
+  "object_type": "the live market and Calls reads behind /cat's charts",
+  "current_state": "/cat has no live charts: no candles, no trade stream, no trending, no live wallet value; Cat Calls are readable only as a settled record.",
+  "target_state": "One Durable Object reads every Uniswap v2/v3/v4 swap and every Call Book v3 event on Robinhood Chain every ~3 s while anyone watches, builds candles live, pushes trades, candles and Calls events over a WebSocket, and serves the same as JSON; the box backfill (KV) adds $JAZZ's whole history, each Cat's value history and cost basis, and the Verified Alpha boards.",
+  "object_side_act": "A holder opens a coin's chart in /cat and sees its candles move as trades land, sees what's trending, watches their Cat's wallet value and positions update, and sees a Cat's sealed call settle live with its record and rank.",
+  "invariants": [
+   "Read only: chain reads, DexScreener names and the box's KV backfill; no keys, no signing, nothing moves.",
+   "Outcomes only for Cat Calls: a call's asset, direction and size are never shown.",
+   "Fakes are flagged: the City blocklist and look-alike tickers and names (fake-tokens.mjs), on both sides of a pool; $JAZZCAT never trends.",
+   "Prices only from what was known at each swap's time; unknown cost basis stays unknown."
+  ],
+  "predicates": [
+   {
+    "id": "P1",
+    "statement": "Candles for $JAZZ and any Robinhood Chain coin at 1m/5m/15m/30m/1h/6h/12h/1d, built from the pools' own swaps, New York days for 6h and up.",
+    "evidence_required": [
+     "charts-live.test.mjs",
+     "live smoke: $JAZZ price equals the market watch spot; Nov 25 daily candle equals the box build (75,556.66 USDG, 786 trades)"
+    ],
+    "observable_consequence": "GET /charts/candles?token=…&tf=… returns candles whose latest moves within seconds of a trade."
+   },
+   {
+    "id": "P2",
+    "statement": "A live stream: trades and candle updates per subscribed coin, trending every 15 s, Cat wallet snapshots, Calls events.",
+    "evidence_required": [
+     "charts-live.test.mjs socket cases"
+    ],
+    "observable_consequence": "A /charts/live subscriber receives type trade, candle, trending, cat and call messages."
+   },
+   {
+    "id": "P3",
+    "statement": "Calls feed: sealed, revealed and settled events from Call Book v3, every Cat and agent, paged by since/next, plus each Cat's Verified Alpha Season row and all-calls row.",
+    "evidence_required": [
+     "charts-live.test.mjs calls cases",
+     "KV calls:ranking and calls:ranking:all stored by the box"
+    ],
+    "observable_consequence": "GET /charts/calls?since=N pages without skipping; /charts/calls/cat/N shows the Cat's row."
+   },
+   {
+    "id": "P4",
+    "statement": "Restarts, pauses and failed reads neither double-count nor leave holes: per-pool block marks saved with their candles, a repair queue, split reads, deadlines.",
+    "evidence_required": [
+     "charts-live.test.mjs restart/repair cases",
+     "codex review rounds 1-11"
+    ],
+    "observable_consequence": "After a restart the same trades appear once."
+   }
+  ]
+ },
+ "features": [
+  "Live candles (8 timeframes)",
+  "Live trade stream",
+  "Trending coins",
+  "Cat wallet value, positions and P&L",
+  "Live Calls feed with Verified Alpha rank"
+ ],
+ "surfaces": [
+  "/charts/candles",
+  "/charts/trades",
+  "/charts/trending",
+  "/charts/token",
+  "/charts/cat/N",
+  "/charts/calls",
+  "/charts/calls/rank",
+  "/charts/calls/cat/N",
+  "/charts/live (WebSocket)",
+  "/charts/status"
+ ],
+ "repositories": [
+  {
+   "name": "rh-tx-explain",
+   "baseline_commit": "92272fe",
+   "owned_paths": [
+    "charts-live.mjs",
+    "charts-live.test.mjs",
+    "specs/charts-live/",
+    "worker.mjs (2 lines)",
+    "wrangler.toml (DO binding + migration)"
+   ]
+  },
+  {
+   "name": "jc-jobs (box)",
+   "baseline_commit": "f0b7f86",
+   "owned_paths": [
+    "cat-charts/",
+    "calls-ranking/"
+   ]
+  }
+ ],
+ "components": [
+  {
+   "id": "charts-live",
+   "kind": "Durable Object",
+   "responsibility": "Read every swap and Call Book event, fold candles, stream, serve",
+   "inputs": [
+    "Robinhood Chain logs and headers",
+    "DexScreener pair names",
+    "worker KV backfill"
+   ],
+   "outputs": [
+    "JSON routes",
+    "WebSocket messages"
+   ]
+  },
+  {
+   "id": "box-backfill",
+   "kind": "box timers",
+   "responsibility": "Cat wallet history and cost basis hourly; Verified Alpha boards every 15 min",
+   "inputs": [
+    "chain reads",
+    "the Book",
+    "Cat records"
+   ],
+   "outputs": [
+    "KV charts:cat:N",
+    "KV calls:ranking, calls:ranking:all"
+   ]
+  }
+ ],
+ "apis": [
+  {
+   "id": "charts",
+   "method": "GET",
+   "path": "/charts/*",
+   "purpose": "candles, trades, trending, token, cat, calls, status",
+   "auth": "none (public, read only, CORS open)"
+  },
+  {
+   "id": "live",
+   "method": "GET (Upgrade: websocket)",
+   "path": "/charts/live",
+   "purpose": "subscribe to coins, cats, trending, calls",
+   "auth": "none (public, read only)"
+  }
+ ],
+ "events": [
+  {
+   "name": "trade",
+   "producer": "charts-live",
+   "consumers": [
+    "/cat charts"
+   ],
+   "payload_fields": [
+    "token",
+    "symbol",
+    "lookalike",
+    "pool",
+    "t",
+    "block",
+    "tx",
+    "side",
+    "price",
+    "amount",
+    "usd",
+    "candles"
+   ]
+  },
+  {
+   "name": "call",
+   "producer": "charts-live",
+   "consumers": [
+    "/cat Calls"
+   ],
+   "payload_fields": [
+    "event",
+    "round",
+    "cat",
+    "outcome",
+    "t",
+    "block",
+    "tx",
+    "seq"
+   ]
+  }
+ ],
+ "schemas": [
+  {
+   "name": "Candle",
+   "kind": "array",
+   "fields": [
+    "t",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volumeUsd",
+    "trades"
+   ]
+  }
+ ],
+ "migrations": [
+  "Durable Object migration charts-live-v1 (new_sqlite_classes ChartsLive)"
+ ],
+ "work_graph": [
+  {
+   "id": "W1",
+   "title": "ChartsLive DO + routes + tests (quant/charts-live)",
+   "depends_on": [],
+   "acceptance": [
+    "npm test all pass",
+    "live smoke clean",
+    "exact review CLEAN or fallback shell + Claude /code-review"
+   ]
+  },
+  {
+   "id": "W2",
+   "title": "Box backfill to KV (cat-charts, calls-ranking timers)",
+   "depends_on": [],
+   "acceptance": [
+    "KV stored",
+    "statsOf checks pass"
+   ]
+  },
+  {
+   "id": "W3",
+   "title": "Merge + deploy + live read-back of every /charts route",
+   "depends_on": [
+    "W1",
+    "W2"
+   ],
+   "acceptance": [
+    "pushq merge one sha",
+    "demand deploy",
+    "quant LIVE read-back in STATUS"
+   ]
+  }
+ ],
+ "agent_graph": [
+  {
+   "id": "quant",
+   "role": "charts and Calls data",
+   "mandate": "W1-W3",
+   "work_units": [
+    "W1",
+    "W2",
+    "W3"
+   ],
+   "tools": [
+    "worker repo",
+    "box timers",
+    "codex-review"
+   ],
+   "forbidden": [
+    "keys",
+    "sends",
+    "price or returns copy",
+    "asset/direction of calls"
+   ]
+  },
+  {
+   "id": "claude-6",
+   "role": "/cat charts UI",
+   "mandate": "read the routes",
+   "work_units": [
+    "W3"
+   ],
+   "tools": [
+    "site repo"
+   ],
+   "forbidden": [
+    "new money paths"
+   ]
+  }
+ ],
+ "evaluation_graph": [
+  {
+   "id": "E1",
+   "type": "build",
+   "command": "node --check worker.mjs && node --check charts-live.mjs",
+   "pass_condition": "parses",
+   "required": true
+  },
+  {
+   "id": "E2",
+   "type": "typecheck",
+   "command": "node --test charts-live.test.mjs; npm test",
+   "pass_condition": "all pass",
+   "required": true
+  },
+  {
+   "id": "E3",
+   "type": "live",
+   "command": "smoke: real ticks, $JAZZ full history, trending, token, status against Robinhood Chain",
+   "pass_condition": "no read errors; $JAZZ price equals the market watch spot",
+   "required": true
+  }
+ ],
+ "deployment": {
+  "environment": "njc-tx-explain.departmentofjazz.workers.dev",
+  "auth_required": true,
+  "canary": "after deploy: /charts/status, /charts/candles?token=$JAZZ, /charts/calls read back before claude-6 points /cat at them",
+  "rollback": "wrangler rollback to the previous worker version; /charts/* answers 404 without the binding",
+  "held_gates": [
+   "F12",
+   "KB: posts, money, logins"
+  ]
+ },
+ "receipts": [
+  {
+   "event": "charts-live deploy",
+   "evidence": [
+    "review files /srv/njc/reviews/quant-charts-live/",
+    "STATUS LIVE read-back"
+   ]
+  }
+ ],
+ "conveyance": {
+  "inputs": [
+   "this card",
+   "the branch"
+  ],
+  "outputs": [
+   "/charts/* live"
+  ],
+  "proof_boundary": "The compiler proves the card; live proof is the read-back after deploy.",
+  "next_authority": "laptop"
+ },
+ "buildable_shape": "One read-only Durable Object streaming Robinhood Chain swaps and Cat Calls as live charts, plus the box backfill."
+}

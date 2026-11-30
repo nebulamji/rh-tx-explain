@@ -505,3 +505,36 @@ test('round 10: a pool quoted in a fake USDG is refused and flagged; daily ETH c
   h.doo.tracked.add(WETH_POOL); h.doo.lag.add(WETH_POOL);
   await assert.rejects(h.doo.track(ethPool), /catching up/);
 });
+
+test('round 11: quota errors fail over; partial batches are refused; wallet fakes are flagged and left out; unread balances are not zero; index outages are not cached; unsupported pools never take a slot', async () => {
+  let calls = 0;
+  const quota = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {
+    fetchImpl: async (u, init) => { calls++; const body = JSON.parse(init.body); return Response.json(body.map(c => (calls === 1 ? {jsonrpc: '2.0', id: c.id, error: {message: 'monthly request limit reached'}} : {jsonrpc: '2.0', id: c.id, result: '0x10'}))); }});
+  await quota.ready;
+  assert.equal(await quota.kindOf('0x' + '44'.repeat(20)).catch(() => 'threw'), null, 'answers on the next provider (0x10 is not a v3/v2 shape)');
+  assert.ok(calls >= 2, 'the quota error went to the next provider, not a split');
+  const partial = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {
+    fetchImpl: async (u, init) => { const body = JSON.parse(init.body); return Response.json(body.slice(0, 1).map(c => ({jsonrpc: '2.0', id: c.id, result: '0x1'}))); }});
+  await partial.ready;
+  const FAKE = '0x48309609749d73113a37fbd1da74805b84fe4e26';   // a blocklisted look-alike address
+  partial.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 1, cost: 1, symbol: 'USDG'}}})};
+  await assert.rejects(partial.catNow(3), /missing a result/, 'a partial batch is refused, never read as zero');
+  const h = harness({rpc: (m, p) => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getBalance' ? '0x0' : m === 'eth_getLogs' ? [] : m === 'eth_call' && p[0].data.startsWith('0x313ce567') ? '0x' + w(6n) : m === 'eth_call' && p[0].to === FAKE ? '0x' + w(5n * 10n ** 6n) : m === 'eth_call' ? '0xzz' : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 5, cost: 1, symbol: 'USDG'}}})};
+  const now = await h.doo.catNow(3);
+  const f = now.positions.find(x => x.token === FAKE);
+  assert.equal(f.fake, true); assert.ok(now.fakes.includes(FAKE)); assert.equal(now.valueUsd, 0, 'a fake never counts');
+  assert.ok(now.unread.includes(JAZZ), 'a malformed balance is unread, not zero');
+  const down = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await down.doo.ready;
+  down.doo.fetch_ = async u => (String(u).includes('dexscreener') ? new Response('{"error":"rate"}', {status: 429}) : Response.json([]));
+  await assert.rejects(down.doo.poolFor('0x' + '91'.repeat(20)), /did not answer/);
+  assert.ok(!down.doo.tokenPool.has('0x' + '91'.repeat(20)), 'an outage is not cached as "no pool"');
+  const u = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await u.doo.ready;
+  const odd = '0x' + 'ab'.repeat(32);
+  u.doo.meta.set(odd, {kind: 'v4', token0: '0x' + '01'.repeat(20), token1: '0x' + '02'.repeat(20), dec0: 18, dec1: 18, sym0: 'A', sym1: 'B'});
+  await assert.rejects(u.doo.track(odd), /not quoted in USDG/);
+  assert.ok(!u.doo.tracked.has(odd) && !u.doo.used.has(odd), 'no slot, no memory of it');
+});
