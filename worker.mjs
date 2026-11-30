@@ -1,3 +1,4 @@
+import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 import {MORPHO_TOOLS, runMorpho} from './morpho.mjs';
 import {readSnapshot, SNAPSHOT_RESPONSE_MS} from './read-snapshot.mjs';
 import {catArg, missingTradeFields} from './tool-input.mjs';
@@ -2854,6 +2855,21 @@ export function setGlobals(env) {
 async function routeRequest(req, env, ctx) {
     setGlobals(env);
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/growth/')) {
+      return growthRoute(req, env, {
+        controlOf: cat => ownerEpochOf(String(cat)),
+        signedBy: (holder, text, signature) => signedBy('rh', holder, text, signature),
+        readReceipt: async (cat, receipt) => {
+          if (/^call:[1-9]\d{0,11}$/.test(receipt)) {
+            const row = await env.QDB.prepare('SELECT n FROM njc_callouts WHERE cat=? AND n=? AND scored_at IS NOT NULL')
+              .bind(cat, Number(receipt.slice(5))).first();
+            return row ? {kind: 'scored-call'} : null;
+          }
+          const result = await recordOrLastGood(String(cat), env);
+          return result.status ? null : publicReceipt(result.body, receipt);
+        },
+      });
+    }
     if (url.pathname === '/manifest' || url.pathname.startsWith('/manifest/')) {
       return manifestRoute(req, env, {rpc: calls => rpcBatch(calls, OFFICIAL)});
     }
@@ -3196,7 +3212,14 @@ async function routeRequest(req, env, ctx) {
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/place$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-place'); return json(await catPlace(c[1], env)); } }
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const [r, named] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1])]); return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), officialName: nameField(c[1], named)}, r.status || 200); } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/);
+      if (c && req.method === 'GET' && Number(c[1]) <= 5678) {
+        count(env, ctx, 'cat-record');
+        const [r, named, growth] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1]), growthRecord(env, Number(c[1]))]);
+        const {scoredReceiptShares = [], ...credits} = growth;
+        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...credits, ...(env.GROWTH_LOOP === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named)}, r.status || 200);
+      }
+    }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
@@ -3343,7 +3366,12 @@ async function routeRequest(req, env, ctx) {
     // x402-mcp.mjs: a paid tool's challenge keeps content[0] equal to its final structuredContent (after withNext/withPlace);
     // the action notice (MCP_ACTIONS=warn) is appended after, so content[0] stays the synced one.
     const ok = result => json({jsonrpc: '2.0', id: m.id, result: noticed(call ? syncChallengeText(withPlace(withNext(plansNamed(result), {...call, paid: paidOf ? {price: paidOf.price, route: paidOf.route} : null}), call.tool)) : plansNamed(result))});
-    if (m.method === 'initialize') return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief()});
+    if (m.method === 'initialize') {
+      let growth;
+      try { growth = await acceptConnectorCompletion(req, m, url, env); }
+      catch (e) { return json({jsonrpc: '2.0', id: m.id, error: {code: -32005, message: e.status === 400 ? e.message : 'The connection receipt could not be saved. Retry this same verified receipt.'}}, e.status || 503); }
+      return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(), ...(growth ? {_meta: {'newjazzcity/connection-receipt':growth}} : {})});
+    }
     if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(annotate)});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
     // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
