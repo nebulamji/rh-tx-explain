@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {relayCheck, parseRelayArgs, relatedParty, JOBS_POOL, JUDGE} from './relay-check.mjs';
+import {relayCheck, firstFunding, parseRelayArgs, relatedParty, JOBS_POOL, JUDGE} from './relay-check.mjs';
 
 const W = '0x00000000000000000000000000000000000000a1', NOW = Date.parse('2026-11-26T18:00:00Z');
 const deps = (o = {}) => ({now: () => NOW, title: async id => ({agentId: id, owner: W, wallet: W, control: {root: W, fingerprint: '0xf1'}, chainOfTitle: {transfers: []}}),
-  sendCheck: async () => ({verdict: 'UNKNOWN', why: 'never seen'}), listed: () => null, firstFunding: async () => ({from: '0x00000000000000000000000000000000000000f9', block: 1, at: '2026-11-01T00:00:00Z'}),
+  sendCheck: async () => ({verdict: 'UNKNOWN', why: 'never seen'}), listed: () => null, holder: async () => ({allowed: true}), firstFunding: async () => ({from: '0x00000000000000000000000000000000000000f9', block: 1, at: '2026-11-01T00:00:00Z'}),
   hey: async () => ({slug: 'acme', researchLevel: 'VERIFIED_BUILDER', ships: [{}], url: 'https://heyresearch.xyz/project/acme'}), ...o});
 
 test('args', () => {
@@ -56,7 +56,7 @@ test('plain ?address= checks every agent the wallet holds', async () => {
 test('a slow source marks its check unavailable instead of hanging', async () => {
   const t0 = Date.now();
   const r = await relayCheck({agentId: 9, wallet: W, leg: 'security'}, deps({firstFunding: () => new Promise(() => {})}));
-  assert.ok(Date.now() - t0 < 12000); assert.match(JSON.stringify(r.checks[2].firstFunding), /did not answer/);
+  assert.equal(r.eligible, false); assert.equal(r.checks[2].pass, false); assert.ok(Date.now() - t0 < 27000); assert.match(JSON.stringify(r.checks[2].firstFunding), /did not answer/);
 });
 
 test('relay 2 legs (lookup, bug) are accepted without a project', () => {
@@ -79,4 +79,48 @@ test('holder line: short wallets get the buy_jazz way in; relay tools only ever 
 test('a slow holder read is unknown (null + retry), never a no', async () => {
   const r = await relayCheckAddress({address: W}, deps({title: async () => ({agents: []}), holder: () => new Promise(() => {})}));
   assert.equal(r.entry.allowed, null); assert.equal(r.entry.retry, true);
+});
+
+test('standalone and address verdicts require positive holder eligibility', async () => {
+  for (const holder of [async () => ({allowed: false}), async () => ({allowed: null}), async () => { throw Error('offline'); }]) {
+    const d = deps({holder, title: async x => typeof x === 'object' ? {agents: [{agentId: 9}]} : {owner: W}});
+    const single = await relayCheck({agentId: 9, wallet: W}, d);
+    assert.equal(single.eligible, false);
+    assert.equal(single.checks.at(-1).pass, false);
+    assert.equal(single.checks.at(-1).why, single.entry.why);
+    const byAddress = await relayCheckAddress({address: W}, d);
+    assert.equal(byAddress.eligible, false);
+    assert.equal(byAddress.agents[0].eligible, false);
+  }
+});
+
+test('first funding distinguishes missing scan results from a complete empty scan', async () => {
+  for (const result of [[null], []]) {
+    const scan = () => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6000000'] : result);
+    await assert.rejects(scan, /scan incomplete/);
+    const r = await relayCheck({agentId: 9, wallet: W}, deps({firstFunding: scan}));
+    assert.equal(r.eligible, false);
+    assert.match(r.checks[2].why, /Try again/);
+  }
+  const scan = () => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6000000'] : [[]]);
+  const sparse = new Array(2);
+  sparse[1] = [];
+  await assert.rejects(() => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6800000'] : sparse), /scan incomplete/);
+  assert.equal(await scan(), null);
+  assert.equal((await relayCheck({agentId: 9, wallet: W}, deps({firstFunding: scan}))).eligible, true);
+});
+
+test('address checks share the pending holder read and surface a funding retry', async () => {
+  let releaseHolder;
+  const holder = new Promise(resolve => { releaseHolder = resolve; });
+  let holderReads = 0;
+  const r = await relayCheckAddress({address: W}, deps({
+    title: async x => typeof x === 'object' ? {agents: [{agentId: 9}, {agentId: 10}]} : {owner: W},
+    holder: () => { holderReads++; return holder; },
+    firstFunding: async () => { releaseHolder({allowed: true}); throw Error('offline'); }
+  }));
+  assert.equal(holderReads, 1);
+  assert.equal(r.holder.allowed, true);
+  assert.equal(r.eligible, false);
+  assert.equal(r.retry, true);
 });

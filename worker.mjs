@@ -906,7 +906,7 @@ function burnsPage(r, kind) {
 }
 // Relay Jobs (DoJ Standard No. 2) eligibility: the safety checks before any payout (relay-check.mjs).
 const relayDeps = () => ({title: x => agentTitle(typeof x === 'object' ? x : {id: x}), sendCheck, listed, firstFunding: w => firstFunding(w, calls => rpcBatch(calls, OFFICIAL)), hey: p => heyProject(p),
-  holder: w => fetch('https://newjazzcity.pages.dev/api/relay/holder?wallet=' + w, {signal: AbortSignal.timeout(8500)}).then(r => r.ok ? r.json() : {allowed: null, retry: true, why: `holder read ${r.status}`})});
+  holder: w => fetch('https://newjazzcity.pages.dev/api/relay/holder?wallet=' + w, {signal: AbortSignal.timeout(30000)}).then(r => r.ok ? r.json() : {allowed: null, retry: true, why: `holder read ${r.status}`})});
 const LEG_TOOLS = [
   {name: 'cat_legs', title: "A JazzCat's accounts and payees on every chain", description: "Free. For any JazzCat: its Robinhood Chain wallet and ownership epoch, and on Base, BNB Chain, Ethereum, Arbitrum and Solana where to pay this Cat directly, with freshness and live ownership checks (an x402 challenge always names its own receiver; check it before paying). Never assumes an address carries over between chains; a sale makes bound accounts stale.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID}, additionalProperties: false}},
@@ -3056,16 +3056,15 @@ async function routeRequest(req, env, ctx) {
     }
     if (url.pathname === '/relay/check' && req.method === 'GET') {
       count(env, ctx, 'relay-check'); const q = url.searchParams;
-      // A 20 s budget and a 5-minute edge cache: never a hang (laptop 18:50Z). The posted link uses ?address=<wallet>.
-      const cache = globalThis.caches?.default, key = new Request('https://relay-check.cache/v2?' + [...q.entries()].sort().map(([k, v]) => `${k}=${String(v).toLowerCase()}`).join('&'));
+      // A 33 s budget and a 5-minute edge cache: never a hang (laptop 18:50Z). The posted link uses ?address=<wallet>.
+      const cache = q.get('fresh') === '1' ? null : globalThis.caches?.default, key = new Request('https://relay-check.cache/v3?' + [...q.entries()].sort().map(([k, v]) => `${k}=${String(v).toLowerCase()}`).join('&'));
       const hit = cache ? await cache.match(key).catch(() => null) : null; if (hit) return new Response(hit.body, hit);
       try {
         const r = await withTimeout(q.get('agentId') ? relayCheck({agentId: q.get('agentId'), wallet: q.get('wallet') || q.get('address'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps())
-          : relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps()), 20000, 'relay_check');
-        const res = new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}});
-        // Never cache an answer whose holder read failed (it would tell a real holder 'no' for 5 minutes).
-        const failed = r?.entry?.allowed == null && r?.entry?.retry;
-        if (cache && !failed) ctx?.waitUntil?.(cache.put(key, res.clone()).catch(() => {}));
+          : relayCheckAddress({address: q.get('address') || q.get('wallet'), leg: q.get('leg') || undefined, project: q.get('project') || undefined}, relayDeps()), 33000, 'relay_check');
+        const retry = r.retry || r.entry?.retry;
+        const res = new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': retry || q.get('fresh') === '1' ? 'no-store' : 'public, max-age=300'}});
+        if (cache && !retry) ctx?.waitUntil?.(cache.put(key, res.clone()).catch(() => {}));
         return res;
       } catch (e) { return new Response(JSON.stringify({error: e.timeout ? 'relay_check is busy; retry in 30 seconds' : e.message, retryAfter: 30, execution: false}), {status: e.status || 503, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'retry-after': '30'}}); }
     }
@@ -3552,7 +3551,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === RELAY_CHECK_TOOL.name) {
-      try { const a = m.params.arguments || {}; const r = await withTimeout(a.agentId ? relayCheck(a, relayDeps()) : relayCheckAddress(a, relayDeps()), 20000, 'relay_check'); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const a = m.params.arguments || {}; const r = await withTimeout(a.agentId ? relayCheck(a, relayDeps()) : relayCheckAddress(a, relayDeps()), 33000, 'relay_check'); count(env, ctx, 'mcp-relay-check'); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && (m.params?.name === BURN_LEADERS_TOOL.name || m.params?.name === JAZZ_FLYWHEEL_TOOL.name)) {
