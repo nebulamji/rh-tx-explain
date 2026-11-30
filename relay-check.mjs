@@ -6,7 +6,12 @@
 import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
 import {lookalike} from './lookalike.mjs';
 // Every read has a time budget: a slow source marks its check unavailable instead of hanging the answer.
-export const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(Error(`${label} did not answer within ${ms / 1000}s; retry`), {timeout: true})), ms))]);
+export const withTimeout = (p, ms, label) => {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => {
+    timer = setTimeout(() => rej(Object.assign(Error(`${label} did not answer within ${ms / 1000}s; retry`), {timeout: true})), ms);
+  })]).finally(() => clearTimeout(timer));
+};
 
 export const JUDGE = '0xf4ddab4ad61ab96ca6361326fde48a567da6f81f';
 export const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
@@ -50,31 +55,40 @@ export function relatedParty(addr, extra = []) {
  * firstFunding(wallet) -> {from, block, at, tx}|null; hey(project) -> HEY project or builder JSON|null; now() -> ms.
  */
 // New Jazz City's own relays are for holders (KB 19:05Z): the holder line, with the way there when the wallet is short.
+const readHolder = (wallet, deps) => withTimeout(Promise.resolve().then(() => deps.holder(wallet)), 31000, 'holder read')
+  .then(h => h && typeof h.allowed === 'boolean' && !h.retry ? h : {allowed: null, retry: true, why: h?.why || 'Holder eligibility could not be verified. Try again shortly.'})
+  .catch(() => ({allowed: null, retry: true, why: 'Holder eligibility could not be verified. Try again shortly.'}));
+const readFunding = (wallet, deps) => withTimeout(Promise.resolve().then(() => deps.firstFunding(wallet)), 23000, 'first-funding read')
+  .catch(e => ({error: e?.message || 'Funding source unavailable'}));
 const entryLine = h => h.allowed == null ? {allowed: null, retry: true, why: h.why || 'holder read did not answer; retry'} : h.allowed ? {allowed: true, as: h.label || h.kind, how: 'GET https://newjazzcity.pages.dev/api/relay/message (a Sign-In with Ethereum message that cannot move funds), sign it, POST /api/relay/enter {nonce, signature}'}
   : {allowed: false, why: h.why || 'Bounty entry is for holders.', ...(h.getThere ? {getThere: h.getThere} : {})};
 /** Plain ?address= (no agentId): check the wallet against each ERC-8004 agent it holds or acts as (at most 5). */
 export async function relayCheckAddress(args, deps) {
   const wallet = String(args.address || args.wallet || '');
   if (!ADDR.test(wallet)) throw Object.assign(Error('address is the full 0x wallet.'), {status: 400});
+  const holderRead = readHolder(wallet.toLowerCase(), deps);
   const t = await withTimeout(deps.title({address: wallet}), 9000, 'agent lookup').catch(e => ({error: e.message}));
   const ids = Array.isArray(t?.agents) ? t.agents.map(a => Number(a.agentId)).filter(Number.isSafeInteger).slice(0, 3) : [];
-  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: null, retry: true, why: `${e.message}: the site decides at entry; or GET https://newjazzcity.pages.dev/api/relay/holder?wallet=${wallet}`})) : null;
+  const fundingRead = ids.length ? readFunding(wallet.toLowerCase(), deps) : null;
+  const [holder, results] = await Promise.all([holderRead, Promise.all(ids.map(agentId =>
+    checkAgent({agentId, wallet, leg: args.leg || 'settlement', project: args.project}, deps, holderRead, fundingRead)))]);
   const hl = holder ? {holder, entry: entryLine(holder)} : {};
-  if (!ids.length) return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: false, agents: [], ...hl,
+  if (!ids.length) return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: false, retry: !!t?.error || holder.retry === true, agents: [], ...hl,
     why: t?.error ? `Agent lookup unavailable: ${t.error}` : 'No ERC-8004 agent on Robinhood Chain for this wallet: register one (identity is check 1).',
     params: 'GET /relay/check?agentId=<ERC-8004 id>&wallet=0x…&leg=integration|security|settlement&project=<HEY slug>; or ?address=0x… to check every agent the wallet holds.'};
-  const results = await Promise.all(ids.map(agentId => relayCheck({agentId, wallet, leg: args.leg || 'settlement', project: args.project}, {...deps, holder: null})));
-  return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: results.some(r => r.eligible), agents: results, ...hl,
+  return {schema: 'doj-relay-check/v1', wallet: wallet.toLowerCase(), eligible: results.some(r => r.eligible), retry: results.some(r => r.retry), agents: results, ...hl,
     params: 'Pass agentId (and leg, and project for integration) to check one agent.'};
 }
 
-export async function relayCheck(args, deps) {
+export const relayCheck = (args, deps) => checkAgent(args, deps);
+
+async function checkAgent(args, deps, holderRead, fundingRead) {
   const {agentId, wallet, leg, project} = parseRelayArgs(args);
   const now = deps.now ? deps.now() : Date.now();
-  const [title, funding, hey] = await Promise.all([
+  const [title, funding, hey, holder] = await Promise.all([
     withTimeout(deps.title(agentId), 9000, 'agent title').catch(e => ({error: e.message, status: e.status})),
-    withTimeout(deps.firstFunding(wallet), 9000, 'first-funding read').catch(e => ({error: e.message})),
-    leg === 'integration' ? withTimeout(deps.hey(project), 7000, 'HEY Research').catch(e => ({error: e.message})) : null]);
+    fundingRead ?? readFunding(wallet, deps),
+    leg === 'integration' ? withTimeout(deps.hey(project), 7000, 'HEY Research').catch(e => ({error: e.message})) : null, holderRead ?? readHolder(wallet, deps)]);
   // Payout wallet safety without a history scan: not on the poisoner blocklist and not a look-alike of any of our wallets.
   const ours = [...PROJECT_WALLETS, ...INFRA_WALLETS, ...CITY_RELATED];
   const alike = ours.find(o => o !== wallet && lookalike(wallet, o));
@@ -101,10 +115,11 @@ export async function relayCheck(args, deps) {
   const ownerAddrs = title && !title.error ? [title.owner, title.wallet, title.control?.root].filter(Boolean) : [];
   const rel = [wallet, ...ownerAddrs].map(a => [a, relatedParty(a)]).find(([, r]) => r);
   const house = BRAINCHAIN_HOUSE.agents.includes(agentId);
-  const funder = funding && !funding.error ? funding.from : null;
+  const fundingUnavailable = funding !== null && (!ADDR.test(funding?.from || '') || !!funding.error);
+  const funder = fundingUnavailable ? null : funding?.from;
   const funderRel = funder ? relatedParty(funder) : null;
-  const notUs = {check: 2, name: 'not us, not one farmer', pass: !rel && !house && !funderRel,
-    why: house ? 'BrainChain house agent: BrainChain doesn\'t judge its own agents.' : rel ? `${rel[0]} is a ${rel[1]}.` : funderRel ? `Funded by ${funder} (${funderRel}).` : 'Not a related party.',
+  const notUs = {check: 2, name: 'not us, not one farmer', pass: !rel && !house && !funderRel && !fundingUnavailable,
+    why: house ? 'BrainChain house agent: BrainChain doesn\'t judge its own agents.' : rel ? `${rel[0]} is a ${rel[1]}.` : funderRel ? `Funded by ${funder} (${funderRel}).` : fundingUnavailable ? 'First USDG funding could not be verified. Try again shortly.' : 'Not a related party.',
     firstFunding: funding?.error ? {error: funding.error} : funding || null,
     cluster: 'At payout, entrants whose first funding came from the same source within 7 days count as one entrant (one payout).'};
 
@@ -117,10 +132,11 @@ export async function relayCheck(args, deps) {
       why: hey?.error ? `HEY did not answer: ${hey.error}` : !hey ? 'Not on HEY Research.' : lvl === 'VERIFIED_BUILDER' ? 'Verified Builder on HEY Research.' : ships > 0 ? 'Counted ships on HEY Research.' : 'Listed on HEY Research without a counted ship yet.'};
   }
 
-  const checks = [identity, payee, notUs, ...(builder ? [builder] : [])];
-  const holder = deps.holder ? await withTimeout(deps.holder(wallet), 9000, 'holder read').catch(e => ({allowed: null, retry: true, why: `${e.message}: the site decides at entry; or GET https://newjazzcity.pages.dev/api/relay/holder?wallet=${wallet}`})) : null;
+  const holderCheck = {check: 0, name: 'holder eligibility', pass: holder.allowed === true,
+    why: holder.allowed === true ? 'The entering wallet passes the holder gate.' : entryLine(holder).why};
+  const checks = [identity, payee, notUs, ...(builder ? [builder] : []), holderCheck];
   return {schema: 'doj-relay-check/v1', standard: 'New Jazz City bounty safety checks', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
-    eligible: checks.every(c => c.pass), checks, ...(holder ? {holder, entry: entryLine(holder)} : {}),
+    eligible: checks.every(c => c.pass), retry: fundingUnavailable || holder.retry === true || (!!title?.error && title.status !== 404) || !!hey?.error, checks, ...(holder ? {holder, entry: entryLine(holder)} : {}),
     payout: {escrow: 'Bull agreement on Robinhood Chain', payer: JOBS_POOL, payee: wallet, conditions: [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}],
       rule: 'Released only after New Jazz City\'s judge attests at the end of a 48-hour check window (wash and self-deal checks, account-age and follower floors on reach, fingerprint unchanged since entry).'},
     later: ['security findings: triaged with x402fi × HEY, paid after the fix is public', 'grade fee (0.25) at grading', 'ties and raffles drawn from a future block hash named in advance', 'the payout executor is red-teamed before the pool grows'],
@@ -131,14 +147,17 @@ export async function relayCheck(args, deps) {
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export async function firstFunding(wallet, rpc, {fromBlock = 100_000_000} = {}) {
   const [headHex] = await rpc([['eth_blockNumber', []]]), head = Number(headHex);
+  if (!/^0x[0-9a-f]+$/i.test(headHex) || !Number.isSafeInteger(head) || head < fromBlock) throw Error('First-funding block height unavailable');
   const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0'), hex = n => '0x' + n.toString(16);
   const wins = []; for (let b = fromBlock; b <= head; b += 9_000_000) wins.push([b, b + 8_999_999 >= head ? 'latest' : hex(b + 8_999_999)]);
   const res = await rpc(wins.map(([b, z]) => ['eth_getLogs', [{address: USDG, fromBlock: hex(b), toBlock: z, topics: [TRANSFER, null, pad(wallet)]}]]));
-  const logs = res.flatMap(x => x || []);
+  if (res.length !== wins.length || !wins.every((_, i) => Array.isArray(res[i]))) throw Error('First-funding log scan incomplete');
+  const logs = res.flat();
   if (!logs.length) return null;
   const l = logs.reduce((a, x) => Number(BigInt(x.blockNumber)) < Number(BigInt(a.blockNumber)) ? x : a);
   const [blk] = await rpc([['eth_getBlockByNumber', [l.blockNumber, false]]]);
-  return {from: '0x' + l.topics[1].slice(26), block: Number(BigInt(l.blockNumber)), at: blk ? new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString() : null, tx: l.transactionHash, asset: 'USDG'};
+  if (!/^0x[0-9a-f]+$/i.test(blk?.timestamp)) throw Error('First-funding block timestamp unavailable');
+  return {from: '0x' + l.topics[1].slice(26), block: Number(BigInt(l.blockNumber)), at: new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString(), tx: l.transactionHash, asset: 'USDG'};
 }
 // HEY Research, read through its public API: a slug's project page data, or a token's builder record.
 export async function heyProject(project, fetcher = (...a) => globalThis.fetch(...a)) {
