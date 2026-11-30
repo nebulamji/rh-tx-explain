@@ -6,6 +6,8 @@
 // (charts:backfill:<pool>, charts:cat:<n>) or, for any other coin, from the pool's own last 24 h of swaps.
 // Read only: chain reads, DexScreener's public pairs API for pool names. Holds no keys, moves nothing, signs nothing.
 // Chart data, not copy: no price or returns talk belongs in captions built on it.
+import {fakeToken} from './fake-tokens.mjs';
+import {skeleton} from './lookalike.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
@@ -77,7 +79,10 @@ export function bucket(t, tf) {
 
 // One swap log → the trader's side of it (positive = the trader received that token) and the pool price after it.
 export function decodeSwap(log) {
-  const t0 = log.topics[0], w = words(log.data);
+  const t0 = log?.topics?.[0], w = typeof log?.data === 'string' && /^0x([0-9a-fA-F]{64})*$/.test(log.data) ? words(log.data) : [];
+  // Topic-only reads can match any contract that emits the same event name: a log without the expected layout is skipped.
+  const need = {[TOPIC.v4]: [6, 3], [TOPIC.v3]: [5, 3], [TOPIC.v2]: [4, 3]}[t0];
+  if (!need || w.length < need[0] || (log.topics || []).length < need[1] || (t0 === TOPIC.v4 && !/^0x[0-9a-fA-F]{64}$/.test(log.topics[1]))) return null;
   if (t0 === TOPIC.v4) return {kind: 'v4', pool: log.topics[1].toLowerCase(), a0: s256(w[0]), a1: s256(w[1]), sp: u256(w[2])};
   if (t0 === TOPIC.v3) return {kind: 'v3', pool: log.address.toLowerCase(), a0: -s256(w[0]), a1: -s256(w[1]), sp: u256(w[2])};
   if (t0 === TOPIC.v2) return {kind: 'v2', pool: log.address.toLowerCase(), a0: u256(w[2]) - u256(w[0]), a1: u256(w[3]) - u256(w[1]), sp: null};
@@ -135,8 +140,11 @@ export function interp(anchors) {
     return a[a.length - 1][1];
   };
 }
+// A fake: the City blocklist names it, or its ticker reads as one of ours or a partner's (invisible and look-alike
+// characters dropped, the shared skeleton) at another contract. Same rule as every holder-facing read (fake-tokens.mjs).
 export function lookalike(symbol, address) {
-  const o = OFFICIAL[String(symbol || '').toUpperCase().replace(/^\$/, '')];
+  if (fakeToken(address, 'robinhood', {symbol})) return true;
+  const o = OFFICIAL[skeleton(String(symbol || '')).replace(/^\$/, '')];
   return !!o && o !== address;
 }
 // Trending: per pool, 5-minute buckets of [swaps, usd, firstPrice, lastPrice] over 24 h.
@@ -175,11 +183,13 @@ export class ChartsLive {
 
   async load() {
     const st = this.ctx.storage;
+    this.upTo = new Map(); this.lag = new Set(); this.used = new Map();
     this.tracked = new Set((await st.get('tracked')) || []);   // the first alarm seeds $JAZZ, WETH and the partner coins with history
     for (const [k, v] of Object.entries((await st.get('meta')) || {})) this.meta.set(k, v);
     for (const [k, v] of Object.entries((await st.get('tokenPool')) || {})) this.tokenPool.set(k, v);
     for (const p of this.tracked) {
-      const got = await st.get([...Object.keys(TF).map(tf => `c:${p}:${tf}`), 't:' + p]);
+      const got = await st.get([...Object.keys(TF).map(tf => `c:${p}:${tf}`), 't:' + p, 'u:' + p]);
+      if (got.get('u:' + p) != null) this.upTo.set(p, got.get('u:' + p));
       const c = {};
       for (const tf of Object.keys(TF)) { const v = got.get(`c:${p}:${tf}`); if (v) c[tf] = v; }
       this.candles.set(p, c);
@@ -189,7 +199,6 @@ export class ChartsLive {
     // Where the live reader stopped, and per pool the last block folded into its saved candles: a restart resumes there,
     // never re-counting a saved swap and never leaving a hole.
     this.cursor = (await st.get('cursor')) || 0;
-    this.upTo = new Map(Object.entries((await st.get('upTo')) || {}));
   }
 
   async persist(force = false) {
@@ -204,11 +213,11 @@ export class ChartsLive {
       const g = {};
       for (const [tf, list] of Object.entries(this.candles.get(p) || {})) g[`c:${p}:${tf}`] = list.map(trim);
       if (this.trades.has(p)) g['t:' + p] = this.trades.get(p);
+      g['u:' + p] = this.upTo.get(p) ?? null;   // the block these candles are complete through, in the same write
       groups.push(g);
     }
     this.dirty.clear();
     for (let i = 0; i < groups.length; i += 10) await st.put(Object.assign({}, ...groups.slice(i, i + 10)));
-    puts.upTo = Object.fromEntries(this.upTo);
     puts.cursor = this.cursor;
     puts.tracked = [...this.tracked];
     puts.meta = Object.fromEntries([...this.meta].filter(([, m]) => !m.unknown));
@@ -246,7 +255,7 @@ export class ChartsLive {
     if (head - from > WINDOW) {
       // After a pause: every tracked pool catches up from its own swaps (exact), chain-wide trending restarts here.
       this.gap = {from, to: head - WINDOW};
-      for (const pool of this.tracked) { try { await this.catchUp(pool, head - WINDOW); } catch (e) { this.lastError = `catch-up ${pool}: ${String(e.message).slice(0, 100)}`; } }
+      for (const pool of this.tracked) this.lag.add(pool);
       from = head - WINDOW;
     }
     const range = {fromBlock: hex(from), toBlock: hex(head)};
@@ -256,23 +265,41 @@ export class ChartsLive {
     const at = interp([[from, Number(BigInt(h0.timestamp))], [head, Number(BigInt(h1.timestamp))]]);
     const logs = [...l4, ...l3, ...l2].sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber)) || Number(BigInt(a.logIndex) - BigInt(b.logIndex)));
     this.since ??= Math.floor(at(from));
-    for (const l of logs) this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))));
+    for (const l of logs) { try { this.take(l, Math.floor(at(Number(BigInt(l.blockNumber))))); } catch { /* one bad log never holds the cursor */ } }
     this.cursor = head;
-    for (const pool of this.tracked) if ((this.upTo.get(pool) ?? 0) < head) this.upTo.set(pool, head);
+    for (const pool of this.tracked) if (!this.lag.has(pool) && (this.upTo.get(pool) ?? 0) < head) this.upTo.set(pool, head);
+    // A pool behind its mark (a pause, a failed read) catches up from its own swaps; until then live trades skip it, so
+    // the repair can't count anything twice. Five a tick.
+    for (const pool of [...this.lag].slice(0, 5)) {
+      try { await this.catchUp(pool, head); this.lag.delete(pool); } catch (e) { this.lastError = `catch-up ${pool}: ${String(e.message).slice(0, 100)}`; }
+    }
+    this.evict();
     await this.resolve();
     this.pushPeriodic().catch(() => {});
   }
 
   // One tracked pool's own swaps from its last folded block to `to`, folded as history (never counted as live trending).
+  // Read first, fold after: a failed read changes nothing and the pool stays behind its mark to try again.
   async catchUp(pool, to) {
     const m = this.meta.get(pool), from = (this.upTo.get(pool) ?? to) + 1;
     if (!m || m.unknown || from > to) return;
     const logs = await this.poolLogs(m.kind === 'v4' ? {address: PM, topics: [TOPIC.v4, pool]} : {address: pool, topics: [TOPIC[m.kind]]}, from, to);
-    if (logs.length) {
-      const at = await this.anchors(from, to);
-      for (const l of logs) this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false});
+    const at = logs.length ? await this.anchors(from, to) : null;
+    for (const l of logs) { try { this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, repair: true}); } catch { /* skip a bad log */ } }
+    this.upTo.set(pool, to); this.dirty.add(pool);
+  }
+
+  // Pools nobody has asked for in 6 hours stop being read live (their saved history stays and resumes on the next ask).
+  evict() {
+    const now = this.now();
+    if (now - (this.lastEvict || 0) < 60_000) return;
+    this.lastEvict = now;
+    const watched = new Set([...this.sockets.values()].flatMap(sub => [...sub.pools]));
+    const seeds = new Set([JAZZ_POOL, WETH_POOL, ...Object.values(PARTNERS).map(a => this.tokenPool.get(a)?.pool).filter(Boolean)]);
+    for (const pool of this.tracked) {
+      if (seeds.has(pool) || watched.has(pool) || now - (this.used.get(pool) || 0) < 6 * 3600_000) continue;
+      this.tracked.delete(pool); this.candles.delete(pool); this.trades.delete(pool); this.lag.delete(pool);
     }
-    this.upTo.set(pool, to);
   }
 
   // Block times across a range: a header every 20,000 blocks (~40 minutes), straight line between.
@@ -298,7 +325,7 @@ export class ChartsLive {
     return null;
   }
 
-  take(l, t, {live = true, into = null} = {}) {
+  take(l, t, {live = true, into = null, repair = false} = {}) {
     const s = decodeSwap(l);
     if (!s) return;
     const m = this.meta.get(s.pool);
@@ -306,7 +333,7 @@ export class ChartsLive {
     if (!m) { if (!this.wanted.has(s.pool)) this.wanted.set(s.pool, {kind: s.kind, n: 0}); this.wanted.get(s.pool).n++; return tally(0, null); }
     if (m.unknown) return tally(0, null);
     const block = Number(BigInt(l.blockNumber));
-    if (!into && this.tracked.has(s.pool) && block <= (this.upTo.get(s.pool) ?? -1)) return;   // already in the saved candles
+    if (!into && this.tracked.has(s.pool) && (block <= (this.upTo.get(s.pool) ?? -1) || (!repair && this.lag.has(s.pool)))) { tally(0, null); return; }
     if (s.pool === WETH_POOL && live) { const p = price01(m, s); if (p) this.ethUsd = p; }
     const x = trade(m, s, live ? this.ethUsd : this.ethAt(t));
     if (!x) return tally(0, null);
@@ -387,6 +414,7 @@ export class ChartsLive {
   // built off to the side, caught up to the live cursor, and switched on in one synchronous step, so no live trade is lost
   // or counted twice while it loads.
   track(pool) {
+    this.used.set(pool, this.now());
     if (this.tracked.has(pool)) return Promise.resolve();
     this.tracking ??= new Map();
     if (!this.tracking.has(pool)) this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));
@@ -405,7 +433,12 @@ export class ChartsLive {
     try { back = this.env.USAGE ? await this.env.USAGE.get('charts:backfill:' + pool, 'json') : null; } catch { back = null; }
     const into = {candles: this.candles.get(pool) || {}, trades: this.trades.get(pool) || []};
     let upTo;
-    if (back?.candles && back.upToBlock) { into.candles = JSON.parse(JSON.stringify(back.candles)); into.trades = back.trades || []; upTo = back.upToBlock; }
+    // An evicted pool's saved history comes back from storage and resumes from its own mark.
+    const saved = await this.ctx.storage.get([...Object.keys(TF).map(tf => `c:${pool}:${tf}`), 't:' + pool, 'u:' + pool]);
+    if (saved.get('u:' + pool) != null) {
+      for (const tf of Object.keys(TF)) if (saved.get(`c:${pool}:${tf}`)) into.candles[tf] = saved.get(`c:${pool}:${tf}`);
+      into.trades = saved.get('t:' + pool) || []; upTo = saved.get('u:' + pool);
+    } else if (back?.candles && back.upToBlock) { into.candles = JSON.parse(JSON.stringify(back.candles)); into.trades = back.trades || []; upTo = back.upToBlock; }
     let head = this.cursor || Number(BigInt((await rpcBatch([['eth_blockNumber', []]], this.fetch_))[0]));
     upTo ??= pool === JAZZ_POOL ? JAZZ_POOL_INIT - 1 : Math.max(0, head - SELF_BACKFILL);
     const filter = m.kind === 'v4' ? {address: PM, topics: [TOPIC.v4, pool]} : {address: pool, topics: [TOPIC[m.kind]]};
@@ -427,7 +460,9 @@ export class ChartsLive {
   // A pool's Uniswap version, read from chain: a 32-byte id is a v4 pool; a v3 pool answers fee(), a v2 pair getReserves().
   async kindOf(pool) {
     if (/^0x[0-9a-f]{64}$/.test(pool)) return 'v4';
-    const [fee, res] = await rpcBatch([['eth_call', [{to: pool, data: '0xddca3f43'}, 'latest']], ['eth_call', [{to: pool, data: '0x0902f1ac'}, 'latest']]], this.fetch_).catch(() => [null, null]);
+    // Each probe on its own: the selector a pool doesn't have reverts, and that must not hide the one it does.
+    const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], () => null);
+    const [fee, res] = await Promise.all([probe('0xddca3f43'), probe('0x0902f1ac')]);
     if (fee && fee !== '0x' && fee.length === 66) return 'v3';
     if (res && res !== '0x' && res.length >= 194) return 'v2';
     return null;
@@ -503,7 +538,8 @@ export class ChartsLive {
     }
     const price = a => (a === USDG ? 1 : a === 'ETH' || a === WETH ? this.ethUsd : this.lastPrice(a));
     const positions = Object.entries(hit.bal).map(([a, q]) => {
-      const p = price(a), cost = (back.positions || {})[a]?.cost ?? null, realized = (back.positions || {})[a]?.realized ?? 0;
+      // A cost basis with an unpriced arrival (e.g. $JAZZ received before its pool opened) is unknown, never a guess.
+      const bp = (back.positions || {})[a], p = price(a), cost = bp && !bp.unpricedMoves ? bp.cost : null, realized = bp?.realized ?? 0;
       return {token: a, amount: q, price: p ?? null, valueUsd: p != null ? q * p : null, costUsd: cost, unrealizedUsd: p != null && cost != null ? q * p - cost : null, realizedUsd: realized};
     });
     const value = positions.reduce((s, x) => s + (x.valueUsd || 0), 0);
@@ -534,7 +570,7 @@ export class ChartsLive {
     try {
       if (path === '/charts/live') return this.socket(req);
       if (path === '/charts/status') return json({block: this.cursor, liveSince: this.since, tracked: this.tracked.size, named: this.meta.size, naming: this.wanted.size,
-        pools: this.trend.size, viewers: this.sockets.size, ethUsd: this.ethUsd, lastError: this.lastError || null, gap: this.gap || null});
+        pools: this.trend.size, viewers: this.sockets.size, catchingUp: this.lag.size, ethUsd: this.ethUsd, lastError: this.lastError || null, gap: this.gap || null});
       if (path === '/charts/trending') {
         const w = {'5m': 300, '1h': 3600, '24h': 86400}[q.get('window') || '1h'];
         if (!w) return json({error: 'window is 5m, 1h or 24h'}, 400);

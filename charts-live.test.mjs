@@ -211,3 +211,42 @@ test('history is priced at its own ETH price; the live feed flags look-alikes; v
   h.doo.take(v4log(fake, 10n ** 18n, -(10n ** 6n), spFor(1, 18, 6), 5, 0), 100);
   assert.equal(sent[0].type, 'trade'); assert.equal(sent[0].lookalike, true);
 });
+
+test('round 2: a malformed log is skipped; a reverted probe never hides the other; a lagging pool repairs without double counting', async () => {
+  assert.equal(decodeSwap({topics: [TOPIC.v3, '0x', '0x'], address: '0x' + '66'.repeat(20), data: '0x' + '00'.repeat(32)}), null);
+  assert.equal(decodeSwap({topics: [TOPIC.v4, 'bad'], address: PM, data: data(1, 2, 3, 4, 5, 6)}), null);
+  const revert = {rpc: (m, p) => { if (m === 'eth_call' && p[0].data === '0xddca3f43') throw Object.assign(Error('revert'), {rpc: true}); return m === 'eth_call' ? '0x' + w(1n) + w(2n) + w(3n) : null; }, dex: () => ({pairs: []})};
+  const store = new Map();
+  const doo = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => null, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {
+    fetchImpl: async (u, init) => { const body = JSON.parse(init.body); return Response.json(body.map(c => { try { return {jsonrpc: '2.0', id: c.id, result: revert.rpc(c.method, c.params)}; } catch { return {jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}}; } })); }});
+  await doo.ready;
+  assert.equal(await doo.kindOf('0x' + '44'.repeat(20)), 'v2', 'fee() reverted, getReserves() answered');
+  const T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const a = {rpc: (m, p) => {
+    if (m === 'eth_blockNumber') return '0x' + (9000).toString(16);
+    if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + Number(BigInt(p[0]))).toString(16)};
+    if (m === 'eth_getLogs') {
+      const from = Number(BigInt(p[0].fromBlock)), to = Number(BigInt(p[0].toBlock));
+      const all = [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 2000, 0), v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 8500, 0)];
+      return p[0].address === PM ? all.filter(l => { const b = Number(BigInt(l.blockNumber)); return b >= from && b <= to; }) : [];
+    }
+    return null;
+  }, dex: () => ({pairs: []})};
+  const h = harness(a);
+  await h.doo.ready;
+  h.doo.cursor = 1000; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {}); h.doo.upTo.set(JAZZ_POOL, 1000);
+  await h.doo.tick();   // a 8,000-block pause: the pool lags, then repairs from its own swaps in the same tick
+  assert.equal(h.doo.lag.size, 0);
+  assert.equal(h.doo.trades.get(JAZZ_POOL).length, 2, 'both swaps once: the one in the pause and the one in the live window');
+  assert.equal(h.doo.upTo.get(JAZZ_POOL), 9000);
+});
+
+test('round 2: unwatched pools are evicted after 6 hours; seeds and watched pools stay', async () => {
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const old = '0x' + '88'.repeat(32), kept = '0x' + '99'.repeat(32);
+  for (const p of [old, kept, JAZZ_POOL]) { h.doo.tracked.add(p); h.doo.used.set(p, 0); }
+  h.doo.sockets.set({send() {}}, {pools: new Set([kept]), cats: new Set(), trending: false});
+  h.tick(7 * 3600_000); h.doo.evict();
+  assert.deepEqual([...h.doo.tracked].sort(), [JAZZ_POOL, kept].sort());
+});
