@@ -48,20 +48,14 @@ export async function nomadRows(fetcher, now) {
   return (await Promise.all(data.bounties.map(b => nomadRow(b, now)))).filter(Boolean);
 }
 
-// The revision a Nomad entry is pinned to. A strong ETag, when Nomad sends one, is the revision. Nomad sends none today
-// (read 11-30: cache-control no-store, no ETag, no Last-Modified), so the revision is then the approved terms hash itself,
-// "terms-<hash>": the guard is the fresh read of the bounty and the hash match just before signing. If-Match goes out only
-// with a real ETag.
-const QUOTED = /^"[\x21\x23-\x7e]{1,200}"$/, SYNTHETIC = /^"terms-[a-f0-9]{64}"$/;
-export const nomadRevision = (etag, termsHash) => QUOTED.test(etag || '') ? etag : /^[a-f0-9]{64}$/.test(termsHash || '') ? `"terms-${termsHash}"` : null;
-export const realEtag = revision => QUOTED.test(revision || '') && !SYNTHETIC.test(revision);
-
 async function currentNomad(listing, approved, fetcher) {
   return readDeadline(4500, async signal => {
     const response = await fetcher(`${NOMAD}/api/bounties/${listing}`, {redirect: 'manual', cache: 'no-store', signal});
     if (!response.ok) return null;
+    const revision = response.headers.get('etag');
+    if (!/^"[\x21\x23-\x7e]{1,200}"$/.test(revision || '')) return null;
     const row = await nomadRow((await response.json())?.bounty, Date.now());
-    return nomadEntry(row, Date.now(), approved) === listing ? nomadRevision(response.headers.get('etag'), row.termsHash) : null;
+    return nomadEntry(row, Date.now(), approved) === listing ? revision : null;
   }).catch(() => null);
 }
 
@@ -130,7 +124,7 @@ async function submitNomad(listing, wallet, at, signature, revision, fetcher) {
   try {
     return await readDeadline(7000, async signal => {
       const response = await fetcher(`${NOMAD}/api/bounties/${listing}/enter`, {
-        method: 'POST', redirect: 'manual', signal, headers: {'content-type': 'application/json', ...(realEtag(revision) ? {'if-match': revision} : {})},
+        method: 'POST', redirect: 'manual', signal, headers: {'content-type': 'application/json', 'if-match': revision},
         body: JSON.stringify({wallet, at, signature}),
       });
       if (response.status === 412) return 'terms-changed';

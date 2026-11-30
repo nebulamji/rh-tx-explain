@@ -2,7 +2,14 @@ import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
-import {NOMAD, nomadRevision, nomadRows, realEtag} from '../outside-work.mjs';
+import {NOMAD, nomadRows} from '../outside-work.mjs';
+
+// The City's own entry (one entry per Nomad account, terms pinned by laptop's approval) is pinned to the source's strong
+// ETag when Nomad sends one. Nomad sends none today (read 11-30: no-store, no ETag, no Last-Modified), so the pin is then
+// the approved terms hash, "terms-<hash>", and the guard is this fresh read and hash match right before signing.
+// Whether If-Match goes out depends on the response actually carrying an ETag, never on the revision's shape.
+// (The per-Cat consent path in outside-work.mjs keeps requiring a real ETag: its holder consent was given for If-Match.)
+export const termsRevision = termsHash => /^[a-f0-9]{64}$/.test(termsHash || '') ? `"terms-${termsHash}"` : null;
 
 const slug = /^[a-z0-9-]{1,100}$/;
 const address = /^0x[0-9a-f]{40}$/i;
@@ -27,7 +34,8 @@ export async function prepareNomadNodeEntry({listing, termsHash, revision, regis
       !address.test(registeredWallet || '') || !keyFile) throw Error('Missing approved terms or registered wallet.');
   const url = NOMAD + '/api/bounties/' + listing;
   const latest = await fetcher(url, {redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000)});
-  if (!latest.ok || nomadRevision(latest.headers.get('etag'), termsHash) !== revision) throw Error('The bounty revision could not be verified.');
+  const etag = latest.headers.get('etag'), sentEtag = strongRevision.test(etag || '');
+  if (!latest.ok || (sentEtag ? etag !== revision : termsRevision(termsHash) !== revision)) throw Error('The bounty revision could not be verified.');
   const body = await latest.json();
   const [row] = await nomadRows(async () => Response.json({bounties: [body?.bounty]}), clock());
   if (row?.termsHash !== termsHash || row.url !== NOMAD + '/bounties/' + listing) throw Error('The approved terms changed.');
@@ -44,7 +52,7 @@ export async function prepareNomadNodeEntry({listing, termsHash, revision, regis
     const digest = keccak_256(Buffer.concat([Buffer.from(`\x19Ethereum Signed Message:\n${message.length}`), message]));
     const signature = secp256k1.sign(digest, bytes, {lowS: true});
     return {
-      url: url + '/enter', method: 'POST', headers: {...(realEtag(revision) ? {'if-match': revision} : {}), 'content-type': 'application/json'},
+      url: url + '/enter', method: 'POST', headers: {...(sentEtag ? {'if-match': revision} : {}), 'content-type': 'application/json'},
       body: {wallet, at, signature: '0x' + signature.toCompactHex() + (27 + signature.recovery).toString(16)},
     };
   } finally {
