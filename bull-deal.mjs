@@ -30,7 +30,12 @@ const ADDR = /^0x[0-9a-fA-F]{40}$/;
 // Robinhood Chain are fixed here; createAgreement is
 // createAgreement((payee, asset, amount, expiry, termsHash, (kind, by, data, x)[] conditions), (fee, quoteExpiry, sig)),
 // payable with value = Bull's fee (in ETH) for a USDG deal (read from a live createAgreement, 0x26777a6d…).
-export const BULL_AGREEMENTS = '0x7ab58faae65efcf0037635382caa546eac233da6';
+// 11-30: Bull moved Robinhood Chain to its v5 contracts (GET bull.family/api/v1/trust: agreement 0x68EA…78Ed, previous
+// 0x7AB5…3DA6). v5 keeps createAgreement 0x8952f925 and this decoder reads its calldata exactly; its runtime code is Bull's
+// Basescan-verified Base v5 Agreement (0x6d24…C404, same 22,902 bytes) except Robinhood Chain's escrow 0xb051…f5F9 and
+// burner 0x5BCe…0f2c constants and the metadata hash. New plans pin v5; deals made on v4 settle on v4 (bull_release).
+export const BULL_AGREEMENTS = '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed';
+export const BULL_AGREEMENTS_V4 = '0x7ab58faae65efcf0037635382caa546eac233da6';
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const CREATE_AGREEMENT = '0x8952f925', APPROVE = '0x095ea7b3';
 export const MAX_FEE_WEI = 5n * 10n ** 16n; // 0.05 ETH: far above Bull's fee on a 10,000 USDG deal
