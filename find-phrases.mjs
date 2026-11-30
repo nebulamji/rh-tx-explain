@@ -3,6 +3,7 @@
 // first, which prepares nothing right now). A phrase here puts its tools first, in order, and adds one plain note; the
 // ranker fills the rest. A tool a phrase names that this server does not list (cat_mode until it ships) is skipped.
 // Pure: no network, no state.
+import {FIRST_ANSWER_RULES} from './njc-brief.mjs';
 
 // The house line (KB): access, never a payout. A Cat is paid for work; holding pays nothing.
 export const NO_YIELD = 'Auto mode is not staking: a Cat is paid only for work it does. Holding a Cat or $JAZZ is access, never a payout.';
@@ -13,6 +14,9 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
   'schedule when they end. Manual mode is the opposite: your own agent drives the Cat and nothing runs unless you call it.';
 
 export const PHRASES = [
+  {id: 'what-can-i-do', re: /\b(?:what can (?:(?:i|you|we) do (?:with|in|on) (?:new jazz city|(?:the )?city)|my (?:jazz)?cat do)|pair (?:my|a) (?:jazz)?cat|holder tools)\b/i,
+    tools: ['njc_self', 'cat_mode', 'cat_legs', 'cat_self'],
+    note: FIRST_ANSWER_RULES},
   {id: 'auto-mode',
     re: /\b(auto[ -]?mode|auto[ -]?pilot|enter (my|the|a|our) cats?( (in|into) (the|new jazz) city)?|send (my|the|a|our) cats? into the city|(work|run|play|enter|go)\w* .*\bfor (the next )?(\d+|[a-z]+) (days?|weeks?|hours?)|put (my|the|a|our) cats? to work|send (my|the|a|our) cats? (in)?to work|(let|have) (my|the|a) cat (work|run)|(work|works|working|run|runs|running) (on|by) (its|it's|their) own|(work|run|play|works|runs|plays|working|running) (for )?(the )?next (\d+|[a-z]+) (days?|weeks?|hours?)|while i('| a)?m away)\b/i,
     tools: ['cat_mode', 'cat_sets', 'cat_orbio', 'jobs_board', 'take_job'], note: AUTO_NOTE},

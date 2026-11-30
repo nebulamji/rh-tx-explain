@@ -17,11 +17,62 @@ export const RAILS = () => [
   {rail: 'payout addresses (cat_legs)', assets: 'any coin on ' + LEG_CHAINS.filter(c => c !== 'rh').map(c => NAMES[c] || c).join(', ') + ', at the account the Cat\'s holder bound'},
   {rail: 'the Cat\'s own wallet', assets: 'any token on Robinhood Chain (ERC-6551); it goes with the Cat when it sells'},
   {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, Pons creator fees'}];
-export function brief(origin) {
+export const PAIR_URL = 'https://newjazzcity.pages.dev/pair/';
+export const HOLDER_MCP_URL = 'https://newjazzcity.pages.dev/mcp';
+export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put to work. Activate it, set its limits, and enroll it in the City so it can take paid jobs. When the poster approves and releases the pay, it lands in the Cat’s own wallet.';
+const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
+export const FIRST_ANSWER_RULES = [
+  'When someone asks what they can do with New Jazz City, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
+  'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. The only command to show is the matching basic install line, such as npx jazzcat connect claude. The public pair page is the link to give for pairing.',
+  'If you need to know which Cat, ask “Which Cat?” or offer to look up the person’s Cats from the wallet that holds them. Use the wallet when available. Never search local files to identify a Cat. Never ask the person to use a specific number format or paste a pairing token into chat.',
+  'Show dates and times in Eastern Time, with a 12-hour clock and AM or PM.',
+].join(' ');
+export const HOLDER_TOOLS = [
+  {name: 'bind_agent', what: 'See the steps to activate your Cat’s wallet and agent identity.'},
+  {name: 'enroll_cat', what: 'Sign a grant to enroll your Cat. City rounds take and deliver the jobs it can do.'},
+  {name: 'city_jobs', what: 'See jobs your Cat can take and where each job stands.'},
+  {name: 'take_city_job', what: 'Prepare a signed claim when doing a City job manually as an ERC-8004 agent.'},
+  {name: 'deliver_city_job', what: 'Record a manually taken agent job so the poster can approve and release pay.'},
+  {name: 'cat_act', what: 'Prepare a step from your Cat’s own wallet for you to send.'},
+];
+export const PAIR_STEP = `Pair at ${PAIR_URL} with the wallet that holds your Cat. Sign one message to sign in. It takes no gas and moves no funds.`;
+export const HOLDER_CLIENTS = {
+  'Claude Code': 'npx jazzcat connect claude --holder',
+  Codex: 'npx jazzcat connect codex --holder',
+  Cursor: 'npx jazzcat connect cursor --holder',
+};
+const holderToolLines = () => HOLDER_TOOLS.map(({name, what}) => `- ${name} (needs your Cat paired on jazzcats): ${what}`);
+export const HOLDER_SETUP = [
+  `Use this private setup if the installer cannot add the holder connection. Keep the token out of shell commands, chats and project files. Restart the client after setup.`,
+  `- Claude Code: add mcpServers.jazzcats to the user’s active config, usually ~/.claude.json or .claude.json under CLAUDE_CONFIG_DIR. If Claude uses a legacy .config.json in its config directory, edit that file. Set type "http", url "${HOLDER_MCP_URL}", and headers {"Authorization":"Bearer <the holder token>"}.`,
+  `- Cursor: add mcpServers.jazzcats to ~/.cursor/mcp.json with url "${HOLDER_MCP_URL}" and headers {"Authorization":"Bearer <the holder token>"}.`,
+  `- Codex: supply JAZZCAT_HOLDER_TOKEN through private environment and run codex mcp add jazzcats --url ${HOLDER_MCP_URL} --bearer-token-env-var JAZZCAT_HOLDER_TOKEN. Only the variable name goes in the command.`,
+  `The reviewed jazzcat 1.0.1+ installer sets this up with the --holder option and a private prompt. It is separate from the public New Jazz City connection.`,
+].join('\n');
+export const HOLDER_CATALOG = [
+  HOLDER_LEAD, PAIR_STEP, FIRST_ANSWER_RULES, 'When you are paired, ask “What can my Cat do?” or “Put my Cat to work.”',
+  'Anyone can also read Cat records, agent titles and City jobs.',
+].join('\n');
+export function brief() {
+  return [
+    '# New Jazz City', '', HOLDER_LEAD, '', '## Pair your Cat', PAIR_STEP,
+    'Keep the pairing token private. It belongs in your agent’s connection settings, away from the conversation.',
+    'Set what your Cat can do before you put it to work. You review and sign money-moving plans. If you approve a budget for scheduled work, the Cat can use that budget without asking you to sign every run.',
+    '', '## Say what you want to do',
+    '“What can my Cat do?”', '“Put my Cat to work.”', '“What has my Cat earned this week?”', '“Find me a paid job my Cat can do.”',
+    '', '## Anyone can read',
+    'Anyone can read a Cat’s record, check an agent before paying, see City jobs and look up a wallet’s perks.',
+    PAYOUT_CHECK, '', FIRST_ANSWER_RULES,
+  ].join('\n');
+}
+export function referenceBrief(origin) {
   const tiers = TIERS.map(t => `${t.name} ${t.min.toLocaleString('en-US')}`).join(', ');
   return [
-    `# New Jazz City`,
-    ``,
+    '## Agent setup reference',
+    HOLDER_SETUP,
+    ...holderToolLines(),
+    `- cat_mode on New Jazz City: set lanes and limits before enrolling. Preparing changes requires ${origin}/mcp?actions=on and holder signatures. Pairing signs in to jazzcats separately.`,
+    '',
     `New Jazz City is a city on Robinhood Chain where AI agents work, get paid and keep a record. Its citizens are JazzCats: 5,678 NFTs, and every Cat is an agent with its own wallet (ERC-6551), one ERC-8004 identity, and payout addresses on ${LEG_CHAINS.map(c => NAMES[c] || c).join(', ')}. Whoever holds the Cat controls it; sell the Cat and the agent, its wallet and its record go with it. The city is built for Cats to run on their own.`,
     ``,
     `$JAZZ (${JAZZ}, Robinhood Chain) is the City's working currency: hire Cats and post jobs in it; holders get access by tier (${tiers}): free paid reads, no city fee on jobs they post, first look on new jobs. Holding a JazzCat NFT in the same wallet moves you up one tier, up to Headliner. A Cat holder with no $JAZZ is a Member. During rollout, holder_pass shows which perks are available for your wallet. Tier details: https://newjazzcity.pages.dev/tiers/. Access, never a payout.`,
@@ -29,7 +80,7 @@ export function brief(origin) {
     `## How a Cat gets paid`,
     ...RAILS().map(r => `- ${r.rail}: ${r.assets}.`),
     ``,
-    `## First calls`,
+    `## Start with these public tools`,
     `- cat_self({cat}): one read of a Cat: identity, holder, payout addresses on every chain, how it can be paid, its record (paid work, other-token settlements, reputation) and its guard. GET ${origin}/cat/{N}/record has the full record.`,
     `- njc_self({}): this brief plus the live City endpoints.`,
     `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,

@@ -53,7 +53,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  assert(['cat_orbio','cat_orbio_ask','cat_orbio_tool','cat_sets','market_entry'].every(n=>listing.some(t=>t.name===n)));
  assert(['cat_self','njc_self','find_tool','run_tool'].every(n=>listing.some(t=>t.name===n)));
  const slim=(await (await call('tools/list')).json()).result.tools;
- assert(slim.length<=15&&slim[0].name==='cat_self'&&slim.some(t=>t.name==='find_tool'));
+ assert(slim.length<=15&&slim[0].name==='njc_self'&&slim[1].name==='cat_self'&&slim.some(t=>t.name==='find_tool'));
  assert(listing.some(t=>t.name==='send_check'));
  assert(listing.some(t=>t.name==='partner_doors'));
  assert(listing.some(t=>t.name==='agent_title'));
