@@ -27,7 +27,7 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   const options = {rows, candidates: [{...cat, cat: 1, house: true, priorityTier: 4}, {...cat, cat: 4, priorityTier: 2, created: now}, cat], now, current: async () => true, holder: async () => true,
     walletOf: async () => wallet, feeBps: async () => 200};
   const calls = [];
-  let rev = null;
+  let rev = null, ended = false;
   const binding = {fetch: async (url, init) => {
     const phase = url.split('/').at(-1), body = JSON.parse(init.body);
     assert.equal(body.nodeCat, 1);
@@ -39,7 +39,9 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
     assert.equal(init.redirect, 'manual');
     calls.push(phase);
     const receipt = '0x' + 'e'.repeat(64);
-    if (phase === 'award') return Response.json({confirmed: true, phase, receipt, asset: 'JAZZ', amount: '10000'});
+    if (phase === 'award') return Response.json(ended
+      ? {confirmed: true, phase, receipt, outcome: 'not-awarded'}
+      : {confirmed: true, phase, receipt, asset: 'JAZZ', amount: '10000'});
     if (phase === 'payment') {
       assert.deepEqual(body.split, {gross: '10000', fee: '200', net: '9800'});
       assert.equal(body.feeDestination, 'burn');
@@ -63,4 +65,14 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   assert.deepEqual(await outsideNodeRound(env, options), []);
   assert.deepEqual(calls, ['entry', 'work', 'hand-in', 'award', 'payment']);
   assert.equal(prizeSplit('100', 2001), null);
+  const lost = 'another-published-proof';
+  env.OUTSIDE_NODE_TERMS = JSON.stringify({[lost]: termsHash});
+  const second = {...options, rows: [{...rows[0], url: NOMAD + '/bounties/' + lost}]};
+  assert.equal((await outsideNodeRound(env, second))[0].phase, 'claim');
+  for (const phase of ['entry', 'work', 'hand-in']) {
+    assert.equal((await outsideNodeRound(env, second))[0].phase, phase);
+  }
+  ended = true;
+  assert.deepEqual(await outsideNodeRound(env, second), []);
+  assert.equal(sql.prepare('SELECT phase FROM city_node_jobs WHERE listing=?').get(lost).phase, 'closed');
 });

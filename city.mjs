@@ -240,13 +240,19 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
 
   let outsideCandidates = [], reserved = [], partnerReady = false, protectReservations = false, newWork = true;
   const nodeEnabled = !!outside && env.OUTSIDE_NODE_ENTRIES === 'on' && !!env.OUTSIDE_NODE_OPERATOR;
-  const nodeFree = reference => nodeEnabled
+  let nodeReservations = false;
+  const nodeFree = reference => nodeReservations
     ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase NOT IN ('payment','closed'))` : '';
   try {
     if (outside) { await ensureOutside(db); partnerReady = true; }
-    if (nodeEnabled) {
-      await ensureNodeClaims(db);
-      reserved = (await db.prepare("SELECT DISTINCT cat FROM city_node_jobs WHERE phase NOT IN ('payment','closed')").all()).results;
+    if (nodeEnabled) await ensureNodeClaims(db);
+    if (nodeEnabled || takers.length) {
+      try {
+        reserved = (await db.prepare("SELECT DISTINCT cat FROM city_node_jobs WHERE phase NOT IN ('payment','closed')").all()).results;
+        nodeReservations = nodeEnabled || reserved.length > 0;
+      } catch (error) {
+        if (nodeEnabled || !/no such table.*city_node_jobs/i.test(error?.message || '')) throw error;
+      }
     }
     if (takers.length) {
       reserved.push(...(await db.prepare(`SELECT DISTINCT cat FROM city_outside_entries e WHERE ${OUTSIDE_BUSY_SQL}`).all()).results);
@@ -317,7 +323,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
   }
-  if (partnerReady && newWork) {
+  if (partnerReady && newWork && nodeEnabled) {
     const candidates = env.OUTSIDE_WORK_NO_DUES === 'on' ? live.filter(c => !ended.has(c.cat)) : takers;
     const busy = new Set(reserved.map(row => row.cat));
     const bids = await db.prepare("SELECT DISTINCT b.cat FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded')").all();

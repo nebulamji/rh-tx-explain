@@ -8,6 +8,7 @@ const termsHash = /^[a-f0-9]{64}$/;
 const slug = /^[a-z0-9-]{1,100}$/;
 const prefix = NOMAD + '/bounties/';
 const stages = ['claim', 'entry', 'work', 'hand-in', 'award', 'payment'];
+const terminal = new Set(['not-awarded', 'canceled', 'expired']);
 // These launch bounties already have a separate work or payment hold.
 const assignedLaunch = new Set(['moving-day-take-your-agent-to-tokyo-kkt3', 'pay-a-stoa-agent-service-gaslessly-with--8whb',
   'give-your-agent-a-seatbelt-guard-it-with-98o7', 'get-money-past-venin-genes-2nl1']);
@@ -71,6 +72,12 @@ async function advance(db, operator, job, feeBps, current, approved, now, noDues
     ...(split ? {split, feeDestination: prize.asset === 'JAZZ' ? 'burn' : 'city', rail: 'Bull'} : {}),
   });
   if (result?.confirmed !== true || result.phase !== target || !hash.test(result.receipt || '')) return null;
+  if (target !== 'payment' && terminal.has(result.outcome)) {
+    receipts.closed = {receipt: result.receipt, outcome: result.outcome};
+    await db.prepare("UPDATE city_node_jobs SET phase='closed', receipts=?, updated=? WHERE listing=? AND phase=?")
+      .bind(JSON.stringify(receipts), now, job.listing, job.phase).run();
+    return null;
+  }
   const receipt = {receipt: result.receipt};
   if (target === 'award') {
     if (!['USDG', 'JAZZ'].includes(result.asset) || !prizeSplit(result.amount, 0)) return null;
