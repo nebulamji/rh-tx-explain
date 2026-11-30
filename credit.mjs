@@ -7,7 +7,8 @@
 //   cityJobs: released New Jazz City jobs the agent or its Cat delivered
 //   answer:   one line a lender can act on, from a published rule anyone can rerun
 // Escrows City Jobs pay out of on Robinhood Chain: Bull agreements and QHooks pay-when-done (newjazzcity-site city-db.js).
-const ESCROWS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x9b6e579dd876c364bf232d2958d7cc45937809bf']);
+// Bull v5 agreements (0x68EA…78Ed, from 11-30) joins v4's: City Jobs made after Bull's move settle there.
+const ESCROWS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed', '0x9b6e579dd876c364bf232d2958d7cc45937809bf']);
 const PRIORS = 'https://priors.trade/api/check', BULL = 'https://www.bull.family/api/v1/agents/', JOBS = 'https://newjazzcity.pages.dev/api/jobs/receipts';
 const RULE = 'unsecured limit = min(50, 5 USDG per loan repaid on time on Priors + 10% of 30-day income from outside payers on Robinhood Chain, Base and Solana), for 7 days; 0 after any default';
 const get = (u, ms = 12000) => fetch(u, {headers: {accept: 'application/json', 'user-agent': 'newjazzcity-credit/1'}, signal: AbortSignal.timeout(ms)})
