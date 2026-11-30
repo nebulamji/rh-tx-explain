@@ -26,6 +26,8 @@ export const FIRST_ANSWER_RULES = [
   'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic install command is for public reads.',
   'If you need to know which Cat, ask “Which Cat?” or offer to look up the person’s Cats from the wallet that holds them. Use the wallet when available. Never search local files to identify a Cat. Never ask the person to use a specific number format or paste a pairing token into chat.',
   'Show dates and times in Eastern Time, with a 12-hour clock and AM or PM.',
+  'Use the current private preferences from the paired holder connection before helping the holder plan Cat work, calls, launches or other Cat actions. Keep them private and out of tool arguments, job submissions, and transactions. Preferences do not authorize an action.',
+  'If the holder wants all their Cats to work, check whether the City’s verified one-signature jobs plan is available before offering it. If unavailable, say so. Never ask them to sign separately for each Cat.',
 ].join(' ');
 export const HOLDER_TOOLS = [
   {name: 'bind_agent', what: 'See the steps to activate your Cat’s wallet and agent identity.'},

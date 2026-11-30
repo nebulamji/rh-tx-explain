@@ -152,3 +152,76 @@ test('review round 4: an unreadable enrollment list is unknown, never manual; sc
   const ok = await catMode({cat: 1, mode: 'auto', sets: [{set: 'pulse', every: 'daily', args: {query: 'a'}}, {set: 'token', every: 'weekly', args: {}}]}, city({enrolled: true, schedules: two}).deps);
   assert.deepEqual(ok.change.steps.map(x => x.id), ['modes', 'autoplay:token'], 'one already running, one new: fits');
 });
+
+test('all Cats mode uses one wallet signature and never loops through per-Cat endpoints', async () => {
+  const {isActionCall} = await import('./worker.mjs');
+  assert.equal(isActionCall('cat_mode', {all: true, mode: 'auto'}), true);
+  const deadline = new Date(Date.now() + 120_000).toISOString();
+  const urls = [], deps = {site: async url => {
+    urls.push(url);
+    const catIds = Array.from({length: 15}, (_, index) => index + 1);
+    return {holder: HOLDER, cats: 15, catIds, planVersion: 2,
+      message: `Put these JazzCats to work: ${catIds.map(id => '#' + id).join(', ')}.`,
+      until: '2026-12-30', signBefore: deadline, nonce: 'fixture'};
+  }};
+  const link = await catMode({all: true, mode: 'auto'}, deps);
+  assert.equal(link.signatures, undefined);
+  assert.equal(link.link, undefined);
+  assert.match(link.next, /Which wallet/);
+  assert.equal(urls.length, 0);
+  const plan = await catMode({all: true, mode: 'auto', holder: HOLDER}, deps);
+  assert.equal(plan.cats, 15);
+  assert.equal(plan.signatures, 1);
+  assert.equal(plan.sign, undefined, 'only the Pages wallet interface builds the signing request');
+  assert.match(plan.next, /sign once/);
+  assert.deepEqual(urls, ['/api/city/activate?holder=' + HOLDER]);
+  await assert.rejects(catMode({all: true, cat: 1, mode: 'auto'}, deps), /without an individual Cat/);
+  const phrase = (await import('./find-phrases.mjs')).PHRASES.find(p => p.re.test('Put all my Cats to work'));
+  assert.equal(phrase.id, 'all-cats-work');
+  assert.ok(phrase.re.test('Put all of my Cats to work'));
+  const legacy = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({cats: 15, message: 'old'})});
+  assert.match(legacy.error, /Cat list could not be verified/);
+  assert.equal(legacy.sign, undefined);
+  assert.equal(legacy.link, undefined);
+  const expired = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({...await deps.site('expired'), signBefore: '2026-01-01'})});
+  assert.match(expired.error, /deadline has passed/);
+  assert.equal(phrase.re.test('Set all my Cats to manual mode'), false);
+  assert.equal(phrase.re.test('Activate all my Cats’ wallets'), false);
+  assert.ok(phrase.unless.test('Put my Cats #1 and #2 to work'));
+  assert.ok(phrase.unless.test('Put all my Cats except one to work'));
+  assert.ok(phrase.unless.test('Don’t put all my Cats to work'));
+  assert.ok(phrase.unless.test('Stop sending my Cats to work'));
+  assert.equal(phrase.re.test('Enroll all my Cats in staking'), false);
+  assert.ok(phrase.re.test('Turn on auto mode for all my Cats'));
+  assert.ok(phrase.re.test('Set all my Cats to auto mode'));
+  assert.ok(phrase.re.test('Put all my Cats into auto mode'));
+  await assert.rejects(catMode({all: true, mode: 'auto', until: 'tomorrow'}, deps), /duration/);
+  const empty = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({cats: 0})});
+  assert.match(empty.error, /wallet holds no eligible JazzCats/);
+});
+
+test('whole-wallet discovery stays off until Pages serves the exact-list plan', async () => {
+  const {default: worker} = await import('./worker.mjs');
+  const real = globalThis.fetch;
+  let version;
+  globalThis.fetch = async url => {
+    assert.equal(String(url), 'https://newjazzcity.pages.dev/api/city');
+    return Response.json({wholeWalletActivationVersion: version});
+  };
+  const find = async () => {
+    const request = new Request('https://fixture.example/mcp', {method: 'POST',
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: {name: 'find_tool', arguments: {query: 'Put all of my Cats to work'}}})});
+    const response = await worker.fetch(request, {}, {waitUntil() {}});
+    return (await response.json()).result.structuredContent;
+  };
+  try {
+    const old = await find();
+    assert.deepEqual(old.tools, []);
+    assert.match(old.next, /unavailable/);
+    version = 2;
+    const current = await find();
+    assert.equal(current.tools[0].name, 'cat_mode');
+    assert.match(current.note, /one signature/);
+  } finally { globalThis.fetch = real; }
+});

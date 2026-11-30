@@ -10,7 +10,7 @@ import {LAB_TOOLS, labMcp, labRoute} from './lab.mjs';
 import {withNext, nextFor} from './walls.mjs';
 import {withPlace, cityMap, CITY_MAP_TOOL} from './places.mjs';
 import {catMode, CAT_MODE_TOOL, SITE as MODE_SITE} from './cat-mode.mjs';
-import {withPhrase} from './find-phrases.mjs';
+import {phraseFor, withPhrase} from './find-phrases.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
 import {jazzFromAnywhere, baseWalletCheck, creatorTaxNote, jsonRpc, BASE_RPCS} from './jazz-anywhere.mjs';
@@ -1947,7 +1947,7 @@ export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.ma
 export const ACTION_MODES = Object.freeze({
   cat_music: {arg: '*', on: a => !!a.vote || (!a.job && !a.challenge), says: 'a music quote or holder vote'},
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
-  cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
+  cat_mode: {arg: '*', on: a => a.mode != null || a.all === true, destructive: true, says: 'a mode change or a whole-wallet City Jobs activation'},
   // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
   cat_portal: {arg: '*', on: a => a.walk === true || a.enter != null, destructive: false, says: 'walk or enter (walk prepares a signature; enter forwards the one you signed)'},
   cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
@@ -3379,7 +3379,7 @@ async function routeRequest(req, env, ctx) {
       try {
         const args = m.params.arguments || {}, deps = {site, worker: self, origin: url.origin}, n = Number(args.cat);
         let r;
-        if (args.mode != null || !Number.isSafeInteger(n) || n < 1 || n > 5678) r = await catMode(args, deps);
+        if (args.all === true || args.holder != null || args.mode != null || !Number.isSafeInteger(n) || n < 1 || n > 5678) r = await catMode(args, deps);
         else {
           const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
           const next = 'Retry cat_mode in about 10 seconds for the current mode.';
@@ -3411,7 +3411,7 @@ async function routeRequest(req, env, ctx) {
           });
         }
         count(env, ctx, 'mcp-cat_mode');
-        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === CITY_MAP_TOOL.name) {
@@ -3419,8 +3419,19 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === FIND_TOOL.name) {
-      try { const r = {...findTool(m.params.arguments?.query), next: 'run_tool({name, arguments})'}; return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
-      catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
+      try {
+        const query = m.params.arguments?.query;
+        if (phraseFor(query)?.id === 'all-cats-work') {
+          const version = await fetch(MODE_SITE + '/api/city', {signal: AbortSignal.timeout(1500)})
+            .then(response => response.ok ? response.json() : null).catch(() => null);
+          if (version?.wholeWalletActivationVersion !== 2) {
+            const r = {tools: [], next: 'The verified one-signature plan is unavailable right now. Try again shortly. Do not ask the holder to sign for each Cat.'};
+            return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+          }
+        }
+        const r = {...findTool(query), next: 'run_tool({name, arguments})'};
+        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+      } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
       const r = {brief: brief(), holder: {pair: PAIR_URL, signIn: PAIR_STEP, server: HOLDER_MCP_URL,
