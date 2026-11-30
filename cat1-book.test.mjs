@@ -31,3 +31,26 @@ test('page, JSON and raw journal are served; the page escapes everything and say
   assert.equal(await cat1BookRoute(new URL('https://x.test/cat/1/bookx'), env(raw)), null);
   assert.equal((await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}})).status, 503);
 });
+
+test('review fixes: rows are matched to their decisions; a torn line never crashes the JSON; 0-decimal amounts; the 503 is not cached', async () => {
+  const {matchRows} = await import('./cat1-book.mjs');
+  const T = '0x' + 'ab'.repeat(20);
+  let prev = '0'.repeat(64); const ls = [];
+  const add = body => { const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); ls.push(JSON.stringify({...body, prev, hash})); prev = hash; return hash; };
+  const eh = add({at: '2026-11-28T00:00:00.000Z', mode: 'shadow', action: 'buy', token: T, usdg: 2, quotedTokens: '100'});
+  const xh = add({at: '2026-11-29T00:00:00.000Z', mode: 'shadow', action: 'sell', token: T, tokens: '100', quotedUsdg: 2.5});
+  const raw = ls.join('\n') + '\n';
+  const good = matchRows({decisionsJsonl: raw, open: [], closed: [{token: T, costUsdg: 2, tokens: '100', exitUsdg: 2.5, entryHash: eh, exitHash: xh}]});
+  assert.equal(good.rowsMatched, true);
+  const bad = matchRows({decisionsJsonl: raw, open: [], closed: [{token: T, costUsdg: 2, tokens: '100', exitUsdg: 9.9, entryHash: eh, exitHash: xh}]});
+  assert.equal(bad.rowsMatched, false); assert.match(bad.closed[0].check.why.join(), /exit differs/);
+  const torn = raw + '{"at": "2026-11-30';
+  const E = {USAGE: {get: async () => ({cat: 1, mode: 'shadow', label: 'SHADOW', open: [{symbol: 'Z', token: T, tokens: '100', costUsdg: 2, entryHash: eh}], closed: [], decimals: {[T]: 0}, rules: {}, exclude: {}, gate: {}, chain: {}, decisionsJsonl: torn})}};
+  const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E)).json();
+  assert.equal(j.unparsedLines, 1); assert.equal(j.chain.verifiedHere.ok, false);
+  const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E)).text();
+  assert.match(html, /<td>100<\/td>/, '0 decimals: the integer');
+  assert.match(html, /import \{createHash\} from 'node:crypto'/, 'the verifier is a runnable .mjs');
+  const r = await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}});
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+});

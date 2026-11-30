@@ -3354,7 +3354,7 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/place$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-place'); return json(await catPlace(c[1], env)); } }
     // JazzCat #1's shadow book, public and checkable (cat1-book.mjs): /cat/1/book, /cat/1/book.json, /cat/1/book/decisions.jsonl
-    if (req.method === 'GET' && url.pathname.startsWith('/cat/1/book')) { const b = await cat1BookRoute(url, env); if (b) return b; }
+    if (req.method === 'GET' && url.pathname.startsWith('/cat/1/book')) { const b = await cat1BookRoute(url, env); if (b) { count(env, ctx, 'cat1-book'); return b; } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/);
       if (c && req.method === 'GET' && Number(c[1]) <= 5678) {
         count(env, ctx, 'cat-record');
