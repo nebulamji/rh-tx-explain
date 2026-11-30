@@ -93,6 +93,9 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
   // can't mix pool states: Codex 342aba3 P2), else by number; without one there is no plan (Codex b160747 P2, 9644159 P3).
   const byHash = got && typeof got === 'object' && /^0x[0-9a-f]{64}$/i.test(String(got.blockHash));
   if (!byHash && !/^0x[0-9a-f]+$/i.test(String(got))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
+  // A lagging RPC's old block would make a stale quote and a weaker minimum than the slippage cap allows (Codex de4b897 P2).
+  if (byHash && got.timestamp != null && Math.floor(now() / 1000) - Number(BigInt(got.timestamp)) > 120)
+    throw Object.assign(Error('The chain read is behind right now. Ask again in a moment.'), {status: 503});
   const block = byHash ? {blockHash: got.blockHash} : got, blockLabel = byHash ? {number: got.number ?? null, hash: got.blockHash} : got;
   // The plan says what it spends: the caller checks inputCurrency before signing (Codex 9644159 P2).
   let usdgIn = usdgAtoms, ethLeg = null;

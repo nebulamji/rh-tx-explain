@@ -3644,7 +3644,7 @@ async function routeRequest(req, env, ctx) {
             if (e?.status !== 503) throw e; // only 'unavailable' (no QHooks plan, or no ETH price for a usdg buy) falls through
             const call = async (to, data, block = 'latest') => (await rpcBatch([['eth_call', [{to, data}, block]]], OFFICIAL))[0];
             // The latest block by hash: every quote read pins to it (EIP-1898). null: refused in jazzBuyV4.
-            const blockNumber = async () => { const b = (await rpcBatch([['eth_getBlockByNumber', ['latest', false]]], OFFICIAL))[0]; return b && /^0x[0-9a-f]{64}$/i.test(String(b.hash)) ? {blockHash: b.hash, number: b.number} : null; };
+            const blockNumber = async () => { const b = (await rpcBatch([['eth_getBlockByNumber', ['latest', false]]], OFFICIAL))[0]; return b && /^0x[0-9a-f]{64}$/i.test(String(b.hash)) && /^0x[0-9a-f]+$/i.test(String(b.timestamp)) ? {blockHash: b.hash, number: b.number, timestamp: b.timestamp} : null; };
             r = await jazzBuyV4({usdgAtoms: a.eth == null ? parseJazzUsdg(String(a.usdg)) : null, ethWei: a.eth != null ? parseJazzEth(String(a.eth)) : null,
               trader: String(a.trader || '').toLowerCase(), slippageBps: a.slippageBps ?? 100}, {call, blockNumber});
           }

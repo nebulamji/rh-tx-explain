@@ -24,7 +24,7 @@ globalThis.fetch = async (url, init = {}) => {
     const result = qhooks === 'no-route' ? {isError: true, content: [{type: 'text', text: 'No route for this token right now.'}]} : {content: [{type: 'text', text: 'x'}]};
     return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result}), {status: 200, headers: {'content-type': 'application/json'}});
   }
-  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : c.method === 'eth_getBlockByNumber' ? {number: '0x786c2f2', hash: '0x' + 'ef'.repeat(32)} : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
+  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : c.method === 'eth_getBlockByNumber' ? {number: '0x786c2f2', hash: '0x' + 'ef'.repeat(32), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)} : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
   if (Array.isArray(body)) return new Response(JSON.stringify(body.map(one)), {status: 200});
   if (body?.method) return new Response(JSON.stringify(one(body)), {status: 200});
   return new Response('offline', {status: 404});

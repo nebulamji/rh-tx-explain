@@ -46,6 +46,8 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
   const H = '0x' + 'cd'.repeat(32), byHash = [];
   const ph = await jazzBuyV4({usdgAtoms: 5_000_000n, trader: T}, {call: stubCall(byHash), blockNumber: async () => ({blockHash: H, number: '0x786c2f2'}), now: () => NOW});
   assert.ok(byHash.every(x => x.block?.blockHash === H), 'pinned by hash when the reader gives one (Codex 342aba3 P2)'); assert.deepEqual(ph.quote.block, {number: '0x786c2f2', hash: H});
+  await assert.rejects(jazzBuyV4({usdgAtoms: 5_000_000n, trader: T}, {call: stubCall(), blockNumber: async () => ({blockHash: H, number: '0x1', timestamp: '0x' + (NOW / 1000 - 600).toString(16)}), now: () => NOW}),
+    /behind/, 'a block ten minutes old is refused (Codex de4b897 P2)');
   assert.match(a.what, /USDG is 0x5fc5360d0400a0fd4f2af552add042d716f1d168 on Robinhood Chain: fake USDG tokens exist/, 'the approval warns about fake USDG');
   assert.match(p.warning, /fake USDG tokens exist, so check every full address/);
   assert.doesNotMatch(JSON.stringify(p), /QHooks|no route|outage/i, 'no mention of another route being down');
