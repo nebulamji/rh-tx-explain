@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {SEASON, catInvites, contestQuality, enrollEntrant, fileEffort, issueInvite, normalizeEffort, readSeason, recordConnection, resolveInvite, revokeInvite, scoreSeason} from './growth-loop.mjs';
+import worker from './worker.mjs';
+import {growthRoute, publicReceipt} from './growth-routes.mjs';
+
+function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(readFileSync(new URL('./migrations/0017-growth-loop.sql', import.meta.url), 'utf8'));
+  return {prepare(query) {
+    const statement = sql.prepare(query);
+    return {all:async () => ({results:statement.all()}), bind(...values) {
+      return {first:async () => statement.get(...values), all:async () => ({results:statement.all(...values)}), run:async () => statement.run(...values)};
+    }};
+  }};
+}
+const AT = Date.parse('2026-12-02T20:00:00Z');
+const addr = n => '0x' + String(n).repeat(40);
+const hash = n => n.toString(16).padStart(64,'0');
+const entrant = hash(14);
+const effort = (overrides={}) => ({entrant, cat:1, lane:'piece', receipt:'piece:a', media:hash(1), at:AT, eligible:true, reason:'Verified published Cat work.', ...overrides});
+
+test('holder signs a public receipt, opaque link resolves and records one connection credit through sale', async (t) => {
+  const db = fixture();
+  let holder = addr(1);
+  const signed = {cat:1, receipt:'job:job1', nonce:'a'.repeat(32), at:AT, epoch:'1', signature:'0xabab'};
+  const deps = {controlOf:async () => ({owner:holder,epoch:'1'}), readReceipt:async () => ({kind:'paid-job'}),
+    signedBy:async (address,message) => address === addr(1) && message.includes('Receipt: job:job1'), now:AT};
+  const card = await issueInvite(db, signed, deps);
+  const url = new URL(card.url), code = url.searchParams.get('invite');
+  assert.match(code,/^[a-f0-9]{32}$/);
+  assert.deepEqual([...url.searchParams.keys()],['invite']);
+  const {handoff,...cardView} = await resolveInvite(db, code, AT);
+  assert.match(handoff,/^[a-f0-9]{32}$/);
+  assert.notEqual(handoff,code);
+  assert.deepEqual(cardView,{cat:1,kind:'paid-job',receipt:'job:job1'});
+  await assert.rejects(issueInvite(db, signed, deps),{status:409});
+  holder = addr(2);
+  await assert.rejects(issueInvite(db, signed, deps),{status:403});
+  assert.equal((await recordConnection(db,{principal:hash(2),holder:addr(2),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
+  assert.equal((await recordConnection(db,{principal:hash(1),holder:addr(1),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
+  t.mock.method(Date, 'now', () => AT);
+  const secret = 'connector-fixture'.padEnd(32,'x');
+  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_CONNECTOR_SECRET:secret};
+  const init = auth => worker.fetch(new Request('https://worker.invalid/mcp?join='+handoff, {
+    method:'POST',headers: auth ? {authorization:'Bearer '+secret} : {},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{_meta:{'newjazzcity/verified-connection':{
+      principal:hash(3),holder:addr(3),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT
+    }}}})
+  }),env,{});
+  assert.equal((await (await init(false)).json()).result._meta,undefined);
+  const initialized = (await (await init(true)).json()).result;
+  assert.deepEqual(initialized._meta['newjazzcity/connection-receipt'],{recorded:true,credited:true});
+  assert.equal((await recordConnection(db,{principal:hash(3),holder:addr(3),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
+  assert.equal((await recordConnection(db,{principal:hash(4),holder:addr(4),first:false,at:AT,handoff},AT)).credited,false);
+  assert.equal((await recordConnection(db,{principal:hash(4),holder:addr(4),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
+  const [credit] = await catInvites(db,1);
+  assert.deepEqual(Object.keys(credit), ['id','receipt','at']);
+  assert.equal(credit.receipt,'job:job1');
+  assert.equal(await resolveInvite(db,code,AT+31*86400000),null);
+  await enrollEntrant(db,{entrant,label:'JazzFriend'});
+  await assert.rejects(fileEffort(db,effort({lane:'invite',receipt:credit.id,entrant:hash(77)}),AT),{status:409});
+  assert.equal((await fileEffort(db,effort({lane:'invite',receipt:credit.id}),AT)).recorded,true);
+  assert.equal((await readSeason(db)).entries[0].points,15);
+  await revokeInvite(db,{...signed,code},{...deps, signedBy:async()=>true,now:AT+1});
+  assert.equal(await resolveInvite(db,code,AT+2),null);
+  assert.equal((await recordConnection(db,{principal:hash(17),holder:addr(3),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT+2,handoff},AT+2)).credited,false);
+  assert.equal((await catInvites(db,1)).length,1);
+});
+
+test('season boundaries, late filing, caps, duplicates and approved judges', () => {
+  const body = [
+    ...Array.from({length:4},(_,i)=>effort({receipt:'piece:'+i,media:hash(i),at:AT+i})),
+    effort({receipt:'fake',media:hash(99),at:AT+7,eligible:false}),
+    effort({lane:'remix',receipt:'remix:1',media:hash(10),at:AT+8}),
+    effort({lane:'invite',receipt:'invite:1',at:AT+9}),
+    effort({lane:'contest',receipt:'contest:1',contest:'dec20',at:AT+10}),
+    effort({lane:'wear',receipt:'wear:1',at:AT})
+  ];
+  const rows = body.map(x=>normalizeEffort(x,AT+100));
+  assert.throws(()=>normalizeEffort(effort({lane:'raid',raid:'r1'}),AT),{status:400});
+  assert.equal(scoreSeason([normalizeEffort(effort({lane:'raid',raid:'r1',joined:true,liked:true,replied:true}),AT)]).total.get(entrant),2);
+  const result = scoreSeason([...rows,rows[0]]);
+  assert.equal(result.total.get(entrant),40);
+  assert.equal(result.decisions.filter(x=>x.lane==='piece').reduce((v,x)=>v+x.points,0),30);
+  assert.equal(result.decisions.find(x=>x.lane==='invite').points,4);
+  assert.equal(result.decisions.find(x=>x.lane==='wear').points,1);
+  assert.equal(result.decisions.find(x=>x.lane==='contest').points,0);
+  assert.deepEqual(scoreSeason([...rows].reverse()),scoreSeason(rows));
+  const close = Date.parse(SEASON.closesAt), late = 48*3600000;
+  assert.throws(()=>normalizeEffort(effort({at:close}),close),{status:409});
+  assert.doesNotThrow(()=>normalizeEffort(effort({at:close-1}),close+late-1));
+  assert.throws(()=>normalizeEffort(effort({at:close-1}),close+late),{status:409});
+  const signed = judge => ({judge,attestation:'sig-'+judge.replaceAll(/[^a-zA-Z]/g,''),reason:'Clear work.',scores:{craft:5,originality:4,fit:4,results:3}});
+  const judged = normalizeEffort(effort({judgments:[signed('KB'),signed('MAD'),signed('Bucks')]}),AT);
+  assert.deepEqual(contestQuality(judged.judgments),{average:4,kb:4});
+  assert.equal(contestQuality(judged.judgments.slice(1)),null);
+  assert.throws(()=>normalizeEffort(effort({judgments:[signed('MAD'),signed('MAD')]}),AT),{status:400});
+});
+
+test('dark flag, trusted writer gate and public projection',async ()=>{
+  const request = (path,body,secret) => new Request('https://worker.invalid/growth/'+path, body ? {
+    method:'POST',body:JSON.stringify(body),headers:secret ? {authorization:'Bearer '+secret} : {}} : {});
+  const db = fixture(), key = 'fixture-secret'.padEnd(32,'x'), env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SCORER_SECRET:key};
+  assert.equal((await growthRoute(request('season/1'),{QDB:db},{})).status,404);
+  const preflight = new Request('https://worker.invalid/growth/resolve',{method:'OPTIONS',headers:{origin:'https://newjazzcity.pages.dev'}});
+  assert.equal((await growthRoute(preflight,env,{})).status,204);
+  assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'}),env,{})).status,404);
+  assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'},key),env,{})).status,200);
+  assert.equal((await growthRoute(request('connection',{principal:entrant},key),env,{})).status,404);
+  await assert.rejects(fileEffort(db,effort({entrant:hash(77)}),AT),{status:409});
+  assert.equal((await fileEffort(db,effort({eligible:false}),AT)).recorded,true);
+  assert.equal((await fileEffort(db,effort(),AT)).recorded,true);
+  assert.equal((await fileEffort(db,effort({receipt:'piece:b'}),AT)).recorded,false);
+  const data = await (await growthRoute(request('season/1'),env,{})).json();
+  assert.deepEqual(data.entries,[{entrant:'Member',label:'Member',points:10,rank:1}]);
+  assert.ok(!JSON.stringify(data).includes(entrant));
+  const contest = effort({lane:'contest',contest:'dec20',receipt:'contest:1',at:AT+1});
+  await fileEffort(db,contest,AT+1);
+  const judge = name => ({judge:name,attestation:'sig-'+name,reason:'Sound work.',scores:{craft:4,originality:4,fit:4,results:4}});
+  await fileEffort(db,{...contest, judgments:['KB','MAD','Flow'].map(judge)},AT+1);
+  await assert.rejects(fileEffort(db,{...contest, judgments:[judge('Bucks'),{...judge('MAD'),reason:'Different'}]},AT+1),{status:409});
+  const judged = (await readSeason(db)).decisions.find(x=>x.lane==='contest');
+  assert.equal(judged.points,0);
+  assert.equal(judged.judgments.length,3);
+  assert.deepEqual(judged.quality,{average:4,kb:4});
+  assert.equal(publicReceipt({music:[{internal:true,status:'complete',job:'x',track:'valid'}]},'track:x'),null);
+  assert.deepEqual(publicReceipt({cityJobs:{receipts:[{job:'a',releaseTx:'paid'}]}},'job:a'),{kind:'paid-job'});
+});

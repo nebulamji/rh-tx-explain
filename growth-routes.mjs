@@ -1,0 +1,139 @@
+import {catInvites, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, shareMessage} from './growth-loop.mjs';
+
+const HEADERS = {'content-type':'application/json; charset=utf-8', 'cache-control':'private, no-store',
+  'referrer-policy':'no-referrer', 'x-content-type-options':'nosniff'};
+const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers:HEADERS});
+const CITY = 'https://newjazzcity.pages.dev';
+const bad = (status, message) => Object.assign(new Error(message), {status});
+
+async function bodyOf(req) {
+  if (!req.body) throw bad(400, 'Send JSON.');
+  const chunks = [];
+  const reader = req.body.getReader();
+  let size = 0;
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 8192) {
+      await reader.cancel().catch(() => {});
+      throw bad(413, 'This receipt is too large.');
+    }
+    chunks.push(value);
+  }
+  const decoder = new TextDecoder();
+  const text = chunks.map(chunk => decoder.decode(chunk, {stream:true})).join('') + decoder.decode();
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch {}
+  throw bad(400, 'Send a JSON object.');
+}
+
+const trusted = async (req, token) => {
+  if (typeof token !== 'string' || token.length < 32) return false;
+  const encoder = new TextEncoder();
+  const sum = s => crypto.subtle.digest('SHA-256', encoder.encode(s));
+  const [a,b] = await Promise.all([sum(req.headers.get('authorization') || ''), sum('Bearer ' + token)]);
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let diff = 0;
+  for (let i=0; i<x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+};
+
+export async function growthRoute(req, env, deps) {
+  const url = new URL(req.url);
+  if (env.GROWTH_LOOP !== '1') return json({error:'Not found.'}, 404);
+  const db = env.QDB;
+  const cors = res => {
+    if (req.headers.get('origin') === CITY) {
+      res.headers.set('access-control-allow-origin', CITY);
+      res.headers.set('vary', 'Origin');
+    }
+    return res;
+  };
+  return cors(await dispatch().catch(e => json({error:e.status ? e.message : 'Growth receipts are unavailable. Try again.'}, e.status || 503)));
+
+  async function dispatch() {
+    if (req.method === 'GET' && url.pathname === '/growth/season/1') {
+      const offset = Number(url.searchParams.get('offset') || 0);
+      if (!Number.isSafeInteger(offset) || offset < 0) return json({error:'Use a whole nonnegative offset.'}, 400);
+      return json(await readSeason(db, offset));
+    }
+    if (req.method === 'OPTIONS' && ['/growth/share','/growth/resolve','/growth/revoke'].includes(url.pathname) && req.headers.get('origin') === CITY) {
+      return new Response(null, {status:204, headers:{...HEADERS,'access-control-allow-methods':'POST', 'access-control-allow-headers':'content-type'}});
+    }
+    if (req.method !== 'POST') return json({error:'Not found.'}, 404);
+    if (url.pathname === '/growth/share') {
+      const data = await bodyOf(req);
+      if (!data.signature) {
+        if (!Number.isInteger(data.cat) || data.cat < 1 || data.cat > 5678 || typeof data.receipt !== 'string'
+          || !/^[a-z0-9:_-]{1,120}$/.test(data.receipt) || typeof data.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(data.nonce)) throw bad(400, 'Choose a Cat receipt and request a signing message.');
+        const {epoch} = await deps.controlOf(data.cat);
+        const at = Date.now();
+        return json({at, epoch, message:shareMessage({...data, at, epoch})});
+      }
+      return json(await issueInvite(db, data, deps));
+    }
+    if (url.pathname === '/growth/revoke') return json(await revokeInvite(db, await bodyOf(req), deps));
+    if (url.pathname === '/growth/resolve') {
+      const data = await bodyOf(req);
+      const invite = await resolveInvite(db, data.code);
+      return invite ? json(invite) : json({error:'Invite unavailable.'}, 404);
+    }
+    if (url.pathname === '/growth/connection') {
+      if (!await trusted(req, env.GROWTH_CONNECTOR_SECRET)) return json({error:'Not found.'}, 404);
+      return json(await recordConnection(db, await bodyOf(req)));
+    }
+    if (!await trusted(req, env.GROWTH_SCORER_SECRET)) return json({error:'Not found.'}, 404);
+    if (url.pathname === '/growth/enroll') return json(await enrollEntrant(db, await bodyOf(req)));
+    if (url.pathname === '/growth/effort') return json(await fileEffort(db, await bodyOf(req)));
+    return json({error:'Not found.'}, 404);
+  }
+}
+
+// A connector service authenticates its already-verified completion. Plain MCP clients
+// can carry the invite alias but cannot claim credit by initializing or writing metadata.
+export async function acceptConnectorCompletion(req, message, url, env) {
+  if (env.GROWTH_LOOP !== '1' || message.method !== 'initialize') return null;
+  const handoff = url.searchParams.get('join');
+  const event = message.params?._meta?.['newjazzcity/verified-connection'];
+  if (!event || typeof event !== 'object' || !await trusted(req, env.GROWTH_CONNECTOR_SECRET)) return null;
+  if (handoff !== null && (url.searchParams.getAll('join').length !== 1 || !/^[a-f0-9]{32}$/.test(handoff))) {
+    throw bad(400, 'The invite handoff is invalid.');
+  }
+  return recordConnection(env.QDB, {...event, handoff});
+}
+
+export async function growthRecord(env, cat) {
+  if (env.GROWTH_LOOP !== '1') return {};
+  try {
+    return {invites:await catInvites(env.QDB, cat)};
+  } catch {
+    return {invitesUnavailable:'Invite credits could not be read. Try again.'};
+  }
+}
+
+function shareableReceipts(record) {
+  const rows = (value, kind, prefix, key, check) => Array.isArray(value)
+    ? value.filter(row => row && check(row)).map(row => ({receipt:prefix + row[key], kind}))
+    : [];
+  return [
+    ...rows(record.cityJobs?.receipts, 'paid-job', 'job:', 'job', row => row.releaseTx),
+    ...rows(record.cityJobs?.customerZero?.receipts, 'paid-job', 'job:', 'job', row => row.releaseTx),
+    ...rows(record.music, 'track', 'track:', 'job', row => !row.internal && row.status === 'complete' && row.track),
+    ...rows(record.works?.pieces, 'piece', 'piece:', 'job', row => row.status === 'proven' && row.proof?.id),
+    ...rows(record.walletActions?.actions, 'public-record', 'action:', 'tx', row => row.verified && row.tx),
+  ].filter(({receipt}) => /^[a-z0-9:_-]{1,120}$/.test(receipt) && !receipt.endsWith(':undefined'));
+}
+
+export function publicReceipt(record, receipt) {
+  const row = shareableReceipts(record).find(item => item.receipt === receipt);
+  return row ? {kind:row.kind} : null;
+}
+
+export function receiptShares(record, cat) {
+  return [...new Set(shareableReceipts(record).map(row => row.receipt))].map(receipt => ({
+    receipt, share: CITY + '/guide/share/?cat=' + cat + '&receipt=' + encodeURIComponent(receipt),
+  }));
+}
