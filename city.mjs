@@ -11,6 +11,7 @@
 // Dues (plan P3-13, city-dues.mjs): a Cat takes new work only while its Cat Calls ON days are paid ($0.25 a day in $JAZZ,
 // burned); work it already took is still delivered after its days run out.
 // The poster's attest on Bull still releases the pay, into the Cat's own wallet.
+import {ensureOutside, OUTSIDE_BUSY_SQL} from './outside-work.mjs';
 import {tierOf} from './tiers.mjs';
 import {duesPaid, RULE as DUES_RULE, USD_PER_DAY as DUES_USD} from './city-dues.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
@@ -108,7 +109,7 @@ export function settleStatus({qhooks, raw, releaseLogs}) {
 
 // controlOf(genesis, cat) on the control resolver: (root, fingerprint, depth, guarded); grantRevoked(digest) on the
 // CallBook, with the grant's EIP-712 digest that the site stored at enrollment.
-async function grantHolds(env, c, {pastEnd = false, now = Date.now()} = {}) {
+async function grantHolds(env, c, {pastEnd = false, now = Date.now(), strict = false} = {}) {
   // pastEnd: the round already knows the end date passed and asks only whether the Cat is still the same holder's (to finish
   // work it took). now: the round's own start, so an end that falls during the round is handled by the next round's
   // deliver-only path, never by a recheck that would switch the Cat off with work still owed (Codex P1).
@@ -132,7 +133,11 @@ async function grantHolds(env, c, {pastEnd = false, now = Date.now()} = {}) {
     return rv.endsWith('1') ? 'revoked' : null;
   }
   const digest = gj.digest;
-  if (digest && BigInt(await call(env, CALLBOOK, '0x6eb7be80' + digest.slice(2), options) || '0x0') === 1n) return 'revoked';
+  if (digest) {
+    const revoked = await call(env, CALLBOOK, '0x6eb7be80' + digest.slice(2), options);
+    if (strict && (typeof revoked !== 'string' || !/^0x0{63}[01]$/i.test(revoked))) return 'unreadable';
+    if (BigInt(revoked || '0x0') === 1n) return 'revoked';
+  }
   return null;
 }
 
@@ -152,7 +157,7 @@ function skillReader(env, origin) {
 // tg-4d deep review §5.5 (worker side): Cats never bid on a judged or outside-only job (outside agents only).
 export const OPEN_FOR_CATS_WHERE = "status='open' AND read IS NOT NULL AND judge IS NULL AND COALESCE(outside_only, 0) = 0";
 export const DELIVERABLE_WHERE = "(status='funded' OR (status='awarded' AND escrow='x402' AND (fee IS NULL OR (fee_tx IS NOT NULL AND fee_tx <> 'pending')))) AND taker_cat IS NOT NULL AND read IS NOT NULL";
-export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf}) {
+export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf, outside}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
   const report = {enrolled: 0, dropped: [], took: [], delivered: [], released: [], refunded: [], errors: []};
   if (!db) return {...report, errors: ['no city database bound']};
@@ -232,13 +237,30 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   if (live.length && !paid.size) report.dues.note = 'No Cat in the city has paid its dues, so none takes new work this round.';
   const takers = live.filter(c => paid.has(c.cat) && !ended.has(c.cat)); // past its end date: no new work
 
+  let outsideCandidates = [], reserved = [], partnerReady = false, protectReservations = false, newWork = true;
+  try {
+    if (outside) { await ensureOutside(db); partnerReady = true; }
+    if (takers.length) {
+      reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_outside_entries e WHERE ${OUTSIDE_BUSY_SQL}`).all()).results;
+      protectReservations = true;
+    }
+  } catch (error) {
+    if (outside || !/no such table.*city_outside_entries/i.test(error?.message || '')) {
+      partnerReady = false;
+      newWork = false;
+      report.errors.push({partnerWork: 'Partner reservation store unavailable. New assignments held.'});
+    }
+  }
   // 2. Take open jobs a Cat can do: one Cat per job, the least busy first.
-  if (takers.length) {
+  if (takers.length && newWork) {
     const load = new Map(takers.map(c => [c.cat, 0]));
     for (const r of (await db.prepare("SELECT b.cat, COUNT(*) n FROM city_bids b JOIN city_jobs j ON j.id=b.job WHERE b.cat IS NOT NULL AND j.status IN ('open','awarded','funded') GROUP BY b.cat").all()).results)
       if (load.has(r.cat)) load.set(r.cat, r.n);
+    for (const {cat} of reserved) load.delete(cat);
     const open = (await db.prepare(`SELECT id, read, hire_cat, escrow, parent FROM city_jobs j WHERE ${OPEN_FOR_CATS_WHERE}
-      AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL) ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
+      AND NOT EXISTS (SELECT 1 FROM city_bids b WHERE b.job=j.id AND b.cat IS NOT NULL)
+      ${protectReservations ? `AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=j.hire_cat AND ${OUTSIDE_BUSY_SQL})` : ''}
+      ORDER BY created LIMIT ${MAX_TAKES}`).all()).results;
     const byCat = new Map(takers.map(c => [c.cat, c]));
     // Tiers (KB 11-24): among holders' Cats, the one holding more $JAZZ in its own wallet goes first. Priority is per Cat, and a
     // Cat works one job at a time, so more jobs means more Cats. Read for the least busy MAX_TIER_READS Cats; others count as 0.
@@ -253,7 +275,8 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
     }
     for (const j of open) {
       // A job that hires one Cat goes to that Cat only, once it is in the city.
-      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(ended.has(j.hire_cat) ? {why: 'enrollment ended'} : live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
+      if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(ended.has(j.hire_cat) ? {why: 'enrollment ended'} : reserved.some(r => r.cat === j.hire_cat) ? {why: 'working on a partner bounty'} :
+        live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }
       if (j.hire_cat && !allows(modes.get(j.hire_cat), j)) { (report.skippedByModes ||= []).push({job: j.id, cat: j.hire_cat, kind: jobKind(j)}); continue; }
       const house = c => HOUSE.has(String(byCat.get(c)?.holder || '').toLowerCase()) ? 1 : 0;
       const has = c => skill.get(c)?.has(j.read) ? 1 : 0;
@@ -270,7 +293,8 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         // awaits above can outlast the deadline); it counts as taken only if it landed.
         // the deadline is compared with the database's own clock when the insert runs (Codex P2)
         // and only for the very enrollment this round checked (same expiry, holder and control), never one that replaced it
-        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)`;
+        const still = `${sameEnrollment} AND expires > CAST(strftime('%s','now') AS INTEGER)
+          ${protectReservations ? `AND NOT EXISTS (SELECT 1 FROM city_outside_entries e WHERE e.cat=city_cats.cat AND ${OUTSIDE_BUSY_SQL})` : ''}`;
         const ins = await db.prepare(`INSERT OR IGNORE INTO city_bids (job,taker,agent,cat,wallet,signer,note,created) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (${still})`)
           .bind(j.id, 'cat:' + cat, null, cat, wallet, 'city', `JazzCat #${cat} runs ${j.read} for this job and delivers it the round the pay locks.`, t0, ...enrollmentArgs(c)).run();
         if ((ins?.meta?.changes ?? ins?.changes ?? 1) === 0) {
@@ -283,8 +307,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         load.set(cat, load.get(cat) + 1); report.took.push({job: j.id, cat, ...(skill.get(cat)?.has(j.read) ? {skill: j.read} : {})});
       } catch (e) { report.errors.push({job: j.id, error: e.message}); }
     }
+    if (partnerReady) outsideCandidates = takers.filter(c => load.get(c.cat) === 0 && allows(modes.get(c.cat), {}))
+      .map(c => ({...c, house: HOUSE.has(c.holder.toLowerCase())})).sort((a, b) => a.cat - b.cat);
   }
-
   // 3. Deliver for Cats whose pay is locked, or, on x402 jobs (nothing locks), as soon as the Cat is awarded; the city
   //    withholds an x402 result until the poster pays the Cat at the worker's /x402/job/<id>.
   const enrolled = new Map(live.map(c => [c.cat, c]));
@@ -330,6 +355,17 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
         report.released.push({job: j.id, cat: j.taker_cat, agentId: j.taker_agent, pay: j.amount, tx});
       }
     } catch (e) { report.errors.push({job: j.id, error: e.message}); }
+  }
+
+  if (partnerReady) {
+    try {
+      const entries = await outside({
+        candidates: outsideCandidates,
+        current: async c => !await grantHolds(env, c, {strict: true}) && allows((await liveModes(db, [c])).get(c.cat), {}),
+        walletOf: cat => catWallet(String(cat)),
+      });
+      if (entries.length) report.partnerEntries = entries;
+    } catch { report.errors.push({partnerWork: 'Could not check partner work this round.'}); }
   }
 
   await db.prepare('INSERT INTO city_rounds (at, report) VALUES (?,?)').bind(t0, JSON.stringify(report)).run();

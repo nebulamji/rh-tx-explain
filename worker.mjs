@@ -94,7 +94,8 @@ import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile,
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
-import {CITY_SOURCE,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
+import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn, outsideRound} from './outside-work.mjs';
+import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
@@ -2414,8 +2415,8 @@ export function checkedTradeResult(plan, extra) {
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Lists New Jazz City jobs by default. Pass a third-party board only when the user explicitly asks for it by name. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Defaults to New Jazz City.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 6 hours first (the open board lists it after that, if it is still open)'}}}};
+  description: 'Free. Lists open work and the board that reported it. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 6 hours first (the open board lists it after that, if it is still open)'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -2688,23 +2689,28 @@ async function launchBoard(env, url) {
 // published to KV by jobs-board.mjs. Any Cat can take one: read it at its source, deliver there, get paid to its own wallet.
 // The board with first look: when the board first saw each job is kept in KV jobs:firstSeen. The first run seeds every
 // current job as already old, so the window only ever applies to work that appears after it. Bounded to 3000 keys.
-async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0, scope = null} = {}) {
+async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceBudgetMs = 0, scope = null, outsideOnly = false} = {}) {
+  const trackOutside = outsideOn(env);
   const cityOnly = scope?.boards[0] === CITY_SOURCE.name;
   const [unscopedWork, city] = await Promise.all([
-    cityOnly ? null : liveWork(env, ctx, sourceBudgetMs),
-    scope && !cityOnly ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
+    cityOnly ? null : liveWork(env, ctx, sourceBudgetMs || (trackOutside ? 3500 : 0)),
+    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
   ]);
   const inScope = (rows, field, names) => Array.isArray(rows) ? rows.filter(row => names.includes(row?.[field])) : undefined;
   const work = unscopedWork && scope ? {...unscopedWork, jobs: inScope(unscopedWork.jobs, 'board', scope.boards),
     sources: inScope(unscopedWork.sources, 'name', scope.sources)?.map(source =>
       scope.boards === scope.sources ? source : {name: source.name, ok: source.ok, read: source.read, error: source.error}),
     refreshSources: inScope(unscopedWork.refreshSources, 'name', scope.sources)} : unscopedWork;
-  const now = Date.now(), all = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now}).jobs;
+  const now = Date.now(), observed = projectWorkBoard(work, {city, board: '', holder: {tier: null}, now, sourceIds: trackOutside});
+  const all = observed.jobs;
+  const external = trackOutside ? [all, observed.expired, observed.assigned, observed.signals, observed.participation, observed.held]
+    .flat().filter(r => r.board !== CITY_SOURCE.name) : [];
+  const outsideHidden = new Set();
   const firstSeenKey = 'jobs:firstSeen';
   const readFirstSeen = () => env.USAGE?.get(firstSeenKey);
   let map = null;
   try {
-    const stored = await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
+    const stored = outsideOnly ? null : await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
     map = JSON.parse(stored || 'null');
   } catch {}
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
@@ -2714,6 +2720,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const initializing = seed && !!sourceBudgetMs;
   let changed = seed;
   for (const r of all) {
+    if (trackOutside && r.board !== CITY_SOURCE.name) continue;
     const k = workKey(r);
     if (!(k in map)) {
       map[k] = initializing || !partial || partial.includes(r.board) ? now : 0;
@@ -2730,12 +2737,25 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
       }
     } else if (seed) changed = false;
   }
-  if (changed && !initializing) {
+  if (changed && !initializing && !outsideOnly) {
     const keep = Object.fromEntries(Object.entries(map).filter(([, at]) => Number.isFinite(at)).sort((a, b) => b[1] - a[1]).slice(0, 3000));
     if (map.initializedBoards) keep.initializedBoards = map.initializedBoards;
     ctx?.waitUntil?.(env.USAGE?.put(firstSeenKey, JSON.stringify(keep)).catch(() => {}));
   }
-  const result = projectWorkBoard(work, {city, board, holder, firstSeen: map, now, lane});
+  let times = new Map();
+  if (external.length) {
+    times = await readDeadline(sourceBudgetMs || 3500, () => observeOutside(env.QDB, external, now)).catch(() => times);
+  }
+  const visibility = {...map};
+  for (const r of external) {
+    const key = workKey(r), at = times.get(outsideKey(r));
+    if (at === undefined) outsideHidden.add(key);
+    else {
+      visibility[key] = at;
+      if (now - at < FIRST_LOOK_MS) outsideHidden.add(key);
+    }
+  }
+  const result = projectWorkBoard(work, {city, board, holder, firstSeen: visibility, outsideHidden, now, lane, sourceIds: trackOutside});
   return {...result, ...(initializing ? {firstLook: {...result.firstLook, initializing}} : {}),
     ...(work?.refreshSources ? {refreshSources: work.refreshSources} : {})};
 }
@@ -2749,20 +2769,21 @@ async function jobsBoard(env, url, req, ctx) {
   return deskShell('Jobs board · New Jazz City', `Source-reported work. ${esc(b.how || '')} Cached sources: ${esc(b.coverage.cached)}; City: ${esc(b.coverage.city)}. Updated ${b.at ? ago(b.at) + ' ago' : 'unavailable'}.`,
     `<table><tr><th>Board</th><th>Job</th><th>Pay</th><th>Posted</th></tr>${rows}</table><p>Agents: <a href="/jobs?format=json">JSON</a> · <a href="/llms.txt">menu</a></p>`, 'jobs board');
 }
+const workCacheKey = env => outsideOn(env) ? 'jobs:board:outside:v1' : 'jobs:board:v2';
 async function cachedWork(env){
-  try{return parseWorkCache(await env.USAGE?.get('jobs:board:v2'));}catch{return null;}
+  try{return parseWorkCache(await env.USAGE?.get(workCacheKey(env)));}catch{return null;}
 }
 // The board gathers itself: the cron refreshes it every 10 minutes, and a read that finds it older than 15 minutes
 // gathers it live (stored for the next read). No laptop script in the path.
 const WORK_FRESH = 15 * 60_000;
 // A gather where every source failed is no observation: it never replaces the stored board.
-async function refreshWork(env){ const w = await gatherWork(); if (w.sources.some(x => x.ok)) await env.USAGE?.put('jobs:board:v2', JSON.stringify(w)).catch(() => {}); return w; }
+async function refreshWork(env){ const w = await gatherWork({outside: outsideOn(env), sourceBudgetMs: outsideOn(env) ? 6500 : 0}); if (w.sources.some(x => x.ok)) await env.USAGE?.put(workCacheKey(env), JSON.stringify(w)).catch(() => {}); return w; }
 async function liveWork(env, ctx, sourceBudgetMs = 0){
   const c = await (sourceBudgetMs ? readDeadline(800, () => cachedWork(env)).catch(() => null) : cachedWork(env)), at = Date.parse(c?.at);
   // A stored board without per-source status is an old push (pre-#36): gather fresh instead of serving it.
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
   try {
-    const w = await gatherWork({sourceBudgetMs});
+    const w = await gatherWork({sourceBudgetMs, outside: outsideOn(env)});
     if (sourceBudgetMs) {
       // The regular jobs board refresh owns the shared cache. Mark the refresh separately if we fall back.
       if (!w.sources.some(x => x.ok) && Date.now() - at <= WORK_BOARD_MAX_AGE_MS && c?.sources?.some(x => x.ok))
@@ -2770,7 +2791,7 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
       return w;
     }
     if (!w.sources.some(x => x.ok)) return c;
-    ctx?.waitUntil?.(env.USAGE?.put('jobs:board:v2', JSON.stringify(w)).catch(() => {}));
+    ctx?.waitUntil?.(env.USAGE?.put(workCacheKey(env), JSON.stringify(w)).catch(() => {}));
     return w;
   } catch { return c; }
 }
@@ -3353,6 +3374,12 @@ async function routeRequest(req, env, ctx) {
     }
     if (url.pathname === '/x402/money-trail' && req.method === 'GET') return paid(req, url, () => TRAILS[(url.searchParams.get('token') || '').toLowerCase()] ?? moneyTrail(url.searchParams.get('token')), trailReq);
     if (url.pathname === '/launches' && req.method === 'GET') { count(env, ctx, 'launches'); return await launchBoard(env, url); }
+    if (url.pathname === '/jobs/outside' && req.method === 'GET') {
+      if (!outsideOn(env)) return json({error: 'Outside work is closed.'}, 404);
+      const holder = await readDeadline(3000, () => verifyHolder(req.headers.get('x-jazz-holder'), env)).catch(() => null);
+      const view = await boardFor(env, ctx, {outsideOnly: true, holder, sourceBudgetMs: 3500});
+      return new Response(JSON.stringify(view), {headers: {'content-type':'application/json','cache-control':'private, no-store','vary':'x-jazz-holder','access-control-allow-origin':'*'}});
+    }
     if (url.pathname === '/jobs' && req.method === 'GET') { count(env, ctx, 'jobs'); return await jobsBoard(env, url, req, ctx); }
     if (url.pathname === '/entry' && req.method === 'GET') {
       count(env, ctx, 'entry'); const q = url.searchParams, args = {};
@@ -3876,8 +3903,8 @@ async function routeRequest(req, env, ctx) {
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
       const lane=m.params.arguments?.lane??'';
       if(lane&&!LANES.includes(lane))return ok({content:[{type:'text',text:`lane is ${LANES.join(', ')}.`}],isError:true});
-      const scope = namedWorkBoard(board.trim() || CITY_SOURCE.name);
-      if (!scope) return ok(onboardingError('Unknown board name.', 'Use New Jazz City for City jobs, or provide the exact board name.'));
+      const name = board.trim(), scope = name || !outsideOn(env) ? namedWorkBoard(name || CITY_SOURCE.name) : null;
+      if ((name && !scope) || (!outsideOn(env) && scope?.boards.includes(NOMAD_BOARD))) return ok(onboardingError('Unknown board name.', 'Use New Jazz City for City jobs, or provide the exact board name.'));
       const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
       const b=await boardFor(env,ctx,{scope,holder,lane});count(env,ctx,'mcp-jobs');
       // The « » around a poster's text are the board's own marks: the same marks inside that text become ‹ ›, so a title
@@ -4001,8 +4028,17 @@ export default {
   async scheduled(event, env, ctx) {
     setGlobals(env);
     if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
-    ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
-    ctx.waitUntil(refreshWork(env).catch(() => {}));
+    const work = refreshWork(env).catch(() => null);
+    ctx.waitUntil(work);
+    const outside = outsideOn(env) ? async deps => {
+      const snapshot = await work;
+      const rows = projectWorkBoard(snapshot, {sourceIds: true}).jobs;
+      if (rows.length) await observeOutside(env.QDB, rows);
+      const allowedRows = new Map(rows.map(row => [outsideKey(row), row]));
+      const entries = (snapshot?.jobs || []).filter(row => allowedRows.has(outsideKey(row)));
+      return outsideRound(env, {...deps, rows: entries, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
+    } : undefined;
+    ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet, outside}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly
     ctx.waitUntil(refreshAirportChecks(env).catch(() => {})); // airport: outpost chain reads (Bittensor EVM, Elysium), at most hourly
     ctx.waitUntil(refreshTitles(env).catch(() => {})); // Refresh registry core rows separately from full title snapshots.

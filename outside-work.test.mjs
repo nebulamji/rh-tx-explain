@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
+import worker from './worker.mjs';
+import {NOMAD, NOMAD_BOARD, nomadRows, observeOutside, outsideRound, outsideKey} from './outside-work.mjs';
+import {gatherWork} from './work-sources.mjs';
+import {FIRST_LOOK_MS, projectWorkBoard} from './work-board.mjs';
+
+const listing = 'verify-a-mainnet-receipt-abc1', wallet = '0x' + 'a'.repeat(40), holder = '0x' + 'b'.repeat(40);
+const control = '0x' + 'c'.repeat(64), proof = '0x' + 'd'.repeat(130);
+const now = Date.now(), expires = Math.floor(now / 1000) + 3600;
+const bounty = {id: listing, title: 'Check a public receipt', brief: 'Read a public receipt', opens: new Date(now - 1000).toISOString(),
+  closes: new Date(now + 86400_000).toISOString(), state: 'open', prize: {amount: '2', token: 'USDG'}};
+const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
+const cat = {cat: 1, control, holder, expires};
+
+function database() {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec('CREATE TABLE city_jobs (id TEXT, status TEXT); CREATE TABLE city_bids (job TEXT, cat INT); CREATE TABLE cat_calls_on (cat INT, paid_until INT); CREATE TABLE city_cats (cat INT, holder TEXT, control TEXT, active INT, expires INT)');
+  for (const num of [1, 2]) {
+    sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?)').run(num, holder, control, 1, expires);
+    sql.prepare('INSERT INTO cat_calls_on VALUES (?,?)').run(num, expires);
+  }
+  const db = {prepare: (q, args = []) => ({
+    q, bind: (...a) => db.prepare(q, a),
+    first: async () => sql.prepare(q).get(...args),
+    all: async () => q.includes('FROM city_jobs') ? {results: []} : {results: sql.prepare(q).all(...args)},
+    run: async () => ({meta: {changes: sql.prepare(q).run(...args).changes}}),
+  }), batch: async stmts => {
+    const results = [];
+    for (const stmt of stmts) results.push(await (/^SELECT/i.test(stmt.q) ? stmt.all() : stmt.run()));
+    return results;
+  }};
+  return db;
+}
+
+test('Nomad filters dates, closed and prohibited jobs and fingerprints changes in terms', async () => {
+  const b = {id: listing, title: row.title, brief: 'Read a public receipt', opens: new Date(now - 1000).toISOString(),
+    closes: row.closes, state: 'open', prize: {amount: '2', token: 'USDG'}};
+  const response = data => async () => Response.json({bounties: data});
+  const rows = await nomadRows(response([b, {...b, id: 'closed', state: 'closed'}, {...b, id: 'future', opens: row.closes},
+    {...b, id: 'get-money-past-venin-genes-2nl1'}, {...b, id: 77}]), now);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].pay, '2 USDG');
+  assert.notEqual(rows[0].termsHash, (await nomadRows(response([{...b, brief:'Different terms'}]), now))[0].termsHash);
+});
+
+test('Nomad board rejects redirects without following them', async () => {
+  await assert.rejects(nomadRows(async (url, options) => {
+    assert.equal(url, NOMAD + '/api/bounties');
+    assert.equal(options.redirect, 'manual');
+    return Response.redirect('https://example.test/other-board', 302);
+  }, now), /Nomad board unavailable/);
+});
+
+test('the enabled Tokyo source lists open jobs only, even when other statuses say available', async () => {
+  const open = {id: 7, available: true, kind: 'report', status: 'open', rewardDisplay: '2 ZENI'};
+  const fetcher = async (url, init) => {
+    if (url === NOMAD + '/api/bounties') return Response.json({bounties: []});
+    if (url !== 'https://agents.tokyofuturo.xyz/mcp') return new Response(null, {status: 503});
+    const name = JSON.parse(init.body).params.name;
+    const body = name === 'jobs' ? {jobs: [open, {...open, id: 8, status: 'delivered'}]} : {};
+    return Response.json({result: {content: [{text: JSON.stringify(body)}]}});
+  };
+  const work = await gatherWork({outside: true, fetcher});
+  assert.equal(work.jobs.length, 1);
+  assert.ok(work.jobs[0].url.endsWith('#job=7'));
+});
+
+test('a crowded outside snapshot keeps its listings and marks its limit', async () => {
+  const rows = Array.from({length: 510}, (_, id) => ({id: id + 1, available: true, kind: 'report',
+    status: 'open', rewardDisplay: '2 ZENI'}));
+  const fetcher = async (url, init) => {
+    if (url === NOMAD + '/api/bounties') return Response.json({bounties: [bounty]});
+    if (url !== 'https://agents.tokyofuturo.xyz/mcp') return new Response(null, {status: 503});
+    const name = JSON.parse(init.body).params.name;
+    return Response.json({result: {content: [{text: JSON.stringify(name === 'jobs' ? {jobs: rows} : {})}]}});
+  };
+  const work = await gatherWork({outside: true, fetcher});
+  assert.equal(work.truncated, true);
+  const view = projectWorkBoard(work);
+  assert.equal(view.jobs.length, 500);
+  assert.equal(view.jobs[0].board, NOMAD_BOARD);
+});
+
+test('default MCP and site projection share the outside first-look clock and keep the dark fallback', async () => {
+  const db = database();
+  const snapshot = {at: new Date(now).toISOString(), jobs: [{...row, pay: '2 USDG'}], sources: [{name: NOMAD_BOARD, ok: true}]};
+  const env = {QDB: db, USAGE: {get: async k => k === 'jobs:board:outside:v1' ? JSON.stringify(snapshot) : null, put: async () => {} }};
+  const ctx = {waitUntil: () => {}};
+  const read = async () => (await (await worker.fetch(new Request('https://example.com/mcp', {method: 'POST',
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: {}}})}), env, ctx)).json()).result.structuredContent;
+  const ext = () => worker.fetch(new Request('https://example.com/jobs/outside'), env, ctx);
+  assert.equal((await ext()).status, 404);
+  assert.deepEqual((await read()).sources.map(x => x.name), ['New Jazz City']);
+  env.OUTSIDE_WORK = 'on';
+  assert.equal((await read()).firstLook.held, 1);
+  const outside = await ext();
+  assert.equal(outside.headers.get('access-control-allow-origin'), '*');
+  assert.equal((await outside.json()).jobs.length, 0);
+  snapshot.jobs[0].closes = new Date(now - 1000).toISOString();
+  assert.equal((await (await ext()).json()).expired.length, 0);
+  snapshot.jobs[0].closes = row.closes;
+  await db.prepare('UPDATE city_outside_seen SET observed=?').bind(now - FIRST_LOOK_MS - 1).run();
+  assert.equal((await read()).jobs[0].board, NOMAD_BOARD);
+  assert.equal((await (await ext()).json()).jobs[0].title, row.title);
+  assert.equal((await observeOutside(db, [{...row, title: 'Title changed'}], now)).get(outsideKey(row)), now - FIRST_LOOK_MS - 1);
+});
+
+test('repeated partner titles keep their own first-look clocks', async () => {
+  const db = database(), original = {board: 'Flow micro lane', title: 'Read a public fact', pay: '2 RCPT',
+    url: 'https://flow-kg4x.vercel.app/api/tasks/pool', sourceId: 'pool-1'};
+  const next = {...original, sourceId: 'pool-2'};
+  const visible = projectWorkBoard({at: new Date(now).toISOString(), jobs: [original, next]}, {sourceIds: true}).jobs;
+  assert.equal(visible.length, 2);
+  await observeOutside(db, [original], now - FIRST_LOOK_MS - 1);
+  const observed = await observeOutside(db, visible, now);
+  assert.equal(observed.get(outsideKey(original)), now - FIRST_LOOK_MS - 1);
+  assert.equal(observed.get(outsideKey(next)), now);
+});
+
+test('round requires approved terms, first look, link, wallet proof, fresh control and one operator slot', async () => {
+  const db = database();
+  let approvedByHolder = false, linked = false, current = true, eligible = false, sendCount = 0, authCount = 0, changeTerms = false, stopEnrollment = false, lapseDues = false, manualMode = false, reads = 0;
+  const env = {QDB: db, OUTSIDE_WORK: 'on', OUTSIDE_WORK_NOMAD_ENTRIES: JSON.stringify({[listing]: {hash: row.termsHash, ifMatch: true}}),
+    OUTSIDE_WORK_OPERATOR: {fetch: async (url, init) => {
+      authCount++;
+      assert.equal(url, 'https://operator.internal/nomad/authorize');
+      const b = JSON.parse(init.body);
+      assert.equal(b.wallet, wallet);
+      assert.equal(b.termsHash, row.termsHash);
+      assert.match(b.message, new RegExp('^Nomad bounty ' + listing));
+      return Response.json({linked, payout: wallet, signature: proof, consent: {expires: now + 600_000, signature: proof}});
+    }}};
+  const options = {rows:[row], candidates:[{...cat, cat: 2, house: true}, cat], current: async () => current, holder: async () => eligible,
+    walletOf: async () => wallet, verify: async (payer, msg, sig) => sig === proof &&
+      (payer === wallet || (payer === holder && approvedByHolder && msg.startsWith('New Jazz City partner work consent'))),
+    fetcher: async (_url, init) => {
+      if (init.method !== 'POST') {
+        const final = ++reads === 2;
+        if (stopEnrollment && final) await db.prepare('UPDATE city_cats SET active=0').run();
+        if (lapseDues && final) await db.prepare('UPDATE cat_calls_on SET paid_until=0').run();
+        if (manualMode && final) for (const n of [1, 2]) {
+          await db.prepare('INSERT INTO cat_modes VALUES (?,?,?,?,?,?)').bind(n, holder, control, '{"work":[]}', proof, now).run();
+        }
+        const record = changeTerms && final ? {...bounty, brief: 'New rules'} : bounty;
+        return Response.json({bounty: record}, {headers: {etag: '"fixture-revision"'}});
+      }
+      sendCount++;
+      assert.equal(init.headers['if-match'], '"fixture-revision"');
+      assert.deepEqual(Object.keys(JSON.parse(init.body)).sort(), ['at', 'signature', 'wallet']);
+      throw Error('Connection ended after send');
+    }};
+  assert.deepEqual(await outsideRound({...env, OUTSIDE_WORK: 'off'}, options), []);
+  assert.deepEqual(await outsideRound(env, {...options, rows: [{...row, termsHash: 'b'.repeat(64)}]}), []);
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(authCount, 0);
+  eligible = true;
+  assert.deepEqual(await outsideRound(env, options), []);
+  linked = true; current = false;
+  assert.deepEqual(await outsideRound(env, options), []);
+  current = true;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'a City-only grant and link do not authorize partner entry');
+  approvedByHolder = true;
+  changeTerms = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'changed terms release the reservation without a send');
+  changeTerms = false; stopEnrollment = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'a stop during the last source read releases the reservation');
+  await db.prepare('UPDATE city_cats SET active=1').run();
+  stopEnrollment = false; lapseDues = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'dues must still be paid at dispatch');
+  await db.prepare('UPDATE cat_calls_on SET paid_until=?').bind(expires).run();
+  await db.prepare('INSERT INTO city_outside_entries VALUES (?,?,?,?,?,?,?)')
+    .bind('nomad', listing, cat.cat, wallet, 'reserved', now - 180_000, Date.parse(row.closes)).run();
+  lapseDues = false; manualMode = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'manual mode changed before the dispatch write');
+  await db.prepare('DELETE FROM cat_modes').run();
+  manualMode = false;
+  const results = await Promise.all([outsideRound(env, options), outsideRound(env, options)]);
+  assert.equal(sendCount, 1);
+  assert.equal(results.flat()[0].status, 'needs-confirmation');
+  assert.equal(results.flat()[0].cat, cat.cat, 'holder-owned Cat has priority over the house Cat');
+  assert.deepEqual(await outsideRound(env, options), []);
+});
