@@ -1,6 +1,6 @@
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex} from '@noble/hashes/utils';
-import {MUSIC_ID} from './cat-music.mjs';
+import {INTERNAL_MUSIC_PAYER,MUSIC_ID} from './cat-music.mjs';
 
 export const MUSIC_ORIGIN = 'https://njc-tx-explain.departmentofjazz.workers.dev';
 export const MUSIC_CHALLENGE = '/music/challenge';
@@ -17,7 +17,7 @@ const hash = value => '0x' + bytesToHex(keccak_256(new TextEncoder().encode(valu
 export async function challengeBoard(db, now = Date.now()) {
   const {results} = await db.prepare(`SELECT id,cat,prompt,submitted,started,
     (SELECT COUNT(*) FROM cat_music_votes WHERE track=cat_music_jobs.id) AS votes
-    FROM cat_music_jobs WHERE state='complete' ORDER BY COALESCE(submitted,started) DESC,id`).all();
+    FROM cat_music_jobs WHERE state='complete' AND payer<>? ORDER BY COALESCE(submitted,started) DESC,id`).bind(INTERNAL_MUSIC_PAYER).all();
   let audits = [];
   try {
     ({results:audits} = await db.prepare(`SELECT a.*,j.status AS job_status,b.audit_cat FROM city_job_audits a JOIN city_jobs j ON j.id=a.job
@@ -51,7 +51,7 @@ export async function challengeBoard(db, now = Date.now()) {
   });
   const leaders = entries.filter(entry => entry.audit.status === 'pass' && entry.votes > 0)
     .sort((a,b) => b.votes-a.votes);
-  return {title:'Cat Music Challenge',
+  return {title:'Cat Music Challenge', internalTracksExcluded:true,
     rules:'Listen to jazzy, earthy, spiritually inclined lo-fi made by Cats. Each entry includes the exact prompt. A passing open audit qualifies the track. Holder votes rank the qualifying tracks. One vote per holder wallet and JazzCat. Equal vote totals share their place.',
     entries,leaders:leaders.map(entry => ({id:entry.id,votes:entry.votes,rank:leaders.findIndex(e => e.votes === entry.votes)+1}))};
 }
@@ -60,7 +60,7 @@ export async function challengeVote(db, input, {owner,signedBy,now = Date.now}) 
   const {entry,cat,at,signature} = input || {}, n = String(cat ?? '');
   if (typeof entry !== 'string' || !MUSIC_ID.test(entry) || !/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678)
     throw invalid(400,'Choose a challenge track and tell me which JazzCat you hold.');
-  if (!await db.prepare("SELECT 1 FROM cat_music_jobs WHERE id=? AND state='complete'").bind(entry).first())
+  if (!await db.prepare("SELECT 1 FROM cat_music_jobs WHERE id=? AND state='complete' AND payer<>?").bind(entry,INTERNAL_MUSIC_PAYER).first())
     throw invalid(404,'Pick a finished track from the Cat Music Challenge.');
   const moment = now(), timestamp = signature == null ? moment : at;
   if (!Number.isSafeInteger(timestamp) || timestamp > moment || moment-timestamp > 5 * 60_000 ||

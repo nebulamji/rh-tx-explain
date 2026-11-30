@@ -460,3 +460,33 @@ test('finished tracks appear on the challenge board and votes rank passing funde
     params:{name:'cat_music',arguments:{challenge:true}}})}),{QDB:deps.db,MCP_ACTIONS:'enforce'},{waitUntil(){}});
   assert.equal((await mcp.json()).result.structuredContent.leaders[0].id,a.job);
 });
+
+test('the internal proof is one generation, reserves the shared cap and stays off public lists', async t => {
+  const {deps,received} = fixture(t,5);
+  const {runInternalMusic,INTERNAL_MUSIC_ID} = await import('./cat-music.mjs');
+  const {challengeBoard,challengeVote} = await import('./music-challenge.mjs');
+  const createVotes = readFileSync(new URL('./migrations/0016-cat-music-challenge.sql',import.meta.url),'utf8');
+  for (const st of createVotes.split(';').filter(s => s.trim())) await deps.db.prepare(st).run();
+  const results = await Promise.all([runInternalMusic('1',deps,origin),runInternalMusic('1',deps,origin)]);
+  assert.ok(results.every(row => row.job === INTERNAL_MUSIC_ID && row.internal));
+  assert.match(received[0].gpt_description_prompt,/flute.*Dorian.*Earthy spiritual jazz/);
+  assert.equal(received.length,1);
+  await finishMusic(deps);
+  const total = await deps.db.prepare(`SELECT baseline_credits + (SELECT SUM(credits) FROM cat_music_jobs) AS reserved
+    FROM cat_music_budget`).first();
+  assert.equal(total.reserved,25);
+  const status = await musicStatus('1',INTERNAL_MUSIC_ID,deps,origin);
+  assert.equal(status.internal,true);
+  assert.equal(status.payment,undefined);
+  assert.equal((await musicAudio('1',INTERNAL_MUSIC_ID,deps,'bytes=0-1')).status,206);
+  assert.deepEqual(await musicRecord(deps.db,'1',origin),[]);
+  assert.deepEqual((await challengeBoard(deps.db)).entries,[]);
+  await assert.rejects(challengeVote(deps.db,{entry:INTERNAL_MUSIC_ID,cat:1},deps),{status:404});
+});
+
+test('the internal proof cannot exceed the shared lifetime cap', async t => {
+  const {deps,received} = fixture(t,4981);
+  const {runInternalMusic} = await import('./cat-music.mjs');
+  await assert.rejects(runInternalMusic('1',deps,origin),{status:409});
+  assert.equal(received.length,0);
+});
