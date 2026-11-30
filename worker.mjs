@@ -96,7 +96,7 @@ import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
 import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn} from './outside-work.mjs';
 import {manualCityRound, withCityRoundLease} from './city-manual.mjs';
-import {outsideNodeRound} from './outside-node.mjs';
+import {NOMAD_DESK, outsideNodeRound, publicDeskStatus} from './outside-node.mjs';
 import {tierOf} from './tiers.mjs';
 import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
@@ -3384,6 +3384,14 @@ async function routeRequest(req, env, ctx) {
     }
     if (url.pathname === '/x402/money-trail' && req.method === 'GET') return paid(req, url, () => TRAILS[(url.searchParams.get('token') || '').toLowerCase()] ?? moneyTrail(url.searchParams.get('token')), trailReq);
     if (url.pathname === '/launches' && req.method === 'GET') { count(env, ctx, 'launches'); return await launchBoard(env, url); }
+    if (url.pathname === '/desks/nomad' && req.method === 'GET') {
+      const scope = namedWorkBoard(NOMAD_DESK.board);
+      const feed = outsideOn(env) ? await boardFor(env, ctx, {scope, outsideOnly: true, sourceBudgetMs: 3500}).catch(() => null) : null;
+      const status = await publicDeskStatus(env, NOMAD_DESK, feed);
+      const reply = json(status);
+      reply.headers.set('Cache-Control', 'private, no-store');
+      return reply;
+    }
     if (url.pathname === '/jobs/outside' && req.method === 'GET') {
       if (!outsideOn(env)) return json({error: 'Outside work is closed.'}, 404);
       const holder = await readDeadline(3000, () => verifyHolder(req.headers.get('x-jazz-holder'), env)).catch(() => null);

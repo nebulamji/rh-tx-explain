@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {outsideNodeRound, prizeSplit} from './outside-node.mjs';
+import {NOMAD_DESK, outsideNodeRound, prizeSplit, publicDeskStatus} from './outside-node.mjs';
 import {NOMAD, NOMAD_BOARD} from './outside-work.mjs';
 
 test('the node takes one claim through confirmed entry, work, hand-in, award and Bull payment', async () => {
@@ -83,4 +83,11 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   sql.prepare('UPDATE city_cats SET grant_json=?').run('{"sold":true}');
   assert.deepEqual(await outsideNodeRound(env, third), []);
   assert.equal(sql.prepare('SELECT phase FROM city_node_jobs WHERE listing=?').get(transfer).phase, 'closed');
+});
+
+test('a desk can have a live feed while taking jobs is held', async () => {
+  const result = await publicDeskStatus({}, NOMAD_DESK, {sources: [{name: NOMAD_BOARD, ok: true}]});
+  assert.equal(result.feed, 'live');
+  assert.equal(result.takingJobs, 'held');
+  assert.doesNotMatch(result.text, /node|hire the city|relay/i);
 });

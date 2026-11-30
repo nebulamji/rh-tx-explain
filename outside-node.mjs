@@ -30,6 +30,25 @@ async function callOperator(operator, route, payload) {
   }).catch(() => null);
 }
 
+export const NOMAD_DESK = Object.freeze({id: 'nomad', title: 'Nomad', board: NOMAD_BOARD, reference: NOMAD + '/bounties'});
+
+async function deskReady(env, desk) {
+  if (env.OUTSIDE_NODE_ENTRIES !== 'on' || !env.OUTSIDE_NODE_OPERATOR) return false;
+  const status = await callOperator(env.OUTSIDE_NODE_OPERATOR, 'ready', {nodeCat: 1, source: desk.id});
+  return status?.capable === true && status.idempotent === true && status.revisionGuard === true && status.nodeCat === 1;
+}
+
+export async function publicDeskStatus(env, desk, feed) {
+  const listed = feed?.sources?.some(source => source.name === desk.board && source.ok === true) ?? false;
+  const taking = listed && await deskReady(env, desk);
+  return {
+    desk: desk.id, title: desk.title, reference: desk.reference, feed: listed ? 'live' : 'held',
+    takingJobs: taking ? 'live' : 'held',
+    text: taking ? 'Your Cat takes the job when it can do the work.' : listed ? 'Your Cat can see jobs. Taking jobs is held.' : 'The job list is held.',
+    receipts: 'https://newjazzcity.pages.dev/api/city/rounds',
+  };
+}
+
 export function prizeSplit(amount, bps) {
   if (typeof amount !== 'string' || !/^[1-9]\d{0,77}$/.test(amount) || !Number.isInteger(bps) || bps < 0 || bps > 2000) return null;
   const gross = BigInt(amount), fee = gross * BigInt(bps) / 10_000n;
@@ -48,15 +67,15 @@ async function advance(db, operator, job, feeBps, current, approved, now, noDues
   if (i < 0 || i >= stages.length - 1) return null;
   const target = stages[i + 1], receipts = JSON.parse(job.receipts);
   if (['entry', 'work', 'hand-in'].includes(target)) {
-    const active = await db.prepare(`SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=?
+    const sameGrant = () => db.prepare(`SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=?
       AND grant_json=? AND expires=? AND active=1 AND expires>CAST(strftime('%s','now') AS INTEGER)`)
       .bind(job.cat, job.holder, job.control, job.grant_json, job.expires).first();
-    if (!active || now >= job.closes || approved[job.listing] !== job.terms) {
-      await db.prepare("UPDATE city_node_jobs SET phase='closed', updated=? WHERE listing=? AND phase=?").bind(now, job.listing, job.phase).run();
-      return null;
-    }
+    const close = () => db.prepare("UPDATE city_node_jobs SET phase='closed', updated=? WHERE listing=? AND phase=?")
+      .bind(now, job.listing, job.phase).run();
+    if (now >= job.closes || approved[job.listing] !== job.terms || !await sameGrant()) { await close(); return null; }
     const dues = target !== 'entry' || noDues || await db.prepare(`SELECT 1 FROM cat_calls_on WHERE cat=? AND paid_until>CAST(strftime('%s','now') AS INTEGER)`).bind(job.cat).first();
     if (!dues || !await current(job)) return null;
+    if (!await sameGrant()) { await close(); return null; }
   }
   const prize = receipts.award;
   let split = target === 'payment' ? receipts.split : null;
@@ -98,8 +117,7 @@ export async function outsideNodeRound(env, {rows, candidates, current, holder, 
   const operator = env.OUTSIDE_NODE_OPERATOR;
   if (env.OUTSIDE_NODE_ENTRIES !== 'on' || !operator || !env.QDB) return [];
   const db = typeof env.QDB.withSession === 'function' ? env.QDB.withSession('first-primary') : env.QDB;
-  const readiness = await callOperator(operator, 'ready', {nodeCat: 1, source: 'nomad'});
-  if (readiness?.capable !== true || readiness.idempotent !== true || readiness.revisionGuard !== true || readiness.nodeCat !== 1) return [];
+  if (!await deskReady(env, NOMAD_DESK)) return [];
   let approved;
   try { approved = JSON.parse(env.OUTSIDE_NODE_TERMS || '{}'); } catch { return []; }
   if (!approved || typeof approved !== 'object' || Array.isArray(approved)) return [];
