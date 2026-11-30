@@ -118,3 +118,80 @@ test('a first referred trade must name the City in its calldata; an existing bin
   const kept = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: CITY}, other));
   assert.ok(!kept.isError, 'an existing binding is kept by the router whatever the calldata names'); assert.equal(kept.structuredContent.referrerBinding, CITY);
 });
+
+test('Stoa compares the same checked pair and amount without changing the QHooks batch', async () => {
+  const {stoaComparison} = await import('./stoa-quote.mjs');
+  const native = '0x' + '0'.repeat(40);
+  const args = {cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'};
+  const checked = {...plan, quote: {netAmountOut: '0x5'}, cityCheck: {...plan.cityCheck, chainId: 4663,
+    deadline: Math.floor(Date.now() / 1000) + 60, pays: {currency: native, amount: '1000'}, currencyOut: JAZZ, minOut: '4'}};
+  const stoa = {chainId: 4663, sellToken: native, buyToken: JAZZ, amountIn: '1000', amountOut: '9',
+    minOut: '8', slippageBps: 100, quotedAt: 100, validForSeconds: 30, tx: {to: ROUTER, data: '0xdeadbeef'}};
+  const trade = async () => ({structuredContent: checked});
+  const dark = (await catTrade(args, deps({trade}))).structuredContent;
+  assert.equal(dark.quoteComparison, undefined);
+  const withQuote = async (body, now = 100, failure = false) => (await catTrade(args, deps({trade,
+    compareQuotes: (p, slip) => stoaComparison(p, slip, {now: () => now * 1000, fetcher: async (url, init) => {
+      assert.equal(url.origin, 'https://stoadex.com');
+      assert.equal(url.pathname, '/api/v1/quote');
+      assert.deepEqual(Object.fromEntries(url.searchParams), {chain: 'robinhood', sellToken: 'native',
+        buyToken: JAZZ, amount: '1000', slippageBps: '100'});
+      assert.equal(init.method, 'GET');
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.body, undefined);
+      if (failure) throw Error('timed out');
+      return Response.json(body);
+    }})}))).structuredContent;
+  const quoted = await withQuote(stoa);
+  assert.deepEqual(quoted.quoteComparison.qhooks, {amountOut: '5', minOut: '4'});
+  assert.deepEqual(quoted.quoteComparison.stoaRouter, {amountOut: '9', minOut: '8', quotedAt: 100, expiresAt: 130});
+  assert.doesNotMatch(JSON.stringify(quoted), /deadbeef/);
+  assert.deepEqual(quoted.batch, dark.batch);
+  assert.deepEqual(quoted.transactions, dark.transactions);
+  for (const result of [await withQuote({...stoa, amountIn: '999'}), await withQuote({...stoa, buyToken: WETH}),
+    await withQuote({...stoa, amountOut: '10000', minOut: '1'}), await withQuote(stoa, 130), await withQuote({...stoa, extra: 'a'.repeat(17000)}), await withQuote(null, 100, true)]) {
+    assert.equal(result.quoteComparison.status, 'unavailable');
+    assert.deepEqual(result.batch, dark.batch);
+    assert.deepEqual(result.transactions, dark.transactions);
+  }
+});
+
+test('Stoa is skipped when the signing plan is close to expiring', async () => {
+  const args = {cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'};
+  const expired = {...plan, cityCheck: {checked: true, deadline: Math.floor(Date.now() / 1000) - 1}};
+  const r = await catTrade(args, deps({compareQuotes: () => assert.fail('should skip Stoa'),
+    trade: async () => ({structuredContent: expired})}));
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /expired/);
+  assert.equal(r.structuredContent, undefined);
+});
+
+test('the MCP catalog discloses the optional Stoa request only with the deployment flag', async () => {
+  const {default: worker} = await import('./worker.mjs');
+  const request = async (flag, method, params) => {
+    const resp = await worker.fetch(new Request('https://fixture.example/mcp?full=1', {method: 'POST',
+      headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})}),
+    {CAT_STOA_QUOTE: flag}, {});
+    const result = (await resp.json()).result;
+    return (result.tools || result.structuredContent.tools).find(t => t.name === 'cat_trade').inputSchema.properties.compareStoa;
+  };
+  for (const [method, params] of [['tools/list', {}], ['tools/call', {name: 'find_tool', arguments: {query: 'cat_trade'}}]]) {
+    assert.equal(await request('0', method, params), undefined);
+    const optIn = await request('1', method, params);
+    assert.equal(optIn.type, 'boolean');
+    assert.match(optIn.description, /send the token pair, amount and slippage to StoaRouter/);
+  }
+});
+
+test('the default Stoa transport preserves the Workers fetch receiver', async t => {
+  const {stoaComparison} = await import('./stoa-quote.mjs');
+  const native = '0x' + '0'.repeat(40);
+  t.mock.method(globalThis, 'fetch', function () {
+    assert.equal(this, globalThis);
+    return Response.json({chainId: 4663, sellToken: native, buyToken: JAZZ, amountIn: '1000',
+      amountOut: '9', minOut: '8', slippageBps: 100, quotedAt: 100, validForSeconds: 30});
+  });
+  const quote = await stoaComparison({cityCheck: {chainId: 4663, pays: {currency: native, amount: '1000'},
+    currencyOut: JAZZ, minOut: '4'}, quote: {netAmountOut: '5'}}, 100, {now: () => 100_000});
+  assert.equal(quote.status, 'quoted');
+});

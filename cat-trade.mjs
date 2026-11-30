@@ -3,6 +3,8 @@
 // wallet), qhooks_trade's checks run on it (blocklist, QProof before a buy, cityCheck), and each step is wrapped in the
 // wallet's execute(to, value, data, 0) for the Cat's holder to send. The holder sends no value: the wallet spends its
 // own ETH or tokens. Unsigned plans only; the City signs and holds nothing. Robinhood Chain only (the wallet lives there).
+import {STOA_QUOTE_TIMEOUT_MS} from './stoa-quote.mjs';
+
 const EXECUTE = '0x51945447'; // execute(address,uint256,bytes,uint8), Tokenbound AccountV3
 // Most minted Cats' wallets are counterfactual until someone creates them (ERC-6551 registry createAccount, permissionless):
 // a call to an address with no code succeeds and does nothing, so a plan for an undeployed wallet creates it first.
@@ -68,5 +70,13 @@ export async function catTrade(a = {}, deps) {
     walletCreatedHere: createWallet, ...(wrap ? {wrapsEth: String(wrap)} : {}), referrerBinding: /^0x[0-9a-f]{40}$/.test(bound) && !/^0x0{40}$/.test(bound) ? bound : named === city ? 'this trade binds New Jazz City' : null,
     note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'sell' ? 'tokens' : weth ? 'WETH' + (wrap ? ` (wrapping ${wrap} wei of its ETH first)` : '') : 'ETH'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
       (holderIsContract ? ' The holder is a contract (a Safe, or another Cat\'s wallet): send them from it.' : '')};
+  if (deps.compareQuotes) {
+    const expiresAt = plan.cityCheck.deadline * 1000;
+    if (expiresAt > Date.now() + STOA_QUOTE_TIMEOUT_MS)
+      out.quoteComparison = await deps.compareQuotes(plan, a.slippageBps ?? 100);
+    else
+      out.quoteComparison = {status: 'unavailable', venue: 'StoaRouter', reason: 'The QHooks plan expires shortly.'};
+    if (expiresAt <= Date.now()) return fail('The QHooks plan expired. Ask for a new trade plan before signing.');
+  }
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }

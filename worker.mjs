@@ -23,6 +23,7 @@ import {jazzBuyV4} from './jazz-v4.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
 import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
+import {stoaComparison} from './stoa-quote.mjs';
 import {catTrade} from './cat-trade.mjs';
 import {titleReport,TITLE_TOOL} from './title-report.mjs';
 import {agentTitle,AGENT_TITLE_TOOL} from './agent-title.mjs';
@@ -1981,7 +1982,11 @@ export const MCP_VERSIONS = ['2025-03-26', '2025-06-18', '2024-11-05'];
 const everydayTools = () => { const all = [...mcpTools(), FIND_TOOL, RUN_TOOL]; return EVERYDAY.map(n => all.find(t => t.name === n)).filter(Boolean); };
 // Keep familiar search terms in the index. Public titles and descriptions use plain launch wording.
 const LAUNCH_SEARCH_ALIASES = new Set(['agent_title', 'call_lookup', 'stake_kit_setup', 'jazz_fees']);
-function findTool(query) {
+const withStoaOption = (tool, enabled) => enabled && tool.name === 'cat_trade' ? {...tool, inputSchema: {
+  ...tool.inputSchema, properties: {...tool.inputSchema.properties, compareStoa: {type: 'boolean',
+    description: 'Optional price comparison. Set true to send the token pair, amount and slippage to StoaRouter. Wallet addresses are omitted.'}},
+}} : tool;
+function findTool(query, stoaEnabled = false) {
   const words = String(query || '').toLowerCase().split(/[^a-z0-9$]+/).filter(w => w.length > 1);
   if (!words.length) throw new Error('query: what you want to do, in a few words.');
   // search.mjs: stopwords out, prefixes match, rare words weigh more (evals/airport-eval.mjs measures it).
@@ -1989,7 +1994,7 @@ function findTool(query) {
   // A tool's name and its own title count as its name (the bonus); its description is the rest of the text.
   // find-phrases.mjs: plain asks ("auto mode", "staking", "research and trade") put their tools first, with one note.
   const {ids, phrase} = withPhrase(query, rank(query, tools.map(t => ({id: t.name, name: `${t.name} ${t.title || ''}`, text: (t.description || '') + (LAUNCH_SEARCH_ALIASES.has(t.name) ? ' pons' : '')}))), new Set(byName.keys()));
-  return {tools: ids.map(id => { const t = byName.get(id); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema, annotations: annotate(t).annotations, ...needsActions(t.name)}; }),
+  return {tools: ids.map(id => { const t = withStoaOption(byName.get(id), stoaEnabled); return {name: t.name, title: t.title, description: (t.description || '').slice(0, 280), inputSchema: t.inputSchema, annotations: annotate(t).annotations, ...needsActions(t.name)}; }),
     ...(phrase ? {match: phrase.id, note: phrase.note} : {})};
 }
 // cat_self may carry upstream prose. Never present a fragment as a usable address.
@@ -2258,7 +2263,8 @@ function onboardingError(error, next, extra = {}) {
 }
 // cat_trade's reads (cat-trade.mjs): the Cat's wallet, its direct holder, whether the holder is a contract, and the wallet's
 // ETH and token balance, all from Robinhood Chain.
-const catTradeDeps = referrer => ({referrer, trade: x => qhooksTrade(x, referrer), catWallet,
+const catTradeDeps = (referrer, compareQuotes = false) => ({referrer, trade: x => qhooksTrade(x, referrer), catWallet,
+  ...(compareQuotes ? {compareQuotes: stoaComparison} : {}),
   ownerOf: async n => { const [o] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
     if (typeof o !== 'string' || o.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.'); return '0x' + o.slice(26); },
   codeAt: async a => { const [c] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return c && c !== '0x' ? c : null; },
@@ -3372,7 +3378,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return json({jsonrpc: '2.0', id: m.id, error: {code: -32005, message: e.status === 400 ? e.message : 'The connection receipt could not be saved. Retry this same verified receipt.'}}, e.status || 503); }
       return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(), ...(growth ? {_meta: {'newjazzcity/connection-receipt':growth}} : {})});
     }
-    if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(annotate)});
+    if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(t => annotate(withStoaOption(t, env.CAT_STOA_QUOTE === '1')))});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash
     // commands), and the brief, llms.txt, the full tool list and any Cat's record to read.
     if (m.method === 'prompts/list') return ok({prompts: promptList()});
@@ -3460,7 +3466,7 @@ async function routeRequest(req, env, ctx) {
             return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
           }
         }
-        const r = {...findTool(query), next: 'run_tool({name, arguments})'};
+        const r = {...findTool(query, env.CAT_STOA_QUOTE === '1'), next: 'run_tool({name, arguments})'};
         return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
       } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
@@ -3773,7 +3779,7 @@ async function routeRequest(req, env, ctx) {
         return ok({isError: true, content: [{type: 'text', text: 'This QHooks Solana route can return unchecked signing steps. Use an unsigned-only route on this connection, or opt in to actions to see the QHooks steps.'}]});
       }
       const referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
-      const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer))
+      const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer, env.CAT_STOA_QUOTE === '1' && a.compareStoa === true))
         : m.params.name === 'qhooks_trade'
         ? await qhooksTrade(normalizeQhooksInput(a), referrer)
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
