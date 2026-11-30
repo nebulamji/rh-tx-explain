@@ -2,7 +2,7 @@
 // a busy node's JSON-RPC rate-limit error was taken as final and the second node was never asked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jsonRpc, baseWalletCheck} from './jazz-anywhere.mjs';
+import {jsonRpc, baseWalletCheck, BASE_RPCS} from './jazz-anywhere.mjs';
 
 const A = 'https://a.example', B = 'https://b.example';
 const reply = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
@@ -107,4 +107,14 @@ test('an invalid-params answer (-32602) is the call itself even when worded like
     await assert.rejects(jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), e => e.message === message && e.rpc === true);
     assert.deepEqual(n.calls, [A]);
   }
+});
+
+test('Base reads have four independent public nodes, so two 429s in one call still leave a node to answer', async () => {
+  const hosts = BASE_RPCS.map(u => new URL(u).host);
+  assert.equal(new Set(hosts).size, 4); assert.ok(BASE_RPCS.every(u => u.startsWith('https://')));
+  const busy = () => reply(429, {jsonrpc: '2.0', id: 1, error: {code: -32005, message: 'rate limit'}});
+  const script = Object.fromEntries(BASE_RPCS.map((u, i) => [u, i < 2 ? [busy] : [ok('0x')]]));
+  const n = nodes(script);
+  assert.equal(await jsonRpc(BASE_RPCS, {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
+  assert.deepEqual(n.calls, BASE_RPCS.slice(0, 3));
 });

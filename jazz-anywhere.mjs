@@ -84,7 +84,10 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
     throw new Error('RPC unavailable: ' + last);
   };
 }
-export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'];
+// Free public Base nodes, in order. From Cloudflare's shared egress each can answer 429 at times (11-30: publicnode and
+// mainnet.base.org both did in one call), so four independent operators keep a wallet read from failing on two refusals.
+// Probed from the box 11-30: all four answer eth_getCode in about 0.1 s. Keyed (own-quota) nodes need an account: KB's call.
+export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.drpc.org', 'https://base-mainnet.public.blastapi.io'];
 
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
 const isSol = a => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a || '');
