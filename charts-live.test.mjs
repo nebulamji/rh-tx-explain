@@ -9,6 +9,8 @@ const Q96 = 2n ** 96n;
 const spFor = (price, d0, d1) => BigInt(Math.round(Math.sqrt(price / 10 ** (d0 - d1)) * 2 ** 48)) * 2n ** 48n;// sqrt(p)·2^96
 const JAZZ_META = {kind: 'v4', token0: JAZZ, token1: USDG, dec0: 18, dec1: 6, sym0: 'JAZZ', sym1: 'USDG'};
 const WETH_META = {kind: 'v3', token0: WETH, token1: USDG, dec0: 18, dec1: 6, sym0: 'WETH', sym1: 'USDG'};
+const INIT = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438';
+const initLog = (id, c0, c1) => ({topics: [INIT, id, '0x' + c0.slice(2).padStart(64, '0'), '0x' + c1.slice(2).padStart(64, '0')], address: PM, data: '0x', blockNumber: '0x1', logIndex: '0x0', transactionHash: '0x' + '00'.repeat(32)});
 const v4log = (pool, a0, a1, sp, block = 100, li = 0) => ({topics: [TOPIC.v4, pool, '0x' + '0'.repeat(64)], address: PM, data: data(a0, a1, sp, 1, 0, 0), blockNumber: '0x' + block.toString(16), logIndex: '0x' + li.toString(16), transactionHash: '0x' + 'ab'.repeat(32)});
 const v3log = (pool, a0, a1, sp, block = 100, li = 1) => ({topics: [TOPIC.v3, '0x' + '0'.repeat(64), '0x' + '0'.repeat(64)], address: pool, data: data(a0, a1, sp, 1, 0), blockNumber: '0x' + block.toString(16), logIndex: '0x' + li.toString(16), transactionHash: '0x' + 'cd'.repeat(32)});
 
@@ -91,6 +93,7 @@ test('a live tick: every swap counted for trending, tracked pools get candles an
       if (m === 'eth_blockNumber') return '0x' + (1100).toString(16);
       if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (p[0] === '0x' + (1081).toString(16) ? T0 : T0 + 19).toString(16)};
       if (m === 'eth_getLogs') {
+        if (p[0].topics?.[0] === INIT) return p[0].topics[1] === UNKNOWN ? [initLog(UNKNOWN, WETH, '0x' + '33'.repeat(20))] : [];
         if (p[0].address === PM) return [v4log(JAZZ_POOL, 10n ** 18n * 1000n, -100_000n, spFor(1e-4, 18, 6), 1090, 0), v4log(UNKNOWN, 5n, -5n, spFor(1, 18, 18), 1091, 0)];
         if (p[0].topics[0] === TOPIC.v3) return [v3log(WETH_POOL, -(10n ** 18n), 1638n * 10n ** 6n, spFor(1638, 18, 6), 1095, 1)];
         return [];
@@ -460,7 +463,10 @@ test('round 8: one token\'s failing decimals holds back only its pool; in-flight
   h.doo.fetch_ = async (u, init) => {
     if (String(u).includes('dexscreener')) return errFetch(u, init);
     const body = JSON.parse(init.body);
-    return Response.json(body.map(c => { try { return {jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' && c.params[0].to === bad ? (() => { throw 0; })() : '0x' + w(18n)}; } catch { return {jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}}; } }));
+    return Response.json(body.map(c => { try {
+      if (c.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: c.id, result: '0x' + (101_000_000).toString(16)};
+      if (c.method === 'eth_getLogs') return {jsonrpc: '2.0', id: c.id, result: c.params[0].topics[1] === P1 ? [initLog(P1, good, USDG)] : c.params[0].topics[1] === P2 ? [initLog(P2, bad, USDG)] : []};
+      return {jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' && c.params[0].to === bad ? (() => { throw 0; })() : '0x' + w(18n)}; } catch { return {jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}}; } }));
   };
   await h.doo.ready;
   h.doo.wanted.set(P1, {kind: 'v4', n: 5}); h.doo.wanted.set(P2, {kind: 'v4', n: 9});
@@ -537,4 +543,27 @@ test('round 11: quota errors fail over; partial batches are refused; wallet fake
   u.doo.meta.set(odd, {kind: 'v4', token0: '0x' + '01'.repeat(20), token1: '0x' + '02'.repeat(20), dec0: 18, dec1: 18, sym0: 'A', sym1: 'B'});
   await assert.rejects(u.doo.track(odd), /not quoted in USDG/);
   assert.ok(!u.doo.tracked.has(odd) && !u.doo.used.has(odd), 'no slot, no memory of it');
+});
+
+test('code review: a lagging pool still counts in trending at its value; a full tracker gives the oldest unwatched slot to a new ask; limits are clamped; reverts are not retried', async () => {
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.tracked.add(JAZZ_POOL); h.doo.lag.add(JAZZ_POOL); h.doo.upTo.set(JAZZ_POOL, 10); h.doo.candles.set(JAZZ_POOL, {});
+  h.doo.take(v4log(JAZZ_POOL, 10n ** 18n * 1000n, -100_000n, spFor(1e-4, 18, 6), 50, 0), Date.UTC(2026, 11, 1, 15) / 1000);
+  const b = [...h.doo.trend.get(JAZZ_POOL).values()][0];
+  assert.equal(b[1], 0.1, 'trending got the swap\'s real 0.1 USD'); assert.ok(!h.doo.candles.get(JAZZ_POOL)['1m'], 'candles wait for the repair');
+  for (let i = 0; i < 60; i++) { const p = '0x' + i.toString(16).padStart(64, '7'); h.doo.tracked.add(p); h.doo.used.set(p, i); }
+  h.tick(3600_000);
+  assert.equal(h.doo.makeRoom(), true);
+  assert.ok(!h.doo.tracked.has('0x' + (0).toString(16).padStart(64, '7')), 'the least recently used went'); assert.ok(h.doo.tracked.has(JAZZ_POOL), 'seeds stay');
+  const r = await (await h.doo.fetch(new Request('https://x.test/charts/calls?limit=-5'))).json();
+  assert.ok(Array.isArray(r.items));
+  let n = 0;
+  const once = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {
+    fetchImpl: async (u, init) => { n++; const body = JSON.parse(init.body); return Response.json(body.map(c => ({jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}}))); }});
+  await once.ready;
+  await assert.rejects(once.walletOf(9000 % 5678 + 1), /not been minted/);
+  assert.equal(n, 1, 'one call: a revert is the answer, not a reason to retry');
+  await assert.rejects(once.walletOf(9000 % 5678 + 1), /not been minted/);
+  assert.equal(n, 1, 'an unminted Cat is remembered');
 });
