@@ -95,6 +95,8 @@ import {EVM,solRpc} from './chains.mjs';
 import {CITY_SOURCE,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
+import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
+export {CityLive} from './city-live.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
 import {bandAction, bandsRead, paperRead, datasetJsonl} from './callout-bands.mjs';
 import {gatherWork} from './work-sources.mjs';
@@ -1825,7 +1827,8 @@ async function calloutCached(a, ctx) {
   return withTicker(r);
 }
 // The Cat Calls log's chain reads, all through the official RPC.
-const callBook = env => ({db: env.QDB, holderOf: n => catHolderEOA(String(n)), walletOf: n => catWallet(String(n)),
+const callBook = (env, ctx) => ({db: env.QDB,
+  committed: ctx?.waitUntil ? () => ctx.waitUntil(wakeCityLive(env).catch(() => console.warn('City Live wake failed.'))) : undefined, holderOf: n => catHolderEOA(String(n)), walletOf: n => catWallet(String(n)),
   controlOf: n => controlOfCat(Number(n), calls => rpcBatch(calls, OFFICIAL)), // grants are bound to the Cat's control fingerprint (bug #9)
   signedBy: (holder, message, signature) => signedBy('rh', holder, message, signature),
   head: async () => Number(BigInt((await rpcBatch([['eth_blockNumber', []]], OFFICIAL))[0])),
@@ -2855,6 +2858,7 @@ export function setGlobals(env) {
 async function routeRequest(req, env, ctx) {
     setGlobals(env);
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/_city-live/')) return cityLiveSwitch(req, env);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
         controlOf: cat => ownerEpochOf(String(cat)),
@@ -3056,7 +3060,7 @@ async function routeRequest(req, env, ctx) {
       count(env, ctx, 'callouts');
       try {
         if (!env.QDB) return json({error: 'the Cat calls log is not available here'}, 503);
-        if (req.method === 'POST') { const body = await req.json().catch(() => null); if (!body) return json({error: 'send a JSON body'}, 400); return json(await postCallout(body, callBook(env))); }
+        if (req.method === 'POST') { const body = await req.json().catch(() => null); if (!body) return json({error: 'send a JSON body'}, 400); return json(await postCallout(body, callBook(env, ctx))); }
         const q = url.searchParams; return json(await calloutsRead(env, {board: url.pathname.endsWith('/board'), cat: q.get('cat'), token: q.get('token'), limit: q.get('limit')}));
       } catch (e) { return json({error: e.message, execution: false}, /must|nonce|note|not accepted|signature|already|at most|issued|holder/.test(e.message) ? 400 : 503); }
     }
@@ -3598,7 +3602,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method === 'tools/call' && (m.params?.name === CALLOUT_POST_TOOL.name || m.params?.name === CALLOUT_GRANT_TOOL.name || m.params?.name === CALLOUTS_TOOL.name)) {
       try { const a = m.params.arguments || {}; if (!env.QDB) throw Error('the Cat calls log is not available here');
-        const out = m.params.name === CALLOUT_POST_TOOL.name ? await postCallout(a, callBook(env)) : m.params.name === CALLOUT_GRANT_TOOL.name ? await grantCallouts(a, callBook(env)) : await calloutsRead(env, a);
+        const out = m.params.name === CALLOUT_POST_TOOL.name ? await postCallout(a, callBook(env, ctx)) : m.params.name === CALLOUT_GRANT_TOOL.name ? await grantCallouts(a, callBook(env)) : await calloutsRead(env, a);
         count(env, ctx, 'mcp-' + m.params.name); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
@@ -3909,6 +3913,7 @@ export default {
   async scheduled(event, env, ctx) {
     setGlobals(env);
     if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
+    ctx.waitUntil(wakeCityLive(env).catch(() => console.warn('City Live retry failed.')));
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet}));
     ctx.waitUntil(refreshWork(env).catch(() => {}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly

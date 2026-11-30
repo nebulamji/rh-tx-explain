@@ -44,3 +44,12 @@ LIQUIDITY_LOCK = "0x63F78d8609baB6B1D1584407684dD7Ac8554DDBB"
 # Montra builder code (registered 2026-11-27 by the City's Montra wallet 0x8761224f8Da75728810aE0BB386A9aA59A5D27bB, no KB signature):
 # montra_launch appends it as an ERC-8021 suffix; Montra credits New Jazz City under its builder terms (2026-11-01).
 MONTRA_BUILDER_CODE = "newjazzcity"
+
+# City Live starts off. The sealed CITY_LIVE_CONTROL credential is needed to open its switch.
+[[durable_objects.bindings]]
+name = "CITY_LIVE"
+class_name = "CityLive"
+
+[[migrations]]
+tag = "city-live-v1"
+new_sqlite_classes = ["CityLive"]
