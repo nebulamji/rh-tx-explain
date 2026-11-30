@@ -32,7 +32,7 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
     const phase = url.split('/').at(-1), body = JSON.parse(init.body);
     assert.equal(body.nodeCat, 1);
     if (phase === 'ready') return Response.json({capable: true, idempotent: true, revisionGuard: true, nodeCat: 1});
-    if (phase === 'capability') return Response.json({capable: true, revision: rev});
+    if (phase === 'capability') return Response.json({capable: true, alreadyEntered: false, revision: rev});
     assert.equal(body.cat, 5);
     assert.equal(body.payee, wallet);
     assert.equal(body.receipts.revision, rev);
@@ -56,6 +56,9 @@ test('the node takes one claim through confirmed entry, work, hand-in, award and
   const tooLate = [{...rows[0], closes: new Date(now + 600_000).toISOString()}];
   assert.deepEqual(await outsideNodeRound(env, {...options, rows: tooLate}), [], 'leave time for work and hand-in');
   assert.deepEqual(await outsideNodeRound(env, {...options, holder: async () => false}), [], 'first look requires holder status');
+  sql.prepare('INSERT INTO city_outside_entries VALUES (?,?,?,?,?,?,?)').run('nomad', id, 5, wallet, 'entered', now, now + 3600_000);
+  assert.deepEqual(await outsideNodeRound(env, options), [], 'the earlier lane already entered');
+  sql.prepare('DELETE FROM city_outside_entries WHERE listing=?').run(id);
   assert.deepEqual(await outsideNodeRound(env, options), [{cat: 5, phase: 'claim', text: 'Your Cat takes the job.'}]);
   sql.prepare('UPDATE cat_calls_on SET paid_until=0').run();
   assert.deepEqual(await outsideNodeRound(env, options), [], 'unpaid dues prevent entry');

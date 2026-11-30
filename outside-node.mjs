@@ -10,6 +10,7 @@ const prefix = NOMAD + '/bounties/';
 const stages = ['claim', 'entry', 'work', 'hand-in', 'award', 'payment'];
 const MIN_HAND_IN_TIME = 40 * 60_000;
 const ACTIVE_PARTNER_JOBS = 2;
+const SCAN_LIMIT = 8;
 export const NODE_WORK_PHASES = "('claim','entry','work')";
 const terminal = new Set(['not-awarded', 'canceled', 'expired']);
 // These launch bounties already have a separate work or payment hold.
@@ -130,7 +131,7 @@ export async function outsideNodeRound(env, {rows, candidates, current, holder, 
     .bind(ACTIVE_PARTNER_JOBS).all()).results;
   const pendingPay = (await db.prepare("SELECT * FROM city_node_jobs WHERE phase IN ('hand-in','award') ORDER BY updated LIMIT 2").all()).results;
   for (const job of [...active, ...pendingPay]) {
-    const result = await advance(db, operator, job, feeBps, current, approved, now, env.OUTSIDE_WORK_NO_DUES === 'on');
+    const result = await advance(db, operator, job, feeBps, current, approved, now, env.OUTSIDE_WORK_NO_DUES === 'on').catch(() => null);
     if (result) report.push(result);
     else await db.prepare('UPDATE city_node_jobs SET updated=? WHERE listing=? AND phase=?').bind(Date.now(), job.listing, job.phase).run();
   }
@@ -143,28 +144,32 @@ export async function outsideNodeRound(env, {rows, candidates, current, holder, 
   const firstSeen = await observeOutside(db, ready, now);
   const ranked = candidates.filter(c => !c.house && ![1, 2, 3].includes(c.cat))
     .sort((a, b) => (b.priorityTier ?? 0) - (a.priorityTier ?? 0) || (a.created ?? 0) - (b.created ?? 0) || a.cat - b.cat);
-  let scanned = 0;
-  for (const row of ready) {
+  let scanned = 0, claimed = 0;
+  const turn = Math.floor(now / 600_000) % ready.length;
+  for (const row of [...ready.slice(turn), ...ready.slice(0, turn)]) {
     const listing = row.url.slice(prefix.length), first = firstSeen.get(outsideKey(row));
     if (!slug.test(listing) || assignedLaunch.has(listing) || !Number.isSafeInteger(first) || await db.prepare('SELECT 1 FROM city_node_jobs WHERE listing=?').bind(listing).first()) continue;
-    if (scanned++ >= slots) break;
+    if (claimed >= slots || scanned++ >= SCAN_LIMIT) break;
+    if (await db.prepare("SELECT 1 FROM city_outside_entries WHERE source='nomad' AND listing=?").bind(listing).first()) continue;
     for (const candidate of ranked) {
       const qualifies = now - first >= FIRST_LOOK_MS || await holder(candidate);
       if (!qualifies || !await current(candidate)) continue;
       const payee = await walletOf(candidate.cat);
       if (!address.test(payee || '') || /^0x0{40}$/i.test(payee)) continue;
       const ready = await callOperator(operator, 'capability', {nodeCat: 1, listing, termsHash: row.termsHash, cat: candidate.cat, payee});
-      if (ready?.capable !== true || !/^"[!#-~]{1,200}"$/.test(ready.revision || '') || !await current(candidate)) continue;
+      if (ready?.capable !== true || ready.alreadyEntered !== false || !/^"[!#-~]{1,200}"$/.test(ready.revision || '') || !await current(candidate)) continue;
       const result = await db.prepare(`INSERT OR IGNORE INTO city_node_jobs
         SELECT ?,?,?,?,?,?,?,?,?,'claim',?,? WHERE EXISTS (
           SELECT 1 FROM city_cats WHERE cat=? AND holder=? AND control=? AND grant_json=? AND expires=? AND active=1
         ) AND NOT EXISTS (SELECT 1 FROM city_node_jobs WHERE cat=? AND phase IN ${NODE_WORK_PHASES})
           AND NOT EXISTS (SELECT 1 FROM city_bids b JOIN city_jobs j ON j.id=b.job
-            WHERE b.cat=? AND j.status IN ('open','awarded','funded'))`)
+            WHERE b.cat=? AND j.status IN ('open','awarded','funded'))
+          AND NOT EXISTS (SELECT 1 FROM city_outside_entries WHERE source='nomad' AND listing=?)`)
         .bind(listing, row.termsHash, candidate.cat, payee.toLowerCase(), candidate.holder, candidate.control, candidate.grant_json, candidate.expires, Date.parse(row.closes),
           JSON.stringify({revision: ready.revision}), now, candidate.cat, candidate.holder,
-          candidate.control, candidate.grant_json, candidate.expires, candidate.cat, candidate.cat).run();
+          candidate.control, candidate.grant_json, candidate.expires, candidate.cat, candidate.cat, listing).run();
       if (result.meta?.changes ?? result.changes) {
+        claimed++;
         report.push({cat: candidate.cat, phase: 'claim', text: 'Your Cat takes the job.'});
         break;
       }

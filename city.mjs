@@ -242,13 +242,13 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
   const nodeEnabled = !!outside && env.OUTSIDE_NODE_ENTRIES === 'on' && !!env.OUTSIDE_NODE_OPERATOR;
   let nodeReservations = false;
   const nodeFree = reference => nodeReservations
-    ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase IN ${NODE_WORK_PHASES})` : '';
+    ? ` AND NOT EXISTS (SELECT 1 FROM city_node_jobs n WHERE n.cat=${reference} AND n.phase IN ${NODE_WORK_PHASES} AND n.closes>CAST(strftime('%s','now') AS INTEGER)*1000)` : '';
   try {
     if (outside) { await ensureOutside(db); partnerReady = true; }
     if (nodeEnabled) await ensureNodeClaims(db);
     if (nodeEnabled || takers.length) {
       try {
-        reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_node_jobs WHERE phase IN ${NODE_WORK_PHASES}`).all()).results;
+        reserved = (await db.prepare(`SELECT DISTINCT cat FROM city_node_jobs WHERE phase IN ${NODE_WORK_PHASES} AND closes>CAST(strftime('%s','now') AS INTEGER)*1000`).all()).results;
         nodeReservations = nodeEnabled || reserved.length > 0;
       } catch (error) {
         if (nodeEnabled || !/no such table.*city_node_jobs/i.test(error?.message || '')) throw error;
