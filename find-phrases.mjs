@@ -83,8 +83,8 @@ export const PHRASES = [
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],
     note: 'A Cat is paid at its own wallet. cat_self shows every way it can be paid; cat_legs, its payout addresses on other ' +
       'chains; cat_sets can offer a set that any agent buys over x402, paid into the Cat\'s wallet.'},
-  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow)\b/i, tools: ['bull_deal', 'send_check'],
-    note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
+  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow|hold (?:[0-9][0-9,.]* )?usdg for|hold (?:a |the )?payment for)\b/i, tools: ['bull_deal', 'send_check'],
+    note: 'Prepare the unsigned payment hold on the current connection. Ask for the payer wallet, recipient wallet, USDG amount or release terms if missing. Check the recipient first. The payer reviews and signs in their wallet.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
   {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,

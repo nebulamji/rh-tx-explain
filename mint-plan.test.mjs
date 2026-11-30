@@ -24,16 +24,13 @@ const rpc = async (method, params = {}, optIn = true) => {
   return (await response.json()).result;
 };
 
-test('plain mint ask finds the action and the read-only connection does not run it', async () => {
+test('plain mint ask finds the unsigned plan on the plain connection', async () => {
   const answer = await rpc('tools/call', {name: 'find_tool', arguments: {query: 'mint JazzCats from this wallet'}}, false);
   assert.equal(answer.structuredContent.tools[0].name, 'mint_jazzcats');
-  assert.match(answer.structuredContent.tools[0].needsActions, /actions=on/);
+  assert.equal(answer.structuredContent.tools[0].needsActions, undefined);
   const {tools} = await rpc('tools/list');
-  assert.equal(tools.find(tool => tool.name === 'mint_jazzcats').annotations.destructiveHint, true);
-  assert.equal((await rpc('tools/list', {}, false)).tools.some(tool => tool.name === 'mint_jazzcats'), false);
-  const blocked = await rpc('tools/call', {name: 'mint_jazzcats', arguments: {wallet: WALLET, qty: 9}}, false);
-  assert.equal(blocked.isError, true);
-  assert.match(blocked.content[0].text, /Nothing was prepared/);
+  assert.equal(tools.find(tool => tool.name === 'mint_jazzcats').annotations.destructiveHint, false);
+  assert.ok((await rpc('tools/list', {}, false)).tools.some(tool => tool.name === 'mint_jazzcats'));
 });
 
 test('run_tool forwards only the public wallet and count and returns the checked unsigned plan', async (t) => {

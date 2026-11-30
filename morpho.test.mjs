@@ -11,17 +11,17 @@ const rpc = async (method, params, options = '') => {
   return (await r.json()).result;
 };
 
-test('lending asks find the live read, and the unsigned plan requires action opt-in', async () => {
+test('lending asks find the live read, and the unsigned plan works on the plain connection', async () => {
   const found = await rpc('tools/call', {name: 'find_tool', arguments: {query: 'What can my Cat earn lending USDG?'}});
   assert.match(found.content[0].text, /morpho_markets/);
   const read = await rpc('tools/list', {}, '?full=1');
   assert.ok(read.tools.some(t => t.name === 'cat_morpho' && t.annotations.readOnlyHint));
-  assert.ok(!read.tools.some(t => t.name === 'morpho_plan'));
+  assert.ok(read.tools.some(t => t.name === 'morpho_plan' && t.annotations.readOnlyHint));
   const acts = await rpc('tools/list', {}, '?full=1&actions=on');
-  assert.ok(acts.tools.some(t => t.name === 'morpho_plan' && !t.annotations.readOnlyHint));
+  assert.ok(acts.tools.some(t => t.name === 'morpho_plan' && t.annotations.readOnlyHint));
   const refused = await rpc('tools/call', {name: 'morpho_plan', arguments: {}});
   assert.equal(refused.isError, true);
-  assert.match(refused.content[0].text, /Nothing was prepared/);
+  assert.match(refused.content[0].text, /Give either your full wallet address or your Cat number/);
 });
 
 test('bad wallet and Cat numbers fail before reading the chain', async () => {

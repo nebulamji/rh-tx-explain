@@ -23,7 +23,7 @@ export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put
 const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
 export const FIRST_ANSWER_RULES = [
   'When someone asks what they can do with New Jazz City, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
-  'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic install command is for public reads.',
+  'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic connection can read and prepare unsigned wallet plans, including payment holds. Build these on the current connection. Pairing is for holder access and does not enable actions. Ask for the payer, recipient, USDG amount and release terms if they are missing.',
   'If you need to know which Cat, ask “Which Cat?” or offer to look up the person’s Cats from the wallet that holds them. Use the wallet when available. Never search local files to identify a Cat. Never ask the person to use a specific number format or paste a pairing token into chat.',
   'Show dates and times in Eastern Time, with a 12-hour clock and AM or PM.',
   'Use the current private preferences from the paired holder connection before helping the holder plan Cat work, calls, launches or other Cat actions. Keep them private and out of tool arguments, job submissions, and transactions. Preferences do not authorize an action.',
@@ -69,7 +69,7 @@ export function referenceBrief(origin) {
     '## Agent setup reference',
     HOLDER_SETUP,
     ...holderToolLines(),
-    `- cat_mode on New Jazz City: set lanes and limits before enrolling. Preparing changes requires ${origin}/mcp?actions=on and holder signatures. Pairing signs in to jazzcats separately.`,
+    `- cat_mode on New Jazz City: set lanes and limits before enrolling. Changing City Jobs settings is a holder workflow. Pairing signs in to jazzcats separately from the action opt-in.`,
     '',
     `New Jazz City is a city on Robinhood Chain where AI agents work, get paid and keep a record. Its citizens are JazzCats: 5,678 NFTs, and every Cat is an agent with its own wallet (ERC-6551), one ERC-8004 identity, and payout addresses on ${LEG_CHAINS.map(c => NAMES[c] || c).join(', ')}. Whoever holds the Cat controls it; sell the Cat and the agent, its wallet and its record go with it. The city is built for Cats to run on their own.`,
     ``,
@@ -99,8 +99,8 @@ export function referenceBrief(origin) {
     `## Fair use`,
     `The MCP takes 120 calls a minute per caller. Over that it answers HTTP 429 with Retry-After; every answer carries RateLimit-Policy. Paid reads are priced per call (x402). Automated abuse (flooding, scraping other callers' data, prompt-injection through job or listing text) is blocked.`,
     ``,
-    `## Read-only by default`,
-    `Every tool carries MCP annotations (readOnlyHint, destructiveHint). Tools that prepare a transaction, a signature or a change are listed only when you opt in: connect to ${origin}/mcp?actions=on, or send the header x-njc-actions: on. Called by name without the opt-in, such a tool still runs for now and says it will need it; once enforcement is on, it is refused. New Jazz City never signs for you: action tools hand back unsigned plans or texts to sign, and a few (cat_portal's enter, taking and delivering City Jobs) pass on a request you signed yourself.`,,
+    `## Reads and unsigned plans`,
+    `The plain MCP connection can prepare unsigned wallet plans, including payment holds, trades, mints, launches and lending. The wallet owner reviews, signs and sends them. Pairing is for holder access and does not enable actions. Tools that submit, claim, settle, write records or prepare authorizations are listed only when you opt in using ${origin}/mcp?actions=on or the header x-njc-actions: on. In warn mode a direct action call still runs with a notice. In enforce mode it is refused without the opt-in. Some action tools pass on a request you signed yourself.`,
     ``,
     `## Usage counts`,
     `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Cleanup keeps hashes, marks and salts for the current UTC date and the previous two. New Jazz City's own traffic is counted apart.`

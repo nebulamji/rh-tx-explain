@@ -47,7 +47,7 @@ export function checkPlace(place) {
 // P4-17 places as verbs: every MCP tool sits at exactly one place. A tool not listed has none: find_tool, run_tool and
 // city_map are the City's directory, not a place.
 const AT = {
-  'stage-door': ['cat_self', 'njc_self', 'city_checkpoint', 'standards', 'explain_transaction'],
+  'stage-door': ['cat_self', 'njc_self', 'city_checkpoint', 'standards', 'explain_transaction', 'mint_jazzcats'],
   'bank-of-music': ['cat_legs', 'cat_bind_leg', 'cat_register_tx', 'money_trail', 'usdg_ledger', 'sol_trail', 'base_trail', 'base_verdict'],
   'title-gate': ['agent_title', 'title_report', 'who_controls_agent', 'control_fingerprint', 'cat_name'],
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],

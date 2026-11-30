@@ -22,11 +22,11 @@ globalThis.fetch = async (url, init = {}) => {
 const RealDate = Date.now, VB = Number(PERMIT.steps[0].items[0].data.sign.value.validBefore); Date.now = () => (VB - 300) * 1000;   // inside the saved authorization's window
 const {default: worker} = await import('./worker.mjs');
 const env = {QDB: d1(new DatabaseSync(':memory:')), JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc'};
-const buy = args => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_jazz', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
+const buy = (args, query = '') => worker.fetch(new Request('https://fixture.example/mcp' + query, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_jazz', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
 test.after(() => { Date.now = RealDate; });
 
-test('buy_jazz (an action tool: listed with ?actions=on) lists solana and steps, and names the one step and the creator tax', async () => {
-  const r = await worker.fetch(new Request('https://fixture.example/mcp?actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
+test('buy_jazz on plain MCP lists solana and steps, and names the one step and the creator tax', async () => {
+  const r = await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
   const t = r.result.tools.find(x => x.name === 'buy_jazz');
   assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
   assert.match(t.description, /one step/i); assert.match(t.description, /creator tax as read live for that plan/); assert.doesNotMatch(t.description, /3\.3%/);
@@ -40,10 +40,18 @@ test('from solana: one Solana transaction, the tax read live', async () => {
 
 test('from base: usdc is one signature (usePermit), eth one transaction; a usdc amount alone still means Base', async () => {
   quotes = []; pick = b => b.originCurrency === '0x0000000000000000000000000000000000000000' ? ETH : PERMIT;
-  assert.equal((await buy({from: 'base', usdc: '5', trader: T})).structuredContent.step.kind, 'signature');
-  assert.equal((await buy({usdc: '5', trader: T})).structuredContent.step.kind, 'signature');
+  assert.equal((await buy({from: 'base', usdc: '5', trader: T}, '?actions=on')).structuredContent.step.kind, 'signature');
+  assert.equal((await buy({usdc: '5', trader: T}, '?actions=on')).structuredContent.step.kind, 'signature');
   const e = (await buy({from: 'base', eth: '0.002', trader: T})).structuredContent; assert.equal(e.step.kind, 'transaction'); assert.equal(e.transactions.length, 1);
   assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, true, null]);
+  quotes = []; pick = () => OLD;
+  const plain = (await buy({usdc: '5', trader: CITY})).structuredContent;
+  assert.deepEqual(plain.transactions.map(t => t.name), ['approve', 'deposit']);
+  assert.equal(quotes[0].usePermit, undefined);
+  const blocked = await buy({usdc: '5', trader: CITY, steps: 1});
+  assert.match(blocked.content[0].text, /spending authorization/);
+  assert.equal(blocked.isError, true);
+  assert.equal(quotes.length, 1);
 });
 
 test('steps 2, or a two-step answer to the one-step ask, keeps the two Base transactions', async () => {
@@ -51,7 +59,7 @@ test('steps 2, or a two-step answer to the one-step ask, keeps the two Base tran
   const two = (await buy({from: 'base', usdc: '5', trader: CITY, steps: 2})).structuredContent;
   assert.deepEqual(two.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(two.oneStep, false); assert.equal(quotes.length, 1); assert.equal(quotes[0].usePermit, undefined);
   quotes = [];
-  const fb = (await buy({from: 'base', usdc: '5', trader: CITY})).structuredContent;
+  const fb = (await buy({from: 'base', usdc: '5', trader: CITY}, '?actions=on')).structuredContent;
   assert.deepEqual(fb.transactions.map(t => t.name), ['approve', 'deposit']); assert.equal(fb.stepCount, 2); assert.match(fb.why, /not one/);
   assert.equal(fb.fees.creatorTaxBps, 330); assert.equal(two.fees.creatorTaxBps, 330); assert.match(two.fees.creatorTax, /^3\.3% creator tax/);
   assert.deepEqual(quotes.map(q => q.usePermit ?? null), [true, null]);
