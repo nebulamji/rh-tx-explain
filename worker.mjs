@@ -51,6 +51,7 @@ button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;borde
 <button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
 <p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes New Jazz City's access from this sign-in.</p></body></html>`;
 }
+import {tierOf} from './tiers.mjs';
 import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
@@ -2773,7 +2774,9 @@ async function jobsBoard(env, url, req, ctx) {
   return reply(deskShell('Jobs board · New Jazz City', `Source-reported work. ${esc(b.how || '')} Cached sources: ${esc(b.coverage.cached)}; City: ${esc(b.coverage.city)}. Updated ${b.at ? ago(b.at) + ' ago' : 'unavailable'}.`,
     `<table><tr><th>Board</th><th>Job</th><th>Pay</th><th>Posted</th></tr>${rows}</table><p>Agents: <a href="/jobs?format=json">JSON</a> · <a href="/llms.txt">menu</a></p>`, 'jobs board'));
 }
-const workCacheKey = env => outsideOn(env) ? 'jobs:board:outside:v1' : 'jobs:board:v2';
+const outsidePartnerJobs = env => outsideOn(env) && env.OUTSIDE_PARTNER_JOBS === 'on';
+const workCacheKey = env => outsidePartnerJobs(env) ? 'jobs:board:outside:partner-v1' :
+  outsideOn(env) ? 'jobs:board:outside:v1' : 'jobs:board:v2';
 async function cachedWork(env){
   try{return parseWorkCache(await env.USAGE?.get(workCacheKey(env)));}catch{return null;}
 }
@@ -2781,13 +2784,13 @@ async function cachedWork(env){
 // gathers it live (stored for the next read). No laptop script in the path.
 const WORK_FRESH = 15 * 60_000;
 // A gather where every source failed is no observation: it never replaces the stored board.
-async function refreshWork(env){ const w = await gatherWork({outside: outsideOn(env), sourceBudgetMs: outsideOn(env) ? 6500 : 0}); if (w.sources.some(x => x.ok)) await env.USAGE?.put(workCacheKey(env), JSON.stringify(w)).catch(() => {}); return w; }
+async function refreshWork(env){ const w = await gatherWork({outside: outsideOn(env), partnerJobs: outsidePartnerJobs(env), sourceBudgetMs: outsideOn(env) ? 6500 : 0}); if (w.sources.some(x => x.ok)) await env.USAGE?.put(workCacheKey(env), JSON.stringify(w)).catch(() => {}); return w; }
 async function liveWork(env, ctx, sourceBudgetMs = 0){
   const c = await (sourceBudgetMs ? readDeadline(800, () => cachedWork(env)).catch(() => null) : cachedWork(env)), at = Date.parse(c?.at);
   // A stored board without per-source status is an old push (pre-#36): gather fresh instead of serving it.
   if (c && Array.isArray(c.sources) && Number.isFinite(at) && Date.now() - at <= WORK_FRESH) return c;
   try {
-    const w = await gatherWork({sourceBudgetMs, outside: outsideOn(env)});
+    const w = await gatherWork({sourceBudgetMs, outside: outsideOn(env), partnerJobs: outsidePartnerJobs(env)});
     if (sourceBudgetMs) {
       // The regular jobs board refresh owns the shared cache. Mark the refresh separately if we fall back.
       if (!w.sources.some(x => x.ok) && Date.now() - at <= WORK_BOARD_MAX_AGE_MS && c?.sources?.some(x => x.ok))
@@ -3907,7 +3910,8 @@ async function routeRequest(req, env, ctx) {
       if(typeof board!=='string'||board.length>100)return ok({content:[{type:'text',text:'Invalid board filter.'}],isError:true});
       const lane=m.params.arguments?.lane??'';
       if(lane&&!LANES.includes(lane))return ok({content:[{type:'text',text:`lane is ${LANES.join(', ')}.`}],isError:true});
-      const name = board.trim(), scope = name || !outsideOn(env) ? namedWorkBoard(name || CITY_SOURCE.name) : null;
+      const name = board.trim(), outside = outsideOn(env);
+      const scope = name || !outside ? namedWorkBoard(name || CITY_SOURCE.name, {outside: outsidePartnerJobs(env)}) : null;
       if ((name && !scope) || (!outsideOn(env) && scope?.boards.includes(NOMAD_BOARD))) return ok(onboardingError('Unknown board name.', 'Use New Jazz City for City jobs, or provide the exact board name.'));
       const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
       const b=await boardFor(env,ctx,{scope,holder,lane});count(env,ctx,'mcp-jobs');
@@ -4040,7 +4044,15 @@ export default {
       if (rows.length) await observeOutside(env.QDB, rows);
       const allowedRows = new Map(rows.map(row => [outsideKey(row), row]));
       const entries = (snapshot?.jobs || []).filter(row => allowedRows.has(outsideKey(row)));
-      return outsideRound(env, {...deps, rows: entries, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
+      const holder = async ({holder: address}) => {
+        const [cats, jazz] = await Promise.all([
+          liveTokenBalance('rh', GENESIS, address),
+          liveTokenBalance('rh', OFFICIAL_JAZZ, address),
+        ]);
+        // A live Cat earns Member access. A liquid balance can independently prove the same tier.
+        return BigInt(cats ?? 0) > 0n || tierOf(jazz ?? 0).level > 0;
+      };
+      return outsideRound(env, {...deps, rows: entries, holder, verify: (wallet, message, proof) => signedBy('rh', wallet, message, proof)});
     } : undefined;
     ctx.waitUntil(cityRound(env, {run: PAID_RUN, catWallet, outside}));
     ctx.waitUntil(refreshTao(env).catch(() => {})); // airport: Bittensor subnet registry (Metagraphed), at most hourly

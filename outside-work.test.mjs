@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import worker from './worker.mjs';
 import {NOMAD, NOMAD_BOARD, nomadRows, observeOutside, outsideRound, outsideKey} from './outside-work.mjs';
 import {gatherWork} from './work-sources.mjs';
-import {FIRST_LOOK_MS, projectWorkBoard} from './work-board.mjs';
+import {FIRST_LOOK_MS, MAD_BOARD, PRIORS_WORK_BOARD, projectWorkBoard} from './work-board.mjs';
 
 const listing = 'verify-a-mainnet-receipt-abc1', wallet = '0x' + 'a'.repeat(40), holder = '0x' + 'b'.repeat(40);
 const control = '0x' + 'c'.repeat(64), proof = '0x' + 'd'.repeat(130);
@@ -12,13 +12,13 @@ const now = Date.now(), expires = Math.floor(now / 1000) + 3600;
 const bounty = {id: listing, title: 'Check a public receipt', brief: 'Read a public receipt', opens: new Date(now - 1000).toISOString(),
   closes: new Date(now + 86400_000).toISOString(), state: 'open', prize: {amount: '2', token: 'USDG'}};
 const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
-const cat = {cat: 1, control, holder, expires};
+const cat = {cat: 1, control, holder, expires, grant_json: '{}'};
 
 function database() {
   const sql = new DatabaseSync(':memory:');
-  sql.exec('CREATE TABLE city_jobs (id TEXT, status TEXT); CREATE TABLE city_bids (job TEXT, cat INT); CREATE TABLE cat_calls_on (cat INT, paid_until INT); CREATE TABLE city_cats (cat INT, holder TEXT, control TEXT, active INT, expires INT)');
+  sql.exec('CREATE TABLE city_jobs (id TEXT, status TEXT); CREATE TABLE city_bids (job TEXT, cat INT); CREATE TABLE cat_calls_on (cat INT, paid_until INT); CREATE TABLE city_cats (cat INT, holder TEXT, control TEXT, active INT, expires INT, grant_json TEXT)');
   for (const num of [1, 2]) {
-    sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?)').run(num, holder, control, 1, expires);
+    sql.prepare('INSERT INTO city_cats VALUES (?,?,?,?,?,?)').run(num, holder, control, 1, expires, cat.grant_json);
     sql.prepare('INSERT INTO cat_calls_on VALUES (?,?)').run(num, expires);
   }
   const db = {prepare: (q, args = []) => ({
@@ -85,16 +85,27 @@ test('a crowded outside snapshot keeps its listings and marks its limit', async 
 
 test('default MCP and site projection share the outside first-look clock and keep the dark fallback', async () => {
   const db = database();
-  const snapshot = {at: new Date(now).toISOString(), jobs: [{...row, pay: '2 USDG'}], sources: [{name: NOMAD_BOARD, ok: true}]};
-  const env = {QDB: db, USAGE: {get: async k => k === 'jobs:board:outside:v1' ? JSON.stringify(snapshot) : null, put: async () => {} }};
+  const partnerRows = [
+    {board: MAD_BOARD, title: 'Read market data', pay: '1 USDG', url: 'https://api.madcheck.xyz/v1/tasks/TSK-0008'},
+    {board: PRIORS_WORK_BOARD, title: 'Check a loan', pay: '1 USDG', url: 'https://priors.trade/api/work/0x' + 'a'.repeat(64)},
+  ];
+  const jobs = [{...row, pay: '2 USDG'}, ...partnerRows];
+  const snapshot = {at: new Date(now).toISOString(), jobs, sources: jobs.map(j => ({name: j.board, ok: true}))};
+  const env = {QDB: db, USAGE: {get: async k => k === 'jobs:board:outside:partner-v1' ? JSON.stringify(snapshot) :
+      k === 'jobs:board:outside:v1' ? JSON.stringify({...snapshot, jobs: jobs.slice(0, 1), sources: snapshot.sources.slice(0, 1)}) : null, put: async () => {} }};
   const ctx = {waitUntil: () => {}};
-  const read = async () => (await (await worker.fetch(new Request('https://example.com/mcp', {method: 'POST',
-    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: {}}})}), env, ctx)).json()).result.structuredContent;
+  const read = async (args = {}) => (await (await worker.fetch(new Request('https://example.com/mcp', {method: 'POST',
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: args}})}), env, ctx)).json()).result;
   const ext = () => worker.fetch(new Request('https://example.com/jobs/outside'), env, ctx);
   assert.equal((await ext()).status, 404);
-  assert.deepEqual((await read()).sources.map(x => x.name), ['New Jazz City']);
+  assert.deepEqual((await read()).structuredContent.sources.map(x => x.name), ['New Jazz City']);
+  assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_WORK = 'on';
-  assert.equal((await read()).firstLook.held, 1);
+  assert.equal((await read()).structuredContent.firstLook.held, 1);
+  assert.equal((await read({board: 'Bucks'})).isError, true);
+  env.OUTSIDE_PARTNER_JOBS = 'on';
+  assert.equal((await read()).structuredContent.firstLook.held, 3);
+  assert.equal((await read({board: 'Bucks'})).structuredContent.firstLook.held, 1);
   for (const path of ['/jobs', '/jobs?format=json']) {
     const board = await worker.fetch(new Request('https://example.com' + path), env, ctx);
     assert.equal(board.headers.get('Cache-Control'), 'private, no-store');
@@ -106,8 +117,11 @@ test('default MCP and site projection share the outside first-look clock and kee
   assert.equal((await (await ext()).json()).expired.length, 0);
   snapshot.jobs[0].closes = row.closes;
   await db.prepare('UPDATE city_outside_seen SET observed=?').bind(now - FIRST_LOOK_MS - 1).run();
-  assert.equal((await read()).jobs[0].board, NOMAD_BOARD);
-  assert.equal((await (await ext()).json()).jobs[0].title, row.title);
+  assert.deepEqual((await read()).structuredContent.jobs.map(x => x.board), jobs.map(x => x.board));
+  assert.equal((await read({board: 'Bucks'})).structuredContent.jobs[0].board, PRIORS_WORK_BOARD);
+  assert.deepEqual((await (await ext()).json()).jobs.map(x => x.title), jobs.map(x => x.title));
+  for (const item of partnerRows)
+    assert.equal((await observeOutside(db, [{...item, title: 'Title changed'}], now)).get(outsideKey(item)), now - FIRST_LOOK_MS - 1);
   assert.equal((await observeOutside(db, [{...row, title: 'Title changed'}], now)).get(outsideKey(row)), now - FIRST_LOOK_MS - 1);
 });
 
@@ -125,7 +139,7 @@ test('repeated partner titles keep their own first-look clocks', async () => {
 
 test('round requires approved terms, first look, link, wallet proof, fresh control and one operator slot', async () => {
   const db = database();
-  let approvedByHolder = false, linked = false, current = true, eligible = false, sendCount = 0, authCount = 0, changeTerms = false, stopEnrollment = false, lapseDues = false, manualMode = false, reads = 0;
+  let approvedByHolder = false, linked = false, current = true, eligible = false, sendCount = 0, authCount = 0, changeTerms = false, stopEnrollment = false, replaceGrant = false, lapseDues = false, manualMode = false, reads = 0;
   const env = {QDB: db, OUTSIDE_WORK: 'on', OUTSIDE_WORK_NOMAD_ENTRIES: JSON.stringify({[listing]: {hash: row.termsHash, ifMatch: true}}),
     OUTSIDE_WORK_OPERATOR: {fetch: async (url, init) => {
       authCount++;
@@ -143,6 +157,7 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
       if (init.method !== 'POST') {
         const final = ++reads === 2;
         if (stopEnrollment && final) await db.prepare('UPDATE city_cats SET active=0').run();
+        if (replaceGrant && final) await db.prepare("UPDATE city_cats SET grant_json=?").bind('{"new":true}').run();
         if (lapseDues && final) await db.prepare('UPDATE cat_calls_on SET paid_until=0').run();
         if (manualMode && final) for (const n of [1, 2]) {
           await db.prepare('INSERT INTO cat_modes VALUES (?,?,?,?,?,?)').bind(n, holder, control, '{"work":[]}', proof, now).run();
@@ -159,6 +174,7 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
   assert.deepEqual(await outsideRound(env, {...options, rows: [{...row, termsHash: 'b'.repeat(64)}]}), []);
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(authCount, 0);
+  assert.deepEqual(await outsideRound(env, {...options, holder: undefined}), []);
   eligible = true;
   assert.deepEqual(await outsideRound(env, options), []);
   linked = true; current = false;
@@ -174,7 +190,11 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(sendCount, 0, 'a stop during the last source read releases the reservation');
   await db.prepare('UPDATE city_cats SET active=1').run();
-  stopEnrollment = false; lapseDues = true; reads = 0;
+  stopEnrollment = false; replaceGrant = true; reads = 0;
+  assert.deepEqual(await outsideRound(env, options), []);
+  assert.equal(sendCount, 0, 'a grant replacement during the last source read prevents dispatch');
+  await db.prepare('UPDATE city_cats SET grant_json=?').bind(cat.grant_json).run();
+  replaceGrant = false; lapseDues = true; reads = 0;
   assert.deepEqual(await outsideRound(env, options), []);
   assert.equal(sendCount, 0, 'dues must still be paid at dispatch');
   await db.prepare('UPDATE cat_calls_on SET paid_until=?').bind(expires).run();

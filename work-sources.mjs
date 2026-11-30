@@ -1,3 +1,4 @@
+import {madJobs, priorsJobs} from './partner-work-sources.mjs';
 import {disallowedWork, MAX_WORK_ROWS} from './work-board.mjs';
 import {nomadRows, NOMAD, NOMAD_BOARD} from './outside-work.mjs';
 import {readDeadline} from './read-deadline.mjs';
@@ -28,6 +29,8 @@ const hex = b => '0x' + [...b].map(x => x.toString(16).padStart(2, '0')).join(''
 
 async function getJson(url, fetcher, init = {}) {
   const r = await fetcher(url, {...init, headers: {'user-agent': 'njc-work/1', accept: 'application/json', ...(init.headers || {})}, signal: AbortSignal.timeout(12000)});
+  if (url.startsWith(FLOW + '/') && r.status === 402 && r.headers.get('x-vercel-error') === 'DEPLOYMENT_DISABLED')
+    throw Error('Flow is down (deployment disabled).');
   if (!r.ok) throw Error(url + ' ' + r.status); return r.json();
 }
 async function tokyo(name, fetcher, args = {}, endpoint = TOKYO_MCP) {
@@ -109,18 +112,27 @@ export function flowSigned(feed) {
 }
 
 // Every source at once; a source that fails is reported as failed, never silently dropped.
-export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now(), sourceBudgetMs = 0, outside = false} = {}) {
-  const sourcesIn = outside ? [{name: NOMAD_BOARD, read: NOMAD + '/api/bounties', get: (f, _ms, at) => nomadRows(f, at)}, ...SOURCES] : SOURCES;
+export async function gatherWork({fetcher = (...a) => globalThis.fetch(...a), now = Date.now(), sourceBudgetMs = 0, outside = false, partnerJobs = false} = {}) {
+  const sourcesIn = outside ? [
+    {name: NOMAD_BOARD, read: NOMAD + '/api/bounties', get: (f, _ms, at) => nomadRows(f, at)},
+    ...(partnerJobs ? [madJobs, priorsJobs] : []), ...SOURCES,
+  ] : SOURCES;
   const got = await Promise.allSettled(sourcesIn.map(s => sourceBudgetMs
     ? readDeadline(sourceBudgetMs, signal => s.get((url, options) => fetcher(url, {...options, signal: options?.signal && options.signal !== signal ? AbortSignal.any([signal, options.signal]) : signal}), sourceBudgetMs, now, outside))
     : s.get(fetcher, sourceBudgetMs, now, outside)));
-  const jobs = [], sources = sourcesIn.map((s, i) => {
+  const jobs = [], bySource = [], sources = sourcesIn.map((s, i) => {
     const r = got[i];
-    if (r.status === 'fulfilled') { const rows = (Array.isArray(r.value) ? r.value : r.value.rows).filter(Boolean); jobs.push(...rows);
+    if (r.status === 'fulfilled') { const rows = (Array.isArray(r.value) ? r.value : r.value.rows).filter(Boolean); jobs.push(...rows); bySource.push(rows);
       return {name: s.name, ok: true, rows: rows.length, read: r.value.read || s.read, ...(r.value.note ? {note: r.value.note} : {}), ...(r.value.proof ? {proof: r.value.proof} : {})}; }
     return {name: s.name, ok: false, rows: 0, read: s.read, error: clip(r.reason?.message || r.reason, 160)};
   });
   const truncated = outside && jobs.length > MAX_WORK_ROWS;
-  return {at: new Date(now).toISOString(), jobs: truncated ? jobs.slice(0, MAX_WORK_ROWS) : jobs, sources,
-    ...(truncated ? {truncated: true} : {})};
+  const visible = truncated ? [] : jobs;
+  if (truncated) {
+    // Each board contributes its newest row before the next row from any board.
+    for (let i = 0; visible.length < MAX_WORK_ROWS; i++)
+      for (const rows of bySource)
+        if (rows[i] && visible.length < MAX_WORK_ROWS) visible.push(rows[i]);
+  }
+  return {at: new Date(now).toISOString(), jobs: visible, sources, ...(truncated ? {truncated: true} : {})};
 }

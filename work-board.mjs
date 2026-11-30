@@ -88,6 +88,8 @@ export const CITY_SOURCE={name:'New Jazz City',read:'https://newjazzcity.pages.d
 // expired or held), the set held is counted from (Codex review round 2).
 const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,rows:fresh?rows.length:0,open:fresh?open:0,...(fresh?{}:{error:'unavailable'}),...(held?.n?{held:held.n,...(held.nextOpensAt?{nextOpensAt:held.nextOpensAt}:{})}:{})}]:[];
 // Map explicit requests to the trusted names used by the collectors, including their status rows.
+export const MAD_BOARD = 'MAD Tasks', PRIORS_WORK_BOARD = 'Priors work';
+const outsidePartnerBoards = [[MAD_BOARD], [PRIORS_WORK_BOARD, 'Bucks']];
 const namedBoards = [
  ['New Jazz City'],
  ['Nomad', 'Nomad bounties'],
@@ -98,8 +100,10 @@ const namedBoards = [
  ['agents4663', 'agents4663 work'], ['Superteam Earn', 'Superteam Earn (agent-allowed)'],
  ['Priors', 'Priors line board'],
 ];
-export function namedWorkBoard(name) {
+export function namedWorkBoard(name, {outside = false} = {}) {
  const key = name.trim().toLowerCase();
+ const partner = outside && outsidePartnerBoards.find(names => names.some(n => n.toLowerCase() === key));
+ if (partner) return {boards: [partner[0]], sources: [partner[0]]};
  const names = namedBoards.find(names => names.some(n => n.toLowerCase() === key));
  if (!names) return null;
  const tokyoSubBoard = names[0] === 'Tokyo Futuro' && names.slice(2).find(n => n.toLowerCase() === key);
