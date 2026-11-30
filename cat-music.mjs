@@ -7,6 +7,10 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const BUDGET = 5000; // 100 credits per USD, including the key's prior usage.
 const GENERATION = 20; // Budget for both returned clips at 10 credits each.
 const DAILY = 3;
+export const INTERNAL_MUSIC_PAYER = 'internal';
+export const INTERNAL_MUSIC_ID = '2bc891f7-8e07-41a0-905a-93a186bd3f48';
+const budgetAllows = `SELECT 1 FROM cat_music_budget WHERE singleton=1
+  AND baseline_credits + (SELECT COALESCE(SUM(credits),0) FROM cat_music_jobs) + ? <= ?`;
 const LIMIT_REACHED = 'Music has reached its total spending limit.';
 const DAILY_REACHED = 'This Cat has made all the music it can today. Try again tomorrow.';
 const publicHolder = (owner, deps) => owner.toLowerCase() !== deps.payTo.toLowerCase() && !deps.isHouse?.(owner);
@@ -30,6 +34,13 @@ export const MUSIC_FIELDS = {
 };
 const failure = (status, message) => Object.assign(Error(message), {status});
 const enabled = deps => !!(deps.db && deps.key && deps.media && /^0x[0-9a-f]{40}$/i.test(deps.payTo || ''));
+export async function musicPlaybackReady(deps) {
+  if (!enabled(deps)) return false;
+  try {
+    await deps.media.head('cat-music/readiness');
+    return true;
+  } catch { return false; }
+}
 const checkCat = cat => {
   if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) throw failure(400, 'Choose a JazzCat number from 1 through 5678.');
 };
@@ -57,9 +68,10 @@ const signingText = (cat, job, expires, owner, epoch, prompt) => [
 ].join('\n');
 const rowOf = (db, cat, id) => db.prepare('SELECT * FROM cat_music_jobs WHERE cat=? AND id=?').bind(cat, id).first();
 const track = (row, origin) => ({
-  job: row.id, status: row.state, prompt: row.prompt, ...(row.payment ? {payment: row.payment} : {}),
+  job: row.id, status: row.state, prompt: row.prompt, ...(row.payer === INTERNAL_MUSIC_PAYER ? {internal: true} : {}), ...(row.payment ? {payment: row.payment} : {}),
   ...(row.state === 'complete' ? {track: `${origin}/cat/${row.cat}/music/${row.id}/audio`} : {}),
-  next: {
+  next: row.payer === INTERNAL_MUSIC_PAYER ? (row.state === 'complete' ? 'Play the internal test track from its direct link.' :
+    'Check the internal test from the operator CLI. No holder payment was taken.') : {
     paying: 'Payment is being checked. Check this request again before paying anything else.',
     paid: 'Your payment was recorded. Your Cat will start the track shortly.',
     sending: 'Your payment was recorded. Check this request again before paying anything else.',
@@ -125,8 +137,27 @@ async function submit(deps, id, prompt) {
   }
 }
 
+// CLI only. A fixed ID allows one internal proof across concurrent invocations and retries.
+export async function runInternalMusic(cat, deps, origin) {
+  checkCat(cat);
+  const existing = await rowOf(deps.db,cat,INTERNAL_MUSIC_ID);
+  if (existing) return track(existing,origin);
+  await baseline(deps);
+  const now = deps.now();
+  const prompt = musicPrompt({style:'modal jazz',key:'F minor',bpm:76,solo:'flute',harmony:'modal vamps',voicings:'quartal voicings'});
+  const reserved = await deps.db.prepare(`INSERT OR IGNORE INTO cat_music_jobs
+    (id,cat,prompt,started,day,credits,proof,payer,state)
+    SELECT ?,?,?,?,?,?,?,?,'paid' WHERE EXISTS (${budgetAllows})`)
+    .bind(INTERNAL_MUSIC_ID,cat,prompt,now,cityDay.format(now),GENERATION,INTERNAL_MUSIC_PAYER,INTERNAL_MUSIC_PAYER,GENERATION,BUDGET).run();
+  if (reserved.meta.changes) await submit(deps,INTERNAL_MUSIC_ID,prompt);
+  const saved = await rowOf(deps.db,cat,INTERNAL_MUSIC_ID);
+  if (!saved) throw failure(409, 'Internal proof is reserved for another Cat or the music cap is reached.');
+  return track(saved,origin);
+}
+
 export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
   checkCat(cat);
+  if (id === INTERNAL_MUSIC_ID) throw failure(404, 'Use the request ID from your music quote.');
   if (typeof id !== 'string' || !MUSIC_ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
   const {expires, signature, brief} = order || {};
@@ -144,11 +175,10 @@ export async function musicOrder(cat, id, order, deps, {paying, charge, origin})
     throw failure(403, 'Approve this track with the Cat’s current holder wallet.');
   await baseline(deps);
   const day = cityDay.format(now);
-  const budget = `SELECT 1 FROM cat_music_budget WHERE singleton=1
-    AND baseline_credits + (SELECT COALESCE(SUM(credits),0) FROM cat_music_jobs) + ? <= ?`;
-  const daily = 'SELECT 1 WHERE (SELECT COUNT(*) FROM cat_music_jobs WHERE cat=? AND day=?) < ?';
+  const budget = budgetAllows;
+  const daily = 'SELECT 1 WHERE (SELECT COUNT(*) FROM cat_music_jobs WHERE cat=? AND day=? AND payer<>?) < ?';
   const quota = `SELECT 1 WHERE EXISTS (${budget}) AND EXISTS (${daily})`;
-  const limits = [GENERATION, BUDGET, cat, day, DAILY];
+  const limits = [GENERATION, BUDGET, cat, day, INTERNAL_MUSIC_PAYER, DAILY];
   const limitError = async () => await deps.db.prepare(budget).bind(GENERATION,BUDGET).first()
     ? failure(429, DAILY_REACHED) : failure(429, LIMIT_REACHED);
   if (!paying) {
@@ -309,7 +339,7 @@ export async function finishMusic(deps) {
   }
   // Settlement starts only after claim linking succeeds, so a stale unlinked order never reached it.
   await deps.db.prepare(`DELETE FROM cat_music_jobs WHERE state IN ('paying','unknown')
-    AND claim_id IS NULL AND payment IS NULL AND started<?`).bind(deps.now()-600_000).run();
+    AND claim_id IS NULL AND payment IS NULL AND payer<>? AND started<?`).bind(INTERNAL_MUSIC_PAYER,deps.now()-600_000).run();
   await deps.db.prepare(`UPDATE cat_music_jobs SET state='unknown'
     WHERE (state='paying' AND started<?) OR (state='sending' AND checked<?)`)
     .bind(deps.now() - 600_000,deps.now() - 600_000).run();
@@ -323,7 +353,7 @@ export async function finishMusic(deps) {
 export async function musicRecord(db, cat, origin) {
   if (!db) return [];
   // The lifetime budget bounds this list to at most 250 tracks, even if one Cat uses it all.
-  const {results} = await db.prepare("SELECT * FROM cat_music_jobs WHERE cat=? AND state='complete' ORDER BY started DESC,id").bind(cat).all();
+  const {results} = await db.prepare("SELECT * FROM cat_music_jobs WHERE cat=? AND state='complete' AND payer<>? ORDER BY started DESC,id").bind(cat,INTERNAL_MUSIC_PAYER).all();
   return results.map(row => track(row,origin));
 }
 

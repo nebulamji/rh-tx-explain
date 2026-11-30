@@ -53,7 +53,7 @@ export function stableUnits(v, inCompute = false) {
     ? {...out, compute: {...out.compute, amounts: ORBIO_NOTE}} : out;
 }
 
-export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, jobAudits = [], compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {
   // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
   const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
   const byAsset = js => js.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {});
@@ -107,6 +107,12 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null, at: r.at || null, place: 'city-jobs'})),
       ...(czJobs.length ? {customerZero: {released: czJobs.length, byAsset: byAsset(czJobs), receipts: czJobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
         note: 'Jobs New Jazz City posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.'}} : {})} : {error: 'not read'},
+    ...(jobAudits.length ? {cityJobAudits: {source: 'newjazzcity.pages.dev/api/jobs/receipts',
+      note: 'The signed receipt has the exact acceptance line, audit reasons and signature.',
+      audits: jobAudits.slice(0, 50).map(a => ({job: a.job, resultHash: a.resultHash,
+        receipt: 'https://newjazzcity.pages.dev/api/jobs/' + encodeURIComponent(a.job) + '/audit',
+        winner: a.winner ? {auditor: a.winner.auditor, wallet: a.winner.wallet, verdict: a.winner.verdict,
+          reasonsHash: a.winner.reasonsHash, payoutTx: a.winner.payoutTx} : null}))}} : {}),
     reputation: agent ? {agent: agent.erc8004Agent ?? null,
       reviews: agent.reviews || null,
       trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
