@@ -31,7 +31,7 @@ const call = async (method, ...args) => (await rpc([[method, args]]))[0];
 const node = await call('anvil_nodeInfo');
 const forkBlock = node.forkConfig.forkBlockNumber;
 assert.ok(Number.isSafeInteger(forkBlock));
-if (!catalogOnly) assert.equal(forkBlock, 126467206);
+if (!catalogOnly) assert.equal(forkBlock, Number(process.env.MORPHO_FORK_BLOCK || 126467206));
 assert.equal(await call('eth_chainId'), '0x1237');
 assert.equal(Number(await call('eth_blockNumber')), forkBlock);
 const plan = (action, amount) => morphoPlan({action, amount, marketId}, rpc, {wallet});
@@ -115,11 +115,12 @@ const catalogRpc = !archiveMode ? rpc : async calls => {
   }
   return out;
 };
-const catalog = await readMorpho({}, catalogRpc);
+const catalog = await readMorpho({includeInactive: true}, catalogRpc);
 assert.equal(catalog.blockNumber, forkBlock);
 assert.equal(catalog.marketContract, MORPHO);
 assert.ok(catalog.discoveredMarkets > 0);
 assert.equal(catalog.markets.length, catalog.discoveredMarkets);
 assert.equal(new Set(catalog.markets.map(m => m.marketId)).size, catalog.discoveredMarkets);
 assert.ok(catalog.markets.some(m => m.marketId === marketId && m.loan.symbol === 'USDG'));
+console.log(JSON.stringify(catalog.audit));
 console.log(`PASS ${archiveMode ? 'archive state at the local fork point' : 'local fork'}: ${catalog.discoveredMarkets} markets at ${catalog.blockNumber}, ${catalog.blockHash}, ${Date.now() - started}ms`);

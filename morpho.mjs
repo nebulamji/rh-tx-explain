@@ -11,6 +11,9 @@ export const MORPHO = '0x9d53d5e3bd5e8d4cbfa6db1ca238aea02e651010';
 const MULTICALL = '0xca11bde05977b3631167028862be2a173976ca11';
 const ZERO = '0x' + '0'.repeat(40);
 const USDG = BLOCKLIST.realUSDG;
+const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
+const ORACLE_FACTORY = '0xb7c16f6f8cf531447bf27ca7220f981e79c9cdf2';
+const USD_FEEDS = ['0x78f3556b67e17df817d51ef5a990cdaf09e8d3a9', '0x61b7e5650328764b076a108eff5fa7282a1b9ad2'];
 const TOKEN_WARNING = 'Anyone can create a market or copy a token symbol. Verify both full addresses and the oracle. Official USDG on Robinhood Chain is ' + USDG + '.';
 const ADDRESS = /^0x[0-9a-f]{40}$/i, ID = /^0x[0-9a-f]{64}$/i;
 const WAD = 10n ** 18n, PRICE_SCALE = 10n ** 36n;
@@ -178,14 +181,72 @@ const token = (map, address) => map.get(address) || {address, symbol: null, deci
 const label = tok => tok.symbol || tok.address;
 const units = (n, tok) => n == null ? null : {raw: String(n), amount: tok.decimals == null ? null : quantity(n, tok.decimals), token: label(tok)};
 const pct = n => quantity(n * 100n, 18);
-function describe(m, meta) {
+// Factory provenance identifies the adapter implementation only. Its deployer chooses the feeds.
+async function oracleProvenance(rpc, snap, markets) {
+  const addresses = [...new Set(markets.map(p => p.oracle))].filter(a => a !== ZERO);
+  const rows = await batch(rpc, snap.atBlock, addresses.map(a =>
+    [ORACLE_FACTORY, selector('isMorphoChainlinkOracleV2(address)') + addressWord(a)]), true);
+  return new Map(addresses.map((a, i) => [a, ints(rows[i], 1)?.[0] === 1n ? 'factory-verified' :
+    ints(rows[i], 1)?.[0] === 0n ? 'unrecognized' : 'verification unavailable']));
+}
+export function catalogStatus(state, oracleStatus) {
+  if (state[0] === 0n) return 'empty';
+  if (state[0] <= state[2]) return 'no available liquidity';
+  if (oracleStatus !== 'factory-verified') return 'oracle needs review';
+  return 'active';
+}
+async function liquidityAudit(rpc, snap, markets, states, oracles) {
+  const roundSig = selector('latestRoundData()');
+  const calls = USD_FEEDS.flatMap(a => [[a, roundSig], [a, selector('decimals()')]]);
+  const rows = await batch(rpc, snap.atBlock, calls, true);
+  const price = i => {
+    const r = ints(rows[i], 5), d = ints(rows[i+1], 1)?.[0];
+    if (!r || d == null || d > 36n || r[1] === 0n || r[1] >= 2n ** 255n || r[3] === 0n ||
+      r[3] > snap.time || snap.time - r[3] > 86400n) return null;
+    return r[1] * 10n ** (36n - d);
+  };
+  const eth = price(0), usdg = price(2);
+  const counts = {withSupply: 0, over100Usdg: 0, over100UsdgDirect: 0, over100UsdgWrappedEth: 0,
+    positiveLiquidityUnpriced: 0, knownOracle: 0, oracleVerificationUnavailable: 0};
+  const liquidity = new Map();
+  for (const [i, p] of markets.entries()) {
+    const [supplied, , borrowed] = states[i], status = oracles.get(p.oracle);
+    if (supplied > 0n) counts.withSupply++;
+    if (status === 'factory-verified') counts.knownOracle++;
+    if (status === 'verification unavailable') counts.oracleVerificationUnavailable++;
+    if (supplied <= borrowed) {
+      liquidity.set(p.id, 'none');
+      continue;
+    }
+    const available = supplied - borrowed;
+    if (p.loan === USDG) {
+      const over = available > 100_000_000n;
+      liquidity.set(p.id, over ? 'over 100 USDG equivalent' : 'at or below 100 USDG equivalent');
+      if (over) { counts.over100Usdg++; counts.over100UsdgDirect++; }
+    } else if (p.loan === WETH && eth && usdg) {
+      const over = available * eth > 100n * WAD * usdg;
+      liquidity.set(p.id, over ? 'over 100 USDG equivalent' : 'at or below 100 USDG equivalent');
+      if (over) { counts.over100Usdg++; counts.over100UsdgWrappedEth++; }
+    } else {
+      liquidity.set(p.id, 'unpriced');
+      counts.positiveLiquidityUnpriced++;
+    }
+  }
+  return {liquidity, audit: {...counts, basis: 'Available liquidity is supplied minus borrowed. The threshold counts official USDG and values WETH with fresh Chainlink ETH/USD and USDG/USD feeds. Other assets with available liquidity are unpriced. Known oracle means registered by the official Morpho factory and does not verify its configured price feeds.'}};
+}
+function describe(m, meta, oracleStatus = 'not checked', liquidityBand = null) {
   const {p, state, accrued, rate, price} = m;
   const loan = token(meta, p.loan), collateral = token(meta, p.collateral);
   const borrowApr = rate == null ? null : rate * 31_536_000n;
   const supplyApr = borrowApr == null ? null : accrued.supply === 0n ? 0n : borrowApr * accrued.borrow * (WAD - accrued.fee) / (accrued.supply * WAD);
   const liquidity = accrued && accrued.supply >= accrued.borrow ? accrued.supply - accrued.borrow : null;
-  const annual = supplyApr == null ? 'The current lending rate is unavailable.' : `Lending ${label(loan)} has an annualized estimate of ${pct(supplyApr)}% from the on-chain accrual quote.`;
-  return {marketId: p.id, loan, collateral, oracle: p.oracle, interestRateModel: p.irm, maxLoanToValuePercent: pct(p.lltv),
+  const status = catalogStatus(state, oracleStatus);
+  const annual = status === 'empty' ? 'No tokens are supplied to this market.' :
+    status === 'no available liquidity' ? 'The market has no available liquidity.' :
+    status === 'oracle needs review' ? 'Verify the oracle and its configured feeds before using this market.' :
+    liquidityBand === 'unpriced' ? 'The available liquidity could not be valued in USDG.' :
+    liquidityBand === 'at or below 100 USDG equivalent' ? 'This market has at most 100 USDG equivalent available.' : supplyApr == null ? 'The current lending rate is unavailable.' : `Lending ${label(loan)} has an annualized estimate of ${pct(supplyApr)}% from the on-chain accrual quote.`;
+  return {marketId: p.id, status, oracleStatus, ...(liquidityBand ? {liquidityBand} : {}), loan, collateral, oracle: p.oracle, interestRateModel: p.irm, maxLoanToValuePercent: pct(p.lltv),
     totals: {supplied: units(accrued?.supply, loan), borrowed: units(accrued?.borrow, loan), available: units(liquidity, loan),
       storedSupplied: units(state[0], loan), storedBorrowed: units(state[2], loan)},
     rates: {supplyAprPercent: supplyApr == null ? null : pct(supplyApr), borrowAprPercent: borrowApr == null ? null : pct(borrowApr),
@@ -228,9 +289,17 @@ export async function readMorpho(args, rpc, wallet = null, catalogCache = null) 
   if (catalogCache && (!catalogCache.value || catalogCache.value.height <= snap.blockNumber)) {
     catalogCache.value = {height: snap.blockNumber, hash: snap.blockHash, markets: all};
   }
-  const meta = await metadata(rpc, snap.atBlock, all);
+  const [meta, oracles, rawStates] = await Promise.all([metadata(rpc, snap.atBlock, all),
+    oracleProvenance(rpc, snap, all),
+    wallet ? [] : batch(rpc, snap.atBlock, all.map(p => [MORPHO, selector('market(bytes32)') + p.id.slice(2)]))]);
+  const states = rawStates.map(r => ints(r, 6));
+  if (!wallet && states.some(r => !r || !r[4])) throw Error('A market could not be verified. Try again shortly.');
+  const {audit, liquidity} = wallet ? {} : await liquidityAudit(rpc, snap, all, states, oracles);
+  const availableMarkets = wallet || args.includeInactive === true ? all : all.filter((p, i) =>
+    catalogStatus(states[i], oracles.get(p.oracle)) === 'active' && liquidity.get(p.id) === 'over 100 USDG equivalent'
+    && !token(meta, p.loan).fake && !token(meta, p.collateral).fake);
   let unresolvedMatches = 0;
-  const matches = all.filter(p => {
+  const matches = availableMarkets.filter(p => {
     const checks = [loanFilter(token(meta, p.loan)), collateralFilter(token(meta, p.collateral))];
     if (checks.includes(false)) return false;
     if (checks.includes(null)) { unresolvedMatches++; return false; }
@@ -243,13 +312,13 @@ export async function readMorpho(args, rpc, wallet = null, catalogCache = null) 
   const markets = matches.slice(offset, offset + limit);
   const reads = await marketReads(rpc, snap, markets, wallet, !!wallet);
   const result = reads.map(m => {
-    const market = describe(m, meta);
+    const market = describe(m, meta, m.p.oracle === ZERO ? 'no oracle' : oracles.get(m.p.oracle), liquidity?.get(m.p.id));
     return wallet ? {...market, position: position(m, market)} : market;
   });
   await verifySnapshot(rpc, snap);
   return {...stamp(snap), discoveredMarkets: all.length, caution: TOKEN_WARNING,
     ...(wallet ? {wallet, positions: result, note: result.length ? 'These are the positions in this wallet.' : 'This wallet has no open Morpho position.'} :
-      {matchingMarkets: matches.length, unresolvedMatches, offset,
+      {matchingMarkets: matches.length, unresolvedMatches, offset, audit, view: args.includeInactive === true ? 'all markets' : 'active markets with over 100 USDG equivalent available and a factory-verified oracle',
         ...(unresolvedMatches ? {filterNote: 'Some token symbols could not be verified. Try again shortly or filter by a full address.'} : {}),
         nextOffset: offset + limit < matches.length ? offset + limit : null,
         unlabeledTokens: [...meta.values()].filter(t => !t.fake && !t.symbol).length, markets: result})};
@@ -265,7 +334,11 @@ export async function morphoPlan(args, rpc, {wallet, holder, credit}) {
   const [raw] = await rpc([call(MORPHO, selector('idToMarketParams(bytes32)') + id.slice(2), snap.atBlock)]);
   const p = params(id, raw?.slice(2));
   const [meta, [m]] = await Promise.all([metadata(rpc, snap.atBlock, [p]), marketReads(rpc, snap, [p], wallet)]);
-  const market = describe(m, meta), {loan, collateral} = market;
+  const oracles = await oracleProvenance(rpc, snap, [p]);
+  const market = describe(m, meta, p.oracle === ZERO ? 'no oracle' : oracles.get(p.oracle)), {loan, collateral} = market;
+  if (['supply', 'borrow'].includes(action) && market.status !== 'active') {
+    throw Error('This market is empty, has no available liquidity, or its oracle needs review. Choose an active market.');
+  }
   const collateralAction = action === 'post-collateral' || action === 'withdraw-collateral';
   const input = collateralAction ? collateral : loan;
   if (input.decimals == null || (action === 'borrow' && collateral.decimals == null) || !m.accrued) throw Error('The token units or live interest could not be verified. Try again shortly.');
@@ -354,7 +427,7 @@ export async function morphoPlan(args, rpc, {wallet, holder, credit}) {
 const addressInput = {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'};
 const catInput = {type: 'integer', minimum: 1, maximum: 5678};
 export const MORPHO_TOOLS = [
-  {name: 'morpho_markets', title: 'What can my Cat earn lending?', description: 'Free live Morpho Blue markets on Robinhood Chain, including rates, collateral limits, liquidity and oracle. Filter by loan or collateral symbol or full address. Follow nextOffset to read every page.', inputSchema: {type: 'object', additionalProperties: false, properties: {asset: {type: 'string'}, collateral: {type: 'string'}, offset: {type: 'integer', minimum: 0}, limit: {type: 'integer', minimum: 1, maximum: 100}}}},
+  {name: 'morpho_markets', title: 'What can my Cat earn lending?', description: 'Free live Morpho Blue markets on Robinhood Chain, including rates, collateral limits, liquidity and oracle. Filter by loan or collateral symbol or full address. Defaults to funded markets with over 100 USDG equivalent available and a factory-verified oracle. Set includeInactive to inspect other markets. Follow nextOffset to read every page.', inputSchema: {type: 'object', additionalProperties: false, properties: {asset: {type: 'string'}, collateral: {type: 'string'}, includeInactive: {type: 'boolean'}, offset: {type: 'integer', minimum: 0}, limit: {type: 'integer', minimum: 1, maximum: 100}}}},
   {name: 'cat_morpho', title: 'What has my Cat lent or borrowed?', description: 'Free live Morpho supplies, debts, collateral, health and liquidation prices for a JazzCat’s own wallet.', inputSchema: {type: 'object', required: ['cat'], additionalProperties: false, properties: {cat: catInput}}},
   {name: 'morpho_plan', title: 'Prepare a lending or borrowing plan', description: 'Unsigned only. Supply, withdraw, borrow, repay or post collateral from your wallet or a Cat’s wallet. Shows liquidation risk before you sign.', inputSchema: {type: 'object', required: ['action', 'marketId', 'amount'], additionalProperties: false, oneOf: [{required: ['cat']}, {required: ['wallet']}], properties: {action: {enum: ['supply', 'withdraw', 'borrow', 'repay', 'post-collateral', 'withdraw-collateral']}, marketId: {type: 'string', pattern: '^0x[0-9a-fA-F]{64}$'}, amount: {type: 'string', description: 'Positive decimal amount in token units. Use all to repay all current debt shares or withdraw all supply shares.'}, repayBuffer: {type: 'string', description: 'Optional extra loan-token units you approve for interest on a full repayment.'}, cat: catInput, wallet: addressInput}}}
 ];

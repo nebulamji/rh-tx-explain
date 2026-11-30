@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from './worker.mjs';
-import {runMorpho, readMorpho} from './morpho.mjs';
+import {runMorpho, readMorpho, catalogStatus} from './morpho.mjs';
 
 const rpc = async (method, params, options = '') => {
   const r = await worker.fetch(new Request('https://mcp.example/mcp' + options, {
@@ -37,4 +37,12 @@ test('missing discovery windows fail loudly instead of dropping markets', async 
     method === 'eth_getBlockByNumber' ? [{hash: '0x' + '1'.repeat(64), timestamp: '0x1'}] :
     Object.assign(new Array(2), {1: []});
   await assert.rejects(readMorpho({}, source), /discovery was incomplete/);
+});
+
+test('a catalog market needs supply, available liquidity and a recognized oracle', () => {
+  assert.equal(catalogStatus([0n, 0n, 0n], 'factory-verified'), 'empty');
+  assert.equal(catalogStatus([10n, 10n, 10n], 'factory-verified'), 'no available liquidity');
+  assert.equal(catalogStatus([10n, 10n, 1n], 'unrecognized'), 'oracle needs review');
+  assert.equal(catalogStatus([10n, 10n, 1n], 'verification unavailable'), 'oracle needs review');
+  assert.equal(catalogStatus([10n, 10n, 1n], 'factory-verified'), 'active');
 });
