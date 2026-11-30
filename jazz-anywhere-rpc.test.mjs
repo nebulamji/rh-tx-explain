@@ -18,6 +18,14 @@ test('a JSON-RPC rate-limit error from the first node falls through to the secon
   assert.deepEqual(n.calls, [A, B]);
 });
 
+test('a provider busy message on HTTP 200 (capacity, credits, quota) falls through too', async () => {
+  for (const message of ['out of capacity, try again', 'monthly request limit reached', 'quota exhausted', 'compute units per second capacity exceeded']) {
+    const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code: -32000, message}})], [B]: [ok('0x')]});
+    assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x', message);
+    assert.deepEqual(n.calls, [A, B]);
+  }
+});
+
 test('HTTP 429, a 5xx and a non-JSON page are node failures, not answers', async () => {
   for (const bad of [() => reply(429, {jsonrpc: '2.0', id: 1, error: {code: 429, message: 'Too Many Requests'}}), () => reply(503, '<html>busy</html>'), () => reply(200, '<html>blocked</html>'), () => reply(403, 'forbidden')]) {
     const n = nodes({[A]: [bad], [B]: [ok('0x6080')]});
@@ -43,7 +51,8 @@ test('two failed rounds end in RPC unavailable, and baseWalletCheck still asks f
 });
 
 test('a revert is the node answering about the call: thrown at once with its message, no other node asked', async () => {
-  for (const error of [{code: 3, message: 'execution reverted: ERC20: transfer amount exceeds balance'}, {code: -32000, message: 'execution reverted'}, {code: -32602, message: 'invalid argument 0: hex string has length 3'}]) {
+  for (const error of [{code: 3, message: 'execution reverted: ERC20: transfer amount exceeds balance'}, {code: -32000, message: 'execution reverted'}, {code: -32602, message: 'invalid argument 0: hex string has length 3'},
+    {code: -32000, message: 'gas limit exceeded'}, {code: -32000, message: 'gas required exceeds allowance (30000000)'}, {code: -32000, message: 'insufficient funds for gas * price + value'}]) {
     const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error})], [B]: [ok('0x')]});
     await assert.rejects(jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_call', []), e => e.message === error.message && e.rpc === true);
     assert.deepEqual(n.calls, [A]);
@@ -76,7 +85,7 @@ test('the failure log names method, host, status and a category, never the node 
 });
 
 test('a structured HTTP refusal (403 with a JSON-RPC error body) fails over instead of ending the call', async () => {
-  for (const status of [401, 403]) {
+  for (const status of [401, 402, 403]) {
     const n = nodes({[A]: [() => reply(status, {jsonrpc: '2.0', id: 1, error: {code: -32000, message: 'Forbidden'}})], [B]: [ok('0x')]});
     assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
     assert.deepEqual(n.calls, [A, B]);
