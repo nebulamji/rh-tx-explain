@@ -40,11 +40,17 @@ const regOf = src => (String(src || '').match(/(?:trust\/|agent=)(\d+)/) || [])[
 const USD_KEY = /usd$/i; // usd, spentUsd, computeUsd, income30dUsd, suggestedLimitUsd, price_usd; never usdg, usdc, usdgReported
 const UNIT_TEXT = [[/\bcounts as USD only at\b/g, 'counts in USDG only at'], [/\bNot counted as USD\b/g, 'Not counted in USDG'],
   [/ at \$0\.25 a day in \$JAZZ sent to/g, ', paid in $JAZZ, sent to']];
-export function stableUnits(v) {
+// Orbio's per-call figures (Codex review 24eb56b, P2) are in its own credit, priced by Orbio: left out under compute only.
+const ORBIO_AMOUNT = new Set(['maxCost', 'cost', 'charged']);
+const ORBIO_NOTE = 'Per-call costs are in Orbio\'s own credit, not USDG, USDC or $JAZZ, so they are left out here; the call counts and each row\'s hash stay.';
+export function stableUnits(v, inCompute = false) {
   if (typeof v === 'string') return UNIT_TEXT.reduce((t, [re, to]) => t.replace(re, to), v);
-  if (Array.isArray(v)) return v.map(stableUnits);
+  if (Array.isArray(v)) return v.map(x => stableUnits(x, inCompute));
   if (!v || typeof v !== 'object') return v;
-  return Object.fromEntries(Object.entries(v).filter(([k]) => !USD_KEY.test(k)).map(([k, x]) => [k, stableUnits(x)]));
+  const out = Object.fromEntries(Object.entries(v).filter(([k]) => !USD_KEY.test(k) && !(inCompute && ORBIO_AMOUNT.has(k)))
+    .map(([k, x]) => [k, stableUnits(x, inCompute || k === 'compute')]));
+  return out.compute && typeof out.compute === 'object' && !Array.isArray(out.compute) && (out.compute.receipts || out.compute.pending)
+    ? {...out, compute: {...out.compute, amounts: ORBIO_NOTE}} : out;
 }
 
 export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {

@@ -61,7 +61,10 @@ test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in U
   const cached = {rule: 'USDG at face; a token counts as USD only at what a pool could pay; a negotiated mark is shown, never added.',
     paidWork: {usdgReported: 31.55, byPayer: [{payer: '0x' + 'a'.repeat(40), usdg: 2}]}, chain: {usdg: 5},
     reputation: {trust: {rung: 'Earning', level: 3, payers30d: 4, income30dUsd: 24.51, suggestedLimitUsd: 45, verdict: 'Trusted'}},
-    compute: {calls: 90, spentUsd: '10.21', byKind: {model: {calls: 1, usd: '1.08'}, tool: {calls: 89, usd: '9.13'}}},
+    compute: {calls: 90, spentUsd: '10.21', byKind: {model: {calls: 1, usd: '1.08'}, tool: {calls: 89, usd: '9.13'}},
+      receipts: [{n: 1, kind: 'tool', maxCost: '0.25', cost: '0.01', charged: '0.01', feeBps: 0, hash: '0x' + 'cd'.repeat(32)}],
+      pending: [{n: 2, kind: 'model', maxCost: '0.50', charged: '0.50'}]},
+    works: {pieces: [{cost: 'kept outside compute'}]},
     flow: {spent: {usd: '10.21', calls: 90}},
     daily: {rows: [{dayUtc: '2026-11-30', spentByHolder: {computeUsd: 0.12, worksUsdg: 0}}]},
     dues: {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days at $0.25 a day in $JAZZ sent to JazzFeeFlow and burned.', payments: [{jazz: 2643, usd: 0.25, days: 1}]},
@@ -70,7 +73,10 @@ test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in U
   assert.doesNotMatch(text, /usd"|Usd"|\bUSD\b|\$0\.25|dollar/i, text);
   assert.equal(out.paidWork.usdgReported, 31.55); assert.equal(out.chain.usdg, 5); assert.equal(out.inKind[0].mark.usdg, 15.2);
   assert.deepEqual(out.reputation.trust, {rung: 'Earning', level: 3, payers30d: 4, verdict: 'Trusted'});
-  assert.deepEqual(out.compute, {calls: 90, byKind: {model: {calls: 1}, tool: {calls: 89}}});
+  assert.deepEqual(out.compute.byKind, {model: {calls: 1}, tool: {calls: 89}}); assert.equal(out.compute.calls, 90);
+  assert.deepEqual(out.compute.receipts, [{n: 1, kind: 'tool', feeBps: 0, hash: '0x' + 'cd'.repeat(32)}]);
+  assert.deepEqual(out.compute.pending, [{n: 2, kind: 'model'}]); assert.match(out.compute.amounts, /left out here; the call counts and each row's hash stay/);
+  assert.equal(out.works.pieces[0].cost, 'kept outside compute', 'only compute rows lose cost fields');
   assert.deepEqual(out.dues.payments, [{jazz: 2643, days: 1}]); assert.match(out.dues.source, /Cat Calls ON days, paid in \$JAZZ, sent to JazzFeeFlow/);
   assert.match(out.inKind[0].note, /^Not counted in USDG: .*5\.54 USDC/); assert.match(out.rule, /counts in USDG only at what a pool could pay/);
   assert.deepEqual(out.daily.rows[0].spentByHolder, {worksUsdg: 0});
