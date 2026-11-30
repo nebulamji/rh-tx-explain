@@ -14,7 +14,8 @@ const ethCall = p => {
   if (to === V4_QUOTER) { const amt = BigInt('0x' + data.slice(10 + 64 * 7, 10 + 64 * 8)); return '0x' + w(amt * 9355n * 10n ** 12n) + w(84565); }
   if (to === V3_QUOTER) return '0x' + w(3_352_470n) + w(0) + w(0) + w(0);
   if (to === STATE_VIEW) return '0x' + w(801291110424942346240n) + w(0) + w(0) + w(0);
-  return null; // every other read (the old curve, the ETH price): unavailable
+  if (to === '0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca' && data.startsWith('0x3850c7bd')) return '0x' + w(3243600000000000000000000n) + w(0).repeat(6); // ETH ≈ 1,676 USDG
+  return null; // every other read (the old curve): unavailable
 };
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
@@ -23,7 +24,7 @@ globalThis.fetch = async (url, init = {}) => {
     const result = qhooks === 'no-route' ? {isError: true, content: [{type: 'text', text: 'No route for this token right now.'}]} : {content: [{type: 'text', text: 'x'}]};
     return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result}), {status: 200, headers: {'content-type': 'application/json'}});
   }
-  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
+  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : c.method === 'eth_blockNumber' ? '0x786c2f2' : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
   if (Array.isArray(body)) return new Response(JSON.stringify(body.map(one)), {status: 200});
   if (body?.method) return new Response(JSON.stringify(one(body)), {status: 200});
   return new Response('offline', {status: 404});
@@ -37,8 +38,9 @@ test('no QHooks route: buy_jazz answers with the direct USDG plan on $JAZZ\'s ow
   qhooks = 'no-route'; qhooksCalls = 0;
   const r = await buy({usdg: '5', trader: T});
   assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300));
+  assert.equal(qhooksCalls, 1, 'QHooks was asked first and said no route (Codex c3fbc47 P3)');
   const p = r.structuredContent;
-  assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.inputCurrency, 'USDG'); assert.equal(p.transactions.length, 3);
+  assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.inputCurrency, 'USDG'); assert.equal(p.transactions.length, 3); assert.equal(p.quote.block, '0x786c2f2');
   assert.equal(p.transactions[2].to, ROUTER); assert.match(p.inPlainWords, /Pons's pool hook takes about/);
   assert.doesNotMatch(r.content[0].text, /QHooks|no route|outage/i, 'no public mention of the other route');
 });
@@ -50,6 +52,12 @@ test('no QHooks route: an ETH buy is one transaction through the router', async 
   assert.equal(qhooksCalls, 1, 'QHooks was asked first');
   const p = r.structuredContent; assert.equal(p.inputCurrency, 'ETH (native)'); assert.equal(p.transactions.length, 1);
   assert.equal(p.transactions[0].value, '0x' + (2n * 10n ** 15n).toString(16));
+});
+
+test('a USDG amount too small for the ETH route still reaches the direct quote (Codex c3fbc47 P2)', async () => {
+  qhooks = 'no-route'; qhooksCalls = 0;
+  const r = await buy({usdg: '0.000001', trader: T});
+  assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300)); assert.equal(r.structuredContent.route, 'uniswap-v4-direct'); assert.equal(qhooksCalls, 0, 'too small to ask QHooks');
 });
 
 test('bad arguments fail before any route, as before', async () => {

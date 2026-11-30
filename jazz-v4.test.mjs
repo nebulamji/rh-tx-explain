@@ -13,8 +13,8 @@ const T = '0xabababababababababababababababababababab', NOW = 1_796_000_000_000;
 const SQRT = 801291110424942346240n; // sqrtPriceX96 for 9,776.39 $JAZZ per USDG: sqrt(1e6 / 9776.39e18) * 2^96
 const OUT_PER_USDG = 9_355_286_546_060_486_268_442n;
 function stubCall(log = []) {
-  return async (to, data) => {
-    log.push({to, sel: data.slice(0, 10)});
+  return async (to, data, block) => {
+    log.push({to, sel: data.slice(0, 10), block});
     if (to === V4_QUOTER) { const amt = BigInt('0x' + data.slice(10 + 64 * 7, 10 + 64 * 8)); return '0x' + w(amt * OUT_PER_USDG / 1_000_000n) + w(84565); }
     if (to === V3_QUOTER) { const wei = BigInt('0x' + data.slice(10 + 64 * 2, 10 + 64 * 3)); return '0x' + w(wei * 1676n / 10n ** 12n) + w(0) + w(0) + w(0); }
     if (to === STATE_VIEW) return '0x' + w(SQRT) + w(0) + w(0) + w(0);
@@ -29,7 +29,7 @@ test('the pool key is the pool laptop named', () => {
 });
 
 test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the live minimum, the hook fee in words', async () => {
-  const log = [], p = await jazzBuyV4({usdgAtoms: 5_000_000n, trader: T, slippageBps: 100}, {call: stubCall(log), now: () => NOW});
+  const log = [], p = await jazzBuyV4({usdgAtoms: 5_000_000n, trader: T, slippageBps: 100}, {call: stubCall(log), blockNumber: async () => '0x786c2f2', now: () => NOW});
   assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.transactions.length, 3);
   const [a, b, c] = p.transactions;
   assert.equal(a.to, USDG); assert.equal(a.data, '0x095ea7b3' + wa(PERMIT2) + w(5_000_000n), 'approve exactly 5 USDG to Permit2');
@@ -39,9 +39,12 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
   assert.equal(p.quote.expectedOutputAtoms, out.toString()); assert.equal(p.quote.minimumOutputAtoms, min.toString());
   assert.ok(c.data.includes(w(min)), 'the minimum is in the calldata'); assert.ok(c.data.includes(w(NOW / 1000 + 600)), 'a 10-minute deadline');
   assert.ok(p.quote.hookFeePercent > 4 && p.quote.hookFeePercent < 5, 'about 4.3% at this spot: ' + p.quote.hookFeePercent);
-  assert.match(p.inPlainWords, /^Pons's pool hook takes about 4\.\d+% of a \$JAZZ buy\. At this size the buy also moves the price about [\d.]+%\. You get at least [\d,.]+ \$JAZZ, or the trade does not happen\.$/);
+  assert.match(p.inPlainWords, /^Pons's pool hook takes about 4\.\d+% of a \$JAZZ buy \(an estimate from live quotes\)\. At this size the buy also moves the price about [\d.]+%\. You get at least [\d,.]+ \$JAZZ, or the trade does not happen\.$/);
   assert.equal(p.signed, false); assert.equal(p.broadcast, false); assert.equal(p.execution, false);
   assert.ok(log.every(x => [V4_QUOTER, STATE_VIEW].includes(x.to)), 'reads only the quoter and StateView');
+  assert.ok(log.length === 3 && log.every(x => x.block === '0x786c2f2'), 'every read at one block (Codex c3fbc47 P2)'); assert.equal(p.quote.block, '0x786c2f2'); assert.equal(p.quote.feeIsEstimate, true);
+  assert.match(a.what, /USDG is 0x5fc5360d0400a0fd4f2af552add042d716f1d168 on Robinhood Chain: fake USDG tokens exist/, 'the approval warns about fake USDG');
+  assert.match(p.warning, /fake USDG tokens exist, so check every full address/);
   assert.doesNotMatch(JSON.stringify(p), /QHooks|no route|outage/i, 'no mention of another route being down');
 });
 

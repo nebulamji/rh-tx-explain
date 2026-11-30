@@ -61,18 +61,18 @@ export function execute(commands, inputs, deadline) {
 const QUOTE_V4 = '0xaa9d21cb'; // quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))
 const QUOTE_V3 = '0xc6a5026a'; // quoteExactInputSingle((address,address,uint256,uint24,uint160))
 const SLOT0 = '0xc815641c';    // StateView.getSlot0(bytes32)
-export async function quoteV4(call, amountIn) {
+export async function quoteV4(call, amountIn, block = 'latest') {
   const data = QUOTE_V4 + w(32) + poolKey(POOL_KEY) + w(0) + w(amountIn) + w(8 * 32) + w(0);
-  const r = await call(V4_QUOTER, data); if (typeof r !== 'string' || r.length < 2 + 128) throw Error('V4 quote unavailable');
+  const r = await call(V4_QUOTER, data, block); if (typeof r !== 'string' || r.length < 2 + 128) throw Error('V4 quote unavailable');
   return BigInt('0x' + r.slice(2, 66));
 }
-export async function quoteV3EthToUsdg(call, wei) {
+export async function quoteV3EthToUsdg(call, wei, block = 'latest') {
   const data = QUOTE_V3 + wa(WETH) + wa(USDG) + w(wei) + w(V3_WETH_USDG_FEE) + w(0);
-  const r = await call(V3_QUOTER, data); if (typeof r !== 'string' || r.length < 2 + 256) throw Error('ETH quote unavailable');
+  const r = await call(V3_QUOTER, data, block); if (typeof r !== 'string' || r.length < 2 + 256) throw Error('ETH quote unavailable');
   return BigInt('0x' + r.slice(2, 66));
 }
-export async function spotJazzPerUsdgAtom(call) {
-  const r = await call(STATE_VIEW, SLOT0 + POOL_ID.slice(2)); if (typeof r !== 'string' || r.length < 2 + 256) throw Error('pool price unavailable');
+export async function spotJazzPerUsdgAtom(call, block = 'latest') {
+  const r = await call(STATE_VIEW, SLOT0 + POOL_ID.slice(2), block); if (typeof r !== 'string' || r.length < 2 + 256) throw Error('pool price unavailable');
   const sqrt = BigInt('0x' + r.slice(2, 66)); if (!sqrt) throw Error('pool not initialized');
   return {sqrt, perUsdgAtomX: Q192, den: sqrt * sqrt}; // $JAZZ atoms per USDG atom = Q192 / sqrt^2
 }
@@ -80,27 +80,28 @@ const pctBps = (part, whole) => whole > 0n ? Math.round(Number(part * 1000000n /
 
 /**
  * An unsigned direct plan. args: {usdg | eth, trader, slippageBps}; usdg and eth are atoms here (parsed by the caller).
- * deps: {call(to, data) -> hex, now()}.
+ * deps: {call(to, data, block) -> hex, blockNumber() -> hex block tag, now()}. Every read uses one block (Codex c3fbc47 P2), so
+ * pool movement between reads never shows up as hook fee or price move.
  */
-export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippageBps = 100}, {call, now = Date.now}) {
+export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippageBps = 100}, {call, blockNumber = async () => 'latest', now = Date.now}) {
   if ((usdgAtoms == null) === (ethWei == null)) throw Error('Pass usdg or eth');
   if (!/^0x[0-9a-f]{40}$/.test(trader) || /^0x0{40}$/.test(trader)) throw Error('Exact nonzero trader address required');
   if (!Number.isSafeInteger(slippageBps) || slippageBps < 0 || slippageBps > 500) throw Error('slippageBps must be an integer from 0 to 500');
-  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600);
+  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), block = await blockNumber();
   let usdgIn = usdgAtoms, ethLeg = null;
   if (ethWei != null) {
-    const usdgOut = await quoteV3EthToUsdg(call, ethWei);
+    const usdgOut = await quoteV3EthToUsdg(call, ethWei, block);
     ethLeg = {ethWei: ethWei.toString(), usdgQuoted: usdgOut.toString(), usdgMinimum: (usdgOut * (BPS - slip) / BPS).toString()};
     usdgIn = usdgOut;
   }
   if (!usdgIn || usdgIn <= 0n) throw Error('Amount too small');
-  const [out, small, spot] = await Promise.all([quoteV4(call, usdgIn), quoteV4(call, 10000n), spotJazzPerUsdgAtom(call)]);
+  const [out, small, spot] = await Promise.all([quoteV4(call, usdgIn, block), quoteV4(call, 10000n, block), spotJazzPerUsdgAtom(call, block)]);
   if (!out) throw Error('The pool quoted no $JAZZ for this amount');
   const minOut = out * (BPS - slip) / BPS;
   // Pons's hook fee, read from the quotes: a tiny buy (0.01 USDG) costs only the hook's cut against spot; this buy's extra
   // cost against spot is its price move.
   const spotOut = a => a * spot.perUsdgAtomX / spot.den;
-  const hookPct = pctBps(spotOut(10000n) - small, spotOut(10000n)), costPct = pctBps(spotOut(usdgIn) - out, spotOut(usdgIn));
+  const hookPct = Math.max(0, pctBps(spotOut(10000n) - small, spotOut(10000n))), costPct = Math.max(0, pctBps(spotOut(usdgIn) - out, spotOut(usdgIn)));
   const movePct = Math.max(0, Math.round((costPct - hookPct) * 100) / 100);
   const v4Params = ethWei == null
     ? [exactInSingle({zeroForOne: false, amountIn: usdgIn, minOut}), '0x' + wa(USDG) + w(usdgIn), '0x' + wa(JAZZ) + w(minOut)]
@@ -111,7 +112,7 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
   if (ethWei == null) {
     const expiration = BigInt(Math.floor(now() / 1000) + 1800); // Permit2 allowance to the router: this amount, 30 minutes
     transactions = [
-      tx(USDG, '0x095ea7b3' + wa(PERMIT2) + w(usdgIn), 0n, `Approve exactly ${fmt(usdgIn, 6)} USDG to Permit2 (Uniswap's approval contract)`),
+      tx(USDG, '0x095ea7b3' + wa(PERMIT2) + w(usdgIn), 0n, `Approve exactly ${fmt(usdgIn, 6)} USDG to Permit2 (Uniswap's approval contract). USDG is ${USDG} on Robinhood Chain: fake USDG tokens exist, so check the full address before you approve`),
       tx(PERMIT2, '0x87517c45' + wa(USDG) + wa(ROUTER) + w(usdgIn) + w(expiration), 0n, `Let Uniswap's Universal Router take exactly ${fmt(usdgIn, 6)} USDG through Permit2, for 30 minutes`),
       tx(ROUTER, execute([CMD.V4_SWAP], [v4], deadline), 0n, `Buy at least ${fmt(minOut, 18)} $JAZZ for ${fmt(usdgIn, 6)} USDG on $JAZZ's pool`)];
   } else {
@@ -129,11 +130,12 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
     why: 'Buys official $JAZZ on its own pool through Uniswap\'s published Robinhood Chain contracts.',
     pool: {id: POOL_ID, key: POOL_KEY, quoteToken: USDG}, router: ROUTER, permit2: PERMIT2, quoter: V4_QUOTER,
     inputCurrency: ethWei == null ? 'USDG' : 'ETH (native)', ...(ethWei == null ? {amountInUsdgAtoms: usdgIn.toString()} : {amountInWei: ethWei.toString(), ethLeg}),
-    quote: {expectedOutputAtoms: out.toString(), minimumOutputAtoms: minOut.toString(), slippageBps, deadline: Number(deadline),
-      hookFeePercent: hookPct, priceMovePercent: movePct, costVsSpotPercent: costPct},
-    inPlainWords: `Pons's pool hook takes about ${hookPct}% of a $JAZZ buy. At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
+    quote: {block, expectedOutputAtoms: out.toString(), minimumOutputAtoms: minOut.toString(), slippageBps, deadline: Number(deadline),
+      hookFeePercent: hookPct, priceMovePercent: movePct, costVsSpotPercent: costPct, feeIsEstimate: true,
+      feeNote: 'Estimated from quotes at one block: a 0.01 USDG buy against the pool price is the hook\'s cut; this buy\'s extra cost is its price move.'},
+    inPlainWords: `Pons's pool hook takes about ${hookPct}% of a $JAZZ buy (an estimate from live quotes). At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
     transactions, execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
-    warning: 'Unsigned preparation only. Check chain 4663, the amounts and the minimum output in your signer, simulate, then sign in order. The plan expires at its deadline; re-request after that.'};
+    warning: `Unsigned preparation only. Check chain 4663, the amounts and the minimum output in your signer, simulate, then sign in order. Official $JAZZ is ${JAZZ} and USDG is ${USDG}: fake USDG tokens exist, so check every full address before you approve. The plan expires at its deadline; re-request after that.`};
 }
 export function fmt(atoms, dec) {
   const s = BigInt(atoms).toString().padStart(dec + 1, '0'), i = s.slice(0, -dec), f = s.slice(-dec).replace(/0+$/, '');
