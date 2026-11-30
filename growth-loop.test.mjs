@@ -190,3 +190,30 @@ test('contest points come from accepted source receipts and the real media finge
   assert.equal(overlap.entries[0].points,10);
   assert.equal(overlap.decisions.find(row=>row.lane==='contest').points,0);
 });
+
+test('board-only opens at midnight, reads approved lanes and hides every write and share', async t => {
+  const db = fixture();
+  const key = 'fixture-secret'.padEnd(32, 'x');
+  const env = {QDB:db, GROWTH_BOARD_ONLY:'1', GROWTH_LOOP:'1', GROWTH_SHARE:'1',
+    GROWTH_SCORER_SECRET:key, GROWTH_CONNECTOR_SECRET:key, GROWTH_LANES:'piece,invite'};
+  const opens = Date.parse(SEASON.opensAt);
+  const clock = t.mock.method(Date,'now',()=>opens - 1);
+  const read = path => worker.fetch(new Request('https://worker.invalid/growth/' + path),env,{});
+  assert.equal((await read('season/1')).status,404);
+  assert.equal((await read('season/1/feed')).status,404);
+  clock.mock.mockImplementation(()=>opens);
+  await enrollEntrant(db,{entrant,label:'Holder'});
+  await fileEffort(db,effort({at:opens}),opens);
+  await fileEffort(db,effort({lane:'remix',receipt:'remix:a',media:hash(2),sourceMedia:hash(1),at:opens}),opens);
+  const board = await (await read('season/1')).json();
+  assert.deepEqual(board.activeLanes,['piece']);
+  assert.equal(board.entries[0].points,10);
+  const feed = await (await read('season/1/feed')).json();
+  assert.deepEqual(feed.receipts.map(row=>row.receipt),['piece:a']);
+  assert.equal(feed.receipts[0].shareTag,undefined);
+  for (const route of ['enroll','effort','connection','share','resolve','revoke','canary','season/1','season/1/feed']) {
+    const request = new Request('https://worker.invalid/growth/' + route, {
+      method:'POST', headers:{authorization:'Bearer ' + key}, body:'{}'});
+    assert.equal((await worker.fetch(request,env,{})).status,404,route);
+  }
+});

@@ -244,7 +244,7 @@ export function scoreSeason(rows) {
   return {total, decisions};
 }
 
-export async function readSeason(db, offset = 0, additional = []) {
+export async function readSeason(db, offset = 0, additional = [], {feed = false, lanes = null} = {}) {
   // One database read gives the standings and their labels a single snapshot.
   const out = await db.prepare(`SELECT e.id AS entrant,e.label,s.body,
     (SELECT json_group_array(json(j.body)) FROM growth_judgments j WHERE j.effort=s.id ORDER BY j.judge) AS judgments
@@ -255,7 +255,8 @@ export async function readSeason(db, offset = 0, additional = []) {
     labels.set(row.entrant, row.label);
     if (row.body) rows.push({...JSON.parse(row.body), judgments:JSON.parse(row.judgments)});
   }
-  const {total, decisions} = scoreSeason([...rows, ...additional.filter(row=>labels.has(row.entrant))]);
+  const events = [...rows, ...additional.filter(row=>labels.has(row.entrant))];
+  const {total, decisions} = scoreSeason(lanes ? events.filter(row => lanes.includes(row.lane)) : events);
   const ranked = [...total].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   let rank = 0;
   const entries = ranked.map(([entrant,points],i) => {
@@ -263,6 +264,8 @@ export async function readSeason(db, offset = 0, additional = []) {
     const name = labels.get(entrant);
     return {entrant:name, label:name, points, rank};
   });
-  const page = decisions.reverse().slice(offset, offset + 100).map(row => ({...row, entrant:labels.get(row.entrant)}));
-  return {season:SEASON, entries, decisions:page, next:decisions.length > offset + 100 ? offset + 100 : null};
+  const stream = feed ? decisions.filter(row => row.points > 0) : decisions;
+  const size = feed ? 50 : 100;
+  const page = stream.reverse().slice(offset, offset + size).map(row => ({...row, entrant:labels.get(row.entrant)}));
+  return {season:SEASON, entries, decisions:page, next:stream.length > offset + size ? offset + size : null};
 }
