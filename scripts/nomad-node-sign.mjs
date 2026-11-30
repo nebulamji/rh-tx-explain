@@ -8,6 +8,11 @@ import {NOMAD, nomadRows} from '../outside-work.mjs';
 // ETag when Nomad sends one. Nomad sends none today (read 11-30: no-store, no ETag, no Last-Modified), so the pin is then
 // the approved terms hash, "terms-<hash>", and the guard is this fresh read and hash match right before signing.
 // Whether If-Match goes out depends on the response actually carrying an ETag, never on the revision's shape.
+// Without an ETag nothing at Nomad enforces the terms on the POST (the entry signature binds only the listing and time),
+// so the re-read narrows the race but cannot close it. That fallback is therefore off unless the approval for this
+// listing accepts it explicitly (allowUnversioned: laptop's 11-30 GO, "pin by terms hash + re-read before signing").
+// An entry costs nothing and moves no funds; every later step (work, hand-in, award) re-checks the terms on its own.
+// A weak or unsupported ETag is refused, never treated as absent.
 // (The per-Cat consent path in outside-work.mjs keeps requiring a real ETag: its holder consent was given for If-Match.)
 export const termsRevision = termsHash => /^[a-f0-9]{64}$/.test(termsHash || '') ? `"terms-${termsHash}"` : null;
 
@@ -28,14 +33,15 @@ async function readSealedKey(keyFile) {
 
 // The caller supplies a locally approved terms pin and the registered wallet. This returns a packet to the
 // private operator transport only. It never sends it or writes it to disk.
-export async function prepareNomadNodeEntry({listing, termsHash, revision, registeredWallet, keyFile},
+export async function prepareNomadNodeEntry({listing, termsHash, revision, registeredWallet, keyFile, allowUnversioned = false},
   {fetcher = fetch, getKey = readSealedKey, clock = Date.now} = {}) {
   if (!slug.test(listing || '') || !/^[a-f0-9]{64}$/.test(termsHash || '') || !strongRevision.test(revision || '') ||
       !address.test(registeredWallet || '') || !keyFile) throw Error('Missing approved terms or registered wallet.');
   const url = NOMAD + '/api/bounties/' + listing;
   const latest = await fetcher(url, {redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000)});
-  const etag = latest.headers.get('etag'), sentEtag = strongRevision.test(etag || '');
-  if (!latest.ok || (sentEtag ? etag !== revision : termsRevision(termsHash) !== revision)) throw Error('The bounty revision could not be verified.');
+  const etag = latest.headers.get('etag'), sentEtag = etag !== null;
+  if (!latest.ok || (sentEtag ? !strongRevision.test(etag) || etag !== revision
+    : allowUnversioned !== true || termsRevision(termsHash) !== revision)) throw Error('The bounty revision could not be verified.');
   const body = await latest.json();
   const [row] = await nomadRows(async () => Response.json({bounties: [body?.bounty]}), clock());
   if (row?.termsHash !== termsHash || row.url !== NOMAD + '/bounties/' + listing) throw Error('The approved terms changed.');

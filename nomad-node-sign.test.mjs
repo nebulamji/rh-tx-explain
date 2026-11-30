@@ -32,8 +32,17 @@ test('without an ETag the entry pins the terms hash, re-reads it, and sends no I
   const revision = termsRevision(row.termsHash);
   assert.equal(revision, `"terms-${row.termsHash}"`);
   assert.equal(termsRevision('not-a-hash'), null);
-  const pin = {listing, revision, termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture'};
-  const getKey = async () => '0'.repeat(63) + '1';
+  const pin = {listing, revision, termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture', allowUnversioned: true};
+  let reads = 0;
+  const getKey = async () => { reads++; return '0'.repeat(63) + '1'; };
+  // Off by default: without an explicit approval for it, no ETag means no entry, before any key read.
+  await assert.rejects(prepareNomadNodeEntry({...pin, allowUnversioned: undefined}, {fetcher: async () => Response.json({bounty}), clock: () => now, getKey}), /revision/);
+  assert.equal(reads, 0);
+  // A weak or unsupported ETag is refused, never taken as "no ETag".
+  for (const etag of ['W/"abc"', 'abc', '"has space"']) {
+    await assert.rejects(prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}, {headers: {etag}}), clock: () => now, getKey}), /revision/);
+  }
+  assert.equal(reads, 0);
   const packet = await prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}), clock: () => now, getKey});
   assert.equal(packet.headers['if-match'], undefined);
   assert.match(packet.body.signature, /^0x[0-9a-f]{130}$/);
@@ -49,7 +58,7 @@ test('an entry is never signed once the bounty has closed, even if it closed dur
   const bounty = {id: listing, title: 'Check one receipt', brief: 'Read a receipt', state: 'open',
     opens: new Date(now - 3000).toISOString(), closes: new Date(now + 1000).toISOString()};
   const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
-  const pin = {listing, revision: termsRevision(row.termsHash), termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture'};
+  const pin = {listing, revision: termsRevision(row.termsHash), termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture', allowUnversioned: true};
   let t = now;
   const getKey = async () => { t = now + 5000; return '0'.repeat(63) + '1'; }; // the clock passes the close while the key is read
   await assert.rejects(prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}), clock: () => t, getKey}), /closed/);
