@@ -84,3 +84,16 @@ test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in U
     compute: {calls: 2, settled: 2, spentUsd: '0.01', head: '0x' + 'ab'.repeat(32), receipts: [], pending: []}})));
   assert.doesNotMatch(fresh, /usd"|Usd"|\bUSD\b|\$\d/i, 'a record built now carries no USD figure or dollar amount');
 });
+
+test('joinInflight: a second read of the same Cat joins the one in flight; a new one starts after it settles (Codex f6eca45)', async () => {
+  const {joinInflight} = await import('./worker.mjs');
+  const map = new Map(); let starts = 0, release;
+  const start = () => { starts++; return new Promise(r => { release = r; }); };
+  const a = joinInflight(map, '1', start), b = joinInflight(map, '1', start), other = joinInflight(map, '2', () => Promise.resolve('two'));
+  assert.equal(starts, 1); assert.equal(a.joined, false); assert.equal(b.joined, true); assert.equal(a.p, b.p); assert.equal(other.joined, false);
+  release('done'); assert.equal(await b.p, 'done'); await new Promise(r => setTimeout(r, 0));
+  assert.equal(map.has('1'), false, 'cleared once settled');
+  const failing = joinInflight(map, '3', () => Promise.reject(Error('rpc'))); await failing.p.catch(() => {}); await new Promise(r => setTimeout(r, 0));
+  assert.equal(map.has('3'), false, 'a failed read clears too');
+  joinInflight(map, '1', start); assert.equal(starts, 2);
+});

@@ -1171,6 +1171,15 @@ async function catPage(n, url) {
 // A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
+// A Cat's cold record read in flight in this isolate (Codex review f6eca45): a quick cat_self retry joins it, never a second read.
+const recordInflight = new Map();
+// One read per key in flight: a caller arriving while it runs joins it; the entry clears once done(p) settles.
+export function joinInflight(map, key, start, done = p => p) {
+  const cur = map.get(key); if (cur) return {p: cur, joined: true};
+  const p = start(); map.set(key, p);
+  Promise.resolve(done(p)).finally(() => { if (map.get(key) === p) map.delete(key); }).catch(() => {});
+  return {p, joined: false};
+}
 // Book rows dated from their blocks (newest 120 distinct blocks per Cat; older rows keep at: null and fall outside the 14-day
 // daily view). One batch of eth_getBlockByNumber; a block that doesn't answer leaves its rows undated, never guessed.
 async function datedRows(rows) {
@@ -1264,12 +1273,14 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
   // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
   const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
-  const parts = recordParts(n, env), full = parts.then(x => x.full);
+  const {p: parts, joined} = joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full));
+  const full = parts.then(x => x.full);
   if (!budgetMs) return full;
   const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
   // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
-  ctx?.waitUntil?.(full.then(async v => {
+  // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
+  if (!joined) ctx?.waitUntil?.(full.then(async v => {
     if (v.pending?.length) return;
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
     if (!kv || !v.whole) return;
