@@ -1942,8 +1942,9 @@ export function catSelfMcpView(answer) {
       .replace(/\$\s*\d[\d,.]*\d|\$\s*\d|\b\d[\d,.]*\s+(?:USD|dollars?)\b/gi, '[amount unavailable in USDG, USDC or $JAZZ]')
     : Array.isArray(value) ? value.map(scrub)
       : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)])) : value;
-  // Orbio reports fiat spend and Raeto states income in USD: no USDG, USDC or $JAZZ settlement to report (stableUnits).
-  return scrub(stableUnits(answer));
+  // Orbio reports fiat spend and Raeto states income in USD: no USDG, USDC or $JAZZ settlement to report (stableUnits on the
+  // record only, so a holder-set name elsewhere is never rewritten).
+  return scrub(answer.record ? {...answer, record: stableUnits(answer.record)} : answer);
 }
 export const legsCacheKey = (n, live) => live?.owner && live.epoch != null ? `https://cat-legs.cache/v2/${n}/${String(live.owner).toLowerCase()}/${live.epoch}` : null;
 // Legs are stored only when they were computed under the same hands as the live read that keyed them.
@@ -3095,7 +3096,7 @@ async function routeRequest(req, env, ctx) {
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/place$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-place'); return json(await catPlace(c[1], env)); } }
-    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const [r, named] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1])]); return json(stableUnits(r.status ? r.body : {...r.body, officialName: nameField(c[1], named)}), r.status || 200); } }
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record'); const [r, named] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1])]); return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), officialName: nameField(c[1], named)}, r.status || 200); } }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');

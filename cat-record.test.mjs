@@ -75,7 +75,7 @@ test('stableUnits: the record says USDG, USDC or $JAZZ; figures stated only in U
   assert.deepEqual(out.reputation.trust, {rung: 'Earning', level: 3, payers30d: 4, verdict: 'Trusted'});
   assert.deepEqual(out.compute.byKind, {model: {calls: 1}, tool: {calls: 89}}); assert.equal(out.compute.calls, 90);
   assert.deepEqual(out.compute.receipts, [{n: 1, kind: 'tool', feeBps: 0, hash: '0x' + 'cd'.repeat(32)}]);
-  assert.deepEqual(out.compute.pending, [{n: 2, kind: 'model'}]); assert.match(out.compute.amounts, /left out here; the call counts and each row's hash stay/);
+  assert.deepEqual(out.compute.pending, [{n: 2, kind: 'model'}]); assert.match(out.compute.amounts, /left out of this copy\. Each row's hash still commits to them, but it cannot be recomputed from this copy/);
   assert.equal(out.works.pieces[0].cost, 'kept outside compute', 'only compute rows lose cost fields');
   assert.deepEqual(out.dues.payments, [{jazz: 2643, days: 1}]); assert.match(out.dues.source, /Cat Calls ON days, paid in \$JAZZ, sent to JazzFeeFlow/);
   assert.match(out.inKind[0].note, /^Not counted in USDG: .*5\.54 USDC/); assert.match(out.rule, /counts in USDG only at what a pool could pay/);

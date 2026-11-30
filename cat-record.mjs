@@ -42,7 +42,7 @@ const UNIT_TEXT = [[/\bcounts as USD only at\b/g, 'counts in USDG only at'], [/\
   [/ at \$0\.25 a day in \$JAZZ sent to/g, ', paid in $JAZZ, sent to']];
 // Orbio's per-call figures (Codex review 24eb56b, P2) are in its own credit, priced by Orbio: left out under compute only.
 const ORBIO_AMOUNT = new Set(['maxCost', 'cost', 'charged']);
-const ORBIO_NOTE = 'Per-call costs are in Orbio\'s own credit, not USDG, USDC or $JAZZ, so they are left out here; the call counts and each row\'s hash stay.';
+const ORBIO_NOTE = 'Per-call costs are in Orbio\'s own credit, not USDG, USDC or $JAZZ, so they are left out of this copy. Each row\'s hash still commits to them, but it cannot be recomputed from this copy; the call counts stay.';
 export function stableUnits(v, inCompute = false) {
   if (typeof v === 'string') return UNIT_TEXT.reduce((t, [re, to]) => t.replace(re, to), v);
   if (Array.isArray(v)) return v.map(x => stableUnits(x, inCompute));
