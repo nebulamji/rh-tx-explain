@@ -94,20 +94,53 @@ test('standalone and address verdicts require positive holder eligibility', asyn
   }
 });
 
-test('first funding distinguishes missing scan results from a complete empty scan', async () => {
-  for (const result of [[null], []]) {
-    const scan = () => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6000000'] : result);
-    await assert.rejects(scan, /scan incomplete/);
-    const r = await relayCheck({agentId: 9, wallet: W}, deps({firstFunding: scan}));
-    assert.equal(r.eligible, false);
-    assert.match(r.checks[2].why, /Try again/);
+const blankHistory = {status:'0',message:'No transactions found',result:[]};
+const token = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
+const history = (action, rows) => ({status:'1',message:'OK',result:rows.map(row=>({
+  to:W, from:'0x'+'b1'.repeat(20), isError:'0', value:'1', transactionIndex:'0', timeStamp:'1700000000',
+  hash:'0x'+'12'.repeat(32), contractAddress:action==='tokentx' ? token : undefined, ...row,
+}))});
+const indexer = (data={}) => ({apiKey:'fixture',fetcher:async url=>Response.json(data[url.searchParams.get('action')] ?? (url.searchParams.get('action')==='txlistinternal' ? {...blankHistory,message:'No internal transactions found'} : blankHistory))});
+
+test('earlier ETH, including internal sends, wins over token funding',async()=>{
+  for (const action of ['txlist','txlistinternal']) {
+    const data={
+      tokentx:history('tokentx',[{blockNumber:'18',from:'0x'+'b2'.repeat(20)}]),
+      [action]:history(action,[{blockNumber:'7',isError:'1'},{blockNumber:'8'}]),
+    };
+    const funding=await firstFunding(W,indexer(data));
+    assert.equal(funding.asset,'ETH');
+    assert.equal(funding.block,8);
+    assert.equal(funding.from,'0x'+'b1'.repeat(20));
   }
-  const scan = () => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6000000'] : [[]]);
-  const sparse = new Array(2);
-  sparse[1] = [];
-  await assert.rejects(() => firstFunding(W, async ([[method]]) => method === 'eth_blockNumber' ? ['0x6800000'] : sparse), /scan incomplete/);
-  assert.equal(await scan(), null);
-  assert.equal((await relayCheck({agentId: 9, wallet: W}, deps({firstFunding: scan}))).eligible, true);
+  const alternate=await firstFunding(W,indexer({tokentx:history('tokentx',[{blockNumber:'2'}])}));
+  assert.equal(alternate.asset,token);
+  const ambiguous=indexer({tokentx:history('tokentx',[{blockNumber:'1',contractAddress:'0x'+'ab'.repeat(20)},
+    {blockNumber:'2'}])});
+  await assert.rejects(()=>firstFunding(W,ambiguous),/unverified funding asset/);
+});
+
+test('native contract endowment counts when the transaction has no to address',async()=>{
+  const funding=await firstFunding(W,indexer({
+    txlist:history('txlist',[{blockNumber:'5',to:'',contractAddress:W}]),
+    token404tx:history('token404tx',[{blockNumber:'8',value:'',tokenID:'22',contractAddress:'0x'+'ab'.repeat(20)}]),
+    token1155tx:history('token1155tx',[{blockNumber:'9',value:'',tokenAmount:'1',contractAddress:'0x'+'cd'.repeat(20)}]),
+  }));
+  assert.equal(funding.asset,'ETH');
+  assert.equal(funding.block,5);
+});
+
+test('first funding distinguishes failed partial streams from a complete empty scan',async()=>{
+  const funding=()=>firstFunding(W,indexer({txlistinternal:{status:'0',message:'Rate limit',result:[]},
+    tokentx:history('tokentx',[{blockNumber:'2'}])}));
+  await assert.rejects(funding,/history is incomplete/);
+  const r=await relayCheck({agentId:9,wallet:W},deps({firstFunding:funding}));
+  assert.equal(r.eligible,false);
+  assert.equal(r.retry,true);
+  assert.equal(r.checks[2].pass,false);
+  assert.match(r.checks[2].why,/Try again/);
+  await assert.rejects(()=>firstFunding(W,{}),/history is incomplete/);
+  assert.equal(await firstFunding(W,indexer()),null);
 });
 
 test('address checks share the pending holder read and surface a funding retry', async () => {

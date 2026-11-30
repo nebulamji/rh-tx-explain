@@ -26,7 +26,7 @@ export const CITY_RELATED = new Set(['0x338363c90595b8a35539c5f232108cb4090f0d8e
 // and post it), bug (bug bounty). Neither Relay 2 leg needs the HEY builder gate.
 export const LEGS = ['integration', 'security', 'settlement', 'lookup', 'bug'];
 export const RELAY_CHECK_TOOL = {name: 'relay_check', title: 'Bounties: can this agent enter, and would it be paid?',
-  description: 'Free. The safety checks for a bounty entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first USDG funder (wallets funded by one source within 7 days count as one entrant); (3) for the integration bounty, the integrating project listed on HEY Research (Verified Builder or a counted ship). Bounty payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
+  description: 'Free. The safety checks for a bounty entrant, read live: (1) identity — an ERC-8004 agent on Robinhood Chain whose registry token has not moved in 24h, and a payout wallet that is not blocklisted or a look-alike of a New Jazz City wallet; (2) not New Jazz City or BrainChain\'s house, and the wallet\'s first funding source (ETH and token history when the all-assets mode is active) (wallets funded by one source within 7 days count as one entrant); (3) for the integration bounty, the integrating project listed on HEY Research (Verified Builder or a counted ship). Bounty payouts are paid in $JAZZ, escrowed: our judge attests after a 48h check window. Reads only.',
   inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1, description: 'ERC-8004 agent id (or pass only address to check every agent the wallet holds)'}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'},
     leg: {type: 'string', enum: LEGS}, project: {type: 'string', description: 'integration bounty: the HEY Research project slug (heyresearch.xyz/project/<slug>) or the project\'s token contract on Robinhood Chain'}}, additionalProperties: false}};
 
@@ -119,7 +119,7 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
   const funder = fundingUnavailable ? null : funding?.from;
   const funderRel = funder ? relatedParty(funder) : null;
   const notUs = {check: 2, name: 'not us, not one farmer', pass: !rel && !house && !funderRel && !fundingUnavailable,
-    why: house ? 'BrainChain house agent: BrainChain doesn\'t judge its own agents.' : rel ? `${rel[0]} is a ${rel[1]}.` : funderRel ? `Funded by ${funder} (${funderRel}).` : fundingUnavailable ? 'First USDG funding could not be verified. Try again shortly.' : 'Not a related party.',
+    why: house ? 'BrainChain house agent: BrainChain doesn\'t judge its own agents.' : rel ? `${rel[0]} is a ${rel[1]}.` : funderRel ? `Funded by ${funder} (${funderRel}).` : fundingUnavailable ? 'First funding could not be verified. Try again shortly.' : 'Not a related party.',
     firstFunding: funding?.error ? {error: funding.error} : funding || null,
     cluster: 'At payout, entrants whose first funding came from the same source within 7 days count as one entrant (one payout).'};
 
@@ -143,9 +143,101 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
     execution: false};
 }
 
+// Blockscout account history includes native transfers, internal ETH and token events.
+// Unknown tokens are observed, but an unsolicited earlier transfer must never clear the check
+// or mask a trusted funding source. Ambiguous earliest activity requires a manual review.
+const VERIFIED_FUNDING_ASSETS = new Set(['ETH','0x5fc5360d0400a0fd4f2af552add042d716f1d168',
+  '0x1f243c6638a6becd787f326b240227687a3835bc','0x0bd7d308f8e1639fab988df18a8011f41eacad73']);
+let nextFundingRequest=0;
+const FUNDING_STREAMS = ['txlist','txlistinternal','tokentx','tokennfttx','token1155tx','token404tx'];
+const TX_HASH = /^0x[0-9a-f]{64}$/i;
+const UINT = /^\d+$/;
+const PAGE = 50;
+const MAX_PAGES = 20;
+const fundingError = () => Error('Funding history is incomplete. Retry shortly.');
+
+function inboundFunding(row, wallet, stream, block) {
+  const native=stream==='txlist' || stream==='txlistinternal';
+  if (native && !['0','1'].includes(row.isError)) throw fundingError();
+  if (native && row.isError==='1') return null;
+  const destination=row.to || (native ? row.contractAddress : '');
+  if (!ADDR.test(destination || '')) throw fundingError();
+  if (destination.toLowerCase()!==wallet) return null;
+  if (!ADDR.test(row.from || '')) throw fundingError();
+  const from=row.from.toLowerCase();
+  if (from===wallet || /^0x0{40}$/.test(from)) return null;
+  const nft=stream==='tokennfttx' || (stream==='token404tx' && !row.value && UINT.test(row.tokenID ?? ''));
+  const value=nft ? '1' : (row.tokenAmount ?? row.tokenValue ?? row.value);
+  if (!UINT.test(value ?? '')) throw fundingError();
+  if (BigInt(value)===0n) return null;
+  const tx=row.hash ?? row.transactionHash;
+  const time=Number(row.timeStamp)*1000;
+  if (!TX_HASH.test(tx || '') || !UINT.test(row.timeStamp ?? '') || !Number.isSafeInteger(time) || time > 8.64e15
+      || (!native && !ADDR.test(row.contractAddress || ''))) throw fundingError();
+  return {from,block,at:new Date(time).toISOString(),tx,asset:native ? 'ETH' : row.contractAddress.toLowerCase(),
+    index:UINT.test(row.transactionIndex ?? '') ? Number(row.transactionIndex) : null};
+}
+
+async function fundingStream(wallet, stream, fetcher, apiKey, signal) {
+  let last=-1, earliest=null, candidates=[];
+  for (let page=1; page<=MAX_PAGES; page++) {
+    const url=new URL('https://api.blockscout.com/v2/api');
+    url.search=new URLSearchParams({chain_id:'4663',module:'account',action:stream,address:wallet,sort:'asc',
+      startblock:'0',page:String(page),offset:String(PAGE),apikey:apiKey});
+    let response;
+    try { response=await fetcher(url,{redirect:'manual',signal}); } catch { throw fundingError(); }
+    if (!response.ok) throw fundingError();
+    let data;
+    try { data=await response.json(); } catch { throw fundingError(); }
+    if (data?.status==='0' && /^no (transactions|internal transactions|records|token transfers) found$/i.test(data.message || '') && Array.isArray(data.result) && !data.result.length) return candidates;
+    if (data?.status!=='1' || !Array.isArray(data.result) || data.result.length>PAGE) throw fundingError();
+    for (const row of data.result) {
+      const block=Number(row?.blockNumber);
+      if (!UINT.test(row?.blockNumber ?? '') || !Number.isSafeInteger(block) || block<last) throw fundingError();
+      if (earliest!==null && block>earliest) return candidates;
+      last=block;
+      const inbound=inboundFunding(row,wallet,stream,block);
+      if (inbound) { earliest=block; candidates.push(inbound); }
+    }
+    if (data.result.length < PAGE) return candidates;
+  }
+  throw fundingError();
+}
+
+export async function firstFunding(wallet, {apiKey,fetcher = globalThis.fetch} = {}) {
+  if (!ADDR.test(wallet || '') || typeof apiKey!=='string' || !apiKey) throw fundingError();
+  const cancel=new AbortController();
+  const signal=AbortSignal.any([cancel.signal,AbortSignal.timeout(20000)]);
+  const request=fetcher!==globalThis.fetch ? fetcher : async (...args)=>{
+    // Leave room for the official explorer's five-request-per-second free quota.
+    const now=Date.now();
+    const start=Math.max(now,nextFundingRequest);
+    if (signal.aborted || start-now>=4_000) throw fundingError();
+    nextFundingRequest=start+250;
+    if (start>now) await new Promise(resolve=>setTimeout(resolve,start-now));
+    if (args[1].signal.aborted) throw fundingError();
+    return fetcher(args[0],{...args[1],signal:AbortSignal.any([args[1].signal,AbortSignal.timeout(4500)])});
+  };
+  const streams=FUNDING_STREAMS.map(stream=>fundingStream(wallet.toLowerCase(),stream,request,apiKey,signal));
+  let rows;
+  try { rows=(await Promise.all(streams)).flat(); }
+  finally { cancel.abort(); }
+  if (!rows.length) return null;
+  const block=Math.min(...rows.map(row=>row.block));
+  let first=rows.filter(row=>row.block===block);
+  if (first.every(row=>Number.isSafeInteger(row.index))) {
+    const index=Math.min(...first.map(row=>row.index));
+    first=first.filter(row=>row.index===index);
+  }
+  if (new Set(first.map(row=>row.from)).size!==1) throw fundingError();
+  const trusted=first.find(row=>VERIFIED_FUNDING_ASSETS.has(row.asset));
+  if (!trusted) throw Error('Earliest transfer is an unverified funding asset. Review the source before retrying.');
+  const {index,...result}=trusted;
+  return result;
+}
 // The wallet's first USDG funding (earliest Transfer in), read in <10M-block windows from $JAZZ's mint era.
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
-export async function firstFunding(wallet, rpc, {fromBlock = 100_000_000} = {}) {
+export async function legacyUsdGFunding(wallet, rpc, {fromBlock = 100_000_000} = {}) {
   const [headHex] = await rpc([['eth_blockNumber', []]]), head = Number(headHex);
   if (!/^0x[0-9a-f]+$/i.test(headHex) || !Number.isSafeInteger(head) || head < fromBlock) throw Error('First-funding block height unavailable');
   const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0'), hex = n => '0x' + n.toString(16);
