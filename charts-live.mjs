@@ -8,6 +8,7 @@
 // Chart data, not copy: no price or returns talk belongs in captions built on it.
 import {fakeToken} from './fake-tokens.mjs';
 import {skeleton} from './lookalike.mjs';
+import {paperEvents} from './autoportfolio-read.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
@@ -723,6 +724,17 @@ export class ChartsLive {
     this.lastTrend = t;
     const want = [...this.sockets].filter(([, s]) => s.trending);
     if (want.length) { const s = JSON.stringify({type: 'trending', window: '1h', coins: this.trending(3600, 25)}); for (const [ws] of want) { try { ws.send(s); } catch { this.sockets.delete(ws); } } }
+    // Paper autoportfolio fills (the box writes them to KV): new ones go to viewers who asked, once a minute at most.
+    if ([...this.sockets.values()].some(sub => sub.paper) && t - (this.lastPaper || 0) >= 60_000) {
+      this.lastPaper = t;
+      paperEvents(this.env, 200).then(({items}) => {
+        this.paperSeen ??= new Set();
+        const fresh = items.filter(x => x.hash && !this.paperSeen.has(x.hash)).reverse();
+        for (const x of fresh) this.paperSeen.add(x.hash);
+        if (this.paperSeen.size > 1000) this.paperSeen = new Set([...this.paperSeen].slice(-500));
+        for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
+      }).catch(() => {});
+    }
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
       // 50 a round, rotating through every Cat someone is watching, so no viewer waits on another's disconnect.
@@ -844,6 +856,7 @@ export class ChartsLive {
         return json({seq: this.feedSeq, next, liveSince: this.since, items,
           note: 'New sealed rounds, reveals and settlements on Call Book v3, every Cat and every agent (house rounds marked). Outcomes only: a call\'s asset and direction are its Cat\'s strategy and are never listed. Paper results. Not financial advice.'});
       }
+      if (path === '/charts/paper') return json(await paperEvents(this.env, Math.min(200, Number(q.get('limit')) || 50)));   // the City's paper autoportfolio fills
       if (path === '/charts/calls/rank') {
         const r = this.env.USAGE ? await this.env.USAGE.get('calls:ranking', 'json').catch(() => null) : null;
         return r ? json(r) : json({error: 'the ranking is not published yet'}, 503);
@@ -904,7 +917,7 @@ export class ChartsLive {
     if (this.sockets.size >= MAX_SOCKETS) return json({error: 'too many viewers right now; try again shortly'}, 503);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    const sub = {pools: new Set(), cats: new Set(), trending: false, calls: false};
+    const sub = {pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
     server.addEventListener('message', async ev => {
@@ -921,6 +934,7 @@ export class ChartsLive {
       for (const n of (Array.isArray(m.cats) ? m.cats : []).slice(0, 5)) if (Number.isInteger(n) && n >= 1 && n <= 5678 && sub.cats.size < 5) sub.cats.add(n);   // 5 Cats a viewer
       if (typeof m.trending === 'boolean') sub.trending = m.trending;
       if (typeof m.calls === 'boolean') sub.calls = m.calls;
+      if (typeof m.paper === 'boolean') sub.paper = m.paper;
       server.send(JSON.stringify({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls}));
     });
     const drop = () => this.sockets.delete(server);
