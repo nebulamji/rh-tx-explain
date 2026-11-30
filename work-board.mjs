@@ -1,4 +1,6 @@
 // Public work observations, not escrow verification, acceptance or authority.
+import {BRAINCHAIN} from './brainchain.mjs';
+import {readDeadline} from './read-deadline.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 // Third-party text (slime's review, P0-2c): every listing's title, pay, closing note and take instructions are written by
 // whoever posted it, on our board or another. They pass through scrubUntrusted (hidden characters out; text that reads like
@@ -40,7 +42,7 @@ export function nomadBountyFacts(raw) {
  const sponsor=(name.text&&!name.withheld)||account?{...(name.text&&!name.withheld?{name:name.text}:{}),...(account?{account}:{})}:null;
  return {...(prize?{prize}:{}),...(places?{places}:{}),...(sponsor?{sponsor}:{}),...(name.withheld||raw.withheld===true?{withheld:true}:{})};
 }
-function row(raw,now,fresh,sourceIds){
+export function row(raw,now,fresh,sourceIds,city=false){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
  if([raw.title,raw.pay,raw.take,raw.description].some(disallowedWork))return null;
  const t=said(raw.title,600),p=said(raw.pay,200),c=typeof raw.closes==='string'?said(raw.closes,300):null,k=said(raw.take,400);
@@ -51,6 +53,10 @@ function row(raw,now,fresh,sourceIds){
   : [];
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   ...nomad,
+  ...(raw.board==='BrainChain' && raw.url===BRAINCHAIN.site+'/tasks' && raw.sourcePayout?.chain===BRAINCHAIN.chainId &&
+     raw.sourcePayout.contract===BRAINCHAIN.taskBoard && /^\d{1,24}$/.test(raw.sourcePayout.units) ?
+     {sourcePayout:{chain:BRAINCHAIN.chainId,contract:BRAINCHAIN.taskBoard,units:raw.sourcePayout.units}}:{}),
+  ...(city && raw.valueUSDG != null ? {valueUSDG:raw.valueUSDG,featured:raw.featured === true}:{}),
   ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text.replace(checkLink,'').trim()).filter(Boolean)}:{}),
   url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
   closes:c?c.text:null,
@@ -76,18 +82,39 @@ function row(raw,now,fresh,sourceIds){
 export function parseWorkCache(raw){
  try{return typeof raw==='string'&&raw.length<=1024*1024?JSON.parse(raw):null;}catch{return null;}
 }
-export async function readCityWork(db){
+const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
+const OFFICIAL_USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+const featuredAsk = j => j.poster?.toLowerCase() === JOBS_POOL && j.asset_token?.toLowerCase() === OFFICIAL_USDG &&
+  Number(j.amount) === 50 && /\b(moth|suited apes)\b/i.test(j.title);
+
+// Pool funding precedes publication. Bull escrow only exists once a taker is awarded the job.
+// Cover every still-unescrowed pool obligation, not the same 50 USDG once for each listing.
+async function coversPoolBook(db, balance) {
+  if (!balance) return false;
+  try {
+    const [units,book] = await Promise.all([
+      balance(OFFICIAL_USDG,JOBS_POOL),
+      db.prepare(`SELECT sum(CAST(round(CAST(amount AS REAL)*1000000) AS INTEGER)) AS units FROM city_jobs
+        WHERE lower(poster)=? AND lower(asset_token)=? AND (status IN ('open','awarded') OR (escrow='x402' AND status IN ('funded','delivered')))`).bind(JOBS_POOL,OFFICIAL_USDG).first(),
+    ]);
+    return /^\d+$/.test(units ?? '') && Number.isSafeInteger(book?.units) && book.units > 0 && BigInt(units) >= BigInt(book.units);
+  } catch { return false; }
+}
+export async function readCityWork(db,balance,deadlineMs=Date.now()+4500){
  try{
   if(!db)return {status:'unavailable',jobs:[]};
   // lane was added 11-24; a database without the column yet answers without it.
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
   // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
   // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
-  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
+  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours,asset_token,poster').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours')).catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
+  const covered = results.some(featuredAsk) && Date.now()<deadlineMs && await readDeadline(Math.min(1400,deadlineMs-Date.now()),()=>coversPoolBook(db,balance)).catch(()=>false);
   const jobs=results.filter(j=>!disallowedWork(j.spec)).map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
+    ...(j.asset_token?.toLowerCase() === OFFICIAL_USDG && /^\d{1,15}(?:\.\d{1,6})?$/.test(j.amount) ? {valueUSDG:Number(j.amount),
+     featured: covered && featuredAsk(j)}:{}),
     ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
     ...(j.mode==='swarm'&&Number.isFinite(Number(j.created))&&Number(j.expiry_hours)>0?{closes:new Date(Number(j.created)+Number(j.expiry_hours)*3600e3).toISOString()}:{})};
   });
@@ -143,20 +170,20 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  if(lane&&!LANES.includes(lane))throw Error(`lane is ${LANES.join(', ')}.`);
  const cached=list(cache?.jobs),at=time(cache?.at),fresh=!!cached&&Number.isFinite(at)&&at<=now+60000&&now-at<=WORK_BOARD_MAX_AGE_MS;
  const cityRows=list(city?.jobs),cityFresh=city?.status==='observed'&&!!cityRows;
- const observed=[...(cached??[]).map(x=>row(x,now,fresh,sourceIds)),...(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds))]
+ const observed=[...(cached??[]).map(x=>row(x,now,fresh,sourceIds)),...(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds,true))]
   .filter(Boolean).filter(x=>!board||x.board.toLowerCase().includes(board.toLowerCase())).filter(x=>!lane||x.lane===lane);
  const seen=new Set(),rows=observed.filter(r=>{const key=JSON.stringify(r.sourceId?[r.board,'listing',r.sourceId]:[r.board,r.url,r.title]);if(seen.has(key))return false;seen.add(key);return true;});
  const select=kind=>rows.filter(r=>r.kind===kind&&(kind==='work'||holder||!outsideHidden?.has(workKey(r)))),work=select('work');
  const early=r=>{const t=firstSeen?.[workKey(r)];return Number.isFinite(t)&&now-t<FIRST_LOOK_MS;};
  const jobs=holder?work.map(r=>early(r)?{...r,firstLook:true}:r):work.filter(r=>!early(r)&&!outsideHidden?.has(workKey(r))),held=work.length-jobs.length;
- const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds)).filter(r=>r?.kind==='work');
+ const cityWork=(cityRows??[]).map(x=>row(x,now,cityFresh,sourceIds,true)).filter(r=>r?.kind==='work');
  // Codex review round 5: a held job that closes before its first look ends (a short swarm deadline) is never listed for
  // everyone, so it counts as held but never sets nextOpensAt; with none left, no release time is promised.
  const cityHeldRows=holder?[]:cityWork.filter(early),opensOf=r=>firstSeen[workKey(r)]+FIRST_LOOK_MS;
  const cityOpens=cityHeldRows.filter(r=>{const due=deadline(r.closes);return due===null||due>opensOf(r);}).map(opensOf).sort((a,b)=>a-b);
  const cityHeld={n:cityHeldRows.length,nextOpensAt:cityOpens.length?new Date(cityOpens[0]).toISOString():null};
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
-  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
+  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??(typeof holder.tier==='string'?holder.tier:null),early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/explorer/read-key?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
   expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld,cityWork.length)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   ...(cache?.truncated===true?{truncated:true}:{}),

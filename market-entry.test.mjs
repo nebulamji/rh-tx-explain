@@ -105,7 +105,7 @@ test('holder perks only after a verified key; the pass is read for the VERIFIED 
   let boardHolder = 'unset';
   const good = await marketEntry({address: WALLET, holder: 'k'}, deps({verifyHolder: async () => ({address: '0xverified', tier: 'Player'}), board: async ({holder}) => { boardHolder = holder; return board; },
     holderPass: async a => { seen.push(a); return {tier: 'Player'}; }}), {now: NOW});
-  assert.equal(good.holder.verified, true); assert.equal(good.holder.tier, 'Player'); assert.deepEqual(seen, ['0xverified']); assert.deepEqual(boardHolder, {address: '0xverified', tier: 'Player'});
+  assert.equal(good.holder.verified, true); assert.equal(good.holder.tier, 'Player'); assert.deepEqual(seen, ['0xverified']); assert.equal(boardHolder, undefined);
 });
 
 test('the board being down is reported, not papered over; the next step retries the board', async () => {
@@ -173,4 +173,15 @@ test('a confirmed identity with a pending full title has a longer-budget next ca
     assert.equal(result.title.fresh, false);
     if (payTo) assert.equal(result.payee.danger, true);
   }
+});
+
+test('the City perk proof and the Explorer read key go to their own verifiers',async()=>{
+  const seen={};
+  const deps={title:async()=>({}),listed:()=>null,lookalike:()=>null,
+    verifyHolder:async key=>{seen.perks=key;return null;},
+    board:async(_filters,key)=>{seen.board=key;return null;}};
+  const result=await marketEntry({id:1,holder:'city-fixture',explorerKey:'explorer-fixture'},deps);
+  assert.deepEqual(seen,{perks:'city-fixture',board:'explorer-fixture'});
+  assert.doesNotMatch(JSON.stringify(result),/city-fixture|explorer-fixture/);
+  await marketEntry({id:1,holder:'city-fixture'},deps);assert.equal(seen.board,null);
 });

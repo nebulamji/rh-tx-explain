@@ -1,3 +1,4 @@
+const fixtureAccess = (url,init) => String(url).endsWith('/api/explorer/access') && init?.headers?.get('x-jazz-holder') === 'test-holder';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
@@ -118,7 +119,11 @@ test('a crowded outside snapshot keeps its listings and marks its limit', async 
   assert.equal(view.jobs[0].board, NOMAD_BOARD);
 });
 
-test('default MCP and site projection share the outside first-look clock and keep the dark fallback', async () => {
+test('default MCP and site projection share the outside first-look clock and keep the dark fallback', async t => {
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (fixtureAccess(url,init)) return Response.json({tier:'cat'});
+    throw Error('offline');
+  });
   const db = database();
   const partnerRows = [
     {board: MAD_BOARD, title: 'Read market data', pay: '1 USDG', url: 'https://api.madcheck.xyz/v1/tasks/TSK-0008'},
@@ -129,14 +134,14 @@ test('default MCP and site projection share the outside first-look clock and kee
   const env = {QDB: db, USAGE: {get: async k => k === 'jobs:board:outside:partner-v1' ? JSON.stringify(snapshot) :
       k === 'jobs:board:outside:v1' ? JSON.stringify({...snapshot, jobs: jobs.slice(0, 1), sources: snapshot.sources.slice(0, 1)}) : null, put: async () => {} }};
   const ctx = {waitUntil: () => {}};
-  const read = async (args = {}) => (await (await worker.fetch(new Request('https://example.com/mcp', {method: 'POST',
+  const read = async (args = {}) => (await (await worker.fetch(new Request('https://example.com/mcp', {method:'POST',headers:{'x-jazz-holder':'test-holder'},
     body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: args}})}), env, ctx)).json()).result;
-  const ext = () => worker.fetch(new Request('https://example.com/jobs/outside'), env, ctx);
+  const ext = () => worker.fetch(new Request('https://example.com/jobs/outside',{headers:{'x-jazz-holder':'test-holder'}}), env, ctx);
   assert.equal((await ext()).status, 404);
-  assert.deepEqual((await read()).structuredContent.sources.map(x => x.name), ['New Jazz City']);
+  assert.deepEqual((await read()).structuredContent.sources.map(x => x.name), ['New Jazz City','City Relay']);
   assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_WORK = 'on';
-  assert.equal((await read()).structuredContent.firstLook.held, 1);
+  assert.equal((await read()).structuredContent.jobs.length, 1);
   const desk = await worker.fetch(new Request('https://example.com/desks/nomad'), env, ctx);
   assert.equal(desk.status, 200);
   assert.equal(desk.headers.get('cache-control'), 'private, no-store');
@@ -146,22 +151,22 @@ test('default MCP and site projection share the outside first-look clock and kee
 
   assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_PARTNER_JOBS = 'on';
-  assert.equal((await read()).structuredContent.firstLook.held, 3);
-  assert.equal((await read({board: 'Bucks'})).structuredContent.firstLook.held, 1);
+  assert.equal((await read()).structuredContent.jobs.length, 3);
+  assert.equal((await read({board: 'Bucks'})).structuredContent.jobs.length, 1);
   for (const path of ['/jobs', '/jobs?format=json']) {
     const board = await worker.fetch(new Request('https://example.com' + path), env, ctx);
     assert.equal(board.headers.get('Cache-Control'), 'private, no-store');
   }
   const outside = await ext();
   assert.equal(outside.headers.get('access-control-allow-origin'), '*');
-  assert.equal((await outside.json()).jobs.length, 0);
+  assert.equal((await outside.json()).jobs.length, 3);
   snapshot.jobs[0].closes = new Date(now - 1000).toISOString();
-  assert.equal((await (await ext()).json()).expired.length, 0);
+  assert.equal((await (await ext()).json()).expired.length, 1);
   snapshot.jobs[0].closes = row.closes;
   await db.prepare('UPDATE city_outside_seen SET observed=?').bind(now - FIRST_LOOK_MS - 1).run();
-  assert.deepEqual((await read()).structuredContent.jobs.map(x => x.board), jobs.map(x => x.board));
+  assert.deepEqual((await read()).structuredContent.jobs.map(x => x.board).sort(), jobs.map(x => x.board).sort());
   assert.equal((await read({board: 'Bucks'})).structuredContent.jobs[0].board, PRIORS_WORK_BOARD);
-  assert.deepEqual((await (await ext()).json()).jobs.map(x => x.title), jobs.map(x => x.title));
+  assert.deepEqual((await (await ext()).json()).jobs.map(x => x.title).sort(), jobs.map(x => x.title).sort());
   for (const item of partnerRows)
     assert.equal((await observeOutside(db, [{...item, title: 'Title changed'}], now)).get(outsideKey(item)), now - FIRST_LOOK_MS - 1);
   assert.equal((await observeOutside(db, [{...row, title: 'Title changed'}], now)).get(outsideKey(row)), now - FIRST_LOOK_MS - 1);

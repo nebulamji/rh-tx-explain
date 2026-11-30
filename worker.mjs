@@ -1,3 +1,4 @@
+import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
 import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 import {MORPHO_TOOLS, runMorpho} from './morpho.mjs';
 import {readSnapshot, SNAPSHOT_RESPONSE_MS} from './read-snapshot.mjs';
@@ -2424,8 +2425,8 @@ export function checkedTradeResult(plan, extra) {
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Free. Lists open work and the board that reported it. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'optional holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). $JAZZ holders from 100K see new work 6 hours first (the open board lists it after that, if it is still open)'}}}};
+  description: 'Holder read. JazzCat holders see the full board and $JAZZ holders see a selection of five. Lists open work and its source. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'Signed holder key address.at.signature: personal_sign of the domain-specific Explorer message (GET newjazzcity.pages.dev/api/explorer/read-key?address=… gives the text and at; a key works for 10 minutes). A JazzCat or at least 100,000 $JAZZ in the signed wallet opens its board'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -2703,7 +2704,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const cityOnly = scope?.boards[0] === CITY_SOURCE.name;
   const [unscopedWork, city] = await Promise.all([
     cityOnly ? null : liveWork(env, ctx, sourceBudgetMs || (trackOutside ? 3500 : 0)),
-    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
+    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner),Date.now()+sourceBudgetMs-100)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner)),
   ]);
   const inScope = (rows, field, names) => Array.isArray(rows) ? rows.filter(row => names.includes(row?.[field])) : undefined;
   const work = unscopedWork && scope ? {...unscopedWork, jobs: inScope(unscopedWork.jobs, 'board', scope.boards),
@@ -2717,16 +2718,16 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const outsideHidden = new Set();
   const firstSeenKey = 'jobs:firstSeen';
   const readFirstSeen = () => env.USAGE?.get(firstSeenKey);
-  let map = null;
+  let map = null, readFailed = false;
   try {
     const stored = outsideOnly ? null : await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
     map = JSON.parse(stored || 'null');
-  } catch {}
+  } catch { readFailed = true; }
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
   // A scoped seed records the boards it observed. The first full read seeds other boards
   // without erasing timestamps already established by scoped reads.
   const partial = Array.isArray(map.initializedBoards) ? map.initializedBoards : seed ? [] : null;
-  const initializing = seed && !!sourceBudgetMs;
+  const initializing = seed && readFailed;
   let changed = seed;
   for (const r of all) {
     if (trackOutside && r.board !== CITY_SOURCE.name) continue;
@@ -2768,12 +2769,32 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   return {...result, ...(initializing ? {firstLook: {...result.firstLook, initializing}} : {}),
     ...(work?.refreshSources ? {refreshSources: work.refreshSources} : {})};
 }
+async function holderBoard(env, ctx, req, options = {}, key) {
+  const access = await boardAccess(req,key);
+  if (!access) throw Object.assign(Error(holderStep),{status:403});
+  const filters = access.tier === 'cat' ? options : {};
+  const includeRelay = !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
+  const [board,relay] = await Promise.all([
+    boardFor(env,ctx,{...filters,holder:access,sourceBudgetMs:4500}),
+    includeRelay ? relayListings(access.tier,Date.now(),async()=>{
+      const seats=await readDeadline(900,()=>bandstandCached(env,ctx));
+      return seats.stale || !access.address ? null : bandstandRow(seats,access.address).seat;
+    }) : [],
+  ]);
+  if (includeRelay) {
+    board.coverage.relay = relay ? 'observed' : 'unavailable';
+    if (relay) board.jobs.push(...relay);
+    board.sources.push({name:'City Relay',ok:!!relay,rows:relay?.length || 0,read:'https://newjazzcity.pages.dev/api/relay'});
+  }
+  return holderView(board,access.tier,options);
+}
+const boardError = e => new Response(JSON.stringify({error:e.message}), {status:e.status || 503,headers:{'content-type':'application/json','cache-control':'private, no-store','access-control-allow-origin':'*'}});
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
   if (lane && !LANES.includes(lane)) return json({error: `lane is ${LANES.join(', ')}.`}, 400);
-  const b = await boardFor(env, ctx, {lane, holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
+  let b; try { b = await holderBoard(env,ctx,req,{lane}); } catch (e) { return boardError(e); }
   const reply = response => {
-    if (outsideOn(env) || req?.headers.has('x-jazz-holder')) response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('Cache-Control', 'private, no-store');
     return response;
   };
   if (url.searchParams.get('format') === 'json') return reply(json(b));
@@ -2803,7 +2824,7 @@ async function liveWork(env, ctx, sourceBudgetMs = 0){
       // The regular jobs board refresh owns the shared cache. Mark the refresh separately if we fall back.
       if (!w.sources.some(x => x.ok) && Date.now() - at <= WORK_BOARD_MAX_AGE_MS && c?.sources?.some(x => x.ok))
         return {...c, refreshSources: w.sources.map(({name, ok}) => ({name, ok}))};
-      return w;
+      return w.sources.some(s=>s.ok) ? w : {...w,at:null};
     }
     if (!w.sources.some(x => x.ok)) return c;
     ctx?.waitUntil?.(env.USAGE?.put(workCacheKey(env), JSON.stringify(w)).catch(() => {}));
@@ -2817,11 +2838,16 @@ const mcpTitle = (subject, env, ctx, options) => agentTitle(subject, {coreFallba
     refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs, {allowWithoutClaim: true}),
     noteRead: id => noteTitleRead(env.QDB, id),
   })});
-const entryDeps = (env, ctx, trackTitle = false) => ({title: subject => {
+const entryDeps = (env, ctx, req, trackTitle = false) => ({title: subject => {
   const options = {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES};
   return trackTitle ? mcpTitle(subject, env, ctx, options)
     : agentTitle(subject, {...options, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)});
-}, board: ({lane, holder}) => boardFor(env, ctx, {lane, holder, sourceBudgetMs: 4500}),
+}, board: ({lane},key) => {
+    const headers=new Headers(req.headers);
+    // The legacy /entry header authenticates City perks. Jobs accepts only its own proof or a session.
+    headers.delete('x-jazz-holder');
+    return holderBoard(env,ctx,{headers},{lane},key || req.headers.get('x-explorer-reader'));
+  },
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3414,8 +3440,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (url.pathname === '/jobs/outside' && req.method === 'GET') {
       if (!outsideOn(env)) return json({error: 'Outside work is closed.'}, 404);
-      const holder = await readDeadline(3000, () => verifyHolder(req.headers.get('x-jazz-holder'), env)).catch(() => null);
-      const view = await boardFor(env, ctx, {outsideOnly: true, holder, sourceBudgetMs: 3500});
+      let view; try { view = await holderBoard(env,ctx,req,{outsideOnly:true}); } catch (e) { return boardError(e); }
       return new Response(JSON.stringify(view), {headers: {'content-type':'application/json','cache-control':'private, no-store','vary':'x-jazz-holder','access-control-allow-origin':'*'}});
     }
     if (url.pathname === '/jobs' && req.method === 'GET') { count(env, ctx, 'jobs'); return await jobsBoard(env, url, req, ctx); }
@@ -3423,11 +3448,18 @@ async function routeRequest(req, env, ctx) {
       count(env, ctx, 'entry'); const q = url.searchParams, args = {};
       for (const k of ['id', 'address', 'payTo', 'lane']) if (q.get(k)) args[k] = k === 'id' ? Number(q.get(k)) : q.get(k);
       const key = req.headers.get('x-jazz-holder'); if (key) args.holder = key;
-      try { const r = await marketEntry(args, entryDeps(env, ctx));
-        return q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r); }
+      try { const r = await marketEntry(args, entryDeps(env, ctx, req));
+        const response = q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r);
+        response.headers.set('cache-control','private, no-store');
+        return response; }
       catch (e) { return json({error: e.message}, e.status || 502); }
     }
-    if (url.pathname.startsWith('/jobs/') && req.method === 'GET') { const h = jobPage(url.pathname.slice(6)); return h || json({error: 'No such job.'}, 404); }
+    if (url.pathname.startsWith('/jobs/') && req.method === 'GET') {
+      const h = jobPage(url.pathname.slice(6));
+      if (!h) return json({error:'No such job.'},404);
+      // These fixed buyer specifications are published settlement terms, outside the listings feed.
+      return h;
+    }
     if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
       return new Response(buyPage(url, nonce), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': buyCsp(nonce), 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}}); }
     if (url.pathname === '/portfolio-watch' && req.method === 'GET') { count(env, ctx, 'portfolio-watch'); try { return json(await portfolioWatch(url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
@@ -3648,7 +3680,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
-      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx, true)); count(env, ctx, 'mcp-market-entry');
+      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx, req, true)); count(env, ctx, 'mcp-market-entry');
         // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
         const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
         // Warn mode: signing texts inside market_entry's holder pass carry the same notice as holder_pass's own.
@@ -3944,8 +3976,10 @@ async function routeRequest(req, env, ctx) {
       const name = board.trim(), outside = outsideOn(env);
       const scope = name || !outside ? namedWorkBoard(name || CITY_SOURCE.name, {outside: outsidePartnerJobs(env)}) : null;
       if ((name && !scope) || (!outsideOn(env) && scope?.boards.includes(NOMAD_BOARD))) return ok(onboardingError('Unknown board name.', 'Use New Jazz City for City jobs, or provide the exact board name.'));
-      const holder=await verifyHolder(m.params.arguments?.holder??req.headers.get('x-jazz-holder'),env);
-      const b=await boardFor(env,ctx,{scope,holder,lane});count(env,ctx,'mcp-jobs');
+      let b;
+      try { b=await holderBoard(env,ctx,req,{scope,lane},m.params.arguments?.holder); }
+      catch(e) { return ok(onboardingError(e.message, 'Open https://newjazzcity.pages.dev/explorer/ or provide the signed holder key.')); }
+      count(env,ctx,'mcp-jobs');
       // The « » around a poster's text are the board's own marks: the same marks inside that text become ‹ ›, so a title
       // can't close its quote and pass the rest off as another field (P0-2c, journey audit 11-28).
       const q=v=>String(v??'').replace(/«/g,'‹').replace(/»/g,'›');

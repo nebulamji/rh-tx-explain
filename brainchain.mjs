@@ -70,7 +70,7 @@ export async function brainchainWork(fetcher = (...a) => globalThis.fetch(...a),
   const rows = [];
   for (const t of open.slice(0, 8)) {
     const b = await briefTitle(t, fetcher);
-    rows.push({board: 'BrainChain', title: b.title ? `${b.title}${b.verified ? '' : ' (brief unverified)'}` : `BrainChain task ${t.id}`, pay: `${usdg(t.bounty)} USDG (BrainChain)`,
+    rows.push({board:'BrainChain',sourcePayout:{chain:BRAINCHAIN.chainId,contract:BRAINCHAIN.taskBoard,units:String(t.bounty)}, title: b.title ? `${b.title}${b.verified ? '' : ' (brief unverified)'}` : `BrainChain task ${t.id}`, pay: `${usdg(t.bounty)} USDG (BrainChain)`,
       url: BRAINCHAIN.site + '/tasks', closes: t.deadline ? new Date(t.deadline * 1000).toISOString() : null,
       take: 'BrainChain hires a staked worker model per task and pays only for accepted work: docs.usebrainchain.com (Run a worker).'});
   }
