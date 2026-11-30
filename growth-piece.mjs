@@ -1,5 +1,3 @@
-import {SEASON} from './growth-loop.mjs';
-
 const jobId = /^piece:(tx_[a-f0-9]{24})$/;
 const trackId = /^track:([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/;
 const stableXId = /^\d{1,25}$/;
@@ -15,7 +13,7 @@ const fail = (status, message) => Object.assign(Error(message), {status});
 // The authenticated scorer attests the X post it read, including the stable author
 // and that the post links the exact work. The Worker verifies the Cat receipt and
 // the author's enrolled identity independently of the scorer's claimed entrant.
-export async function ownCatPiece(db, secret, body, {controlOf, catWalletOf, isHouse = () => false}) {
+export async function ownCatPiece(db, secret, body, {controlOf, catWalletOf, paymentTime, isHouse = () => false}, opensAt) {
   if (typeof secret !== 'string' || secret.length < 32) throw fail(503, 'Art scoring identity is unavailable.');
   const job = typeof body.receipt === 'string' && jobId.exec(body.receipt)?.[1];
   const track = typeof body.receipt === 'string' && trackId.exec(body.receipt)?.[1];
@@ -39,21 +37,23 @@ export async function ownCatPiece(db, secret, body, {controlOf, catWalletOf, isH
       AND lower(w.payer)=lower(w.holder)`).bind(linkedAuthor, id, body.cat).first() : await sql.prepare(`SELECT m.payer AS holder,m.started,m.work_id,m.payment AS pay_tx,
       x.at AS linked_at,x.wallet AS link_wallet,x.cat_holder AS link_cat_holder
     FROM cat_music_jobs m JOIN xlinks x ON x.x_user_id=? AND lower(COALESCE(x.cat_holder,x.wallet))=lower(m.payer)
-    WHERE m.id=? AND m.cat=? AND m.state='complete' AND m.payment_checked=1 AND length(m.work_id)>0`)
+    WHERE m.id=? AND m.cat=? AND m.state='complete' AND m.payment IS NOT NULL AND length(m.work_id)>0`)
       .bind(linkedAuthor,id,String(body.cat)).first();
   if (track && row) {
-    if (typeof row.work_id !== 'string' || row.work_id.length > 256 || !Number.isSafeInteger(row.started)) row = null;
+    if (typeof row.work_id !== 'string' || row.work_id.length > 256 || !tx.test(row.pay_tx || '')) row = null;
     else {
       const bytes = await crypto.subtle.digest('SHA-256',enc.encode('NJC music creation\n'+row.work_id));
+      const paid = await paymentTime(row.pay_tx);
+      if (!Number.isSafeInteger(paid)) throw fail(503, 'The track payment time could not be verified.');
       row = {...row,kind:'music',sha256:Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join(''),
-        paid_at:new Date(row.started).toISOString(),done_at:Math.floor(row.started/1000),via:'proved'};
+        paid_at:new Date(paid).toISOString(),done_at:Math.ceil(paid/1000),via:'proved'};
     }
   }
   const paid = Date.parse(row?.paid_at || ''), done = row?.done_at * 1000;
   if (!row || isHouse(row.holder) || !['image','clip','voice','music'].includes(row.kind) || !address.test(row.holder) ||
       !digest.test(row.sha256) || !tx.test(row.pay_tx) || !Number.isSafeInteger(row.done_at) ||
       !Number.isSafeInteger(row.linked_at) || row.linked_at > post.at ||
-      !(paid >= Date.parse(SEASON.opensAt) && paid <= post.at && done >= paid && (done <= post.at || ['proved','proved-runtime'].includes(row.via))))
+      !(paid >= opensAt && paid <= post.at && done >= paid && (done <= post.at || ['proved','proved-runtime'].includes(row.via))))
     throw fail(409, 'The linked author and paid, proven Cat receipt could not be verified.');
   if (post.orbio === true) {
     const social = await sql.prepare('SELECT holder,epoch FROM growth_cat_social_posts WHERE id=? AND cat=?')

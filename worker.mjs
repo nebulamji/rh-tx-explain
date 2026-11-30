@@ -2979,6 +2979,12 @@ async function routeRequest(req, env, ctx) {
       return growthRoute(req, env, {
         isHouse: houseHolder,
         catWalletOf: cat => catWallet(String(cat)),
+        paymentTime: async tx => {
+          const [receipt] = await rpcBatch([['eth_getTransactionReceipt',[tx]]], OFFICIAL);
+          if (receipt?.status !== '0x1' || !receipt.blockNumber) return null;
+          const [block] = await rpcBatch([['eth_getBlockByNumber',[receipt.blockNumber,false]]], OFFICIAL);
+          return /^0x[0-9a-f]+$/i.test(block?.timestamp || '') ? Number(BigInt(block.timestamp))*1000 : null;
+        },
         controlOf: cat => ownerEpochOf(String(cat)),
         signedBy: (holder, text, signature) => signedBy('rh', holder, text, signature),
         readReceipt: async (cat, receipt) => {

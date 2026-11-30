@@ -89,7 +89,8 @@ export async function wearDay({db, roster, catOf, match, reader = readX, key, fi
   const cutoff = Date.parse(day + 'T15:00:00-05:00');
   if (!preview && (start < cutoff || start >= cutoff+3*3600_000)) throw Error('Run the wear check between 3 and 6 PM ET.');
   const enrolled = new Set((await db('SELECT id FROM growth_entrants')).map(r=>r.id));
-  const existing = new Set((await db("SELECT entrant FROM growth_effort WHERE json_extract(body,'$.lane')='wear' AND json_extract(body,'$.day')=?",[day])).map(r=>r.entrant));
+  const existing = new Set((await db(`SELECT entrant FROM growth_effort WHERE json_extract(body,'$.lane')='wear'
+    AND json_extract(body,'$.day')=? UNION SELECT entrant FROM growth_wear_checks WHERE day=?`,[day,day])).map(r=>r.entrant));
   const report = {eligible:0, matched:0, recorded:0, unread:0};
   for (const link of await roster(cutoff)) {
     if (!XID.test(link.x_user_id || '') || !/^[A-Za-z0-9_]{1,15}$/.test(link.x_handle || '')) continue;
@@ -101,7 +102,10 @@ export async function wearDay({db, roster, catOf, match, reader = readX, key, fi
       const observed = profile.id === link.x_user_id && profile.avatar && Number.isSafeInteger(profile.readAt) &&
         (preview || (profile.readAt >= cutoff && profile.readAt < cutoff+3*3600_000));
       if (!observed) { report.unread++; continue; }
-      if (!await match(profile.avatar)) continue;
+      if (!await match(profile.avatar)) {
+        if (!preview) await db('INSERT OR IGNORE INTO growth_wear_checks(day,entrant) VALUES (?,?)',[day,entrant]);
+        continue;
+      }
       const cat = await catOf(link);
       if (!CAT.test(String(cat)) || Number(cat) > 5678) continue;
       report.matched++;
