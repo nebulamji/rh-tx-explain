@@ -39,7 +39,7 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
   assert.equal(p.quote.expectedOutputAtoms, out.toString()); assert.equal(p.quote.minimumOutputAtoms, min.toString());
   assert.ok(c.data.includes(w(min)), 'the minimum is in the calldata'); assert.ok(c.data.includes(w(NOW / 1000 + 600)), 'a 10-minute deadline');
   assert.ok(p.quote.hookFeePercent > 4 && p.quote.hookFeePercent < 5, 'about 4.3% at this spot: ' + p.quote.hookFeePercent);
-  assert.match(p.inPlainWords, /^Pons's pool hook takes about 4\.\d+% of a \$JAZZ buy \(an estimate from live quotes\)\. At this size the buy also moves the price about [\d.]+%\. You get at least [\d,.]+ \$JAZZ, or the trade does not happen\.$/);
+  assert.match(p.inPlainWords, /^The pool's hook takes about 4\.\d+% of a \$JAZZ buy \(an estimate from live quotes\)\. At this size the buy also moves the price about [\d.]+%\. You get at least [\d,.]+ \$JAZZ, or the trade does not happen\.$/);
   assert.equal(p.signed, false); assert.equal(p.broadcast, false); assert.equal(p.execution, false);
   assert.ok(log.every(x => [V4_QUOTER, STATE_VIEW].includes(x.to)), 'reads only the quoter and StateView');
   assert.ok(log.length === 3 && log.every(x => x.block === '0x786c2f2'), 'every read at one block (Codex c3fbc47 P2)'); assert.equal(p.quote.block, '0x786c2f2'); assert.equal(p.quote.feeIsEstimate, true);
@@ -51,6 +51,7 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
   assert.match(a.what, /USDG is 0x5fc5360d0400a0fd4f2af552add042d716f1d168 on Robinhood Chain: fake USDG tokens exist/, 'the approval warns about fake USDG');
   assert.match(p.warning, /fake USDG tokens exist, so check every full address/);
   assert.doesNotMatch(JSON.stringify(p), /QHooks|no route|outage/i, 'no mention of another route being down');
+  assert.doesNotMatch(JSON.stringify(p), /Pons/, 'KB 11-30: never Pons in what a buyer reads');
 });
 
 test('ETH buy: one transaction with the ETH as value, wrap, v3 to USDG, v4 to $JAZZ', async () => {

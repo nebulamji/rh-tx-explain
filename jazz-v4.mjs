@@ -145,7 +145,8 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
     quote: {block: blockLabel, expectedOutputAtoms: out.toString(), minimumOutputAtoms: minOut.toString(), slippageBps, deadline: Number(deadline),
       hookFeePercent: hookPct, priceMovePercent: movePct, costVsSpotPercent: costPct, feeIsEstimate: true,
       feeNote: 'Estimated from quotes at one block: a 0.01 USDG buy against the pool price is the hook\'s cut; this buy\'s extra cost is its price move.'},
-    inPlainWords: `Pons's pool hook takes about ${hookPct}% of a $JAZZ buy (an estimate from live quotes). At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
+    // KB 11-30: say "the pool's hook", never Pons, in anything a buyer reads.
+    inPlainWords: `The pool's hook takes about ${hookPct}% of a $JAZZ buy (an estimate from live quotes). At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
     transactions, execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
     warning: `Unsigned preparation only. Check chain 4663, the amounts and the minimum output in your signer, simulate, then sign in order. Official $JAZZ is ${JAZZ} and USDG is ${USDG}: fake USDG tokens exist, so check every full address before you approve. The plan expires at its deadline; re-request after that.`};
 }

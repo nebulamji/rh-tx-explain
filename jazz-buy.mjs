@@ -112,7 +112,7 @@ export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs 
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'qhooks', graduated: true, inputCurrency: 'ETH (native)', amountInWei: wei.toString(), ...(fromUsdg ? {fromUsdg} : {}),
     slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, router: check.router, cityCheck: check,
     transactions: plan.transactions.map(t => ({...t, chainId: 4663, from: trader})), referrer: referrer || null,
-    note: '$JAZZ graduated off its Pons curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
+    note: '$JAZZ graduated off its launch curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
     execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
     warning: 'Unsigned preparation only. Check the value, the minimum output and chain 4663 in your signer, simulate, then sign. Prices move; re-request if the deadline passed.'};
 }

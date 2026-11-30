@@ -41,7 +41,7 @@ test('no QHooks route: buy_jazz answers with the direct USDG plan on $JAZZ\'s ow
   assert.equal(qhooksCalls, 1, 'QHooks was asked first and said no route (Codex c3fbc47 P3)');
   const p = r.structuredContent;
   assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.inputCurrency, 'USDG'); assert.equal(p.transactions.length, 3); assert.deepEqual(p.quote.block, {number: '0x786c2f2', hash: '0x' + 'ef'.repeat(32)});
-  assert.equal(p.transactions[2].to, ROUTER); assert.match(p.inPlainWords, /Pons's pool hook takes about/);
+  assert.equal(p.transactions[2].to, ROUTER); assert.match(p.inPlainWords, /The pool's hook takes about/);
   assert.doesNotMatch(r.content[0].text, /QHooks|no route|outage/i, 'no public mention of the other route');
 });
 
@@ -58,6 +58,12 @@ test('a USDG amount too small for the ETH route still reaches the direct quote (
   qhooks = 'no-route'; qhooksCalls = 0;
   const r = await buy({usdg: '0.000001', trader: T});
   assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300)); assert.equal(r.structuredContent.route, 'uniswap-v4-direct'); assert.equal(qhooksCalls, 0, 'too small to ask QHooks');
+});
+
+test('the buy_jazz description never says Pons (KB 11-30)', async () => {
+  const l = await (await worker.fetch(new Request('https://fixture.example/mcp?actions=on&full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {waitUntil() {}})).json();
+  const t = l.result.tools.find(x => x.name === 'buy_jazz');
+  assert.ok(t, 'listed'); assert.doesNotMatch(JSON.stringify(t), /Pons/); assert.match(t.description, /the pool's fee said in plain words/);
 });
 
 test('bad arguments fail before any route, as before', async () => {
