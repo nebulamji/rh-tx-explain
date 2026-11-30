@@ -95,6 +95,10 @@ test('default MCP and site projection share the outside first-look clock and kee
   assert.deepEqual((await read()).sources.map(x => x.name), ['New Jazz City']);
   env.OUTSIDE_WORK = 'on';
   assert.equal((await read()).firstLook.held, 1);
+  for (const path of ['/jobs', '/jobs?format=json']) {
+    const board = await worker.fetch(new Request('https://example.com' + path), env, ctx);
+    assert.equal(board.headers.get('Cache-Control'), 'private, no-store');
+  }
   const outside = await ext();
   assert.equal(outside.headers.get('access-control-allow-origin'), '*');
   assert.equal((await outside.json()).jobs.length, 0);
