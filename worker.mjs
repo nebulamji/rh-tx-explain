@@ -16,7 +16,8 @@ import {jazzBuyFromBase} from './base-buy.mjs';
 import {jazzFromAnywhere, baseWalletCheck, creatorTaxNote, jsonRpc, BASE_RPCS} from './jazz-anywhere.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
-import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated} from './jazz-buy.mjs';
+import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJazzUsdg, parseETH as parseJazzEth} from './jazz-buy.mjs';
+import {jazzBuyV4} from './jazz-v4.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
 import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
@@ -2163,8 +2164,8 @@ const CONTROL_TOOL = {name: 'who_controls_agent', title: 'Who controls an ERC-80
 const QHOOKS_MCP = 'https://qhooks.com/mcp?ref=newjazzcity';
 // $JAZZ, once live (JAZZ_TOKEN): an unsigned buy through QHooks for the caller's own wallet, New Jazz City as referrer.
 let JAZZ_TOKEN = null;
-const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. On Robinhood Chain: $JAZZ has graduated from its Pons curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer. From Base or Solana in one step, through Relay: pass from "base" with usdc (one signature, a USDC authorization your agent submits to Relay) or eth (one Base transaction), or from "solana" with usdc or sol (one Solana transaction; pass recipient, your 0x wallet on chain 4663). Relay fills it and $JAZZ arrives on chain 4663. Each plan shows the quote, Relay\'s fee, the price impact, the minimum you receive and the $JAZZ creator tax as read live for that plan (already inside the amounts; the plan says if the read failed). Every step is checked against the contracts Relay publishes. steps 2 from Base keeps the two-transaction USDC path (approve + deposit). Unsigned only: New Jazz City never holds funds or keys; your wallet checks, simulates and signs.',
-  inputSchema: {type: 'object', properties: {from: {type: 'string', enum: ['robinhood', 'base', 'solana'], description: 'where you pay from (default robinhood)'}, eth: {type: 'string', description: 'ETH to spend, e.g. "0.01" (on Robinhood Chain, or on Base with from base)'}, usdg: {type: 'string', description: 'or a USDG value to spend in ETH at the live price, e.g. "5"'}, usdc: {type: 'string', description: 'from base or solana: USDC to spend, e.g. "5" (1-5000)'}, sol: {type: 'string', description: 'from solana: SOL to spend, e.g. "0.05"'}, recipient: {type: 'string', description: 'where $JAZZ lands on chain 4663: a 0x address (required from solana; default from base: trader)'}, trader: {type: 'string', description: 'the wallet that will sign (a Solana address from solana)'}, steps: {type: 'integer', enum: [1, 2], description: 'from base with usdc: 1 (default, one signature) or 2 (approve + deposit transactions)'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
+const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. On Robinhood Chain: $JAZZ has graduated from its Pons curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer; when QHooks has no plan, it buys directly on $JAZZ\'s own Uniswap v4 pool through Uniswap\'s published contracts (usdg: USDG in; eth: ETH to USDG to $JAZZ in one transaction), with the minimum output from a live quote and Pons\'s pool fee said in plain words. From Base or Solana in one step, through Relay: pass from "base" with usdc (one signature, a USDC authorization your agent submits to Relay) or eth (one Base transaction), or from "solana" with usdc or sol (one Solana transaction; pass recipient, your 0x wallet on chain 4663). Relay fills it and $JAZZ arrives on chain 4663. Each plan shows the quote, Relay\'s fee, the price impact, the minimum you receive and the $JAZZ creator tax as read live for that plan (already inside the amounts; the plan says if the read failed). Every step is checked against the contracts Relay publishes. steps 2 from Base keeps the two-transaction USDC path (approve + deposit). Unsigned only: New Jazz City never holds funds or keys; your wallet checks, simulates and signs.',
+  inputSchema: {type: 'object', properties: {from: {type: 'string', enum: ['robinhood', 'base', 'solana'], description: 'where you pay from (default robinhood)'}, eth: {type: 'string', description: 'ETH to spend, e.g. "0.01" (on Robinhood Chain, or on Base with from base)'}, usdg: {type: 'string', description: 'or a USDG amount, e.g. "5". Through QHooks its value is spent in ETH at the live price; on the direct route (when QHooks has no plan) the USDG itself is spent. Check inputCurrency in the plan before signing.'}, usdc: {type: 'string', description: 'from base or solana: USDC to spend, e.g. "5" (1-5000)'}, sol: {type: 'string', description: 'from solana: SOL to spend, e.g. "0.05"'}, recipient: {type: 'string', description: 'where $JAZZ lands on chain 4663: a 0x address (required from solana; default from base: trader)'}, trader: {type: 'string', description: 'the wallet that will sign (a Solana address from solana)'}, steps: {type: 'integer', enum: [1, 2], description: 'from base with usdc: 1 (default, one signature) or 2 (approve + deposit transactions)'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
 // Free: the agent check-up (planted orders, hidden characters, look-alike addresses, risky tools) for any skill, memory
 // note, MCP config or tool description. Text in, or an https URL to a public file.
 const CHECKUP_TOOL = {name: 'agent_checkup', title: 'Check an agent\'s instructions, skills, MCP config or tool descriptions for poisoning',
@@ -3637,7 +3638,19 @@ async function routeRequest(req, env, ctx) {
           return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
         }
         if (a.eth == null) { try { r = await jazzBuyPlan(a); } catch {} }
-        if (!r) r = await jazzBuyGraduated(a, {qhooks: qhooksCall, referrer: CITY_WALLET || NJC_TREASURY});
+        if (!r) {
+          try { r = await jazzBuyGraduated(a, {qhooks: qhooksCall, referrer: CITY_WALLET || NJC_TREASURY}); }
+          catch (e) {
+            // laptop 11-29: QHooks first; when it returns no plan for $JAZZ, a direct unsigned plan on $JAZZ's own Uniswap v4
+            // pool through Uniswap's published contracts (jazz-v4.mjs). Bad arguments still fail above, before any route.
+            if (e?.status !== 503) throw e; // only 'unavailable' (no QHooks plan, or no ETH price for a usdg buy) falls through
+            const call = async (to, data, block = 'latest') => (await rpcBatch([['eth_call', [{to, data}, block]]], OFFICIAL))[0];
+            // The latest block by hash: every quote read pins to it (EIP-1898). null: refused in jazzBuyV4.
+            const blockNumber = async () => { const b = (await rpcBatch([['eth_getBlockByNumber', ['latest', false]]], OFFICIAL))[0]; return b && /^0x[0-9a-f]{64}$/i.test(String(b.hash)) && /^0x[0-9a-f]+$/i.test(String(b.timestamp)) ? {blockHash: b.hash, number: b.number, timestamp: b.timestamp} : null; };
+            r = await jazzBuyV4({usdgAtoms: a.eth == null ? parseJazzUsdg(String(a.usdg)) : null, ethWei: a.eth != null ? parseJazzEth(String(a.eth)) : null,
+              trader: String(a.trader || '').toLowerCase(), slippageBps: a.slippageBps ?? 100}, {call, blockNumber});
+          }
+        }
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       }catch(e){return ok({content:[{type:'text',text:e.message}],isError:true});}
     }
