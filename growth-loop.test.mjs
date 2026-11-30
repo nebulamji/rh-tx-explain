@@ -157,3 +157,35 @@ test('production-shaped canary proves scoring without changing the public board'
   assert.deepEqual(board.entries,[]);
   assert.deepEqual(board.decisions,[]);
 });
+
+test('contest points come from accepted source receipts and the real media fingerprint',async(t)=>{
+  const db=fixture(), at=Date.parse('2026-12-02T20:00:00Z');
+  t.mock.method(Date,'now',()=>at+10000);
+  const secret='contest-entrant-fixture'.padEnd(32,'x'), x='4412345678';
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const entrant=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('njc-growth-x-v1\n'+x))).toString('hex');
+  const env={QDB:db,GROWTH_LOOP:'1',GROWTH_LANES:'contest,raid',GROWTH_ENTRANT_KEY:secret};
+  const read=async()=> (await growthRoute(new Request('https://worker.invalid/growth/season/1'),env,{})).json();
+  const pending=await read();
+  assert.deepEqual(pending.activeLanes,['raid']);
+  assert.deepEqual(pending.unavailableLanes,['contest']);
+  const run=q=>db.prepare(q).bind().run();
+  await run('CREATE TABLE contest_entries(id,cat,x_id,entered_at,wallet,proof,checks,withdrawn,section,ref)');
+  await run('CREATE TABLE njc_texel_works(id,cat,sha256,payer,proof_id)');
+  const media=hash(141), checks=JSON.stringify({holdsCat:true,jazzOk:true,pfp:{matched:true}});
+  await db.prepare('INSERT INTO njc_texel_works VALUES (?,?,?,?,?)').bind('job',1,media,addr(1),'proof').run();
+  const insert=async (id,wallet,status) => db.prepare('INSERT INTO contest_entries VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .bind(id,1,x,at+1000,wallet,'proof',checks,status,'works','job').run();
+  await insert(1,addr(1),0);
+  await insert(2,addr(2),0);
+  await insert(3,addr(1),1);
+  assert.deepEqual((await read()).decisions,[]);
+  await enrollEntrant(db,{entrant,label:'ArtHolder'});
+  assert.equal((await read()).entries[0].points,5);
+  assert.equal((await read()).decisions[0].receipt,'contest:1');
+  // An earlier independently accepted piece and a contest entry for the same media earn points once.
+  await fileEffort(db,effort({entrant,media,at}),at);
+  const overlap=await read();
+  assert.equal(overlap.entries[0].points,10);
+  assert.equal(overlap.decisions.find(row=>row.lane==='contest').points,0);
+});

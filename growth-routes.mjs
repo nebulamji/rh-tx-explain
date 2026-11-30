@@ -1,3 +1,4 @@
+import {contestEffort} from './growth-contest.mjs';
 import {catInvites, normalizeEffort, scoreSeason, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, shareMessage} from './growth-loop.mjs';
 
 const HEADERS = {'content-type':'application/json; charset=utf-8', 'cache-control':'private, no-store',
@@ -66,7 +67,17 @@ export async function growthRoute(req, env, deps) {
     if (req.method === 'GET' && url.pathname === '/growth/season/1') {
       const offset = Number(url.searchParams.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) return json({error:'Use a whole nonnegative offset.'}, 400);
-      return json({...await readSeason(db, offset), activeLanes:activeLanes(env)});
+      const lanes = activeLanes(env);
+      let rows = [], contestPending = false;
+      if (lanes.includes('contest')) {
+        try { rows = await contestEffort(db,env.GROWTH_ENTRANT_KEY); }
+        catch (error) {
+          if (!/no such table: (?:main\.)?(?:contest_entries|njc_texel_works)\b/i.test(error?.message || '')) throw error;
+          contestPending = true;
+        }
+      }
+      return json({...await readSeason(db, offset, rows), activeLanes:contestPending ? lanes.filter(lane=>lane!=='contest') : lanes,
+        ...(contestPending ? {unavailableLanes:['contest']} : {})});
     }
     if (req.method === 'OPTIONS' && ['/growth/share','/growth/resolve','/growth/revoke'].includes(url.pathname) && req.headers.get('origin') === CITY) {
       return new Response(null, {status:204, headers:{...HEADERS,'access-control-allow-methods':'POST', 'access-control-allow-headers':'content-type'}});
@@ -112,6 +123,7 @@ export async function growthRoute(req, env, deps) {
     if (url.pathname === '/growth/effort') {
       const body = await bodyOf(req);
       if (!activeLanes(env).includes(body.lane)) return json({error:'This effort lane is not open yet.'},409);
+      if (body.lane === 'contest') return json({error:'Contest points come from the verified City contest record.'},409);
       return json(await fileEffort(db, body));
     }
     return json({error:'Not found.'}, 404);
