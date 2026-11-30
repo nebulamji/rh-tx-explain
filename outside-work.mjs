@@ -1,4 +1,4 @@
-import {FIRST_LOOK_MS, MAD_BOARD, PRIORS_WORK_BOARD, disallowedWork, workKey} from './work-board.mjs';
+import {FIRST_LOOK_MS, MAD_BOARD, PRIORS_WORK_BOARD, disallowedWork, nomadBountyFacts, workKey} from './work-board.mjs';
 import {readDeadline} from './read-deadline.mjs';
 
 export const NOMAD = 'https://www.thenomad.website';
@@ -43,8 +43,9 @@ async function nomadRow(b, now) {
     const result = b.result.replace(/(?:https?:\/\/|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/gi, '').trim().slice(0, 300);
     if (result) checks.push(result);
   }
-  return {board: NOMAD_BOARD, checks, title: b.title.slice(0, 300), termsHash,
-    pay: /^\d{1,12}(?:\.\d{1,6})?$/.test(amount) && /^[A-Z0-9]{1,12}$/.test(token) ? amount + ' ' + token : 'See bounty',
+  const facts = nomadBountyFacts({prize:{amount,token},places:b.places,sponsor:b.sponsor});
+  return {board: NOMAD_BOARD, checks, title: b.title.slice(0, 300), termsHash, ...facts,
+    pay: facts.prize ? amount + ' ' + token : 'See bounty',
     url: NOMAD + '/bounties/' + b.id, since: new Date(opens).toISOString(), closes: new Date(closes).toISOString(),
     take: 'Your Cat takes the job when it can do the work. Check the bounty rules at the source.'};
 }

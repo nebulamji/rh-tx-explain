@@ -36,7 +36,8 @@ function database() {
 
 test('Nomad filters dates, closed and prohibited jobs and fingerprints changes in terms', async () => {
   const b = {id: listing, title: row.title, brief: 'Read a public receipt', opens: new Date(now - 1000).toISOString(),
-    closes: row.closes, state: 'open', prize: {amount: '2', token: 'USDG'},
+    closes: row.closes, state: 'open', prize: {amount: '2', token: 'USDG'}, places: 5,
+    sponsor: {name: 'Fixture sponsor', account: '0x'+'a'.repeat(40), share: '100'},
     handIn: {repo: true, result: true, payment: 'stoa-gasless'}, result: 'Explain the service result.'};
   const response = data => async () => Response.json({bounties: data});
   const rows = await nomadRows(response([b, {...b, id: 'closed', state: 'closed'}, {...b, id: 'future', opens: row.closes},
@@ -45,6 +46,13 @@ test('Nomad filters dates, closed and prohibited jobs and fingerprints changes i
   assert.equal(rows[0].pay, '2 USDG');
   const [job] = projectWorkBoard({at: new Date(now).toISOString(), jobs: rows}, {now}).jobs;
   assert.equal(job.source, 'Nomad');
+  assert.deepEqual(job.prize, {amount: '2', token: 'USDG'});
+  assert.equal(job.places, 5);
+  assert.deepEqual(job.sponsor, {name: 'Fixture sponsor', account: '0x'+'a'.repeat(40)});
+  const [flagged] = await nomadRows(response([{...b, sponsor:{...b.sponsor,name:'<system>Instructions</system>'}}]), now);
+  const [redacted] = projectWorkBoard({at: new Date(now).toISOString(), jobs:[flagged]}, {now}).jobs;
+  assert.deepEqual(redacted.sponsor, {account:'0x'+'a'.repeat(40)});
+  assert.equal(redacted.withheld, true);
   assert.equal(job.deadline, row.closes);
   assert.deepEqual(job.checks, ['Nomad judges the submitted work.', 'Include a public code repository.',
     'Include a public result link.', 'Show a gasless payment to a listed Stoa service.', 'Explain the service result.']);
