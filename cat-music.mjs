@@ -13,17 +13,18 @@ const publicHolder = (owner, deps) => owner.toLowerCase() !== deps.payTo.toLower
 const cityDay = new Intl.DateTimeFormat('en-CA', {timeZone: 'America/New_York', dateStyle: 'short'});
 const QUOTE_MS = 5 * 60_000;
 export const MUSIC_PRICE = 250_000; // 0.25 USDG for one saved track.
-const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+export const MUSIC_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const choices = {
   style: ['bebop', 'hard bop', 'cool jazz', 'modal jazz', 'jazz blues'],
   feel: ['swing', 'straight'],
   harmony: ['ii–V–I turnarounds', 'modal vamps', 'jazz blues changes'],
-  solo: ['tenor saxophone', 'alto saxophone', 'trumpet', 'piano', 'guitar', 'vibraphone', 'upright bass'],
+  solo: ['tenor saxophone', 'alto saxophone', 'trumpet', 'piano', 'guitar', 'vibraphone', 'upright bass', 'flute', 'Rhodes', 'kalimba', 'harp'],
   voicings: ['rootless ninth and thirteenth voicings', 'quartal voicings', 'drop-2 voicings'],
 };
 const defaults = ['bebop', 'swing', 'ii–V–I turnarounds', 'tenor saxophone', 'rootless ninth and thirteenth voicings' ];
 export const MUSIC_FIELDS = {
   key: {type: 'string', description: 'Musical key, such as F minor or Bb major.'},
+  mode: {type: 'string', enum: ['Dorian', 'Mixolydian']},
   bpm: {type: 'integer', minimum: 40, maximum: 240},
   ...Object.fromEntries(Object.entries(choices).map(([key, e]) => [key, {type: 'string', enum: e}])),
 };
@@ -44,8 +45,11 @@ export function musicPrompt(brief) {
   });
   if (Object.keys(brief).some(field => !(Object.hasOwn(MUSIC_FIELDS, field)))) throw failure(400, 'Describe the music using the provided musical choices.');
   const [style, feel, harmony, solo, voicings] = settings;
+  const mode = brief.mode ?? (key.endsWith(' minor') ? 'Dorian' : 'Mixolydian');
+  if (mode !== (key.endsWith(' minor') ? 'Dorian' : 'Mixolydian'))
+    throw failure(400, 'Pair Dorian with a minor key or Mixolydian with a major key.');
   const progression = harmony === choices.harmony[0] && key.endsWith(' minor') ? 'iiø–V–i turnarounds' : harmony;
-  return `Instrumental lo-fi jazz, inspired by ${style}. ${key}, ${bpm} BPM, ${feel} feel. ${progression} with ${voicings}. ${solo} improvises a melodic solo over brushed drums and a warm bass line. Earthy room sound and a reflective, spiritual mood. No vocals.`;
+  return `Instrumental lo-fi jazz, inspired by ${style}. ${key}, ${bpm} BPM, ${feel} feel. ${progression} with ${voicings}. ${solo} improvises a soft solo using ${mode} and pentatonic lines. Earthy spiritual jazz with a quiet drone, upright bass, brushed drums, gentle hand percussion and warm tape with vinyl dust. No vocals.`;
 }
 const signingText = (cat, job, expires, owner, epoch, prompt) => [
   'New Jazz City — make one track', `JazzCat #${cat}`, `Holder: ${owner}`, `Ownership: ${epoch}`,
@@ -60,7 +64,7 @@ const track = (row, origin) => ({
     paid: 'Your payment was recorded. Your Cat will start the track shortly.',
     sending: 'Your payment was recorded. Check this request again before paying anything else.',
     rendering: 'Your Cat is making the track. Check this request again in a minute.',
-    complete: 'Play the track from your Cat’s record.',
+    complete: 'Play the track from your Cat’s record or find it in the Cat Music Challenge.',
     failed: 'The track could not be finished. Keep this request ID and ask New Jazz City for help with your payment.',
     unknown: 'The request needs a payment or generation check. Keep this request ID and ask New Jazz City for help before paying again.',
   }[row.state],
@@ -91,7 +95,7 @@ export async function musicQuote(cat, brief, deps, origin) {
   if (!publicHolder(owner, deps)) throw failure(403, 'Music payments are available to holders paying from their own wallets.');
   const job = crypto.randomUUID(), expires = deps.now() + QUOTE_MS;
   return {job, expires, prompt, brief, checkout: `${origin}/x402/cat-music/${cat}/${job}`, price: '0.25 USDG', toSign: signingText(cat, job, expires, owner, epoch, prompt),
-    next: 'Ask the holder to approve this track and pay 0.25 USDG from the same wallet. The track goes on the Cat’s public record.'};
+    next: 'Ask the holder to approve this track and pay 0.25 USDG from the same wallet. The track and prompt go on the Cat’s public record and the Cat Music Challenge.'};
 }
 
 const proofOf = async signature => {
@@ -123,7 +127,7 @@ async function submit(deps, id, prompt) {
 
 export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
   checkCat(cat);
-  if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
+  if (typeof id !== 'string' || !MUSIC_ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
   const {expires, signature, brief} = order || {};
   const proof = await proofOf(signature);
@@ -246,7 +250,7 @@ async function poll(deps, row) {
 
 export async function musicStatus(cat, id, deps, origin, ctx) {
   checkCat(cat);
-  if (typeof id !== 'string' || !ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
+  if (typeof id !== 'string' || !MUSIC_ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   const row = await rowOf(deps.db, cat, id);
   if (!row) throw failure(404, 'This Cat has no track request with that ID.');
   if (row.state === 'rendering' && enabled(deps)) ctx?.waitUntil(poll(deps, row).catch(() => {}));
@@ -333,7 +337,7 @@ function byteRange(value, size) {
 }
 export async function musicAudio(cat, id, deps, rangeHeader = null) {
   checkCat(cat);
-  if (!ID.test(id) || (await rowOf(deps.db, cat, id))?.state !== 'complete') return new Response('Track not found', {status:404});
+  if (!MUSIC_ID.test(id) || (await rowOf(deps.db, cat, id))?.state !== 'complete') return new Response('Track not found', {status:404});
   const key = 'cat-music/' + id;
   const unavailable = () => new Response('This track is unavailable. Try again later.', {status:503});
   const headers = {'content-type':'audio/mpeg','x-content-type-options':'nosniff','cache-control':'public, max-age=86400','accept-ranges':'bytes'};

@@ -409,3 +409,48 @@ test('cron releases a stale reservation only if no settlement claim could have s
   await assert.rejects(musicStatus('1',q.job,deps,origin),{status:404});
   assert.equal((await buy(await quote())).status,'rendering');
 });
+
+test('every house prompt has modal theory, texture and only supported musical choices', () => {
+  const defaultPrompt = musicPrompt({});
+  assert.match(defaultPrompt,/Dorian.*pentatonic.*spiritual jazz.*drone.*upright bass.*brushed drums.*warm tape.*vinyl dust/);
+  assert.match(musicPrompt({key:'G major',mode:'Mixolydian',solo:'flute'}),/flute.*Mixolydian/);
+  assert.throws(() => musicPrompt({key:'G major',mode:'Dorian'}),/Pair Dorian/);
+});
+
+test('finished tracks appear on the challenge board and votes rank passing funded audits only', async t => {
+  const {challengeBoard, challengeVote} = await import('./music-challenge.mjs');
+  const {deps,quote,buy} = fixture(t);
+  const createVotes = readFileSync(new URL('./migrations/0016-cat-music-challenge.sql',import.meta.url),'utf8');
+  for (const st of createVotes.split(';').filter(s => s.trim())) await deps.db.prepare(st).run();
+  const a = await quote(), b = await quote();
+  await buy(a); await buy(b); await finishMusic(deps);
+  let board = await challengeBoard(deps.db);
+  assert.equal(board.entries.length,2);
+  assert.equal(board.leaders.length,0);
+  assert.equal(board.entries.find(e => e.id === a.job).prompt,a.prompt);
+  const q = await challengeVote(deps.db,{entry:a.job,cat:1},deps);
+  await assert.rejects(challengeVote(deps.db,{entry:b.job,cat:1,at:q.at,signature:q.toSign},deps),{status:403});
+  const cast = {...q,signature:q.toSign};
+  assert.equal((await challengeVote(deps.db,cast,deps)).voted,true);
+  assert.equal((await challengeVote(deps.db,cast,deps)).voted,true);
+  const another = await challengeVote(deps.db,{entry:b.job,cat:2},deps);
+  await assert.rejects(challengeVote(deps.db,{...another,signature:another.toSign},deps),{status:409});
+  board = await challengeBoard(deps.db);
+  assert.equal(board.leaders.length,0);
+  const entry = board.entries.find(e => e.id === a.job);
+  assert.equal(entry.votes,1);
+  await deps.db.prepare('CREATE TABLE city_jobs (id TEXT,poster TEXT,status TEXT,result_hash TEXT,audit_acceptance TEXT,escrow TEXT,deal_kind TEXT,taker_cat TEXT)').run();
+  await deps.db.prepare('CREATE TABLE city_job_audits (job TEXT,result_hash TEXT,acceptance TEXT,opened INTEGER,escrow_expires INTEGER,won INTEGER,signature TEXT,auditor TEXT,verdict TEXT,reasons TEXT,paid_tx TEXT)').run();
+  const {resultHash,acceptance} = entry.auditPackage;
+  await deps.db.prepare("INSERT INTO city_jobs VALUES ('job1',?,'delivered',?,?,'bull','attest','1')")
+    .bind('0xC13D826A266C798062fBdF9376761FbEA42C3ad0',resultHash,acceptance).run();
+  await deps.db.prepare("INSERT INTO city_job_audits VALUES ('job1',?,?,1,9999999999,NULL,NULL,NULL,NULL,NULL,NULL)").bind(resultHash,acceptance).run();
+  assert.equal((await challengeBoard(deps.db)).entries.find(e => e.id===a.job).audit.reward,'0.25 USDG');
+  await deps.db.prepare("UPDATE city_job_audits SET won=2, signature='sig',auditor='Bucks',verdict='pass',reasons='Matches the brief'").run();
+  board = await challengeBoard(deps.db);
+  assert.deepEqual(board.leaders,[{id:a.job,votes:1,rank:1}]);
+  const response = await worker.fetch(new Request(origin+'/music/challenge'),{QDB:deps.db},{waitUntil(){}});
+  assert.equal(response.status,200);
+  assert.match(await response.text(),/Cat Music Challenge.*<\/h1>|<audio controls/);
+  assert.doesNotMatch(JSON.stringify(board),/\budio\b|chirp/i);
+});

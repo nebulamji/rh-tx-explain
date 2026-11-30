@@ -51,6 +51,7 @@ import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from 
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
+import {challengeBoard, challengeHTML, challengeVote, MUSIC_CHALLENGE, MUSIC_ORIGIN} from './music-challenge.mjs';
 import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicQuote, musicRecord, musicStatus} from './cat-music.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
@@ -929,9 +930,11 @@ const LEG_TOOLS = [
       offer: {type: 'object', description: 'Sell a set to other agents: {set, price (USD)} returns the text to sign; with at + signature it saves it; {set, stop: true} ends it', properties: {set: {type: 'string', enum: Object.keys(SETS)}, price: {type: 'string'}, stop: {type: 'boolean'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
       autoplay: {type: 'object', properties: {set: {type: 'string', enum: Object.keys(SETS)}, every: {type: 'string', enum: Object.keys(AUTOPLAY_EVERY)}, args: {type: 'object'}, stop: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
   {name: 'cat_music', title: 'Make music with my Cat: an original lo-fi jazz track',
-    description: 'Make a track, a lo-fi jazz beat or a bebop instrumental with a Cat. Turn the holder’s plain-English request into musical choices. Ask which Cat if needed. A quote previews the exact prompt and asks the current holder to sign and pay 0.25 USDG. Use the returned checkout with POST {expires, brief, signature} to get its x402 challenge, then send the same POST with the payment authorization. Check with {cat, job} for the finished track on the Cat’s public record. Use musical characteristics, without artist names or song titles.',
+    description: 'Make jazzy, earthy, spiritually inclined lo-fi with a Cat, or listen and vote in the Cat Music Challenge. Every finished track and exact prompt appear on the challenge board and the Cat’s record. Turn the holder’s plain-English request into musical choices. Ask which Cat if needed. A quote previews the exact prompt and asks the current holder to sign and pay 0.25 USDG. Use the returned checkout with POST {expires, brief, signature} to get its x402 challenge, then send the same POST with the payment authorization. Check with {cat, job} for the finished track on the Cat’s public record. Use musical characteristics, without artist names or song titles. Set challenge to true to read entries and standings. To vote, send {cat, vote: {entry}}, then repeat with the returned at and the holder’s signature.',
     inputSchema: {type: 'object', properties: {cat: {type: 'number'}, brief: {type: 'object', properties: MUSIC_FIELDS, additionalProperties: false},
-      job: {type: 'string', description: 'Request ID to check the track status.'}}, required: ['cat']}},
+      job: {type: 'string', description: 'Request ID to check the track status.'}, challenge: {type: 'boolean', description: 'Read the Cat Music Challenge.'},
+      vote: {type: 'object', properties: {entry: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}},
+        required: ['entry'], additionalProperties: false}}, additionalProperties: false}},
   // cat_texel (texel.mjs): KB 11-27, "the MCP automatically routes the agent to do that… then it's all on chain".
   {name: 'cat_texel', title: 'Make art of my cat: an image, a clip, a meme or a voice line, made on Texel and kept on the Cat\'s record',
     description: "Make an image, make a clip, make a meme, make art of my cat, or a voice line in the Cat's voice. The JazzCat's piece is made on Texel (texel.run) and goes on the Cat's record with its proof. "
@@ -977,7 +980,6 @@ function setsCall(n, a, deps, runtime) {
   if (a.set) return playSet(n, a.set, a, deps, {runtime});
   return setsStatus(n, deps);
 }
-const CITY_RECORD_ORIGIN = 'https://njc-tx-explain.departmentofjazz.workers.dev';
 const musicDeps = env => ({
   db: env.QDB?.withSession?.('first-primary') || env.QDB, key: env.UDIO_API_KEY, media: env.CAT_MUSIC_AUDIO,
   payTo: env.CITY_WALLET, isHouse: houseHolder, fetch: (...args) => fetch(...args), now: Date.now, owner: ownerEpochOf,
@@ -1336,7 +1338,7 @@ async function recordParts(n, env) {
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? (j.receipts || []).filter(r => String(r.cat ?? '') === n || String(r.wallet || '').toLowerCase() === wallet.toLowerCase()) : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
-  const musicOf = () => env?.CAT_MUSIC_AUDIO ? musicRecord(env.QDB?.withSession?.('first-primary') || env.QDB, n, CITY_RECORD_ORIGIN).catch(() => null) : Promise.resolve([]);
+  const musicOf = () => env?.CAT_MUSIC_AUDIO ? musicRecord(env.QDB?.withSession?.('first-primary') || env.QDB, n, MUSIC_ORIGIN).catch(() => null) : Promise.resolve([]);
   const worksOf = () => env?.QDB?.prepare ? worksLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Texel pieces (texel.mjs)
   const duesOf = () => env?.QDB?.prepare ? catDues(env.QDB, n).catch(() => null) : Promise.resolve(null); // the round's dues (city-dues.mjs)
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
@@ -1943,7 +1945,7 @@ export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.ma
 // Tools that read by default and act in one mode (Codex #242): listed on a read-only connection for their read, but a
 // call whose argument selects the acting mode goes through the same gate as an action tool.
 export const ACTION_MODES = Object.freeze({
-  cat_music: {arg: '*', on: a => !a.job, says: 'a music quote'},
+  cat_music: {arg: '*', on: a => !!a.vote || (!a.job && !a.challenge), says: 'a music quote or holder vote'},
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
   cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
   // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
@@ -2908,6 +2910,13 @@ async function routeRequest(req, env, ctx) {
           return json(r, r.status);
         } catch (e) { return json({error: e.message}, 503); }
       } }
+    if (url.pathname === MUSIC_CHALLENGE && req.method === 'GET') {
+      try {
+        const board = await challengeBoard(musicDeps(env).db);
+        if (url.searchParams.get('format') === 'json') return json(board);
+        return new Response(challengeHTML(board), {headers:{'content-type':'text/html; charset=utf-8','x-content-type-options':'nosniff'}});
+      } catch { return json({error:'The Cat Music Challenge is temporarily unavailable. Try again shortly.'},503); }
+    }
     { const match = url.pathname.match(/^\/x402\/cat-music\/(\d{1,4})\/([a-f0-9-]{36})$/);
       if (match && req.method === 'POST') {
         const [, cat, job] = match, deps = musicDeps(env);
@@ -3567,8 +3576,12 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === 'cat_music') {
       const args = m.params.arguments || {}, cat = String(args.cat ?? ''), deps = musicDeps(env);
       try {
-        const r = args.job ? await musicStatus(cat,args.job,deps,url.origin,ctx) : await musicQuote(cat,args.brief ?? {},deps,url.origin);
-        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r});
+        const r = args.vote ? await challengeVote(deps.db,{...args.vote,cat},deps)
+          : args.challenge ? await challengeBoard(deps.db)
+          : args.job ? await musicStatus(cat,args.job,deps,url.origin,ctx) : await musicQuote(cat,args.brief ?? {},deps,url.origin);
+        const view = args.challenge ? {...r, link: MUSIC_ORIGIN + MUSIC_CHALLENGE} :
+          r.track ? {...r,challenge: MUSIC_ORIGIN + MUSIC_CHALLENGE + '#' + r.job} : r;
+        return ok({content: [{type: 'text', text: JSON.stringify(view)}], structuredContent: view});
       } catch (e) {
         return ok({content: [{type: 'text', text: e.status && e.status < 500 ? e.message : 'Music is unavailable right now. Try again later.'}], isError: true});
       }
