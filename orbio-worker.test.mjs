@@ -125,7 +125,7 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
 });
 
 test('the brief lists every kind of signature and what each allows, including the EIP-712 grants (security audit F25/F26, 11-27)', async () => {
-  const brief = await (await worker.fetch(new Request(origin + '/njc.md'), env, {})).text();
+  const brief = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
   assert.ok(brief.includes('New Jazz City asks you to sign only these, and each one says what it allows:'));
   assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
   for (const kind of ['AgentGrant', 'CatWalletGuard', 'AgentWalletSet', 'EIP-3009 TransferWithAuthorization']) assert.ok(brief.includes(kind), kind);

@@ -118,8 +118,7 @@ test('main\'s new tools: cat_name is a destructive action (it has no read); agen
 
 test('Codex on #242 (journey): the brief says what warn and enforce do; the full list includes actions; market_entry gates its holder pass', async () => {
   const env = {}, ctx = {waitUntil() {}};
-  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), env, ctx)).json();
-  const brief = JSON.stringify(init.result);
+  const brief = await (await worker.fetch(new Request('https://x.example/llms.txt'), env, ctx)).text();
   assert.match(brief, /listed only when you opt in/); assert.match(brief, /still runs for now and says it will need it; once enforcement is on, it is refused/);
   const self = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'njc_self', arguments: {}}})}), env, ctx)).json();
   const ep = self.result.structuredContent.endpoints;
@@ -139,6 +138,6 @@ test('Codex on #242 round 2 (journey): cat_portal reads without the opt-in, walk
   assert.equal(ACTIONS.cat_portal, undefined);
   const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
   assert.match(src, /if \(!actionsOn && r === r0 && Array\.isArray\(r0\?\.holder\?\.pass\?\.next_steps\) && r0\.holder\.pass\.next_steps\.some\(x => x\?\.sign != null\)\)\n {10}actionNotice \|\|=/, 'market_entry warns in warn mode');
-  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), {}, {waitUntil() {}})).json();
-  assert.match(JSON.stringify(init.result), /pass on a request you signed yourself/);
+  const reference = await (await worker.fetch(new Request('https://x.example/llms.txt'), {}, {waitUntil() {}})).text();
+  assert.match(reference, /pass on a request you signed yourself/);
 });

@@ -96,7 +96,7 @@ export function promptGet(name, args = {}) {
 
 // Resources. The worker reads them; this module only names them.
 export const RESOURCES = [
-  {uri: 'njc://brief', name: 'brief', title: 'New Jazz City: the brief', description: 'What the City is, $JAZZ, how a Cat gets paid, and the first calls to make (the same text this server sends on connect).', mimeType: 'text/markdown'},
+  {uri: 'njc://brief', name: 'brief', title: 'New Jazz City: the brief', description: 'What your Cat can do and how to pair it, in plain English. The developer reference is available at njc://llms.txt.', mimeType: 'text/markdown'},
   {uri: 'njc://llms.txt', name: 'llms.txt', title: 'Every tool and endpoint', description: 'Every tool and HTTP endpoint of the open server, one line each.', mimeType: 'text/plain'},
   {uri: 'njc://tools', name: 'tools', title: 'The full tool list', description: 'Every tool this server can run (the 15 core tools are in tools/list; the rest run through find_tool and run_tool).', mimeType: 'application/json'},
 ];

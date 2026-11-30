@@ -2,11 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from './worker.mjs';
-import {brief, RAILS} from './njc-brief.mjs';
+import {brief, referenceBrief, RAILS} from './njc-brief.mjs';
 const mcp = (body, q = '') => worker.fetch(new Request('https://fixture.example/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), {}, {}).then(r => r.json());
 
 test('the brief names $JAZZ, every rail and the first calls, from live constants', () => {
-  const b = brief('https://fixture.example');
+  const b = referenceBrief('https://fixture.example');
   for (const s of ['$JAZZ', 'USDG on Robinhood Chain', 'USDC on Base', 'USDC on Solana', '$FLOW', '$RCPT', 'QHooks escrow', 'BNB Chain', 'cat_self', 'find_tool']) assert(b.includes(s), s);
   assert(RAILS().length >= 6);
 });
@@ -20,7 +20,7 @@ test('initialize sends the brief as instructions; /njc.md serves the same text',
 
 test('the default list is the everyday tools; find_tool finds the rest and run_tool runs them', async () => {
   const slim = (await mcp({method: 'tools/list'})).result.tools.map(t => t.name);
-  assert.equal(slim[0], 'cat_self'); assert(slim.includes('find_tool') && slim.includes('run_tool') && slim.includes('send_check'));
+  assert.equal(slim[0], 'njc_self'); assert.equal(slim[1], 'cat_self'); assert(slim.includes('find_tool') && slim.includes('run_tool') && slim.includes('send_check'));
   assert(!slim.includes('stake_kit_status'));
   const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'staking status for a coin'}}})).result.structuredContent.tools.map(t => t.name);
   assert(found.includes('stake_kit_status'));

@@ -95,7 +95,7 @@ test('bull_deal is on the open MCP: find_tool finds it, run_tool and a direct ca
   } finally { globalThis.fetch = real; }
   const llms = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
   assert.ok(llms.includes('bull_deal(') && llms.includes('https://newjazzcity.pages.dev/bull/'));
-  const md = await (await worker.fetch(new Request('https://fixture.example/njc.md'), {}, {})).text();
+  const md = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
   assert.ok(md.includes('bull_deal') && md.includes('https://newjazzcity.pages.dev/bull/'));
 });
 
