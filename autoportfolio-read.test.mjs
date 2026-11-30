@@ -4,7 +4,7 @@ import {paperRecord, paperEvents, paperRow, PAPER_LABEL} from './autoportfolio-r
 import {ChartsLive} from './charts-live.mjs';
 
 const H = n => n.toString(16).padStart(64, '0'), COIN = '0x' + 'c0'.repeat(20);
-const fill = (i, cat = 4) => ({cat, at: `2026-12-01T1${i}:00:00.000Z`, paper: true, kind: 'paper-fill', intent: {side: 'buy', token: COIN, reason: 'entry: 5-minute and 1-hour moves up, buyers ahead'}, fill: {side: 'buy', token: COIN, usdg: 5}, hash: H(i + 1), prev: H(i)});
+const fill = (i, cat = 4) => ({cat, at: new Date(Date.UTC(2026, 11, 1, 12) + i * 60_000).toISOString(), paper: true, kind: 'paper-fill', intent: {side: 'buy', token: COIN, reason: 'entry: 5-minute and 1-hour moves up, buyers ahead'}, fill: {side: 'buy', token: COIN, usdg: 5}, hash: H(i + 1), prev: H(i)});
 const refusal = {cat: 4, at: '2026-12-01T09:00:00.000Z', paper: true, kind: 'refused', why: 'thin pool (900 USD, floor 20000)', hash: H(99), prev: null};
 const kv = v => ({get: async k => v[k] ?? null});
 
@@ -31,7 +31,8 @@ test('the City feed lists paper fills only, newest first; /charts/paper serves i
   assert.equal((await paperEvents(env, 1)).items.length, 1);
   const store = new Map();
   const storage = {get: async k => (Array.isArray(k) ? new Map() : store.get(k)), put: async (k, v) => { if (typeof k === 'string') store.set(k, structuredClone(v)); }, getAlarm: async () => 1, setAlarm: async () => {}};
-  const make = () => new ChartsLive({storage, blockConcurrencyWhile: f => f()}, env, {fetchImpl: async () => Response.json([])});
+  let clock = Date.UTC(2026, 11, 1, 12, 10);
+  const make = () => new ChartsLive({storage, blockConcurrencyWhile: f => f()}, env, {fetchImpl: async () => Response.json([]), now: () => clock});
   let doo = make(); await doo.ready;
   const j = await (await doo.fetch(new Request('https://x.test/charts/paper?limit=-5'))).json();
   assert.equal(j.items.length, 2); assert.equal(j.label, PAPER_LABEL);
@@ -48,4 +49,13 @@ test('the City feed lists paper fills only, newest first; /charts/paper serves i
   assert.equal(sent.length, 2, 'a restart replays nothing');
   feed.events.push(fill(5)); await tick(doo);
   assert.deepEqual(sent.map(x => x.hash), [H(4), H(5), H(6)]);
+  clock += 60 * 60_000; feed.events.push(fill(6)); await tick(doo);   // nobody was told for an hour: never pushed as live
+  assert.equal(sent.length, 3, 'a fill more than 10 minutes old is not news');
+  // an empty feed at first is a mark too: the first fills after it are pushed
+  const store2 = new Map(), st2 = {...storage, get: async k => (Array.isArray(k) ? new Map() : store2.get(k)), put: async (k, v) => { if (typeof k === 'string') store2.set(k, structuredClone(v)); }};
+  const empty = {paper: true, events: []}, env2 = {USAGE: kv({'autoportfolio:events': empty})};
+  const d2 = new ChartsLive({storage: st2, blockConcurrencyWhile: f => f()}, env2, {fetchImpl: async () => Response.json([]), now: () => clock}); await d2.ready;
+  const sent2 = []; d2.sockets.set({send: m => sent2.push(JSON.parse(m))}, {pools: new Set(), cats: new Set(), trending: false, calls: false, paper: true});
+  await tick(d2); empty.events.push({...fill(1), at: new Date(clock - 60_000).toISOString()}); await tick(d2);
+  assert.equal(sent2.length, 1, 'the City\'s first paper fill reaches live viewers');
 });

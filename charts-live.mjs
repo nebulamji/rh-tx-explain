@@ -755,18 +755,20 @@ export class ChartsLive {
     for (const [ws, sub] of this.sockets) if (sub.pools.has(pool)) { try { ws.send(s); } catch { this.sockets.delete(ws); } }
   }
 
-  // New paper fills go out once each, oldest first. The high-water mark (the newest fill already sent) is kept in storage, so
-  // a restarted or evicted object never replays old fills as new: on its very first read it only records where the feed is.
+  // New paper fills go out once each, oldest first. The high-water mark (the newest fill already seen) is kept in storage, so
+  // a restarted or evicted object never replays old fills as new: its first read only records where the feed is (an empty
+  // feed is a mark too), and a fill more than 10 minutes old is never pushed as live (a quiet spell with no viewers).
   async paperPush(env) {
     const {items} = await paperEvents(env, 200);   // newest first
     if (this.paperHw === undefined) this.paperHw = (await this.ctx.storage.get('paper:hw')) ?? null;
-    if (!items.length) return;
-    const hw = this.paperHw, top = {at: items[0].at, hash: items[0].hash};
-    if (!hw) { this.paperHw = top; await this.ctx.storage.put('paper:hw', top); return; }
-    const i = items.findIndex(x => x.hash === hw.hash);
-    const fresh = (i >= 0 ? items.slice(0, i) : items.filter(x => x.at && x.at > hw.at)).reverse();
-    if (!fresh.length) return;
-    this.paperHw = top; await this.ctx.storage.put('paper:hw', top);
+    const hw = this.paperHw, top = items.length ? {at: items[0].at, hash: items[0].hash} : {at: '', hash: null};
+    const mark = async () => { await this.ctx.storage.put('paper:hw', top); this.paperHw = top; };   // in memory only once stored
+    if (!hw) return mark();
+    if (!items.length || items[0].hash === hw.hash) return;
+    const i = hw.hash ? items.findIndex(x => x.hash === hw.hash) : -1;
+    const newer = (i >= 0 ? items.slice(0, i) : items.filter(x => x.at && x.at > hw.at)).reverse();
+    await mark();
+    const fresh = newer.filter(x => this.now() - Date.parse(x.at) <= 10 * 60_000);
     for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
   }
 

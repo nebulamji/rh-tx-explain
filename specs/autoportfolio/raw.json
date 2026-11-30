@@ -36,7 +36,7 @@
    },
    {
     "id": "A3",
-    "statement": "Caps: per trade and per New York day, the tighter of the strategy and the grant's signed daily cap; 0 refuses. A buyback by the same holder keeps the day's spend.",
+    "statement": "Caps: per trade and per New York day, the tighter of the strategy and the grant's signed daily cap; 0 refuses. Spend is kept per holder across every control era, so no round trip of the Cat (A → B → A) resets a holder's day cap.",
     "evidence_required": [
      "runner.test.mjs A3 case",
      "runner.test.mjs review round 2 era case"
@@ -61,11 +61,12 @@
    },
    {
     "id": "A8",
-    "statement": "Receipts are hash-chained across runs and stamped with their control era; the journal is written first, a torn last line is cut off, a broken chain stops that Cat only, and the book is rebuilt through the same era rule on disagreement. A pass that repeats the last one writes nothing.",
+    "statement": "Receipts are hash-chained across runs and stamped with their control era; the journal is written first, a torn last line is cut off, a broken chain stops that Cat only, and the book is rebuilt through the same era rule on disagreement. A pass that repeats the last one writes nothing. A sale ends the seller's era on the next pass even before the buyer enters (the record resets for the buyer); a KV write that didn't land is retried until it does.",
     "evidence_required": [
      "runner.test.mjs chain case",
      "loadBook rebuild check",
-     "runner.test.mjs review round 2 journal and repeat cases"
+     "runner.test.mjs review round 2 journal and repeat cases",
+     "runner.test.mjs review round 3 cases"
     ],
     "observable_consequence": "Every position traces to a fill receipt of its own holder's era."
    }
