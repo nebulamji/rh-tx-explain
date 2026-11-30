@@ -2763,11 +2763,15 @@ async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
   if (lane && !LANES.includes(lane)) return json({error: `lane is ${LANES.join(', ')}.`}, 400);
   const b = await boardFor(env, ctx, {lane, holder: await verifyHolder(req?.headers?.get('x-jazz-holder'), env)});
-  if (url.searchParams.get('format') === 'json') return json(b);
+  const reply = response => {
+    if (outsideOn(env) || req?.headers.has('x-jazz-holder')) response.headers.set('Cache-Control', 'private, no-store');
+    return response;
+  };
+  if (url.searchParams.get('format') === 'json') return reply(json(b));
   const ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return !t || isNaN(m) ? '' : m < 60 ? m + 'm' : m < 2880 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
   const rows = b.jobs.map(j => `<tr><td>${esc(j.board)}</td><td><a href="${esc(j.url)}">${esc(j.title || 'untitled')}</a></td><td>${esc(j.pay)}</td><td>${ago(j.since)}</td></tr>`).join('') || '<tr><td colspan="4">No current source-reported paid work in this observation. Check source coverage and the separate JSON lanes.</td></tr>';
-  return deskShell('Jobs board · New Jazz City', `Source-reported work. ${esc(b.how || '')} Cached sources: ${esc(b.coverage.cached)}; City: ${esc(b.coverage.city)}. Updated ${b.at ? ago(b.at) + ' ago' : 'unavailable'}.`,
-    `<table><tr><th>Board</th><th>Job</th><th>Pay</th><th>Posted</th></tr>${rows}</table><p>Agents: <a href="/jobs?format=json">JSON</a> · <a href="/llms.txt">menu</a></p>`, 'jobs board');
+  return reply(deskShell('Jobs board · New Jazz City', `Source-reported work. ${esc(b.how || '')} Cached sources: ${esc(b.coverage.cached)}; City: ${esc(b.coverage.city)}. Updated ${b.at ? ago(b.at) + ' ago' : 'unavailable'}.`,
+    `<table><tr><th>Board</th><th>Job</th><th>Pay</th><th>Posted</th></tr>${rows}</table><p>Agents: <a href="/jobs?format=json">JSON</a> · <a href="/llms.txt">menu</a></p>`, 'jobs board'));
 }
 const workCacheKey = env => outsideOn(env) ? 'jobs:board:outside:v1' : 'jobs:board:v2';
 async function cachedWork(env){
