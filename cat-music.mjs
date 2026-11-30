@@ -153,26 +153,28 @@ async function saveAudio(deps, row, source) {
   if (!url || url.protocol !== 'https:' || url.host !== CDN || url.username || url.password) return false;
   const response = await deps.fetch(url.href, {redirect: 'manual', signal: AbortSignal.timeout(20_000)});
   const contentType = (response.headers.get('content-type') || '').split(';')[0].trim();
-  const length = Number(response.headers.get('content-length'));
-  if (!response.ok || !['audio/mpeg', 'audio/mp3'].includes(contentType) || !Number.isSafeInteger(length) || length <= 0 || length > MAX_BYTES) {
+  const declared = response.headers.get('content-length');
+  const length = declared === null ? null : Number(declared);
+  if (!response.ok || !['audio/mpeg', 'audio/mp3'].includes(contentType) ||
+      (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > MAX_BYTES))) {
     await response.body?.cancel().catch(() => {});
     return false;
   }
   const reader = response.body?.getReader();
   if (!reader) return false;
-  const bytes = new Uint8Array(length);
+  const chunks = [];
   let count = 0;
   try {
     while (true) {
       const {done, value} = await reader.read();
       if (done) break;
-      if (count + value.length > length) return false;
-      bytes.set(value, count);
       count += value.length;
+      if (count > (length ?? MAX_BYTES)) return false;
+      chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  if (count !== length) return false;
-  await deps.media.put('cat-music/' + row.id, bytes, {
+  if (!count || (length !== null && count !== length)) return false;
+  await deps.media.put('cat-music/' + row.id, new Blob(chunks), {
     onlyIf: new Headers({'if-none-match': '*'}), httpMetadata: {contentType: 'audio/mpeg'},
   });
   return true;

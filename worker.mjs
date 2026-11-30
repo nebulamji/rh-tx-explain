@@ -1629,7 +1629,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: v2(chosen)} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   const f = fac.url || (onSol || onBase ? BASE_FACILITATOR : FACILITATOR), headers = {'content-type': 'application/json'};
   const v = await fetch(f + '/verify', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(8000)} : {})}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
-  if (!v.isValid || (exactPayer && v.isValid !== true)) return offer(exactPayer ? 'The payment could not be verified. Check the signed payment and try again.' : v.invalidReason || 'Payment not valid');
+  if (!v?.isValid || (exactPayer && v.isValid !== true)) return offer(exactPayer ? 'The payment could not be verified. Check the signed payment and try again.' : v?.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);

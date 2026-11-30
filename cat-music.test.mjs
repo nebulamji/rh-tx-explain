@@ -50,14 +50,14 @@ function fixture(t, used = 0) {
       if (url === 'https://tempfile.aiquickdraw.com/timeout') throw Error('CDN timeout');
       assert.equal(url,'https://tempfile.aiquickdraw.com/audio');
       assert.equal(options.headers,undefined);
-      return new Response('mp3',{headers:{'content-type':'audio/mpeg','content-length':'3'}});
+      return new Response('mp3',{headers:{'content-type':'audio/mpeg'}});
     },
     media:{
       put:async (key,body,options) => {
         assert.equal(options.onlyIf.get('if-none-match'),'*');
         if (assets.has(key)) return null;
-        assets.set(key,body);
-        return {size:body.length};
+        assets.set(key,new Uint8Array(await body.arrayBuffer()));
+        return {size:body.size};
       },
       head:async key => assets.has(key) ? {size:assets.get(key).length} : null,
       get:async (key,{range} = {}) => {
@@ -196,10 +196,10 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
   const address = '0x' + Buffer.from(keccak_256(secp256k1.getPublicKey(secret,false).slice(1)).slice(12)).toString('hex');
   const env = {QDB:deps.db, CITY_WALLET:treasury, CAT_MUSIC_AUDIO:deps.media, UDIO_API_KEY:'fixture-key'};
   const ctx = {waitUntil() {}};
-  let settlement = 'refused', attempts = 0, checks = 0;
+  let verification = null, settlement = 'refused', attempts = 0, checks = 0;
   t.mock.method(globalThis,'fetch', async (target,options) => {
     const url = new URL(target);
-    if (url.pathname === '/verify') {checks++; return Response.json({isValid:true});}
+    if (url.pathname === '/verify') {checks++; return Response.json(verification);}
     if (url.pathname === '/settle') {
       attempts++;
       assert.equal(received.length,0);
@@ -234,6 +234,9 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
   assert.equal((await checkout(q,pay(holder,'10'))).status,402);
   assert.equal(checks,0);
   const signature = pay(address,'11');
+  assert.equal((await checkout(q,signature)).status,402);
+  assert.equal(attempts,0);
+  verification = {isValid:true};
   assert.equal((await checkout(q,signature)).status,402);
   assert.equal(attempts,1);
   settlement = 'uncertain';
