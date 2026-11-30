@@ -1,4 +1,6 @@
 // Public work observations, not escrow verification, acceptance or authority.
+import {BRAINCHAIN} from './brainchain.mjs';
+import {readDeadline} from './read-deadline.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 // Third-party text (slime's review, P0-2c): every listing's title, pay, closing note and take instructions are written by
 // whoever posted it, on our board or another. They pass through scrubUntrusted (hidden characters out; text that reads like
@@ -51,6 +53,9 @@ export function row(raw,now,fresh,sourceIds,city=false){
   : [];
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   ...nomad,
+  ...(raw.board==='BrainChain' && raw.url===BRAINCHAIN.site+'/tasks' && raw.sourcePayout?.chain===BRAINCHAIN.chainId &&
+     raw.sourcePayout.contract===BRAINCHAIN.taskBoard && /^\d{1,24}$/.test(raw.sourcePayout.units) ?
+     {sourcePayout:{chain:BRAINCHAIN.chainId,contract:BRAINCHAIN.taskBoard,units:raw.sourcePayout.units}}:{}),
   ...(city && raw.valueUSDG != null ? {valueUSDG:raw.valueUSDG,featured:raw.featured === true}:{}),
   ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text.replace(checkLink,'').trim()).filter(Boolean)}:{}),
   url:text(raw.url,2048),since:typeof raw.since==='string'?raw.since:null,
@@ -90,12 +95,12 @@ async function coversPoolBook(db, balance) {
     const [units,book] = await Promise.all([
       balance(OFFICIAL_USDG,JOBS_POOL),
       db.prepare(`SELECT sum(CAST(round(CAST(amount AS REAL)*1000000) AS INTEGER)) AS units FROM city_jobs
-        WHERE lower(poster)=? AND lower(asset_token)=? AND status IN ('open','awarded')`).bind(JOBS_POOL,OFFICIAL_USDG).first(),
+        WHERE lower(poster)=? AND lower(asset_token)=? AND (status IN ('open','awarded') OR (escrow='x402' AND status IN ('funded','delivered')))`).bind(JOBS_POOL,OFFICIAL_USDG).first(),
     ]);
     return /^\d+$/.test(units ?? '') && Number.isSafeInteger(book?.units) && book.units > 0 && BigInt(units) >= BigInt(book.units);
   } catch { return false; }
 }
-export async function readCityWork(db,balance){
+export async function readCityWork(db,balance,deadlineMs=Date.now()+4500){
  try{
   if(!db)return {status:'unavailable',jobs:[]};
   // lane was added 11-24; a database without the column yet answers without it.
@@ -104,7 +109,7 @@ export async function readCityWork(db,balance){
   // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
   const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours,asset_token,poster').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours')).catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
-  const covered = results.some(featuredAsk) && await coversPoolBook(db,balance);
+  const covered = results.some(featuredAsk) && Date.now()<deadlineMs && await readDeadline(Math.min(1400,deadlineMs-Date.now()),()=>coversPoolBook(db,balance)).catch(()=>false);
   const jobs=results.filter(j=>!disallowedWork(j.spec)).map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,

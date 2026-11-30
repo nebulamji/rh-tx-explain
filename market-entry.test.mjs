@@ -174,3 +174,14 @@ test('a confirmed identity with a pending full title has a longer-budget next ca
     if (payTo) assert.equal(result.payee.danger, true);
   }
 });
+
+test('the City perk proof and the Explorer read key go to their own verifiers',async()=>{
+  const seen={};
+  const deps={title:async()=>({}),listed:()=>null,lookalike:()=>null,
+    verifyHolder:async key=>{seen.perks=key;return null;},
+    board:async(_filters,key)=>{seen.board=key;return null;}};
+  const result=await marketEntry({id:1,holder:'city-fixture',explorerKey:'explorer-fixture'},deps);
+  assert.deepEqual(seen,{perks:'city-fixture',board:'explorer-fixture'});
+  assert.doesNotMatch(JSON.stringify(result),/city-fixture|explorer-fixture/);
+  await marketEntry({id:1,holder:'city-fixture'},deps);assert.equal(seen.board,null);
+});

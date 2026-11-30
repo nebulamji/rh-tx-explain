@@ -73,4 +73,7 @@ test('relay uses its own first look, and poster-written rows use the board text 
   assert.equal((await relayListings('jazz',opened+7199999)).length,0);
   assert.deepEqual((await relayListings('jazz',opened+7200000)).map(x=>x.title),['Deliver art']);
   assert.equal((await relayListings('cat',opened)).length,1);
+  assert.equal((await relayListings('jazz',opened,async()=>'headliner')).length,1);
+  assert.equal((await relayListings('jazz',opened,async()=>'bandleader')).length,0);
+  assert.equal((await relayListings('jazz',opened+900000,async()=>'bandleader')).length,1);
 });

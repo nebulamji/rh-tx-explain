@@ -2703,7 +2703,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const cityOnly = scope?.boards[0] === CITY_SOURCE.name;
   const [unscopedWork, city] = await Promise.all([
     cityOnly ? null : liveWork(env, ctx, sourceBudgetMs || (trackOutside ? 3500 : 0)),
-    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner))).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner)),
+    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner),Date.now()+sourceBudgetMs-100)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner)),
   ]);
   const inScope = (rows, field, names) => Array.isArray(rows) ? rows.filter(row => names.includes(row?.[field])) : undefined;
   const work = unscopedWork && scope ? {...unscopedWork, jobs: inScope(unscopedWork.jobs, 'board', scope.boards),
@@ -2775,7 +2775,10 @@ async function holderBoard(env, ctx, req, options = {}, key) {
   const includeRelay = !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
   const [board,relay] = await Promise.all([
     boardFor(env,ctx,{...filters,holder:access,sourceBudgetMs:4500}),
-    includeRelay ? relayListings(access.tier) : [],
+    includeRelay ? relayListings(access.tier,Date.now(),async()=>{
+      const seats=await readDeadline(900,()=>bandstandCached(env,ctx));
+      return seats.stale || !access.address ? null : bandstandRow(seats,access.address).seat;
+    }) : [],
   ]);
   if (includeRelay) {
     board.coverage.relay = relay ? 'observed' : 'unavailable';
@@ -2834,11 +2837,16 @@ const mcpTitle = (subject, env, ctx, options) => agentTitle(subject, {coreFallba
     refreshTitle: (id, maxAgeMs) => refreshRequestedTitle(env.QDB, id, maxAgeMs, {allowWithoutClaim: true}),
     noteRead: id => noteTitleRead(env.QDB, id),
   })});
-const entryDeps = (env, ctx, req, key, trackTitle = false) => ({title: subject => {
+const entryDeps = (env, ctx, req, trackTitle = false) => ({title: subject => {
   const options = {timeoutMs: 3400, maxAgeMinutes: FRESH_MINUTES};
   return trackTitle ? mcpTitle(subject, env, ctx, options)
     : agentTitle(subject, {...options, coreFallback: true, waitUntil: ctx?.waitUntil?.bind(ctx)});
-}, board: ({lane}) => holderBoard(env, ctx, req, {lane},key),
+}, board: ({lane},key) => {
+    const headers=new Headers(req.headers);
+    // The legacy /entry header authenticates City perks. Jobs accepts only its own proof or a session.
+    headers.delete('x-jazz-holder');
+    return holderBoard(env,ctx,{headers},{lane},key || req.headers.get('x-explorer-reader'));
+  },
   verifyHolder: key => verifyHolder(key, env), holderPass: a => holderPassFor(env, ctx, a), listed, lookalike: lookalikeAddr});
 function entryPage(r) {
   const t = r.title, p = r.payee, w = r.work, row = (k, v) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
@@ -3437,7 +3445,7 @@ async function routeRequest(req, env, ctx) {
       count(env, ctx, 'entry'); const q = url.searchParams, args = {};
       for (const k of ['id', 'address', 'payTo', 'lane']) if (q.get(k)) args[k] = k === 'id' ? Number(q.get(k)) : q.get(k);
       const key = req.headers.get('x-jazz-holder'); if (key) args.holder = key;
-      try { const r = await marketEntry(args, entryDeps(env, ctx, req, key));
+      try { const r = await marketEntry(args, entryDeps(env, ctx, req));
         const response = q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r);
         response.headers.set('cache-control','private, no-store');
         return response; }
@@ -3669,7 +3677,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: 'The Lab could not answer right now: ' + String(e.message).slice(0, 200)}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === MARKET_ENTRY_TOOL.name) {
-      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx, req, m.params.arguments?.holder, true)); count(env, ctx, 'mcp-market-entry');
+      try { const r0 = await marketEntry(m.params.arguments, entryDeps(env, ctx, req, true)); count(env, ctx, 'mcp-market-entry');
         // Enforce without the opt-in: the holder pass inside market_entry gives no signing text either (Codex on #242, journey).
         const r = env.MCP_ACTIONS === 'enforce' && !actionsOn && Array.isArray(r0?.holder?.pass?.next_steps) ? {...r0, holder: {...r0.holder, pass: holderPassReadOnly(r0.holder.pass)}} : r0;
         // Warn mode: signing texts inside market_entry's holder pass carry the same notice as holder_pass's own.

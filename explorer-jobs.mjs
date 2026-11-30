@@ -4,7 +4,7 @@ export const holderStep = 'Sign in to Explorer with a wallet holding a JazzCat o
 export async function boardAccess(request, key) {
   const headers = new Headers();
   const credential = key || request?.headers.get('x-jazz-holder');
-  const cookies = (request?.headers.get('cookie') || '').split(/;\s*/).filter(v => /^(njc_explorer|njc_g)=/.test(v));
+  const cookies = (request?.headers.get('cookie') || '').split(/;\s*/).filter(v => /^njc_explorer=/.test(v));
   if (credential) headers.set('x-jazz-holder',credential);
   else if (request?.headers.get('authorization')?.startsWith('Bearer jc_')) headers.set('authorization',request.headers.get('authorization'));
   else if (cookies.length) headers.set('cookie',cookies.join('; '));
@@ -19,13 +19,15 @@ export async function boardAccess(request, key) {
 }
 
 // Relay rules are public, but entry, caps and settlement remain with the relay.
-export async function relayListings(tier,now=Date.now()) {
+export async function relayListings(tier,now=Date.now(),readSeat=async()=>null) {
   try {
     const response = await fetch('https://newjazzcity.pages.dev/api/relay',{redirect:'manual',signal:AbortSignal.timeout(3000)});
     const board = response.ok && await response.json();
     if (board.schema !== 'njc-relay/v1' || !Array.isArray(board.relays)) return null;
+    const early=tier==='jazz' && board.relays.some(r=>now>=Date.parse(r.opensAt) && now<Date.parse(r.opensAt)+7200000);
+    const seat=early ? await readSeat().catch(()=>null) : null;
     return board.relays.filter(r=>['testing','open','live'].includes(r.status) && Date.parse(r.opensAt)<=now &&
-      (tier==='cat' || (Array.isArray(r.firstLook) && r.firstLook.some(w=>w.who==='JazzCat holders and holders of 100K+ $JAZZ' &&
+      (tier==='cat' || seat==='headliner' || (seat==='bandleader' && now>=Date.parse(r.opensAt)+900000) || (Array.isArray(r.firstLook) && r.firstLook.some(w=>w.who==='JazzCat holders and holders of 100K+ $JAZZ' &&
         Number.isFinite(w.after) && w.after>=0 && now>=Date.parse(r.opensAt)+w.after*3600000))))
       .flatMap(r=>r.legs.map(l=>({cityId:r.id+'-'+l.id,board:'New Jazz City',title:l.title, pay:l.reward,
         url:'https://newjazzcity.pages.dev/relay/#'+encodeURIComponent(r.id+'-'+l.id),kind:'work',fundingVerified:false}))).map(item=>row(item,now,true,false,true)).filter(item=>item?.kind==='work');
@@ -33,6 +35,8 @@ export async function relayListings(tier,now=Date.now()) {
 }
 
 function listedPay(job) {
+  if (job.sourcePayout?.chain===274663 && /^\d{1,24}$/.test(job.sourcePayout.units))
+    return {amount:Number(job.sourcePayout.units)/1e6,token:'USDG (BrainChain)'};
   const m = /^(\d{1,15}(?:\.\d{1,9})?)\s+\$?([A-Z0-9]{2,12})$/.exec(job.pay || '');
   return m ? {amount:Number(m[1]),token:m[2]} : {amount:0,token:''};
 }

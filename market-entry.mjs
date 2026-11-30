@@ -17,15 +17,17 @@ export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for
     address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: '0x wallet (or pass id)'},
     payTo: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'optional: the address you are about to pay this agent at'},
     holder: {type: 'string', description: 'optional holder key address.at.signature (personal_sign of the City holder text); unlocks holder perks'},
+    explorerKey: {type:'string',description:'Optional ten-minute Explorer read key for holder-only Jobs. A signed Explorer session also works.'},
     lane: {type: 'string', enum: LANES, description: 'optional work lane filter'}}, additionalProperties: false}};
 
 const lc = a => String(a || '').toLowerCase();
 export function parseEntryArgs(a = {}) {
-  const {id, address} = agentRef(a, {tool: 'market_entry', also: ['payTo', 'holder', 'lane']});
+  const {id, address} = agentRef(a, {tool: 'market_entry', also: ['payTo', 'holder', 'lane', 'explorerKey']});
   if (a.payTo != null && (typeof a.payTo !== 'string' || !ADDR.test(a.payTo.trim()))) throw Object.assign(Error('payTo is a full 0x address (40 hex characters).'), {status: 400});
   if (a.holder != null && typeof a.holder !== 'string') throw Object.assign(Error('holder is a holder key string. Omit holder for the public read.'), {status: 400});
+  if (a.explorerKey != null && typeof a.explorerKey !== 'string') throw Object.assign(Error('explorerKey must be an Explorer read key.'),{status:400});
   if (a.lane != null && a.lane !== '' && !LANES.includes(a.lane)) throw Object.assign(Error('lane is ' + LANES.join(', ') + '.'), {status: 400});
-  return {id, address, payTo: a.payTo ? a.payTo.trim() : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
+  return {id, address, explorerKey:a.explorerKey || null, payTo: a.payTo ? a.payTo.trim() : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
 }
 
 // The title's own clock: when it was observed, how many minutes old that is, whether the source says it is refreshing.
@@ -137,7 +139,7 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
     : Promise.resolve({value: null});
   const holderRead = holderCheck.then(check => check.value);
   const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
-  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane})).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
+  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane},a.explorerKey)).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
   const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
   const [t, b, {value: h, timedOut}, pass] = await Promise.all([titleRead, boardRead, holderCheck, passRead]);
   const title = t.x ? titleView(t.x, now) : null;
