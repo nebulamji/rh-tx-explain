@@ -319,20 +319,40 @@ export class ChartsLive {
   async alarm() {
     await this.ready;
     try { await this.tick(); } catch (e) { this.lastError = String(e.message).slice(0, 200); }
-    // Seeds: $JAZZ, WETH and the partner coins, each retried with backoff until it loads (two a round).
-    const due = [JAZZ, WETH, ...Object.values(PARTNERS)].filter(a => !this.seedDone?.has(a) && (this.seedNext.get(a)?.at || 0) <= this.now()).slice(0, 2);
+    // History work (seed loads, repairs) runs in the background: the next live tick is scheduled at once, whatever it costs.
+    this.history ??= this.historyRound().catch(e => { this.lastError = `history: ${String(e.message).slice(0, 120)}`; }).finally(() => { this.history = null; });
+    try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
+    if (this.sockets.size || this.now() - this.lastHit < IDLE) await this.ctx.storage.setAlarm(this.now() + TICK);
+    else { try { await this.persist(true); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; } }
+  }
+
+  // Background history work, one round at a time: WETH/USDG first (it prices every ETH-quoted pool), then the other lagging
+  // pools, then the seeds ($JAZZ, WETH and the partner coins, each retried with backoff until it loads, two a round).
+  async historyRound() {
+    const order = [...this.lag].sort((a, b) => (b === WETH_POOL) - (a === WETH_POOL));
+    for (const pool of order.slice(0, 5)) {
+      const m = this.meta.get(pool), sd = m && sides(m), quote = sd && (sd.quote ? m.token1 : m.token0);
+      if (pool !== WETH_POOL && quote !== USDG && this.lag.has(WETH_POOL)) continue;   // waits until the ETH quote is repaired
+      try {
+        // catch up to the live cursor, again if it moved meanwhile; the pool leaves the queue with no await in between
+        for (let pass = 0; pass < 5 && (this.upTo.get(pool) ?? 0) < this.cursor; pass++) await this.catchUp(pool, this.cursor);
+        if ((this.upTo.get(pool) ?? 0) >= this.cursor) {
+          this.lag.delete(pool);
+          if (pool === WETH_POOL) { const last = this.trades.get(WETH_POOL)?.at(-1); if (last) this.ethUsd = last.price; }
+          const cs = this.candles.get(pool) || {};
+          this.broadcast(pool, {type: 'resync', pool, candles: Object.fromEntries(Object.keys(TF).map(tf => [tf, cs[tf]?.slice(-300) || []]))});
+        }
+      } catch (e) { this.lastError = `catch-up ${pool}: ${String(e.message).slice(0, 100)}`; }
+    }
+    const due = [WETH, JAZZ, ...Object.values(PARTNERS)].filter(a => !this.seedDone?.has(a) && (this.seedNext.get(a)?.at || 0) <= this.now()).slice(0, 2);
     for (const a of due) {
       this.seedDone ??= new Set();
       try {
         const p = await this.poolFor(a);
         if (!p) throw Error('no pool indexed yet');   // a miss is retried like a failure
         await this.track(p); this.seedDone.add(a);
-      }
-      catch (e) { const n = (this.seedNext.get(a)?.n || 0) + 1; this.seedNext.set(a, {n, at: this.now() + Math.min(3600_000, 30_000 * 2 ** n)}); this.lastError = `seed ${a}: ${String(e.message).slice(0, 120)}`; }
+      } catch (e) { const n = (this.seedNext.get(a)?.n || 0) + 1; this.seedNext.set(a, {n, at: this.now() + Math.min(3600_000, 30_000 * 2 ** n)}); this.lastError = `seed ${a}: ${String(e.message).slice(0, 120)}`; }
     }
-    try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
-    if (this.sockets.size || this.now() - this.lastHit < IDLE) await this.ctx.storage.setAlarm(this.now() + TICK);
-    else { try { await this.persist(true); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; } }
   }
 
   // One read of every swap since the last one, folded and pushed.
@@ -389,16 +409,8 @@ export class ChartsLive {
     }
     this.cursor = through;
     for (const pool of this.tracked) if (!this.lag.has(pool) && (this.upTo.get(pool) ?? 0) < through) this.upTo.set(pool, through);
-    // A pool behind its mark (a pause, a failed read) catches up from its own swaps; until then live trades skip it, so
-    // the repair can't count anything twice. Five a tick.
-    for (const pool of [...this.lag].slice(0, 5)) {
-      try {
-        await this.catchUp(pool, through); this.lag.delete(pool);
-        // viewers of this pool get its repaired latest candles at once
-        const cs = this.candles.get(pool) || {};
-        this.broadcast(pool, {type: 'resync', pool, candles: Object.fromEntries(Object.keys(TF).map(tf => [tf, cs[tf]?.slice(-300) || []]))});
-      } catch (e) { this.lastError = `catch-up ${pool}: ${String(e.message).slice(0, 100)}`; }
-    }
+    // A pool behind its mark (a pause, a failed read) catches up from its own swaps in the background history round; until
+    // then live trades skip it, so the repair can't count anything twice.
     await this.repairCalls();
     this.evict();
     await this.resolve();
@@ -429,7 +441,6 @@ export class ChartsLive {
     const at = logs.length ? await this.anchors(from, to, logs.map(l => Number(BigInt(l.blockNumber)))) : null;
     for (const l of logs) { try { this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, repair: true}); } catch { /* skip a bad log */ } }
     this.upTo.set(pool, to); this.markDirty(pool);
-    if (pool === WETH_POOL) { const last = this.trades.get(WETH_POOL)?.at(-1); if (last) this.ethUsd = last.price; }   // the live ETH quote catches up too
   }
 
   // Pools nobody has asked for in 6 hours stop being read live (their saved history stays and resumes on the next ask).
@@ -456,14 +467,21 @@ export class ChartsLive {
     return interp(marks.map((b, i) => [b, Number(BigInt(hs[i].timestamp))]));
   }
 
-  // ETH in USD at time t, from the WETH/USDG pool's own candles (live trades use the latest).
+  // ETH in USD at time t, known at t: the last WETH/USDG trade at or before it, else the close of the last candle that had
+  // finished by then. Nothing later than t ever prices a swap at t (live trades use the latest).
   ethAt(t) {
+    const tr = this.trades.get(WETH_POOL) || [];
+    if (tr.length && tr[0].t <= t) {
+      let lo = 0, hi = tr.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (tr[mid].t <= t) lo = mid; else hi = mid - 1; }
+      return tr[lo].price;
+    }
     const c = this.candles.get(WETH_POOL) || {};
     for (const tf of ['1m', '5m', '1h', '1d']) {
-      const l = c[tf];
-      if (!l?.length || l[0][0] > t) continue;
+      const l = c[tf], span = TF[tf];
+      if (!l?.length || l[0][0] + span > t) continue;
       let lo = 0, hi = l.length - 1;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (l[mid][0] <= t) lo = mid; else hi = mid - 1; }
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (l[mid][0] + span <= t) lo = mid; else hi = mid - 1; }
       return l[lo][4];
     }
     return null;
@@ -830,7 +848,7 @@ export class ChartsLive {
       const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token, sd.base === 0 ? m.name0 : m.name1) : false, liveSince: this.since};
       if (path === '/charts/trades') return json({...head, trades: (this.trades.get(pool) || []).slice(-Math.min(200, Number(q.get('limit')) || 50)).reverse()});
       if (path === '/charts/token') {
-        const c = this.candles.get(pool) || {}, d = c['1h'] || [], now = Math.floor(this.now() / 1000);
+        const c = this.candles.get(pool) || {}, d = c['1m'] || [], now = Math.floor(this.now() / 1000);   // 1-minute candles: the 24 h edge is exact to the minute
         const day = d.filter(x => x[0] >= now - 86400);
         return json({...head, price: (this.trades.get(pool) || []).at(-1)?.price ?? c['1m']?.at(-1)?.[4] ?? null, volume24hUsd: day.reduce((s, x) => s + x[5], 0), trades24h: day.reduce((s, x) => s + x[6], 0),
           high24h: day.length ? Math.max(...day.map(x => x[2])) : null, low24h: day.length ? Math.min(...day.map(x => x[3])) : null});

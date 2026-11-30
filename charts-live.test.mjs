@@ -201,7 +201,10 @@ test('history is priced at its own ETH price; the live feed flags look-alikes; v
   const h = harness({rpc: (m, p) => (m === 'eth_call' && p[0].data === '0xddca3f43' ? '0x' + w(3000n) : '0x'), dex: () => ({pairs: []})});
   await h.doo.ready;
   h.doo.candles.set(WETH_POOL, {'1m': [[1000, 1, 1, 1, 1500, 0, 1], [1060, 1, 1, 1, 1600, 0, 1]]});
-  assert.equal(h.doo.ethAt(1059), 1500); assert.equal(h.doo.ethAt(5000), 1600); assert.equal(h.doo.ethAt(10), null);
+  assert.equal(h.doo.ethAt(1059), null, 'the 1000 candle has not closed by 1059: no later price is used');
+  assert.equal(h.doo.ethAt(1061), 1500); assert.equal(h.doo.ethAt(5000), 1600); assert.equal(h.doo.ethAt(10), null);
+  h.doo.trades.set(WETH_POOL, [{t: 1030, price: 1510}, {t: 1050, price: 1520}]);
+  assert.equal(h.doo.ethAt(1040), 1510, 'an exact trade at or before the swap wins');
   assert.equal(await h.doo.kindOf('0x' + '44'.repeat(20)), 'v3');
   assert.equal(await h.doo.kindOf(JAZZ_POOL), 'v4');
   const fake = '0x' + '55'.repeat(32), sent = [];
@@ -235,7 +238,9 @@ test('round 2: a malformed log is skipped; a reverted probe never hides the othe
   const h = harness(a);
   await h.doo.ready;
   h.doo.cursor = 1000; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {}); h.doo.upTo.set(JAZZ_POOL, 1000);
-  await h.doo.tick();   // a 8,000-block pause: the pool lags, then repairs from its own swaps in the same tick
+  await h.doo.tick();   // a 8,000-block pause: the pool lags; the live tick doesn't wait for its repair
+  assert.equal(h.doo.lag.size, 1);
+  await h.doo.historyRound();   // the background round repairs it from its own swaps
   assert.equal(h.doo.lag.size, 0);
   assert.equal(h.doo.trades.get(JAZZ_POOL).length, 2, 'both swaps once: the one in the pause and the one in the live window');
   assert.equal(h.doo.upTo.get(JAZZ_POOL), 9000);
@@ -464,4 +469,21 @@ test('round 8: one token\'s failing decimals holds back only its pool; in-flight
   assert.equal(lookalike('XYZ', '0x' + '77'.repeat(20), 'USDG'), true, 'a token named USDG is a look-alike whatever its ticker');
   h.doo.tracking = new Map(Array.from({length: 60}, (_, i) => ['0x' + i.toString(16).padStart(64, '0'), new Promise(() => {})]));
   await assert.rejects(h.doo.track('0x' + 'ee'.repeat(32)), /too many/);
+});
+
+test('round 9: ETH-quoted pools wait for the WETH/USDG repair; the alarm never waits on history', async () => {
+  const h = harness({rpc: m => { if (m === 'eth_getLogs') throw Object.assign(Error('header not found'), {rpc: true}); return null; }, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const ethPool = '0x' + '5e'.repeat(32);
+  h.doo.meta.set(ethPool, {kind: 'v4', token0: '0x0000000000000000000000000000000000000000', token1: '0x' + '77'.repeat(20), dec0: 18, dec1: 18, sym0: 'ETH', sym1: 'X'});
+  for (const p of [ethPool, WETH_POOL]) { h.doo.tracked.add(p); h.doo.lag.add(p); h.doo.upTo.set(p, 10); }
+  h.doo.cursor = 100;
+  let calls = 0; const orig = h.doo.catchUp.bind(h.doo); h.doo.catchUp = async (p, to) => { calls++; if (p === ethPool) throw Error('ran before WETH'); return orig(p, to); };
+  await h.doo.historyRound();
+  assert.ok(h.doo.lag.has(ethPool) && h.doo.lag.has(WETH_POOL), 'WETH failed, so the ETH pool did not run');
+  let resolved = false;
+  h.doo.historyRound = () => new Promise(() => {});   // a history round that never ends
+  h.doo.tick = async () => { resolved = true; };
+  await h.doo.alarm();
+  assert.ok(resolved, 'the alarm finished its tick and rescheduled without waiting on history');
 });
