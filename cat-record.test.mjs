@@ -97,3 +97,13 @@ test('joinInflight: a second read of the same Cat joins the one in flight; a new
   assert.equal(map.has('3'), false, 'a failed read clears too');
   joinInflight(map, '1', start); assert.equal(starts, 2);
 });
+
+test('joinInflight: an entry past maxAgeMs (a stalled read that never settles) is replaced by a fresh read (Codex dbfa7e1)', async () => {
+  const {joinInflight} = await import('./worker.mjs');
+  const map = new Map(); let t = 0, starts = 0; const now = () => t;
+  const never = () => { starts++; return new Promise(() => {}); };
+  const a = joinInflight(map, '1', never, p => p, {now});
+  t = 29999; const b = joinInflight(map, '1', never, p => p, {now}); assert.equal(b.joined, true); assert.equal(starts, 1);
+  t = 30000; const c = joinInflight(map, '1', never, p => p, {now}); assert.equal(c.joined, false); assert.equal(starts, 2); assert.notEqual(c.p, a.p);
+  t = 30001; assert.equal(joinInflight(map, '1', never, p => p, {now}).p, c.p, 'later callers join the fresh read');
+});
