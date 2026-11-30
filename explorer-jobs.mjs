@@ -6,7 +6,6 @@ export async function boardAccess(request, key) {
   const credential = key || request?.headers.get('x-jazz-holder');
   const cookies = (request?.headers.get('cookie') || '').split(/;\s*/).filter(v => /^njc_explorer=/.test(v));
   if (credential) headers.set('x-jazz-holder',credential);
-  else if (request?.headers.get('authorization')?.startsWith('Bearer jc_')) headers.set('authorization',request.headers.get('authorization'));
   else if (cookies.length) headers.set('cookie',cookies.join('; '));
   else return null;
   const r = await fetch('https://newjazzcity.pages.dev/api/explorer/access',{headers, redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(3500)});

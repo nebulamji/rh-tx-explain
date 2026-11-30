@@ -40,9 +40,12 @@ test('uses only the holder credential and stops on an unavailable verifier',asyn
     assert.equal(new URL(url).origin,'https://newjazzcity.pages.dev');
     assert.equal(init.redirect,'manual');
     assert.equal(init.headers.get('cookie'),'njc_explorer=fixture');
+    assert.equal(init.headers.has('authorization'),false);
     return Response.json({tier:'cat'},{status});
   });
-  const req=new Request('https://example.org/jobs',{headers:{cookie:'unrelated=no; njc_explorer=fixture'}});
+  const authorization='Bearer jc_fixture';
+  assert.equal(await boardAccess(new Request('https://example.org/jobs',{headers:{authorization}})),null);
+  const req=new Request('https://example.org/jobs',{headers:{cookie:'unrelated=no; njc_explorer=fixture',authorization}});
   assert.equal((await boardAccess(req)).tier,'cat');
   status=503;
   await assert.rejects(()=>boardAccess(req),/unavailable/);
