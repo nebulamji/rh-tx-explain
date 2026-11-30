@@ -1,0 +1,86 @@
+// JazzCat #1's SHADOW book, public and checkable (KB 5:40 PM ET 11-30; quant). The box publishes one snapshot to KV
+// (cat1:book, jc-jobs cat1/autoportfolio/publish-book.mjs): the open and closed positions, each entry and exit with its qHooks
+// quote, the rules, the live gate, and the decisions journal byte for byte. This serves it three ways:
+//   /cat/1/book                    the page
+//   /cat/1/book.json               the same as JSON, with the chain re-verified here on every read
+//   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256
+// Read only. Nothing in the book was ever traded or sent.
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const ADDR = /^0x[0-9a-f]{40}$/i, HEX64 = /^[0-9a-f]{64}$/;
+const cors = {'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'};
+const et = iso => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleString('en-US', {timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) + ' ET' : ''; };
+const usd = v => (Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '');
+const amount = (raw, dec) => { try { const v = BigInt(String(raw)); if (!Number.isInteger(dec)) return String(raw); const s = v.toString().padStart(dec + 1, '0'); return (s.slice(0, -dec) + '.' + s.slice(-dec)).replace(/\.?0+$/, ''); } catch { return ''; } };
+
+async function sha256Hex(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+// The journal's own rule: hash = sha256(prev + JSON.stringify(the decision without prev and hash)), keys in file order,
+// the first prev = 64 zeros. Recomputed from the raw text, never from the summary.
+export async function verifyChain(raw) {
+  let prev = '0'.repeat(64), n = 0;
+  for (const line of String(raw || '').split('\n').filter(Boolean)) {
+    let d; try { d = JSON.parse(line); } catch { return {ok: false, at: n, why: 'a line is not JSON'}; }
+    const {prev: p, hash, ...body} = d;
+    if (p !== prev) return {ok: false, at: n, why: 'prev does not match the hash before it'};
+    if (!HEX64.test(String(hash)) || await sha256Hex(p + JSON.stringify(body)) !== hash) return {ok: false, at: n, why: 'a hash does not recompute'};
+    prev = hash; n++;
+  }
+  return {ok: true, decisions: n, head: prev};
+}
+
+export async function bookSnapshot(env) {
+  const s = env?.USAGE ? await env.USAGE.get('cat1:book', 'json').catch(() => null) : null;
+  if (!s || s.cat !== 1 || s.mode !== 'shadow' || typeof s.decisionsJsonl !== 'string') return null;
+  return {...s, chain: {...(s.chain || {}), verifiedHere: await verifyChain(s.decisionsJsonl)}};
+}
+
+function page(s, origin) {
+  const dec = s.decimals || {}, ch = s.chain.verifiedHere;
+  const tok = a => (ADDR.test(a) ? `<code>${esc(a)}</code>` : '');
+  const hash = h => (HEX64.test(String(h)) ? `<code title="${esc(h)}">${esc(String(h).slice(0, 12))}…</code>` : '');
+  const open = (s.open || []).map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${usd(p.costUsdg)}</td>
+    <td>${esc(amount(p.tokens, dec[p.token]))}</td><td>${p.mark != null ? `${usd(p.mark)} <small>(${esc(et(p.markAt))})</small>` : ''}</td><td>${hash(p.entryHash)}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
+  const closed = (s.closed || []).map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}<br>${esc(et(p.closedAt))}</td><td>${usd(p.costUsdg)}</td>
+    <td>${esc(amount(p.tokens, dec[p.token]))}</td><td>${usd(p.exitUsdg)}</td><td>${usd(p.netUsdg)} <small>(${Number.isFinite(p.net) ? (p.net * 100).toFixed(1) + '%' : ''})</small></td>
+    <td>${hash(p.entryHash)}<br>${hash(p.exitHash)}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
+  const g = s.gate || {};
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JazzCat #1 shadow book · New Jazz City</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d0b14;color:#eee}main{max-width:1100px;margin:auto;padding:20px}
+.banner{background:#3a2a00;border:1px solid #d9a400;color:#ffd75e;padding:10px 14px;border-radius:8px;font-weight:600}table{width:100%;border-collapse:collapse;margin:8px 0 22px;font-size:13px}
+th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align:top}code{font-size:12px;word-break:break-all}pre{background:#16131f;padding:10px;overflow:auto;font-size:12px}a{color:#9fd0ff}
+.ok{color:#7be39b}.bad{color:#ff8a8a}</style></head><body><main>
+<h1>JazzCat #1 · shadow book</h1>
+<p class="banner">${esc(s.label)}</p>
+<p>Since ${esc(et(s.opened))} · ${esc(s.runs)} hourly runs · last ${esc(et(s.updated))} · published ${esc(et(s.publishedAt))}</p>
+<p><b>Live gate</b> (${esc(g.rule)}): ${g.met ? '<span class="ok">met</span>' : `<span class="bad">not yet</span>: ${esc(g.closed)} closed, net ${usd(g.netUsdg)} USDG`}. Until it is met, the book stays shadow.</p>
+<p><b>Decisions chain:</b> ${ch.ok ? `<span class="ok">verified here</span>: ${esc(ch.decisions)} decisions, head <code>${esc(ch.head)}</code>` : `<span class="bad">does not verify</span> (${esc(ch.why)} at decision ${esc(ch.at + 1)})`}.
+<a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · <a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
+<h2>Open (${(s.open || []).length})</h2><table><thead><tr><th>Coin</th><th>Entered</th><th>Cost (USDG)</th><th>Quoted out</th><th>Latest mark (USDG)</th><th>Decision</th><th>Why</th></tr></thead><tbody>${open}</tbody></table>
+<h2>Closed (${(s.closed || []).length})</h2><table><thead><tr><th>Coin</th><th>In / out</th><th>Cost (USDG)</th><th>Quoted out</th><th>Exit quote (USDG)</th><th>Net (USDG)</th><th>Decisions</th><th>Why it closed</th></tr></thead><tbody>${closed}</tbody></table>
+<h2>Rules</h2><pre>${esc(JSON.stringify(s.rules, null, 1))}</pre><p>Never in the book:</p><pre>${esc(JSON.stringify(s.exclude, null, 1))}</pre>
+<h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
+<pre>// node: verify the journal
+const lines = (await (await fetch('${esc(origin)}/cat/1/book/decisions.jsonl')).text()).trim().split('\\n');
+let prev = '0'.repeat(64);
+for (const l of lines) { const {prev: p, hash, ...d} = JSON.parse(l);
+  const h = require('crypto').createHash('sha256').update(p + JSON.stringify(d)).digest('hex');
+  if (p !== prev || h !== hash) throw Error('break at ' + d.at); prev = hash; }
+console.log('ok', lines.length, prev);</pre>
+<p><small>Quotes are qHooks' own (qhooks.com quote): a buy is booked at the quoted output less 1%, a mark is the quoted sell of exactly what the position holds, net of the router fee. Paper results. Not financial advice.</small></p>
+</main></body></html>`;
+}
+
+export async function cat1BookRoute(url, env) {
+  const p = url.pathname;
+  if (p !== '/cat/1/book' && p !== '/cat/1/book.json' && p !== '/cat/1/book/decisions.jsonl') return null;
+  const s = await bookSnapshot(env);
+  if (!s) return Response.json({error: 'the shadow book is not published yet'}, {status: 503, headers: cors});
+  if (p.endsWith('.jsonl')) return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
+  if (p.endsWith('.json')) {
+    const {decisionsJsonl, ...rest} = s;
+    return Response.json({...rest, decisions: decisionsJsonl.split('\n').filter(Boolean).map(l => JSON.parse(l)), raw: url.origin + '/cat/1/book/decisions.jsonl'}, {headers: cors});
+  }
+  return new Response(page(s, url.origin), {headers: {...cors, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"}});
+}
