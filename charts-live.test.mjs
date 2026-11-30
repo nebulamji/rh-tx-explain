@@ -159,3 +159,55 @@ test('track: history from the pool\'s own swaps, caught up to the live cursor, s
   assert.equal(cursorMoves, 1);
   assert.equal(h.doo.trend.size, 0, 'history never counts toward live trending');
 });
+
+test('clock changes: a New York day across a clock change is one candle of 23 or 25 hours', () => {
+  const at = iso => Date.parse(iso) / 1000;
+  assert.equal(bucket(at('2027-03-14T15:00:00Z'), '1d'), at('2027-03-14T05:00:00Z'), 'spring: the day starts on EST');
+  assert.equal(bucket(at('2027-03-15T10:00:00Z'), '1d'), at('2027-03-15T04:00:00Z'), 'the next day starts on EDT: a 23-hour candle');
+  assert.equal(bucket(at('2026-11-01T20:00:00Z'), '1d'), at('2026-11-01T04:00:00Z'), 'fall: the day starts on EDT');
+  assert.equal(bucket(at('2026-11-02T10:00:00Z'), '1d'), at('2026-11-02T05:00:00Z'), 'the next day starts on EST: a 25-hour candle');
+  assert.equal(bucket(at('2026-11-01T03:59:59Z'), '1d'), at('2026-10-31T04:00:00Z'));
+  assert.equal(bucket(at('2026-11-01T12:30:00Z'), '6h'), at('2026-11-01T11:00:00Z'), '6 AM EST');
+  assert.equal(bucket(at('2026-11-01T09:00:00Z'), '6h'), at('2026-11-01T04:00:00Z'), 'midnight EDT (the 6 AM block starts at 11:00Z)');
+});
+
+test('restart: the cursor and each pool\'s block mark come back, so no saved swap is counted twice', async () => {
+  const T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const answer = {
+    rpc: (m, p) => {
+      if (m === 'eth_blockNumber') return '0x' + (1100).toString(16);
+      if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + Number(BigInt(p[0])) - 1081).toString(16)};
+      if (m === 'eth_getLogs') return p[0].address === PM ? [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 1090, 0)] : [];
+      return null;
+    }, dex: () => ({pairs: []})};
+  const h = harness(answer);
+  await h.doo.ready;
+  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {});
+  await h.doo.tick();
+  await h.doo.persist(true);
+  const again = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map(k.filter(x => h.store.has(x)).map(x => [x, h.store.get(x)])) : h.store.get(k)),
+    put: async () => {}, getAlarm: async () => null, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {USAGE: {get: async () => null}}, {fetchImpl: async (u, init) => {
+    const body = JSON.parse(init.body); return Response.json(body.map(c => ({jsonrpc: '2.0', id: c.id, result: answer.rpc(c.method, c.params)})));
+  }});
+  await again.ready;
+  assert.equal(again.cursor, 1100); assert.equal(again.upTo.get(JAZZ_POOL), 1100);
+  again.take(v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 1090, 0), T0 + 9, {live: false});
+  assert.equal(again.candles.get(JAZZ_POOL)['1m'][0][6], 1, 'a replayed swap at or below the mark is skipped');
+  await again.tick();
+  assert.equal(again.trades.get(JAZZ_POOL).length, 1);
+});
+
+test('history is priced at its own ETH price; the live feed flags look-alikes; versions come from chain', async () => {
+  const h = harness({rpc: (m, p) => (m === 'eth_call' && p[0].data === '0xddca3f43' ? '0x' + w(3000n) : '0x'), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.candles.set(WETH_POOL, {'1m': [[1000, 1, 1, 1, 1500, 0, 1], [1060, 1, 1, 1, 1600, 0, 1]]});
+  assert.equal(h.doo.ethAt(1059), 1500); assert.equal(h.doo.ethAt(5000), 1600); assert.equal(h.doo.ethAt(10), null);
+  assert.equal(await h.doo.kindOf('0x' + '44'.repeat(20)), 'v3');
+  assert.equal(await h.doo.kindOf(JAZZ_POOL), 'v4');
+  const fake = '0x' + '55'.repeat(32), sent = [];
+  h.doo.meta.set(fake, {kind: 'v4', token0: '0x0000000000000000000000000000000000000009', token1: USDG, dec0: 18, dec1: 6, sym0: 'USDG', sym1: 'USDG'});
+  h.doo.tracked.add(fake); h.doo.candles.set(fake, {});
+  h.doo.sockets.set({send: m => sent.push(JSON.parse(m))}, {pools: new Set([fake]), cats: new Set(), trending: false});
+  h.doo.take(v4log(fake, 10n ** 18n, -(10n ** 6n), spFor(1, 18, 6), 5, 0), 100);
+  assert.equal(sent[0].type, 'trade'); assert.equal(sent[0].lookalike, true);
+});
