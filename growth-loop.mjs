@@ -5,7 +5,7 @@ const OPEN = Date.parse('2026-11-30T17:20:00Z');
 const CLOSE = Date.parse('2026-12-21T00:00:00Z');
 const CONTEST_CLOSE = Date.parse('2026-12-18T05:00:00Z');
 export const SEASON = Object.freeze({id: 1, opensAt: new Date(OPEN).toISOString(), closesAt: new Date(CLOSE).toISOString(), timezone: 'America/New_York', lateHours: 48});
-const LANES = Object.freeze({piece: [10, 3], remix: [5, 5], invite: [15, 5], wear: [1, 7], contest: [5, 3], raid: [2, 10]});
+const LANES = Object.freeze({piece: [10, Infinity], remix: [5, Infinity], invite: [15, 5], wear: [1, 7], contest: [5, 3], raid: [2, 10]});
 const JUDGES = ['KB', 'JazzCat #1', 'MAD', 'Flow', 'Bucks'];
 const CRITERIA = ['craft', 'originality', 'fit', 'results'];
 const ID = /^[a-zA-Z0-9_-]{1,96}$/;
@@ -142,12 +142,12 @@ export function contestQuality(judgments) {
   };
 }
 
-export function normalizeEffort(body, now, {allowBeforeOpen = false} = {}) {
+export function normalizeEffort(body, now, {allowBeforeOpen = false, opensAt = OPEN} = {}) {
   const {lane, entrant, receipt, cat, at} = body;
   if (!Object.hasOwn(LANES, lane) || !HASH.test(entrant) || !source(receipt) || !catOk(cat) || !instant(at) || at > now
     || typeof body.eligible !== 'boolean' || !text(body.reason, 300)) throw fail(400, 'A verified effort receipt and public decision reason are required.');
   const end = lane === 'contest' && body.contest === 'dec20' ? CONTEST_CLOSE : CLOSE;
-  if ((!allowBeforeOpen && at < OPEN) || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
+  if ((!allowBeforeOpen && at < opensAt) || at >= end || now >= end + 48 * HOUR) throw fail(409, 'This receipt is outside the season or filing window.');
   const judgments = judgmentsOf(body.judgments ?? []);
   const {day, week, hour} = etParts(at);
   let id = lane + ':' + receipt;
@@ -180,8 +180,8 @@ export async function enrollEntrant(db, body) {
 }
 
 // This endpoint accepts attested City receipts from an authorized scorer only, never public payloads.
-export async function fileEffort(db, body, now = Date.now()) {
-  const row = normalizeEffort(body, now);
+export async function fileEffort(db, body, now = Date.now(), {opensAt = OPEN} = {}) {
+  const row = normalizeEffort(body, now, {opensAt});
   if (row.lane === 'invite') {
     const credit = await db.prepare('SELECT cat,at,earned_by,epoch FROM growth_connections WHERE credit=?').bind(row.receipt).first();
     if (!credit || credit.cat !== row.cat || credit.at !== row.at || credit.earned_by !== row.entrant || !credit.epoch) throw fail(409, 'This first-connect credit was not verified.');
@@ -223,20 +223,17 @@ export function scoreSeason(rows) {
     if (seen.has(row.id)) continue;
     seen.add(row.id);
     const [weight, limit] = LANES[row.lane];
-    const daily = row.entrant + ':' + row.day;
     const period = row.lane === 'wear' ? row.week : row.lane === 'contest' ? row.contest : row.day;
     const key = row.entrant + ':' + row.lane + ':' + period;
-    const used = cap.get(key) || 0, today = cap.get(daily) || 0;
+    const used = cap.get(key) || 0;
     const duplicate = row.work && workSeen.has(row.work);
     const counts = row.eligible && !duplicate;
-    const points = counts && used < limit ? Math.min(weight, 40 - today) : 0;
-    const reason = !row.eligible ? row.reason : duplicate ? 'This work already appears on the board.' : used >= limit ? 'This effort category reached its cap.' :
-      points < weight ? 'The 40-point ET day cap applies.' : row.reason;
+    const points = counts && used < limit ? weight : 0;
+    const reason = !row.eligible ? row.reason : duplicate ? 'This work already appears on the board.' : used >= limit ? 'This effort category reached its cap.' : row.reason;
     if (counts) {
       cap.set(key, used + 1);
       if (row.work) workSeen.add(row.work);
     }
-    cap.set(daily, today + points);
     if (points) total.set(row.entrant, (total.get(row.entrant) || 0) + points);
     decisions.push({entrant:row.entrant, lane:row.lane, receipt:row.receipt, cat:row.cat, points, reason,
       at:new Date(row.at).toISOString(), judgments:row.judgments, quality:contestQuality(row.judgments)});
@@ -244,7 +241,7 @@ export function scoreSeason(rows) {
   return {total, decisions};
 }
 
-export async function readSeason(db, offset = 0, additional = [], {feed = false, lanes = null} = {}) {
+export async function readSeason(db, offset = 0, additional = [], {feed = false, lanes = null, season = SEASON} = {}) {
   // One database read gives the standings and their labels a single snapshot.
   const out = await db.prepare(`SELECT e.id AS entrant,e.label,s.body,
     (SELECT json_group_array(json(j.body)) FROM growth_judgments j WHERE j.effort=s.id ORDER BY j.judge) AS judgments
@@ -256,7 +253,8 @@ export async function readSeason(db, offset = 0, additional = [], {feed = false,
     if (row.body) rows.push({...JSON.parse(row.body), judgments:JSON.parse(row.judgments)});
   }
   const events = [...rows, ...additional.filter(row=>labels.has(row.entrant))];
-  const {total, decisions} = scoreSeason(lanes ? events.filter(row => lanes.includes(row.lane)) : events);
+  const start = Date.parse(season.opensAt);
+  const {total, decisions} = scoreSeason(events.filter(row => row.at >= start && (!lanes || lanes.includes(row.lane))));
   const ranked = [...total].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   let rank = 0;
   const entries = ranked.map(([entrant,points],i) => {
@@ -267,5 +265,5 @@ export async function readSeason(db, offset = 0, additional = [], {feed = false,
   const stream = feed ? decisions.filter(row => row.points > 0) : decisions;
   const size = feed ? 50 : 100;
   const page = stream.reverse().slice(offset, offset + size).map(row => ({...row, entrant:labels.get(row.entrant)}));
-  return {season:SEASON, entries, decisions:page, next:stream.length > offset + size ? offset + size : null};
+  return {season, entries, decisions:page, next:stream.length > offset + size ? offset + size : null};
 }

@@ -47,13 +47,25 @@ const EFFORT_LANES = ['piece','remix','invite','wear','contest','raid'];
 const activeLanes = env => EFFORT_LANES.filter(lane => String(env.GROWTH_LANES || '').split(',').map(x=>x.trim()).includes(lane)
   && (lane !== 'invite' || env.GROWTH_SHARE === '1'));
 
+const LAUNCH_PENDING = 'Season 1 starts with the launch post.';
+async function launchState(env) {
+  const db = env.QDB?.withSession?.('first-primary') || env.QDB;
+  const value = (await db.prepare('SELECT opens_at FROM growth_season_launch WHERE season=1').bind().first())?.opens_at;
+  const at = Number.isSafeInteger(value) ? value : NaN;
+  if (value != null && !(at >= Date.parse('2026-11-30T05:00:00Z') && at < Date.parse(SEASON.closesAt)))
+    throw bad(503,'The Season 1 launch marker is invalid.');
+  const open = Number.isSafeInteger(at) && Date.now() >= at;
+  return {open, at, season:{...SEASON, opensAt:open ? new Date(at).toISOString() : null,
+    ...(open ? {} : {status:'pending', message:LAUNCH_PENDING})}};
+}
+
 export async function growthRoute(req, env, deps) {
   const url = new URL(req.url);
   const boardOnly = env.GROWTH_BOARD_ONLY === '1';
   const feed = url.pathname === '/growth/season/1/feed';
   const seasonRead = req.method === 'GET' && (url.pathname === '/growth/season/1' || feed);
   const canary = env.GROWTH_CANARY === '1' && url.pathname === '/growth/canary';
-  if (boardOnly && !canary && (!seasonRead || Date.now() < Date.parse(SEASON.opensAt))) {
+  if (boardOnly && !canary && !seasonRead) {
     return json({error:'Not found.'}, 404);
   }
   if (!boardOnly && env.GROWTH_LOOP !== '1' && !canary) {
@@ -72,19 +84,22 @@ export async function growthRoute(req, env, deps) {
 
   async function dispatch() {
     if (seasonRead) {
+      const launch = await launchState(env);
+      if (!launch.open) return json({season:launch.season, activeLanes:[], next:null,
+        ...(feed ? {receipts:[]} : {entries:[],decisions:[]})});
       const offset = Number(url.searchParams.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) return json({error:'Use a whole nonnegative offset.'}, 400);
       const lanes = activeLanes(env).filter(lane => !boardOnly || lane !== 'invite');
       let rows = [], contestPending = false;
       if (lanes.includes('contest')) {
-        try { rows = await contestEffort(db,env.GROWTH_ENTRANT_KEY); }
+        try { rows = await contestEffort(db,env.GROWTH_ENTRANT_KEY,Date.now(),{opensAt:launch.at}); }
         catch (error) {
           if (!/no such table: (?:main\.)?(?:contest_entries|njc_texel_works)\b/i.test(error?.message || '')) throw error;
           contestPending = true;
         }
       }
       const available = contestPending ? lanes.filter(lane => lane !== 'contest') : lanes;
-      const score = await readSeason(db, offset, rows, {feed, lanes:boardOnly ? available : null});
+      const score = await readSeason(db, offset, rows, {feed, lanes:boardOnly ? available : null, season:launch.season});
       const state = {activeLanes:available, ...(contestPending ? {unavailableLanes:['contest']} : {})};
       if (feed) return json({season:score.season, receipts:score.decisions, next:score.next, ...state});
       return json({...score, ...state});
@@ -131,10 +146,12 @@ export async function growthRoute(req, env, deps) {
     }
     if (url.pathname === '/growth/enroll') return json(await enrollEntrant(db, await bodyOf(req)));
     if (url.pathname === '/growth/effort') {
+      const launch = await launchState(env);
+      if (!launch.open) return json({error:LAUNCH_PENDING},409);
       const body = await bodyOf(req);
       if (!activeLanes(env).includes(body.lane)) return json({error:'This effort lane is not open yet.'},409);
       if (body.lane === 'contest') return json({error:'Contest points come from the verified City contest record.'},409);
-      return json(await fileEffort(db, body));
+      return json(await fileEffort(db, body, Date.now(), {opensAt:launch.at}));
     }
     return json({error:'Not found.'}, 404);
   }

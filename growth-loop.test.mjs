@@ -19,6 +19,11 @@ function fixture() {
   }};
 }
 const AT = Date.parse('2026-12-02T20:00:00Z');
+const LIVE_START = Date.parse('2026-11-30T17:42:00Z');
+const launch = async (db, at = LIVE_START) => {
+  await db.prepare('CREATE TABLE IF NOT EXISTS growth_season_launch(season INTEGER PRIMARY KEY, opens_at INTEGER)').bind().run();
+  await db.prepare('INSERT OR REPLACE INTO growth_season_launch VALUES (1,?)').bind(at).run();
+};
 const addr = n => '0x' + String(n).repeat(40);
 const hash = n => n.toString(16).padStart(64,'0');
 const entrant = hash(14);
@@ -76,20 +81,21 @@ test('season boundaries, late filing, caps, duplicates and approved judges', () 
   const body = [
     ...Array.from({length:4},(_,i)=>effort({receipt:'piece:'+i,media:hash(i),at:AT+i})),
     effort({receipt:'fake',media:hash(99),at:AT+7,eligible:false}),
-    effort({lane:'remix',receipt:'remix:1',media:hash(10),at:AT+8}),
+    ...Array.from({length:6},(_,i)=>effort({lane:'remix',receipt:'remix:'+i,media:hash(10+i),at:AT+8})),
+    effort({lane:'remix',receipt:'remix:duplicate',media:hash(10),at:AT+8}),
     effort({lane:'invite',receipt:'invite:1',at:AT+9}),
-    effort({lane:'contest',receipt:'contest:1',contest:'dec20',at:AT+10}),
+    effort({lane:'contest',receipt:'contest:1',contest:'dec20',media:hash(44),at:AT+10}),
     effort({lane:'wear',receipt:'wear:1',at:AT})
   ];
   const rows = body.map(x=>normalizeEffort(x,AT+100));
   assert.throws(()=>normalizeEffort(effort({lane:'raid',raid:'r1'}),AT),{status:400});
   assert.equal(scoreSeason([normalizeEffort(effort({lane:'raid',raid:'r1',joined:true,liked:true,replied:true}),AT)]).total.get(entrant),2);
   const result = scoreSeason([...rows,rows[0]]);
-  assert.equal(result.total.get(entrant),40);
-  assert.equal(result.decisions.filter(x=>x.lane==='piece').reduce((v,x)=>v+x.points,0),30);
-  assert.equal(result.decisions.find(x=>x.lane==='invite').points,4);
+  assert.equal(result.total.get(entrant),91);
+  assert.equal(result.decisions.filter(x=>x.lane==='piece').reduce((v,x)=>v+x.points,0),40);
+  assert.equal(result.decisions.find(x=>x.lane==='invite').points,15);
   assert.equal(result.decisions.find(x=>x.lane==='wear').points,1);
-  assert.equal(result.decisions.find(x=>x.lane==='contest').points,0);
+  assert.equal(result.decisions.find(x=>x.lane==='contest').points,5);
   assert.deepEqual(scoreSeason([...rows].reverse()),scoreSeason(rows));
   assert.equal(SEASON.closesAt,'2026-12-21T00:00:00.000Z');
   const close = Date.parse(SEASON.closesAt), late = 48*3600000;
@@ -103,11 +109,13 @@ test('season boundaries, late filing, caps, duplicates and approved judges', () 
   assert.throws(()=>normalizeEffort(effort({judgments:[signed('MAD'),signed('MAD')]}),AT),{status:400});
 });
 
-test('dark flag, trusted writer gate and public projection',async ()=>{
+test('dark flag, trusted writer gate and public projection',async t=>{
+  t.mock.method(Date,'now',()=>AT);
   const request = (path,body,secret) => new Request('https://worker.invalid/growth/'+path, body ? {
     method:'POST',body:JSON.stringify(body),headers:secret ? {authorization:'Bearer '+secret} : {}} : {});
   const db = fixture(), key = 'fixture-secret'.padEnd(32,'x'), env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SCORER_SECRET:key};
   assert.equal((await growthRoute(request('season/1'),{QDB:db},{})).status,404);
+  await launch(db);
   const boardOnly = await growthRoute(request('season/1'),{...env,GROWTH_LANES:'raid,invite'}, {});
   assert.deepEqual((await boardOnly.json()).activeLanes,['raid']);
   assert.equal((await growthRoute(request('resolve',{code:'a'.repeat(32)}),env,{})).status,404);
@@ -154,6 +162,7 @@ test('production-shaped canary proves scoring without changing the public board'
   assert.deepEqual(await (await invoke('canary',body)).json(),{verifiedCanary:true,dryRun:true,lane:'wear',points:1});
   assert.equal((await invoke('season/1')).status,404);
   env.GROWTH_LOOP='1';
+  await launch(db);
   const board=await (await invoke('season/1')).json();
   assert.deepEqual(board.entries,[]);
   assert.deepEqual(board.decisions,[]);
@@ -167,6 +176,7 @@ test('contest points come from accepted source receipts and the real media finge
   const entrant=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('njc-growth-x-v1\n'+x))).toString('hex');
   const env={QDB:db,GROWTH_LOOP:'1',GROWTH_LANES:'contest,raid',GROWTH_ENTRANT_KEY:secret};
   const read=async()=> (await growthRoute(new Request('https://worker.invalid/growth/season/1'),env,{})).json();
+  await launch(db);
   const pending=await read();
   assert.deepEqual(pending.activeLanes,['raid']);
   assert.deepEqual(pending.unavailableLanes,['contest']);
@@ -194,13 +204,14 @@ test('contest points come from accepted source receipts and the real media finge
 test('board-only opens at the season boundary, reads approved lanes and hides every write and share', async t => {
   const db = fixture();
   const key = 'fixture-secret'.padEnd(32, 'x');
-  const env = {QDB:db, GROWTH_BOARD_ONLY:'1', GROWTH_LOOP:'1', GROWTH_SHARE:'1',
+  const env = {QDB:db,  GROWTH_BOARD_ONLY:'1', GROWTH_LOOP:'1', GROWTH_SHARE:'1',
     GROWTH_SCORER_SECRET:key, GROWTH_CONNECTOR_SECRET:key, GROWTH_LANES:'piece,invite'};
-  const opens = Date.parse(SEASON.opensAt);
+  const opens = LIVE_START;
+  await launch(db, opens);
   const clock = t.mock.method(Date,'now',()=>opens - 1);
   const read = path => worker.fetch(new Request('https://worker.invalid/growth/' + path),env,{});
-  assert.equal((await read('season/1')).status,404);
-  assert.equal((await read('season/1/feed')).status,404);
+  assert.equal((await (await read('season/1')).json()).season.status,'pending');
+  assert.equal((await (await read('season/1/feed')).json()).season.opensAt,null);
   clock.mock.mockImplementation(()=>opens);
   await enrollEntrant(db,{entrant,label:'Holder'});
   await fileEffort(db,effort({at:opens}),opens);
@@ -219,8 +230,7 @@ test('board-only opens at the season boundary, reads approved lanes and hides ev
 });
 
 test('public Season 1 accepts new receipts on Nov 30 and serves the full-mode feed', async t => {
-  const open = Date.parse('2026-11-30T17:20:00Z');
-  assert.equal(Date.parse(SEASON.opensAt), open);
+  const open = LIVE_START;
   assert.equal(Date.parse(SEASON.closesAt), Date.parse('2026-12-21T00:00:00Z'));
   t.mock.method(Date, 'now', () => open + 1000);
   const db = fixture(), key = 'fixture-scorer'.padEnd(32, 'x');
@@ -229,6 +239,13 @@ test('public Season 1 accepts new receipts on Nov 30 and serves the full-mode fe
     method: 'POST', headers: {authorization: 'Bearer ' + key}, body: JSON.stringify(data),
   }), env, {});
   assert.equal((await call('enroll', {entrant, label: 'Holder'})).status, 200);
+  await launch(db,null);
+  const pending = await (await call('season/1')).json();
+  assert.equal(pending.season.opensAt, null);
+  assert.equal(pending.season.message,'Season 1 starts with the launch post.');
+  assert.equal((await call('effort', effort({at:open}))).status,409);
+  await launch(db,open);
+
   assert.equal((await call('effort', effort({at: open - 1}))).status, 409);
   assert.equal((await call('effort', effort({at: open}))).status, 200);
   const board = await (await call('season/1')).json();
