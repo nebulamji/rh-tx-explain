@@ -11,7 +11,7 @@ const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_t
 test('each plain ask picks its phrase', () => {
   const cases = {
     'auto mode': 'auto-mode', 'turn on auto-mode for cat 12': 'auto-mode', 'put my cat to work': 'auto-mode',
-    'send my cats to work': 'auto-mode', 'let my cat work on its own': 'auto-mode', 'have it work for the next 3 days': 'auto-mode',
+    'send my cats to work': 'all-cats-work', 'let my cat work on its own': 'auto-mode', 'have it work for the next 3 days': 'auto-mode',
     'run the next seven days while I sleep': 'auto-mode', 'autopilot': 'auto-mode',
     'staking': 'staking', 'can I stake my cat': 'staking', 'passive income from my jazz': 'staking', 'yield': 'staking',
     'manual mode': 'manual-mode', "I'll drive my cat myself": 'manual-mode',

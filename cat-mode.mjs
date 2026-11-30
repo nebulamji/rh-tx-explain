@@ -61,8 +61,45 @@ export function cleanChange(a = {}) {
   return {mode, lanes, sets: cleanSets, budget, cap};
 }
 
+async function allCatsMode(args, deps) {
+  if (args.mode !== 'auto' || Object.keys(args).some(key => !['all', 'mode', 'holder'].includes(key)))
+    throw fail('Putting all Cats to work is one City Jobs plan. Use it without an individual Cat or any changes to lanes, schedules, budgets or duration.');
+  const link = SITE + '/work/', next = 'Open the City’s work page and choose to put all your Cats to work. Review and sign once in your own wallet.';
+  const common = {allCats: true, signatures: 1, link, next, work: 'City Jobs your Cats can do. This activation spends nothing and keeps existing work limits. This replaces previous City Jobs enrollments and their end dates. Use the City’s stop-all option to end it early.'};
+  if (args.holder == null) return {allCats: true,
+    next: 'Which wallet holds your Cats? I’ll check the whole-wallet plan before asking you to sign.'};
+  if (typeof args.holder !== 'string' || !/^0x[\da-f]{40}$/i.test(args.holder)) throw fail('Use the full address of the wallet that holds the Cats.');
+  const plan = await deps.site(`/api/city/activate?holder=${encodeURIComponent(args.holder)}`);
+  if (plan?.error) return {error: plan.error, link};
+  if (plan?.planVersion !== 2 && plan?.cats > 0)
+    return {error: 'The exact Cat list could not be verified for signing. Try again when the secure update is live.'};
+  if (plan?.cats === 0) return {error: 'That wallet holds no eligible JazzCats. Use the wallet that holds them.', link};
+  const ids = plan?.catIds, issued = Date.parse(plan?.issuedAt), end = Date.parse(plan?.until), deadline = Date.parse(plan?.signBefore);
+  if (deadline <= Date.now()) return {error: 'The signing deadline has passed. Ask for a fresh activation plan.'};
+  if (!plan || !Number.isSafeInteger(plan.cats) || plan.cats < 1 || typeof plan.message !== 'string' ||
+      typeof plan.holder !== 'string' || plan.holder.toLowerCase() !== args.holder.toLowerCase() ||
+      !/^[0-9a-f-]{36}$/i.test(plan.nonce || '') || !(end > issued && end-issued <= 30 * 86400e3) ||
+      !(deadline > issued && deadline-issued <= 300000) ||
+      !Array.isArray(ids) || ids.length !== plan.cats || new Set(ids).size !== plan.cats ||
+      ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 5678))
+    throw fail('The City could not confirm the wallet’s Cats. Open the work page or try again.', 503);
+  // The signing page rebuilds this same v2 consent message before it opens the wallet.
+  const untilDisplay = new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', year:'numeric', month:'short',
+    day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}).format(new Date(end)) + ' ET';
+  const expected = ['New Jazz City activation','',`Site: ${SITE}`,`Holder: ${plan.holder}`,'Network: Robinhood Chain',
+    `Put these JazzCats to work: ${ids.map(id => '#'+id).join(', ')}.`,
+    `The City can match them to jobs they can do and deliver that work until ${untilDisplay}.`,
+    'This replaces existing City Jobs enrollments and their end dates. Any work limits you already set still apply. Use the City’s stop-all option to end this enrollment early. Pay lands in each Cat’s own wallet when released.',
+    'This signature cannot move funds, approve a token or spend from any wallet. There is no gas charge.',
+    `Nonce: ${plan.nonce}`].join('\n');
+  if (plan.message !== expected) throw fail('The City returned unfamiliar consent text. Start a fresh plan on the work page.',503);
+  return {...common, cats: plan.cats, until: plan.until, untilDisplay, next: 'Open the City’s work page and check the full wallet address, Cats and end date on the fresh plan. Sign once in your own wallet.'};
+}
+
 // deps: {site(path) → JSON (newjazzcity.pages.dev), worker(path) → JSON (this worker's own routes), origin}. GET only.
 export async function catMode(args = {}, deps) {
+  if (args.all === true) return allCatsMode(args, deps);
+  if (args.holder != null) throw fail('Choose whether to put all your Cats to work, or ask about one Cat.');
   const cat = catNum(args.cat);
   const change = args.mode == null ? null : cleanChange(args);
   const [modesNow, cats, sets, budget, spend] = await Promise.all([
@@ -159,8 +196,10 @@ function modeNext(cat, change) {
 
 export const CAT_MODE_TOOL = {name: 'cat_mode', title: 'Put your JazzCat in auto mode or manual mode (and read which it is in)',
   description: 'Free. Read a JazzCat\'s mode, or change it. Manual: your own agent drives the Cat and nothing runs unless you call. Auto: the City runs it inside limits you sign once: City Jobs in the lanes you allow (every 10 minutes), sets on a schedule (research, pulse, wallet, token, portrait) on your own Orbio balance under a signed budget. ' +
-    LIMITS + ' It gives the exact texts the holder signs and one City link to sign them in their own wallet; nothing is signed here.',
-  inputSchema: {type: 'object', required: ['cat'], additionalProperties: false, properties: {
+    LIMITS + ' For all Cats, select all with auto mode: one signature for City Jobs, never one per Cat. It gives the exact texts the holder signs and one City link to sign them in their own wallet; nothing is signed here.',
+  inputSchema: {type: 'object', additionalProperties: false, properties: {
+    all: {type: 'boolean', description: 'With auto mode, prepare one City Jobs activation for all the Cats the wallet holds.'},
+    holder: {type: 'string', description: 'Wallet that holds the Cats. If omitted, ask which wallet before preparing a plan.'},
     cat: {type: 'integer', minimum: 1, maximum: 5678},
     mode: {type: 'string', enum: ['auto', 'manual'], description: 'leave out to read the mode'},
     lanes: {type: 'array', items: {type: 'string', enum: LANES}, description: `auto: City Job lanes (default ${DEFAULT_LANES.join(', ')})`},
