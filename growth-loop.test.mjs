@@ -43,7 +43,7 @@ test('holder signs a public receipt, opaque link resolves and records one connec
   assert.equal((await recordConnection(db,{principal:hash(1),holder:addr(1),control:{owner:holder,epoch:'2',cat:1,entrant},first:true,at:AT,handoff},AT)).credited,false);
   t.mock.method(Date, 'now', () => AT);
   const secret = 'connector-fixture'.padEnd(32,'x');
-  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_CONNECTOR_SECRET:secret};
+  const env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SHARE:'1',GROWTH_CONNECTOR_SECRET:secret};
   const init = auth => worker.fetch(new Request('https://worker.invalid/mcp?join='+handoff, {
     method:'POST',headers: auth ? {authorization:'Bearer '+secret} : {},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{_meta:{'newjazzcity/verified-connection':{
@@ -105,8 +105,12 @@ test('dark flag, trusted writer gate and public projection',async ()=>{
     method:'POST',body:JSON.stringify(body),headers:secret ? {authorization:'Bearer '+secret} : {}} : {});
   const db = fixture(), key = 'fixture-secret'.padEnd(32,'x'), env = {QDB:db,GROWTH_LOOP:'1',GROWTH_SCORER_SECRET:key};
   assert.equal((await growthRoute(request('season/1'),{QDB:db},{})).status,404);
+  const boardOnly = await growthRoute(request('season/1'),{...env,GROWTH_LANES:'raid,invite'}, {});
+  assert.deepEqual((await boardOnly.json()).activeLanes,['raid']);
+  assert.equal((await growthRoute(request('resolve',{code:'a'.repeat(32)}),env,{})).status,404);
+  assert.equal((await growthRoute(request('effort',effort(),key),env,{})).status,409);
   const preflight = new Request('https://worker.invalid/growth/resolve',{method:'OPTIONS',headers:{origin:'https://newjazzcity.pages.dev'}});
-  assert.equal((await growthRoute(preflight,env,{})).status,204);
+  assert.equal((await growthRoute(preflight,{...env,GROWTH_SHARE:'1'},{})).status,204);
   assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'}),env,{})).status,404);
   assert.equal((await growthRoute(request('enroll',{entrant,label:'Member'},key),env,{})).status,200);
   assert.equal((await growthRoute(request('connection',{principal:entrant},key),env,{})).status,404);

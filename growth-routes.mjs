@@ -41,9 +41,15 @@ const trusted = async (req, token) => {
   return diff === 0;
 };
 
+const SHARE_PATHS = new Set(['/growth/share','/growth/resolve','/growth/revoke','/growth/connection']);
+const EFFORT_LANES = ['piece','remix','invite','wear','contest','raid'];
+const activeLanes = env => EFFORT_LANES.filter(lane => String(env.GROWTH_LANES || '').split(',').map(x=>x.trim()).includes(lane)
+  && (lane !== 'invite' || env.GROWTH_SHARE === '1'));
+
 export async function growthRoute(req, env, deps) {
   const url = new URL(req.url);
   if (env.GROWTH_LOOP !== '1') return json({error:'Not found.'}, 404);
+  if (SHARE_PATHS.has(url.pathname) && env.GROWTH_SHARE !== '1') return json({error:'Not found.'},404);
   const db = env.QDB;
   const cors = res => {
     if (req.headers.get('origin') === CITY) {
@@ -58,7 +64,7 @@ export async function growthRoute(req, env, deps) {
     if (req.method === 'GET' && url.pathname === '/growth/season/1') {
       const offset = Number(url.searchParams.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) return json({error:'Use a whole nonnegative offset.'}, 400);
-      return json(await readSeason(db, offset));
+      return json({...await readSeason(db, offset), activeLanes:activeLanes(env)});
     }
     if (req.method === 'OPTIONS' && ['/growth/share','/growth/resolve','/growth/revoke'].includes(url.pathname) && req.headers.get('origin') === CITY) {
       return new Response(null, {status:204, headers:{...HEADERS,'access-control-allow-methods':'POST', 'access-control-allow-headers':'content-type'}});
@@ -87,7 +93,11 @@ export async function growthRoute(req, env, deps) {
     }
     if (!await trusted(req, env.GROWTH_SCORER_SECRET)) return json({error:'Not found.'}, 404);
     if (url.pathname === '/growth/enroll') return json(await enrollEntrant(db, await bodyOf(req)));
-    if (url.pathname === '/growth/effort') return json(await fileEffort(db, await bodyOf(req)));
+    if (url.pathname === '/growth/effort') {
+      const body = await bodyOf(req);
+      if (!activeLanes(env).includes(body.lane)) return json({error:'This effort lane is not open yet.'},409);
+      return json(await fileEffort(db, body));
+    }
     return json({error:'Not found.'}, 404);
   }
 }
@@ -95,7 +105,7 @@ export async function growthRoute(req, env, deps) {
 // A connector service authenticates its already-verified completion. Plain MCP clients
 // can carry the invite alias but cannot claim credit by initializing or writing metadata.
 export async function acceptConnectorCompletion(req, message, url, env) {
-  if (env.GROWTH_LOOP !== '1' || message.method !== 'initialize') return null;
+  if (env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1' || message.method !== 'initialize') return null;
   const handoff = url.searchParams.get('join');
   const event = message.params?._meta?.['newjazzcity/verified-connection'];
   if (!event || typeof event !== 'object' || !await trusted(req, env.GROWTH_CONNECTOR_SECRET)) return null;
@@ -106,7 +116,7 @@ export async function acceptConnectorCompletion(req, message, url, env) {
 }
 
 export async function growthRecord(env, cat) {
-  if (env.GROWTH_LOOP !== '1') return {};
+  if (env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1') return {};
   const [invites, calls] = await Promise.allSettled([
     catInvites(env.QDB, cat),
     env.QDB.prepare('SELECT n FROM njc_callouts WHERE cat=? AND scored_at IS NOT NULL ORDER BY n DESC LIMIT 50').bind(cat).all(),
