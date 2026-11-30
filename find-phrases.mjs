@@ -14,6 +14,9 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
   'schedule when they end. Manual mode is the opposite: your own agent drives the Cat and nothing runs unless you call it.';
 
 export const PHRASES = [
+  {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,
+    tools: ['morpho_markets', 'cat_morpho', 'morpho_plan'],
+    note: 'Read current market rates and liquidity before quoting them. Ask which Cat or read the Cats from the holder’s wallet for a position or plan. A borrowing plan must show liquidation risk before signing.'},
   {id: 'all-cats-work', re: /\benroll (?:all(?: of)?|every)\b.{0,20}\b(?:jazz)?cats?\b(?:\s*$|\s+(?:in|for)\s+(?:the\s+)?(?:city jobs|new jazz city|city work)\b)|\b(?:put|send|have|let) (?:(?:all(?: of)?|every) (?:my |our )?(?:jazz)?cats?|(?:my|our) (?:jazz)?cats)\s+(?:to work|work|working|into the city)\b(?!\s+(?:on|with|making|creating)\b)|\b(?:turn on|enable|start) auto[ -]?mode for (?:all(?: of)?|every) (?:my |our )?(?:jazz)?cats?\b|\b(?:set|put) (?:all(?: of)?|every) (?:my |our )?(?:jazz)?cats? (?:to|into) auto[ -]?mode\b/i,
     unless: /(?:#\s*\d|\bcats?\s+\d|\b(?:only|except|these|those|selected|don['’]t|not|stop|disable|cancel|never|staking)\b|\bwallets?\b.{0,20}\bactivate\b)/i,
     tools: ['cat_mode'], note: 'Confirm the holder means every Cat in the wallet before using the whole-wallet plan. For all the Cats in one wallet, prepare the whole-wallet City Jobs activation with all: true and mode: auto. Check the holder’s wallet for a verified plan before offering one signature, and say it replaces previous City Jobs enrollments and their end dates. Stop it through the City’s stop-all option. If the holder asked for a different duration, explain that this plan cannot set it and ask before proceeding. Never ask the holder to sign once per Cat.'},
@@ -80,8 +83,8 @@ export const PHRASES = [
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],
     note: 'A Cat is paid at its own wallet. cat_self shows every way it can be paid; cat_legs, its payout addresses on other ' +
       'chains; cat_sets can offer a set that any agent buys over x402, paid into the Cat\'s wallet.'},
-  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow)\b/i, tools: ['bull_deal', 'send_check'],
-    note: 'bull_deal prepares a Bull escrow for any deal (payer, payee, USDG amount, terms) as unsigned steps; send_check the payee first.'},
+  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow|hold (?:[0-9][0-9,.]* )?usdg for|hold (?:a |the )?payment for)\b/i, tools: ['bull_deal', 'send_check'],
+    note: 'Prepare the unsigned payment hold on the current connection. Ask for the payer wallet, recipient wallet, USDG amount or release terms if missing. Check the recipient first. The payer reviews and signs in their wallet.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
   {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,

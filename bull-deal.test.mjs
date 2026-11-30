@@ -80,20 +80,35 @@ test('inputs: full addresses only, sane amounts and terms, and blocklisted parti
 });
 
 test('bull_deal is on the open MCP: find_tool finds it, run_tool and a direct call return Bull\'s steps; llms.txt and njc.md list it', async () => {
-  const mcp = body => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), {}, {}).then(r => r.json());
-  const full = (await worker.fetch(new Request('https://fixture.example/mcp?full=1&actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), {}, {}).then(r => r.json())).result.tools;
-  assert.ok(full.some(t => t.name === BULL_DEAL_TOOL.name));
-  const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'settle a deal on bull escrow'}}})).result.structuredContent.tools.map(t => t.name);
-  assert.ok(found.includes('bull_deal'), found.join(','));
-  const real = globalThis.fetch;
+  const ask = 'hold 20 USDG for my friend';
+  const env = {MCP_ACTIONS: 'enforce'};
+  const mcp = (body, q = '') => worker.fetch(new Request('https://fixture.example/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), env, {}).then(r => r.json());
+  const intro = (await mcp({method: 'initialize'})).result.instructions;
+  assert.match(intro, /Build these on the current connection\. Pairing is for holder access and does not enable actions/);
+  const full = (await mcp({method: 'tools/list'}, '?full=1')).result.tools;
+  assert.ok(full.some(t => t.name === BULL_DEAL_TOOL.name && t.annotations.readOnlyHint));
+  const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: ask}}})).result.structuredContent;
+  assert.equal(found.tools[0].name, 'bull_deal');
+  assert.equal(found.tools[0].needsActions, undefined);
+  assert.doesNotMatch(found.note, /actions=on|\/pair\//);
+  const real = globalThis.fetch, fixture = bull();
   try {
-    globalThis.fetch = async (url, init) => String(url).startsWith('https://www.bull.family/') ? bull().f(url, init) : real(url, init);
-    const r = (await mcp({method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'bull_deal', arguments: {payer: PAYER, payee: PAYEE, amountUsdg: '3', terms: 'Read my loan math'}}}})).result;
-    assert.notEqual(r.isError, true, JSON.stringify(r)); assert.equal(r.structuredContent.steps.length, 2); assert.equal(r.structuredContent.ref, BULL_REF_DEFAULT);
+    globalThis.fetch = fixture.f;
+    const args = {payer: PAYER, payee: PAYEE, amountUsdg: '20', terms: ask};
+    for (const params of [{name: 'bull_deal', arguments: args}, {name: 'run_tool', arguments: {name: 'bull_deal', arguments: args}}]) {
+      const r = (await mcp({method: 'tools/call', params})).result;
+      assert.notEqual(r.isError, true, JSON.stringify(r));
+      assert.equal(r.structuredContent.steps.length, 2);
+      assert.equal(r.structuredContent.amount, '20');
+      assert.equal(r.structuredContent.execution, false);
+      assert.equal(r._meta?.['newjazzcity/notice'], undefined);
+    }
+    assert.equal(fixture.calls.length, 2);
     const bad = (await mcp({method: 'tools/call', params: {name: 'bull_deal', arguments: {payer: PAYER, payee: 'nope', amountUsdg: '3', terms: 'x'}}})).result;
     assert.equal(bad.isError, true);
   } finally { globalThis.fetch = real; }
   const llms = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
+  assert.match(llms, /plain MCP connection can prepare unsigned wallet plans/);
   assert.ok(llms.includes('bull_deal(') && llms.includes('https://newjazzcity.pages.dev/bull/'));
   const md = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
   assert.ok(md.includes('bull_deal') && md.includes('https://newjazzcity.pages.dev/bull/'));
