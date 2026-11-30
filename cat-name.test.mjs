@@ -79,7 +79,7 @@ test('catNamePlan: sign -> reserve -> pay -> submit; the worker builds the $JAZZ
   for (const [bad, why] of [[{...quote, sendTo: SETBY}, 'recipient'], [{...quote, transaction: {...quote.transaction, to: SETBY}}, 'token'],
     [{...quote, transaction: {...quote.transaction, data: data.replace(FLOW.slice(2), SETBY.slice(2))}}, 'calldata'], [{...quote, jazz: '12000'}, 'amount vs calldata'],
     [{...quote, usd: 5000}, 'out of range'], [{...quote, transaction: {...quote.transaction, value: '0x1'}}, 'value']])
-    await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, pay: bad})}), /did not check out/, why);
+    await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, pay: bad})}), why === 'out of range' ? /over this tool's \$100 safety cap/ : /did not check out/, why);
   await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, message: 'a text that names no amount'})}), /did not check out/, 'the signed text must name the same amount');
   const tx = '0x' + 'ab'.repeat(32);
   const m = await catNamePlan({cat: 7, name: 'Moments Notice', tx}, {fetcher: async u => { seen.push(new URL(String(u)));
@@ -89,7 +89,24 @@ test('catNamePlan: sign -> reserve -> pay -> submit; the worker builds the $JAZZ
   await assert.rejects(catNamePlan({cat: 7, name: 'Blue Train', tx: 'nope'}), /tx is/);
   const c = await catNamePlan({cat: 7, clear: true, tx}, {fetcher: async u => { seen.push(new URL(String(u))); return jsonRes({cat: 7, action: 'clear', nonce: 'c'.repeat(32), message: 'clear text'}); }});
   assert.ok(!seen.at(-1).searchParams.has('tx') && c.action === 'clear' && !c.pay, 'clearing is free: no tx, no payment');
-  assert.match(CAT_NAME_TOOL.description, /\$1 in \$JAZZ, burned/);
+  assert.match(CAT_NAME_TOOL.description, /By default a Cat's first official name costs \$1 in \$JAZZ and every rename after it \$100 in \$JAZZ/);
+  assert.match(CAT_NAME_TOOL.description, /the plan this returns is the actual charge/);
+  assert.ok(!('rename' in p.pay), 'a quote that does not say (an older site) leaves rename out, never guesses false');
+  assert.ok(p.pay.jazzUsd === 0.0001 && p.pay.token === JAZZ && p.pay.sendTo === FLOW && p.pay.from.length === 1 && p.pay.usd === 1 && p.pay.jazz === '10000',
+    'the paid plan keeps its quoted rate, token, recipient and eligible senders (Codex round 5)');
+  const p1 = await catNamePlan({cat: 7, name: 'Blue Train'}, {fetcher: async () => jsonRes({...site, pay: {...quote, rename: false}})});
+  assert.equal(p1.pay.rename, false, 'a first name says so');
+  // a rename (KB 11-28): the site quotes $100 and says rename; the worker plans it, and still refuses a quote over $100
+  const rData = '0xa9059cbb' + FLOW.slice(2).padStart(64, '0') + (1000000n * 10n ** 18n).toString(16).padStart(64, '0');
+  const rq = {...quote, usd: 100, rename: true, jazz: '1000000', transaction: {to: JAZZ, data: rData, value: '0x0'}};
+  const r = await catNamePlan({cat: 7, name: 'Downbeat'}, {fetcher: async () => jsonRes({...site, name: 'Downbeat', message: msg.replace('jazz:10000', 'jazz:1000000'), pay: rq})});
+  assert.ok(r.pay.usd === 100 && r.pay.rename === true && r.pay.transaction.data === rData, 'a rename plans exactly 1,000,000 $JAZZ to JazzFeeFlow');
+  // Codex P3: only the USD fee is wrong here (the signed text and the transfer both match the rename amount), so this fails on the cap alone
+  const rMsg = msg.replace('jazz:10000', 'jazz:1000000');
+  await assert.rejects(catNamePlan({cat: 7, name: 'Downbeat'}, {fetcher: async () => jsonRes({...site, name: 'Downbeat', message: rMsg, pay: {...rq, usd: 101}})}), /The City quoted \$101 for this name, over this tool's \$100 safety cap/, 'over $100 is refused, saying so');
+  assert.match(CAT_NAME_TOOL.description, /at most \$100 \(a safety cap\)/);
+  const at100 = await catNamePlan({cat: 7, name: 'Downbeat'}, {fetcher: async () => jsonRes({...site, name: 'Downbeat', message: rMsg, pay: {...rq, usd: 100}})});
+  assert.equal(at100.pay.usd, 100, 'the same plan at $100 passes: the cap is the only difference');
   assert.match(CAT_NAME_TOOL.description, /reserves the amount for 30 minutes/);
   assert.ok(CAT_NAME_TOOL.inputSchema.properties.tx && !/^Free\./.test(CAT_NAME_TOOL.description), 'the tool takes tx and no longer says Free');
 });
