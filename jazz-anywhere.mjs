@@ -40,19 +40,46 @@ const DOMAIN_TYPE = [{name: 'name', type: 'string'}, {name: 'version', type: 'st
 const RECEIVE_TYPES = [['from', 'address'], ['to', 'address'], ['value', 'uint256'], ['validAfter', 'uint256'], ['validBefore', 'uint256'], ['nonce', 'bytes32']];
 
 // One JSON-RPC call over a list of public nodes (errors carry the node's message, so a simulation failure is readable).
-export function jsonRpc(urls, {fetcher = globalThis.fetch} = {}) {
+// A node that is busy or refusing (HTTP 429/5xx, a non-JSON page, or a JSON-RPC rate-limit or capacity error) is a
+// node failure: the next node is tried, and the list gets one more round after a short pause. Only an answer about the
+// call itself (a revert, bad params) is thrown at once. 11-30: Base eth_getCode from Cloudflare failed about 1 call in 5
+// when a busy node's rate-limit error was taken as final and the second node was never asked.
+const NODE_BUSY = /rate.?limit|request limit|quota|too many|capacity|compute units|busy|overload|temporarily unavailable|service unavailable|timed? ?out|try again|internal error|header not found|upstream|backend/i;
+// specific transaction errors win over the busy words, so a simulation's own error is never retried on another node;
+// explicit rate-limit codes win over both (a quota message can say "exceeds")
+const CALL_LEVEL = /revert|out of gas|gas required|gas limit|intrinsic gas|gas too low|insufficient funds|insufficient balance|nonce too|invalid (?:argument|params|opcode|jump|sender|signature)|exceeds (?:balance|allowance|block gas)/i;
+const RATE_CODES = [-32005, -32016, -32090];
+// typed redaction (AGENTS.md): a node failure is told as a fixed category, HTTP status and JSON-RPC code, never the node's
+// text, which can echo request fields such as wallet addresses. This goes to Worker logs and into a plan's simulation note.
+const typed = e => `${e?.kind || (e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network')}${e?.status ? ' HTTP ' + e.status : ''}${Number.isInteger(e?.code) ? ' code ' + e.code : ''}`;
+export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs = 300, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console.warn} = {}) {
   return async (method, params) => {
-    let last;
-    for (const u of urls) {
-      try {
-        const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(8000), body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
-        const j = await r.json();
-        if (j?.error) { const e = new Error(String(j.error.message || 'rpc error').slice(0, 200)); e.rpc = true; throw e; }
-        if (j?.result === undefined) throw new Error('no result');
-        return j.result;
-      } catch (e) { if (e.rpc) throw e; last = e; }
+    let last; const start = Date.now();
+    for (let round = 0; round < rounds; round++) {
+      if (round) { if (Date.now() - start > 4000) break; await sleep(pauseMs); }   // a second round only after fast refusals, never after slow timeouts
+      for (const u of urls) {
+        try {
+          const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(8000), body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
+          const text = await r.text();
+          let j; try { j = JSON.parse(text); } catch { j = null; }
+          // a node refusing the request (auth, rate limit, gateway) is a node failure whatever its body says
+          if ([401, 402, 403, 407, 429].includes(r.status) || r.status >= 500) throw Object.assign(new Error('node refused'), {kind: j ? 'refused' : 'refused, not JSON', status: r.status, code: j?.error?.code});
+          if (j?.error) {
+            const msg = String(j.error.message || 'rpc error').slice(0, 200);
+            if (RATE_CODES.includes(j.error.code) || (!CALL_LEVEL.test(msg) && (NODE_BUSY.test(msg) || j.error.code === -32603))) throw Object.assign(new Error('node busy'), {kind: 'busy', status: r.status, code: j.error.code});
+            const e = new Error(msg); e.rpc = true; throw e;
+          }
+          if (!r.ok) throw Object.assign(new Error('node error'), {kind: j ? 'http' : 'http, not JSON', status: r.status});
+          if (j?.result === undefined) throw Object.assign(new Error('no result'), {kind: j ? 'no result' : 'not JSON', status: r.status});
+          return j.result;
+        } catch (e) {
+          if (e.rpc) throw e;
+          last = typed(e);
+          log?.(`jsonRpc ${method} ${new URL(u).host}: ${last}`);
+        }
+      }
     }
-    throw new Error('RPC unavailable: ' + String(last?.message || last).slice(0, 120));
+    throw new Error('RPC unavailable: ' + last);
   };
 }
 export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'];
