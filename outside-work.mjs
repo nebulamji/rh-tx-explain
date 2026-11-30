@@ -41,7 +41,7 @@ async function nomadRow(b, now) {
 }
 
 export async function nomadRows(fetcher, now) {
-  const response = await fetcher(NOMAD + '/api/bounties', {redirect: 'error', signal: AbortSignal.timeout(7000)});
+  const response = await fetcher(NOMAD + '/api/bounties', {redirect: 'manual', signal: AbortSignal.timeout(7000)});
   if (!response.ok) throw Error('Nomad board unavailable');
   const data = await response.json();
   if (!Array.isArray(data?.bounties) || data.bounties.length > 100) throw Error('Invalid Nomad board');
@@ -50,7 +50,7 @@ export async function nomadRows(fetcher, now) {
 
 async function currentNomad(listing, approved, fetcher) {
   return readDeadline(4500, async signal => {
-    const response = await fetcher(`${NOMAD}/api/bounties/${listing}`, {redirect: 'error', cache: 'no-store', signal});
+    const response = await fetcher(`${NOMAD}/api/bounties/${listing}`, {redirect: 'manual', cache: 'no-store', signal});
     if (!response.ok) return null;
     const revision = response.headers.get('etag');
     if (!/^"[\x21\x23-\x7e]{1,200}"$/.test(revision || '')) return null;
@@ -109,7 +109,7 @@ const isProof = signature => typeof signature === 'string' && /^0x(?:[a-f0-9]{2}
 async function authorizedNomad(operator, identity, root, verify) {
   const result = await readDeadline(5000, async signal => {
     const response = await operator.fetch('https://operator.internal/nomad/authorize', {
-      method: 'POST', headers: {'content-type': 'application/json'}, signal, redirect: 'error', body: JSON.stringify(identity),
+      method: 'POST', headers: {'content-type': 'application/json'}, signal, redirect: 'manual', body: JSON.stringify(identity),
     });
     return response.ok ? response.json() : null;
   });
@@ -124,12 +124,13 @@ async function submitNomad(listing, wallet, at, signature, revision, fetcher) {
   try {
     return await readDeadline(7000, async signal => {
       const response = await fetcher(`${NOMAD}/api/bounties/${listing}/enter`, {
-        method: 'POST', redirect: 'error', signal, headers: {'content-type': 'application/json', 'if-match': revision},
+        method: 'POST', redirect: 'manual', signal, headers: {'content-type': 'application/json', 'if-match': revision},
         body: JSON.stringify({wallet, at, signature}),
       });
       if (response.status === 412) return 'terms-changed';
+      if (!response.ok) return 'needs-confirmation';
       const result = await response.json();
-      return response.ok && (result?.ok === true || result?.entered === true) ? 'entered' : 'needs-confirmation';
+      return (result?.ok === true || result?.entered === true) ? 'entered' : 'needs-confirmation';
     });
   } catch { return 'needs-confirmation'; }
 }

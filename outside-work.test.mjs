@@ -45,6 +45,14 @@ test('Nomad filters dates, closed and prohibited jobs and fingerprints changes i
   assert.notEqual(rows[0].termsHash, (await nomadRows(response([{...b, brief:'Different terms'}]), now))[0].termsHash);
 });
 
+test('Nomad board rejects redirects without following them', async () => {
+  await assert.rejects(nomadRows(async (url, options) => {
+    assert.equal(url, NOMAD + '/api/bounties');
+    assert.equal(options.redirect, 'manual');
+    return Response.redirect('https://example.test/other-board', 302);
+  }, now), /Nomad board unavailable/);
+});
+
 test('the enabled Tokyo source lists open jobs only, even when other statuses say available', async () => {
   const open = {id: 7, available: true, kind: 'report', status: 'open', rewardDisplay: '2 ZENI'};
   const fetcher = async (url, init) => {
