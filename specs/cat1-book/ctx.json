@@ -1,0 +1,27 @@
+{
+ "run_id": "njc-cat1-shadow-book-desk-20261130",
+ "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW.",
+ "target_product": "New Jazz City · JazzCat #1 shadow book (/cat/1/book)",
+ "runtime": "rh-tx-explain Worker (cat1-book.mjs) reading KV cat1:book, written by jc-jobs cat1/autoportfolio/publish-book.mjs every 10 min",
+ "source_prefix": {
+  "through_stage": "F4",
+  "last_terminal_turn": "laptop relay of KB 5:40 PM ET (publish the shadow book), Mon Nov 30",
+  "sources": [
+   {
+    "ordinal": 1,
+    "stage": "F0",
+    "session_id": "kb-ideas-ledger-20261130",
+    "content_hash": "99ecb653917655341b2bcb2c6018ea27db18a7b66a2f649368b1fb856b0fe974",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 2,
+    "stage": "F3",
+    "session_id": "njc-cat-plan-20261130",
+    "content_hash": "349233212a7cb147e9cb2bdae6f36a0999c08cd51953828e40e275a917e9ab6b",
+    "closure_state": "complete"
+   }
+  ]
+ },
+ "last_terminal_turn": "laptop relay of KB 5:40 PM ET (publish the shadow book), Mon Nov 30"
+}
