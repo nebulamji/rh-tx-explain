@@ -54,7 +54,7 @@ const AT = {
   'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
   'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'riff'],
-  'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check'],
+  'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check', 'morpho_markets', 'cat_morpho', 'morpho_plan'],
   'holders-hall': ['holder_pass', 'jazz_holders', 'burn_leaders', 'meow_board'],
   'treasury': ['city_economics', 'jazz_fees', 'jazz_flywheel'],
   'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'cat_music', 'cat_graph', 'bandstand', 'record_action'],
