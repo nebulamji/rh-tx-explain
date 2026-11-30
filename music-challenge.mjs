@@ -20,7 +20,8 @@ export async function challengeBoard(db, now = Date.now()) {
     FROM cat_music_jobs WHERE state='complete' ORDER BY COALESCE(submitted,started) DESC,id`).all();
   let audits = [];
   try {
-    ({results:audits} = await db.prepare(`SELECT a.*,j.status AS job_status,j.taker_cat FROM city_job_audits a JOIN city_jobs j ON j.id=a.job
+    ({results:audits} = await db.prepare(`SELECT a.*,j.status AS job_status,b.audit_cat FROM city_job_audits a JOIN city_jobs j ON j.id=a.job
+      JOIN city_bids b ON b.job=j.id AND b.taker='agent:' || j.taker_agent AND lower(b.wallet)=lower(j.taker_wallet)
       WHERE lower(j.poster)=? AND a.result_hash=j.result_hash AND a.acceptance=j.audit_acceptance
         AND j.escrow='bull' AND j.deal_kind='attest' AND a.acceptance LIKE ?
       ORDER BY a.opened,a.job`).bind(AUDIT_POOL,'Cat Music Challenge entry %').all());
@@ -37,7 +38,7 @@ export async function challengeBoard(db, now = Date.now()) {
   const entries = results.map(row => {
     const terms = acceptance(row), body = delivery(row), digest = hash(body);
     // A later job can reopen an expired slot, but can never replace the first signed verdict.
-    const matching = (byAcceptance.get(terms) || []).filter(a => a.result_hash === digest && String(a.taker_cat) === String(row.cat));
+    const matching = (byAcceptance.get(terms) || []).filter(a => a.result_hash === digest && String(a.audit_cat) === String(row.cat));
     const audit = matching.filter(a => a.won && a.signature && AUDITORS.includes(a.auditor) && ['pass','fail'].includes(a.verdict))
       .sort((a,b) => a.won-b.won)[0]
       ?? matching.find(a => a.job_status === 'delivered' && a.escrow_expires * 1000 > now);

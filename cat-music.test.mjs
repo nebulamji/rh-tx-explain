@@ -439,11 +439,14 @@ test('finished tracks appear on the challenge board and votes rank passing funde
   assert.equal(board.leaders.length,0);
   const entry = board.entries.find(e => e.id === a.job);
   assert.equal(entry.votes,1);
-  await deps.db.prepare('CREATE TABLE city_jobs (id TEXT,poster TEXT,status TEXT,result_hash TEXT,audit_acceptance TEXT,escrow TEXT,deal_kind TEXT,taker_cat TEXT)').run();
+  await deps.db.prepare('CREATE TABLE city_jobs (id TEXT,poster TEXT,status TEXT,result_hash TEXT,audit_acceptance TEXT,escrow TEXT,deal_kind TEXT,taker_cat TEXT,taker_agent INTEGER,taker_wallet TEXT)').run();
   await deps.db.prepare('CREATE TABLE city_job_audits (job TEXT,result_hash TEXT,acceptance TEXT,opened INTEGER,escrow_expires INTEGER,won INTEGER,signature TEXT,auditor TEXT,verdict TEXT,reasons TEXT,paid_tx TEXT)').run();
+  await deps.db.prepare('CREATE TABLE city_bids (job TEXT,taker TEXT,wallet TEXT,audit_cat TEXT)').run();
   const {resultHash,acceptance} = entry.auditPackage;
-  await deps.db.prepare("INSERT INTO city_jobs VALUES ('job1',?,'delivered',?,?,'bull','attest','1')")
-    .bind('0xC13D826A266C798062fBdF9376761FbEA42C3ad0',resultHash,acceptance).run();
+  await deps.db.prepare("INSERT INTO city_jobs VALUES ('job1',?,'delivered',?,?,'bull','attest',NULL,123,?)")
+    .bind('0xC13D826A266C798062fBdF9376761FbEA42C3ad0',resultHash,acceptance,holder).run();
+  // Open-audit award records the agent ID in city_jobs. The Cat number lives on the registered agent bid.
+  await deps.db.prepare("INSERT INTO city_bids VALUES ('job1','agent:123',?,'1')").bind(holder).run();
   await deps.db.prepare("INSERT INTO city_job_audits VALUES ('job1',?,?,1,9999999999,NULL,NULL,NULL,NULL,NULL,NULL)").bind(resultHash,acceptance).run();
   assert.equal((await challengeBoard(deps.db)).entries.find(e => e.id===a.job).audit.reward,'0.25 USDG');
   await deps.db.prepare("UPDATE city_job_audits SET won=2, signature='sig',auditor='Bucks',verdict='pass',reasons='Matches the brief'").run();
@@ -453,4 +456,7 @@ test('finished tracks appear on the challenge board and votes rank passing funde
   assert.equal(response.status,200);
   assert.match(await response.text(),/Cat Music Challenge.*<\/h1>|<audio controls/);
   assert.doesNotMatch(JSON.stringify(board),/\budio\b|chirp/i);
+  const mcp = await worker.fetch(new Request(origin+'/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',
+    params:{name:'cat_music',arguments:{challenge:true}}})}),{QDB:deps.db,MCP_ACTIONS:'enforce'},{waitUntil(){}});
+  assert.equal((await mcp.json()).result.structuredContent.leaders[0].id,a.job);
 });

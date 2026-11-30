@@ -934,7 +934,7 @@ const LEG_TOOLS = [
     inputSchema: {type: 'object', properties: {cat: {type: 'number'}, brief: {type: 'object', properties: MUSIC_FIELDS, additionalProperties: false},
       job: {type: 'string', description: 'Request ID to check the track status.'}, challenge: {type: 'boolean', description: 'Read the Cat Music Challenge.'},
       vote: {type: 'object', properties: {entry: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}},
-        required: ['entry'], additionalProperties: false}}, additionalProperties: false}},
+        required: ['entry'], additionalProperties: false}}, anyOf: [{required: ['challenge'], properties: {challenge: {const: true}}}, {required: ['cat']}], additionalProperties: false}},
   // cat_texel (texel.mjs): KB 11-27, "the MCP automatically routes the agent to do that… then it's all on chain".
   {name: 'cat_texel', title: 'Make art of my cat: an image, a clip, a meme or a voice line, made on Texel and kept on the Cat\'s record',
     description: "Make an image, make a clip, make a meme, make art of my cat, or a voice line in the Cat's voice. The JazzCat's piece is made on Texel (texel.run) and goes on the Cat's record with its proof. "
