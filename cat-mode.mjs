@@ -76,13 +76,14 @@ async function allCatsMode(args, deps) {
   if (plan?.cats === 0) return {error: 'That wallet holds no eligible JazzCats. Use the wallet that holds them.', link};
   if (!plan || !Number.isSafeInteger(plan.cats) || plan.cats < 1 || typeof plan.message !== 'string' ||
       typeof plan.holder !== 'string' || plan.holder.toLowerCase() !== args.holder.toLowerCase() ||
-      typeof plan.nonce !== 'string' || typeof plan.until !== 'string' || !Number.isFinite(Date.parse(plan.signBefore)) ||
+      typeof plan.nonce !== 'string' || typeof plan.until !== 'string' || !Number.isFinite(Date.parse(plan.until)) || !Number.isFinite(Date.parse(plan.signBefore)) ||
       !Array.isArray(plan.catIds) || plan.catIds.length !== plan.cats || new Set(plan.catIds).size !== plan.cats ||
       plan.catIds.some(id => !Number.isSafeInteger(id) || id < 1 || id > 5678) ||
       !plan.message.split('\n').includes(`Put these JazzCats to work: ${plan.catIds.map(id => '#' + id).join(', ')}.`))
     throw fail('The City could not confirm the wallet’s Cats. Open the work page or try again.', 503);
   if (Date.parse(plan.signBefore) <= Date.now()) return {error: 'The signing deadline has passed. Ask for a fresh activation plan.'};
-  return {...common, cats: plan.cats, next: 'Open the City’s work page, select the same wallet and verify its full address and Cats. The page prepares a fresh plan for you to sign once in your own wallet.'};
+  const untilDisplay = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short'}).format(new Date(plan.until)) + ' ET';
+  return {...common, cats: plan.cats, until: plan.until, untilDisplay, next: 'Open the City’s work page and check the full wallet address, Cats and end date on the fresh plan. Sign once in your own wallet.'};
 }
 
 // deps: {site(path) → JSON (newjazzcity.pages.dev), worker(path) → JSON (this worker's own routes), origin}. GET only.

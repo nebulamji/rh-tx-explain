@@ -172,13 +172,15 @@ test('all Cats mode uses one wallet signature and never loops through per-Cat en
   const plan = await catMode({all: true, mode: 'auto', holder: HOLDER}, deps);
   assert.equal(plan.cats, 15);
   assert.equal(plan.signatures, 1);
+  assert.match(plan.untilDisplay, / ET$/);
   assert.equal(plan.sign, undefined, 'only the Pages wallet interface builds the signing request');
-  assert.match(plan.next, /sign once/);
+  assert.match(plan.next, /sign once/i);
   assert.deepEqual(urls, ['/api/city/activate?holder=' + HOLDER]);
   await assert.rejects(catMode({all: true, cat: 1, mode: 'auto'}, deps), /without an individual Cat/);
   const phrase = (await import('./find-phrases.mjs')).PHRASES.find(p => p.re.test('Put all my Cats to work'));
   assert.equal(phrase.id, 'all-cats-work');
   assert.ok(phrase.re.test('Put all of my Cats to work'));
+  assert.equal(phrase.re.test('Put all my Cats to work on a portrait'), false);
   const legacy = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({cats: 15, message: 'old'})});
   assert.match(legacy.error, /Cat list could not be verified/);
   assert.equal(legacy.sign, undefined);
