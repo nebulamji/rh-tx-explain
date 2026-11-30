@@ -49,6 +49,8 @@ const NODE_BUSY = /rate.?limit|request limit|quota|too many|capacity|compute uni
 // explicit rate-limit codes win over both (a quota message can say "exceeds")
 const CALL_LEVEL = /revert|out of gas|gas required|gas limit|intrinsic gas|gas too low|insufficient funds|insufficient balance|nonce too|invalid (?:argument|params|opcode|jump|sender|signature)|exceeds (?:balance|allowance|block gas)/i;
 const RATE_CODES = [-32005, -32016, -32090];
+// a request the node rejects as malformed (invalid params) is about the call, never node load: thrown at once
+const CALL_CODES = [-32602];
 // typed redaction (AGENTS.md): a node failure is told as a fixed category, HTTP status and JSON-RPC code, never the node's
 // text, which can echo request fields such as wallet addresses. This goes to Worker logs and into a plan's simulation note.
 const typed = e => `${e?.kind || (e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network')}${e?.status ? ' HTTP ' + e.status : ''}${Number.isInteger(e?.code) ? ' code ' + e.code : ''}`;
@@ -66,7 +68,7 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
           if ([401, 402, 403, 407, 429].includes(r.status) || r.status >= 500) throw Object.assign(new Error('node refused'), {kind: j ? 'refused' : 'refused, not JSON', status: r.status, code: j?.error?.code});
           if (j?.error) {
             const msg = String(j.error.message || 'rpc error').slice(0, 200);
-            if (RATE_CODES.includes(j.error.code) || (!CALL_LEVEL.test(msg) && (NODE_BUSY.test(msg) || j.error.code === -32603))) throw Object.assign(new Error('node busy'), {kind: 'busy', status: r.status, code: j.error.code});
+            if (RATE_CODES.includes(j.error.code) || (!CALL_CODES.includes(j.error.code) && !CALL_LEVEL.test(msg) && (NODE_BUSY.test(msg) || j.error.code === -32603))) throw Object.assign(new Error('node busy'), {kind: 'busy', status: r.status, code: j.error.code});
             const e = new Error(msg); e.rpc = true; throw e;
           }
           if (!r.ok) throw Object.assign(new Error('node error'), {kind: j ? 'http' : 'http, not JSON', status: r.status});
