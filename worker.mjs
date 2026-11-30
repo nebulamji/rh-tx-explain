@@ -51,6 +51,8 @@ import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from 
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
 import {catLegs,bindLeg,registerTx,loadLegs,saveLeg,signedBy,keyControlled} from './legs.mjs';
+import {challengeBoard, challengeHTML, challengeVote, MUSIC_CHALLENGE, MUSIC_ORIGIN} from './music-challenge.mjs';
+import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicQuote, musicRecord, musicStatus} from './cat-music.mjs';
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {CAT_GRAPH_TOOL, catGraph} from './cat-graph.mjs';
@@ -927,6 +929,12 @@ const LEG_TOOLS = [
       read: {type: 'string', description: 'id of a past set to read back'},
       offer: {type: 'object', description: 'Sell a set to other agents: {set, price (USD)} returns the text to sign; with at + signature it saves it; {set, stop: true} ends it', properties: {set: {type: 'string', enum: Object.keys(SETS)}, price: {type: 'string'}, stop: {type: 'boolean'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
       autoplay: {type: 'object', properties: {set: {type: 'string', enum: Object.keys(SETS)}, every: {type: 'string', enum: Object.keys(AUTOPLAY_EVERY)}, args: {type: 'object'}, stop: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
+  {name: 'cat_music', title: 'Make music with my Cat: an original lo-fi jazz track',
+    description: 'Make jazzy, earthy, spiritually inclined lo-fi with a Cat, or listen and vote in the Cat Music Challenge. Every finished track and exact prompt appear on the challenge board and the Cat’s record. Turn the holder’s plain-English request into musical choices. Ask which Cat if needed. A quote previews the exact prompt and asks the current holder to sign and pay 0.25 USDG. Use the returned checkout with POST {expires, brief, signature} to get its x402 challenge, then send the same POST with the payment authorization. Check with {cat, job} for the finished track on the Cat’s public record. Use musical characteristics, without artist names or song titles. Set challenge to true to read entries and standings. To vote, send {cat, vote: {entry}}, then repeat with the returned at and the holder’s signature.',
+    inputSchema: {type: 'object', properties: {cat: {type: 'number'}, brief: {type: 'object', properties: MUSIC_FIELDS, additionalProperties: false},
+      job: {type: 'string', description: 'Request ID to check the track status.'}, challenge: {type: 'boolean', description: 'Read the Cat Music Challenge.'},
+      vote: {type: 'object', properties: {entry: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}},
+        required: ['entry'], additionalProperties: false}}, anyOf: [{required: ['challenge'], properties: {challenge: {const: true}}}, {required: ['cat']}], additionalProperties: false}},
   // cat_texel (texel.mjs): KB 11-27, "the MCP automatically routes the agent to do that… then it's all on chain".
   {name: 'cat_texel', title: 'Make art of my cat: an image, a clip, a meme or a voice line, made on Texel and kept on the Cat\'s record',
     description: "Make an image, make a clip, make a meme, make art of my cat, or a voice line in the Cat's voice. The JazzCat's piece is made on Texel (texel.run) and goes on the Cat's record with its proof. "
@@ -972,6 +980,16 @@ function setsCall(n, a, deps, runtime) {
   if (a.set) return playSet(n, a.set, a, deps, {runtime});
   return setsStatus(n, deps);
 }
+const musicDeps = env => ({
+  db: env.QDB?.withSession?.('first-primary') || env.QDB, key: env.UDIO_API_KEY, media: env.CAT_MUSIC_AUDIO,
+  payTo: env.CITY_WALLET, isHouse: houseHolder, fetch: (...args) => fetch(...args), now: Date.now, owner: ownerEpochOf,
+  signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
+  rpc: calls => rpcBatch(calls, OFFICIAL),
+  invalidate: async cat => {
+    recordCache.delete(cat);
+    await globalThis.caches?.default?.delete(recordKey(cat)).catch(() => {});
+  },
+});
 const isRuntime = (req, env) => !!env?.ORBIO_RUNTIME_SECRET && (req.headers.get('authorization') || '') === 'Bearer ' + env.ORBIO_RUNTIME_SECRET;
 async function portalCall(n, a) {
   const facts = await catFacts(n), world = a.world || 'sanverano';
@@ -1286,7 +1304,7 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
   if (!joined) ctx?.waitUntil?.(full.then(async v => {
-    if (v.pending?.length) return;
+    if (v.pending?.length || v.musicUnavailable) return;
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
     if (!kv || !v.whole) return;
     const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
@@ -1322,6 +1340,7 @@ async function recordParts(n, env) {
   const jobsOf = () => fetch('https://newjazzcity.pages.dev/api/jobs/receipts', {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null)
     .then(j => j ? {receipts: (j.receipts || []).filter(matchesCat), audits: Array.isArray(j.audits) ? j.audits.filter(a => a && matchesCat(a)) : []} : null).catch(() => null);
   const computeOf = () => env?.QDB?.prepare ? spendLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Orbio compute receipts (orbio-budget.mjs)
+  const musicOf = () => env?.CAT_MUSIC_AUDIO ? musicRecord(env.QDB?.withSession?.('first-primary') || env.QDB, n, MUSIC_ORIGIN).catch(() => null) : Promise.resolve([]);
   const worksOf = () => env?.QDB?.prepare ? worksLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Texel pieces (texel.mjs)
   const duesOf = () => env?.QDB?.prepare ? catDues(env.QDB, n).catch(() => null) : Promise.resolve(null); // the round's dues (city-dues.mjs)
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
@@ -1332,16 +1351,16 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf())]);
-  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title) => {
+  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf())]);
+  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
-    return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), readMs: {...readMs}};
+    return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3];
-    Object.defineProperty(value, 'whole', {value: recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
+    Object.defineProperty(value, 'whole', {value: r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs ? 300000 : 60000}); // a read with a failed source is retried sooner
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
   });
   return {rest, title: titleP, build, full};
@@ -1580,12 +1599,12 @@ const USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', SITE_JOBS = 
 // One x402 charge for the city's job routes: the price, the payee on each network it accepts, verify, settle. Returns a Response
 // (402 offer or error) or {st, network} once settled. fac (tests) swaps the facilitator and the code read.
 // work (optional) runs after the payment verifies and is claimed, before it settles; its result comes back as .result.
-async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false}, fac = {}, work = null) {
+async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false, exactPayer = null}, fac = {}, work = null) {
   const resource = url.origin + url.pathname + url.search, sol = !!solPayTo && !payTo;
   const base = payTo ? {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo, maxTimeoutSeconds: 300, asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1', ...(erc8004 ? {erc8004} : {})}} : null;
   // A plain or EIP-7702-delegated EOA holds the same key on Base, so it can be paid USDC there too.
-  const code = payTo && await (fac.code ? fac.code(payTo) : rpcBatch([['eth_getCode', [payTo, 'latest']]], OFFICIAL).then(x => x[0]).catch(() => null));
+  const code = !robinhoodOnly && payTo && await (fac.code ? fac.code(payTo) : rpcBatch([['eth_getCode', [payTo, 'latest']]], OFFICIAL).then(x => x[0]).catch(() => null));
   // A payee that exists only on Robinhood Chain (a CatPayees address) is never offered on Base, code or not.
   const plain = !robinhoodOnly && (code === '0x' || /^0xef0100[0-9a-fA-F]{40}$/.test(code || ''));
   const baseReq = plain ? {...base, network: 'base', asset: BASE_USDC, extra: {name: 'USD Coin', version: '2'}} : null;
@@ -1604,17 +1623,32 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const chosen = onSol ? solReq : onBase ? baseReq : base;
   if (!chosen) return offer(`Pay on ${reqs.map(r => r.network).join(' or ')}.`);
   const shape = payloadShapeError(payload); if (shape) return offer(shape); // HEY retest note: before verify
+  if (exactPayer) {
+    const auth = payload.payload.authorization;
+    if (!['robinhood', 'eip155:' + CHAIN_ID].includes(net) || String(auth.from).toLowerCase() !== exactPayer.toLowerCase())
+      return offer('Pay in USDG from the current Cat holder wallet on Robinhood Chain.');
+    if (String(auth.to).toLowerCase() !== payTo.toLowerCase() || String(auth.value) !== String(micro))
+      return offer('Approve the exact USDG amount and receiver from this payment request.');
+  }
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net);
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: v2(chosen)} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   const f = fac.url || (onSol || onBase ? BASE_FACILITATOR : FACILITATOR), headers = {'content-type': 'application/json'};
-  const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
-  if (!v.isValid) return offer(v.invalidReason || 'Payment not valid');
+  const v = await fetch(f + '/verify', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(8000)} : {})}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
+  if (!v?.isValid || (exactPayer && v.isValid !== true)) return offer(exactPayer ? 'The payment could not be verified. Check the signed payment and try again.' : v?.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
   if (!claim.ok) return offer(claim.error, claim.status);
   let result = null;
-  if (work) { try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
-  const st = await fetch(f + '/settle', {method: 'POST', headers, body}).then(x => x.json()).catch(e => ({success: false, errorReason: e.message}));
+  if (work) { try { result = await work(claim, payload.payload?.authorization); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
+  const st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
+    .then(x => x.json()).catch(e => exactPayer ? null : {success: false, errorReason: e.message});
+  if (exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
+    const refused = st?.success === false && !st.transaction &&
+      /^(authorization expired|insufficient_funds|invalid_exact_evm_insufficient_balance|invalid_exact_evm_payload_authorization_valid_before)$/i.test(st.errorReason || '');
+    if (!refused) throw Error('Settlement needs checking.');
+    await claim.release();
+    return offer('The payment was refused. Check the wallet balance and sign a fresh payment.');
+  }
   if (!st.success) { await claim.release(); return offer(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
   const network = onSol ? 'solana' : onBase ? 'base' : 'robinhood';
@@ -1913,6 +1947,7 @@ export const holderPassReadOnly = out => ({...out, next_steps: out.next_steps.ma
 // Tools that read by default and act in one mode (Codex #242): listed on a read-only connection for their read, but a
 // call whose argument selects the acting mode goes through the same gate as an action tool.
 export const ACTION_MODES = Object.freeze({
+  cat_music: {arg: '*', on: a => !!a.vote || (!a.job && !a.challenge), says: 'a music quote or holder vote'},
   sealed_calls: {arg: 'action', on: v => v === 'message' || v === 'register', destructive: false, says: 'action "message" or "register"'},
   cat_mode: {arg: 'mode', on: v => v != null, destructive: true, says: 'a mode change (auto mode spends the holder\'s Orbio budget)'},
   // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
@@ -2005,7 +2040,8 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedInUsdg: false})),
-      tokenPaidReads: record.tokenPaid.rows,
+      tokenPaidReads: record.tokenPaid.rows, ...(record.music?.length ? {music: record.music.slice(0,3)} : {}),
+      ...(record.musicUnavailable ? {musicUnavailable: record.musicUnavailable} : {}),
       compute: record.compute && !record.compute.error ? {calls: record.compute.calls, head: record.compute.head, flow: record.flow?.order} : {error: record.compute?.error || 'not read'},
       reputation: reputationPending ? {pending: 'still reading the reviews, trust and credit (the title source is slow on a first read); ask again in a few seconds'} : rep ? {reviews: rep.reviews?.count ?? null, trust: rep.trust ? {rung: rep.trust.rung, verdict: rep.trust.verdict, scoresRegistration: rep.trust.scoresRegistration} : null,
         credit: rep.credit ? {score: rep.credit.score, rung: rep.credit.rung, activeLoans: rep.credit.activeLoans, scoresRegistration: rep.credit.scoresRegistration} : null} : null},
@@ -2876,6 +2912,49 @@ async function routeRequest(req, env, ctx) {
           return json(r, r.status);
         } catch (e) { return json({error: e.message}, 503); }
       } }
+    if (url.pathname === MUSIC_CHALLENGE && req.method === 'GET') {
+      try {
+        const board = await challengeBoard(musicDeps(env).db);
+        if (url.searchParams.get('format') === 'json') return json(board);
+        return new Response(challengeHTML(board), {headers:{'content-type':'text/html; charset=utf-8','x-content-type-options':'nosniff'}});
+      } catch { return json({error:'The Cat Music Challenge is temporarily unavailable. Try again shortly.'},503); }
+    }
+    { const match = url.pathname.match(/^\/x402\/cat-music\/(\d{1,4})\/([a-f0-9-]{36})$/);
+      if (match && req.method === 'POST') {
+        const [, cat, job] = match, deps = musicDeps(env);
+        const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+        const charge = async owner => {
+          const settled = await x402Charge(req, new URL(url.origin + url.pathname), {
+            micro: MUSIC_PRICE, payTo: deps.payTo, description: 'Make and save one original JazzCat track for 0.25 USDG.',
+            robinhoodOnly: true, exactPayer: owner.owner,
+          }, {db: deps.db}, async (claim, authorization) => {
+            const current = await ownerEpochOf(cat).catch(() => null);
+            if (!current || !sameHands(owner, current)) throw Error('The Cat’s holder could not be rechecked. Ask for a new quote.');
+            const [head] = await deps.rpc([['eth_getBlockByNumber', ['finalized', false]]]);
+            const block = Number.parseInt(head?.number, 16);
+            if (!Number.isSafeInteger(block) || block < 1) throw Error('The City could not verify the payment starting block. Try again.');
+            const linked = await deps.db.prepare(`UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,auth_expires=?,scan_block=?
+              WHERE id=? AND cat=? AND state='paying'`)
+              .bind(claim.id,authorization.nonce,deps.payTo,Number(authorization.validBefore),block,job,cat).run();
+            if (!linked.meta.changes) throw Error('The music request could not be reserved. No payment was taken.');
+          });
+          return settled instanceof Response ? settled : {tx: settled.tx, receipt: b64(settled.st)};
+        };
+        try {
+          const out = await musicOrder(cat, job, await req.json().catch(() => null), deps, {paying, charge, origin: url.origin});
+          if (out instanceof Response) return out;
+          const receipt = out.receipt;
+          return new Response(JSON.stringify(out), {headers: {...H402, ...(receipt ? {'payment-response': receipt, 'x-payment-response': receipt} : {})}});
+        } catch (e) {
+          return json({error: e.status && e.status < 500 ? e.message : 'The music request could not be checked. Check the request status before trying again.'}, e.status || 503);
+        }
+      } }
+    { const match = url.pathname.match(/^\/cat\/(\d{1,4})\/music\/([a-f0-9-]{36})(\/audio)?$/);
+      if (match && req.method === 'GET') {
+        const [,cat,job,audio] = match, deps = musicDeps(env);
+        try { return audio ? await musicAudio(cat,job,deps,req.headers.get('range')) : json(await musicStatus(cat,job,deps,url.origin,ctx)); }
+        catch (e) { return json({error: e.status && e.status < 500 ? e.message : 'Music is unavailable right now.'}, e.status || 503); }
+      } }
     if (url.pathname === '/x402/set' && req.method === 'GET') { count(env, ctx, 'x402-set');
       const cat = url.searchParams.get('cat') || '', name = url.searchParams.get('set') || '', deps = orbioDeps(env);
       if (!/^[1-9]\d{0,3}$/.test(cat) || Number(cat) > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
@@ -3496,6 +3575,19 @@ async function routeRequest(req, env, ctx) {
       try { const r = await jazzFeesCached(env, ctx); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
+    if (m.method === 'tools/call' && m.params?.name === 'cat_music') {
+      const args = m.params.arguments || {}, cat = String(args.cat ?? ''), deps = musicDeps(env);
+      try {
+        const r = args.vote ? await challengeVote(deps.db,{...args.vote,cat},deps)
+          : args.challenge ? await challengeBoard(deps.db)
+          : args.job ? await musicStatus(cat,args.job,deps,url.origin,ctx) : await musicQuote(cat,args.brief ?? {},deps,url.origin);
+        const view = args.challenge ? {...r, link: MUSIC_ORIGIN + MUSIC_CHALLENGE} :
+          r.track ? {...r,challenge: MUSIC_ORIGIN + MUSIC_CHALLENGE + '#' + r.job} : r;
+        return ok({content: [{type: 'text', text: JSON.stringify(view)}], structuredContent: view});
+      } catch (e) {
+        return ok({content: [{type: 'text', text: e.status && e.status < 500 ? e.message : 'Music is unavailable right now. Try again later.'}], isError: true});
+      }
+    }
     if (m.method === 'tools/call' && LEG_TOOLS.some(t => t.name === m.params?.name)) {
       try { const r = m.params.name === 'cat_legs' ? await publicLegSnapshot(String(m.params.arguments?.cat ?? ''), env, ctx)
         : await legTool(m.params.name, m.params.arguments || {}, url.origin, env, isRuntime(req, env), req.headers.get('cf-connecting-ip')); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
@@ -3742,6 +3834,7 @@ export default {
     ctx.waitUntil(priceTransfers(env).catch(() => {})); // price at transfer: money in the same transaction as each change of hands
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
+    ctx.waitUntil(finishMusic(musicDeps(env)).catch(() => console.warn('Cat music could not check its pending tracks.')));
     ctx.waitUntil(texelFinishRound(texelDeps(env)).catch(() => {})); // cat_texel: pieces still rendering or waiting for their proof (three a round)
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
     if (env.QDB) ctx.waitUntil(purgeTelemetry(env.QDB).catch(() => {})); // MCP usage counts: client hashes and salts older than 2 days, aggregates older than 400
