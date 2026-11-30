@@ -1,7 +1,7 @@
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 const LIFETIME = 30 * DAY;
-const OPEN = Date.parse('2026-12-01T05:00:00Z');
+const OPEN = Date.parse('2026-11-30T17:20:00Z');
 const CLOSE = Date.parse('2026-12-21T00:00:00Z');
 const CONTEST_CLOSE = Date.parse('2026-12-18T05:00:00Z');
 export const SEASON = Object.freeze({id: 1, opensAt: new Date(OPEN).toISOString(), closesAt: new Date(CLOSE).toISOString(), timezone: 'America/New_York', lateHours: 48});

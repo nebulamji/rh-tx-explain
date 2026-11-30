@@ -191,7 +191,7 @@ test('contest points come from accepted source receipts and the real media finge
   assert.equal(overlap.decisions.find(row=>row.lane==='contest').points,0);
 });
 
-test('board-only opens at midnight, reads approved lanes and hides every write and share', async t => {
+test('board-only opens at the season boundary, reads approved lanes and hides every write and share', async t => {
   const db = fixture();
   const key = 'fixture-secret'.padEnd(32, 'x');
   const env = {QDB:db, GROWTH_BOARD_ONLY:'1', GROWTH_LOOP:'1', GROWTH_SHARE:'1',
@@ -216,4 +216,24 @@ test('board-only opens at midnight, reads approved lanes and hides every write a
       method:'POST', headers:{authorization:'Bearer ' + key}, body:'{}'});
     assert.equal((await worker.fetch(request,env,{})).status,404,route);
   }
+});
+
+test('public Season 1 accepts new receipts on Nov 30 and serves the full-mode feed', async t => {
+  const open = Date.parse('2026-11-30T17:20:00Z');
+  assert.equal(Date.parse(SEASON.opensAt), open);
+  assert.equal(Date.parse(SEASON.closesAt), Date.parse('2026-12-21T00:00:00Z'));
+  t.mock.method(Date, 'now', () => open + 1000);
+  const db = fixture(), key = 'fixture-scorer'.padEnd(32, 'x');
+  const env = {QDB: db, GROWTH_LOOP: '1', GROWTH_LANES: 'piece,raid,wear', GROWTH_SCORER_SECRET: key};
+  const call = (path, data) => growthRoute(new Request('https://worker.invalid/growth/' + path, data && {
+    method: 'POST', headers: {authorization: 'Bearer ' + key}, body: JSON.stringify(data),
+  }), env, {});
+  assert.equal((await call('enroll', {entrant, label: 'Holder'})).status, 200);
+  assert.equal((await call('effort', effort({at: open - 1}))).status, 409);
+  assert.equal((await call('effort', effort({at: open}))).status, 200);
+  const board = await (await call('season/1')).json();
+  assert.deepEqual(board.activeLanes, ['piece', 'wear', 'raid']);
+  assert.equal(board.entries[0].points, 10);
+  const feed = await (await call('season/1/feed')).json();
+  assert.deepEqual(feed.receipts.map(row => row.receipt), ['piece:a']);
 });

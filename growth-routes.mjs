@@ -51,7 +51,7 @@ export async function growthRoute(req, env, deps) {
   const url = new URL(req.url);
   const boardOnly = env.GROWTH_BOARD_ONLY === '1';
   const feed = url.pathname === '/growth/season/1/feed';
-  const seasonRead = req.method === 'GET' && (url.pathname === '/growth/season/1' || (boardOnly && feed));
+  const seasonRead = req.method === 'GET' && (url.pathname === '/growth/season/1' || feed);
   const canary = env.GROWTH_CANARY === '1' && url.pathname === '/growth/canary';
   if (boardOnly && !canary && (!seasonRead || Date.now() < Date.parse(SEASON.opensAt))) {
     return json({error:'Not found.'}, 404);
