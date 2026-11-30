@@ -20,10 +20,17 @@ const draft = process.env.NJC_SEASON_LAUNCH_PLAN || '/srv/njc/tg/drafts/plan-sea
 const approved = JSON.parse(await readFile(draft,'utf8')).posts?.[0]?.text;
 const urlPattern = /(?:https?:\/\/|newjazzcity\.pages\.dev\/)\S+/gi;
 const comparable = s => s.normalize('NFKC').replace(urlPattern,'<link>').replace(/\s+/g,' ').trim();
-const linkKey = raw => new URL(/^https?:\/\//i.test(raw) ? raw : 'https://'+raw).href;
+const linkKey = raw => {
+  const url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://'+raw);
+  if (url.protocol === 'http:' && url.host === 'newjazzcity.pages.dev') url.protocol = 'https:';
+  return url.href;
+};
 const post = await readX('post',process.argv[2]);
-const approvedLinks = [...new Set((approved?.match(urlPattern) || []).map(linkKey))].sort();
-const publishedLinks = [...new Set((post.links || []).map(linkKey))].sort();
+const approvedLinks = (approved?.match(urlPattern) || []).map(linkKey);
+const visibleLinks = (post.text?.match(urlPattern) || []).map(linkKey);
+const expandedLinks = post.links || [];
+const publishedLinks = visibleLinks.map((link, i) => new URL(link).host === 't.co' ?
+  linkKey(expandedLinks[i] || link) : link);
 const now = Date.now();
 const at = Number((BigInt(post.id) >> 22n) + 1288834974657n);
 if (post.author !== '1446844674036092930' || typeof approved !== 'string' || !/\bseason\s*1\b/i.test(approved) || !/\bis live\b/i.test(approved) ||
