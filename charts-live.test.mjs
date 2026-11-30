@@ -524,7 +524,8 @@ test('round 11: quota errors fail over; partial batches are refused; wallet fake
   await partial.ready;
   const FAKE = '0x48309609749d73113a37fbd1da74805b84fe4e26';   // a blocklisted look-alike address
   partial.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 1, cost: 1, symbol: 'USDG'}}})};
-  await assert.rejects(partial.catNow(3), /missing a result/, 'a partial batch is refused, never read as zero');
+  const pr = await partial.catNow(3);   // the batch is refused; each call is then read on its own, its own answer, never a zero
+  assert.equal(pr.positions.find(x => x.token === 'ETH')?.amount, 1e-18);
   const h = harness({rpc: (m, p) => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getBalance' ? '0x0' : m === 'eth_getLogs' ? [] : m === 'eth_call' && p[0].data.startsWith('0x313ce567') ? '0x' + w(6n) : m === 'eth_call' && p[0].to === FAKE ? '0x' + w(5n * 10n ** 6n) : m === 'eth_call' ? '0xzz' : null), dex: () => ({pairs: []})});
   await h.doo.ready;
   h.doo.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 5, cost: 1, symbol: 'USDG'}}})};
@@ -566,4 +567,58 @@ test('code review: a lagging pool still counts in trending at its value; a full 
   assert.equal(n, 1, 'one call: a revert is the answer, not a reason to retry');
   await assert.rejects(once.walletOf(9000 % 5678 + 1), /not been minted/);
   assert.equal(n, 1, 'an unminted Cat is remembered');
+});
+
+test('review at da3d8ba: a repair never moves a dropped pool\'s mark; per-viewer limits; a reverting balance leaves the rest read; asks survive a restart; index errors wait; trending is bounded', async () => {
+  const h = harness({rpc: m => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getLogs' ? [] : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const P = '0x' + '5a'.repeat(20), X = '0x' + '03'.repeat(20);
+  h.doo.meta.set(P, {kind: 'v2', token0: USDG, token1: X, dec0: 6, dec1: 18, sym0: 'USDG', sym1: 'X'});
+  let release;
+  h.doo.poolLogs = () => new Promise(r => { release = () => r([]); });
+  h.doo.tracked.add(P); h.doo.upTo.set(P, 100); h.doo.lag.add(P);
+  const run = h.doo.catchUp(P, 200); await new Promise(r => setTimeout(r, 0));
+  h.doo.drop(P); release(); await run;
+  assert.equal(h.doo.upTo.has(P), false); assert.equal(h.doo.dirty.has(P), false, 'dropped mid-repair: no mark moved, nothing saved');
+  h.doo.tracked.add(P); h.doo.upTo.set(P, 100);
+  const run2 = h.doo.catchUp(P, 200); await new Promise(r => setTimeout(r, 0));
+  h.doo.drop(P); h.doo.tracked.add(P); h.doo.upTo.set(P, 100); release(); await run2;
+  assert.equal(h.doo.upTo.get(P), 100, 'dropped and loaded again mid-repair: the old repair does not move the new mark');
+  // per client: sockets, watched coins (checked again after the awaits), new-coin lookups
+  for (let i = 0; i < 4; i++) h.doo.sockets.set({send() {}}, {ip: '1.2.3.4', pools: new Set(), cats: new Set()});
+  const r = h.doo.socket({headers: new Map([['upgrade', 'websocket'], ['cf-connecting-ip', '1.2.3.4']])});
+  assert.equal(r.status, 429); h.doo.sockets.clear();
+  const known = Array.from({length: 22}, (_, i) => '0x' + (i + 16).toString(16).padStart(2, '0').repeat(20));
+  for (const k of known) { h.doo.meta.set(k, {kind: 'v2'}); h.doo.tracked.add(k); }
+  const say = [], subA = {ip: '9.9.9.9', pools: new Set(), cats: new Set()}, subB = {ip: '9.9.9.9', pools: new Set(), cats: new Set()};
+  h.doo.sockets.set({send() {}}, subA); h.doo.sockets.set({send() {}}, subB);
+  await Promise.all([h.doo.subscribe(subA, known.slice(0, 15), o => say.push(o)), h.doo.subscribe(subB, known.slice(15, 22), o => say.push(o))]);
+  assert.equal(new Set([...subA.pools, ...subB.pools]).size, 20, 'one client watches at most 20 coins across its sockets, even in a burst');
+  assert.ok(say.some(o => /at most 20 coins watched from one viewer/.test(o.error)));
+  for (let i = 0; i < 10; i++) assert.equal(h.doo.lookup('5.5.5.5'), true);
+  assert.equal(h.doo.lookup('5.5.5.5'), false, 'the 11th new coin in a minute waits'); assert.equal(h.doo.lookup('6.6.6.6'), true, 'another client has its own budget');
+  assert.equal(h.doo.known(known[0]), true);
+  // a Cat wallet holding a token whose balanceOf reverts: that coin is unread, the rest are read
+  const BAD = '0x' + 'bd'.repeat(20);
+  const rev = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()},
+    {USAGE: {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, tokens: [BAD], positions: {}})}}, {fetchImpl: async (u, init) => Response.json(JSON.parse(init.body).map(c => {
+      if (c.method === 'eth_call' && c.params[0].to === BAD && c.params[0].data.startsWith('0x70a08231')) return {jsonrpc: '2.0', id: c.id, error: {message: 'execution reverted'}};
+      const res = c.method === 'eth_blockNumber' ? '0x10' : c.method === 'eth_getBalance' ? '0x' + (10n ** 18n).toString(16) : c.method === 'eth_getLogs' ? [] : c.params?.[0]?.data?.startsWith('0x313ce567') ? '0x' + w(18n) : '0x' + w(0n);
+      return {jsonrpc: '2.0', id: c.id, result: res}; }))});
+  await rev.ready;
+  const cat = await rev.catNow(3);
+  assert.ok(cat.unread.includes(BAD)); assert.equal(cat.positions.find(x => x.token === 'ETH').amount, 1);
+  // when each pool was last asked for is saved, so a restart does not make every pool look 6 hours idle
+  h.doo.used.set(P, 12345); await h.doo.persist(true);
+  assert.equal(h.store.get('used')[P], 12345);
+  // the index answering an error is a wait, not "no such pair"
+  h.doo.wanted.set('0x' + '6b'.repeat(20), {kind: 'v2', n: 5});
+  h.doo.fetch_ = async () => new Response('{"error":"rate"}', {status: 429});
+  await h.doo.resolve();
+  assert.equal(h.doo.wanted.get('0x' + '6b'.repeat(20)).retryAt, undefined); assert.ok(h.doo.resolveWait > 0);
+  // trending names at most 5,000 pools; a named pool takes an unnamed one's place, an unnamed one waits
+  h.doo.trend.clear();
+  for (let i = 0; i < 5000; i++) h.doo.trend.set('junk' + i, new Map([[0, [1, 0, null, null]]]));
+  h.doo.count('junk-new', 600, 0, null); assert.ok(!h.doo.trend.has('junk-new'));
+  h.doo.count(P, 600, 5, 1); assert.ok(h.doo.trend.has(P)); assert.equal(h.doo.trend.size, 5000);
 });
