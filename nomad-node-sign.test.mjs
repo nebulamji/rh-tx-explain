@@ -21,3 +21,41 @@ test('the sealed signer refuses missing revisions before reading a key', async (
   assert.equal(packet.headers['if-match'], revision);
   assert.match(packet.body.signature, /^0x[0-9a-f]{130}$/);
 });
+
+// Nomad sends no ETag (11-30). Without one the revision is the approved terms hash, "terms-<hash>", re-checked against a
+// fresh read just before signing, and no If-Match is sent. A real ETag, once Nomad sends one, is the only revision accepted.
+test('without an ETag the entry pins the terms hash, re-reads it, and sends no If-Match', async () => {
+  const {nomadRevision, realEtag} = await import('./outside-work.mjs');
+  const now = Date.now(), listing = 'check-one-proof';
+  const bounty = {id: listing, title: 'Check one receipt', brief: 'Read a receipt', state: 'open',
+    opens: new Date(now - 3000).toISOString(), closes: new Date(now + 300000).toISOString()};
+  const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
+  const revision = nomadRevision(null, row.termsHash);
+  assert.equal(revision, `"terms-${row.termsHash}"`);
+  assert.equal(realEtag(revision), false);
+  assert.equal(realEtag('"abc"'), true);
+  assert.equal(nomadRevision('"abc"', row.termsHash), '"abc"');
+  assert.equal(nomadRevision(null, 'not-a-hash'), null);
+  const pin = {listing, revision, termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture'};
+  const getKey = async () => '0'.repeat(63) + '1';
+  const packet = await prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}), clock: () => now, getKey});
+  assert.equal(packet.headers['if-match'], undefined);
+  assert.match(packet.body.signature, /^0x[0-9a-f]{130}$/);
+  // A changed bounty is refused even with no ETag: the fresh read's hash no longer matches the pin.
+  const changed = {...bounty, brief: 'Read two receipts'};
+  await assert.rejects(prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty: changed}), clock: () => now, getKey}), /revision|terms/);
+  // Once Nomad sends a real ETag, the synthetic pin no longer passes: the claim must re-read the real revision.
+  await assert.rejects(prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}, {headers: {etag: '"v2"'}}), clock: () => now, getKey}), /revision/);
+});
+
+test('an entry is never signed once the bounty has closed, even if it closed during the key read', async () => {
+  const {nomadRevision} = await import('./outside-work.mjs');
+  const now = Date.now(), listing = 'check-one-proof';
+  const bounty = {id: listing, title: 'Check one receipt', brief: 'Read a receipt', state: 'open',
+    opens: new Date(now - 3000).toISOString(), closes: new Date(now + 1000).toISOString()};
+  const [row] = await nomadRows(async () => Response.json({bounties: [bounty]}), now);
+  const pin = {listing, revision: nomadRevision(null, row.termsHash), termsHash: row.termsHash, registeredWallet: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', keyFile: 'fixture'};
+  let t = now;
+  const getKey = async () => { t = now + 5000; return '0'.repeat(63) + '1'; }; // the clock passes the close while the key is read
+  await assert.rejects(prepareNomadNodeEntry(pin, {fetcher: async () => Response.json({bounty}), clock: () => t, getKey}), /closed/);
+});

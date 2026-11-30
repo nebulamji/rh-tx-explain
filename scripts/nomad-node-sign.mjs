@@ -2,14 +2,14 @@ import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
-import {NOMAD, nomadRows} from '../outside-work.mjs';
+import {NOMAD, nomadRevision, nomadRows, realEtag} from '../outside-work.mjs';
 
 const slug = /^[a-z0-9-]{1,100}$/;
 const address = /^0x[0-9a-f]{40}$/i;
 const strongRevision = /^"[\x21\x23-\x7e]{1,200}"$/;
 
 async function readSealedKey(keyFile) {
-  const file = await open(keyFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(keyFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // a FIFO never blocks the read
   try {
     const metadata = await file.stat();
     if (!metadata.isFile() || (metadata.mode & 0o077) !== 0 || metadata.size > 128) throw Error('Invalid sealed wallet file.');
@@ -27,7 +27,7 @@ export async function prepareNomadNodeEntry({listing, termsHash, revision, regis
       !address.test(registeredWallet || '') || !keyFile) throw Error('Missing approved terms or registered wallet.');
   const url = NOMAD + '/api/bounties/' + listing;
   const latest = await fetcher(url, {redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000)});
-  if (!latest.ok || latest.headers.get('etag') !== revision) throw Error('The bounty revision could not be verified.');
+  if (!latest.ok || nomadRevision(latest.headers.get('etag'), termsHash) !== revision) throw Error('The bounty revision could not be verified.');
   const body = await latest.json();
   const [row] = await nomadRows(async () => Response.json({bounties: [body?.bounty]}), clock());
   if (row?.termsHash !== termsHash || row.url !== NOMAD + '/bounties/' + listing) throw Error('The approved terms changed.');
@@ -38,11 +38,13 @@ export async function prepareNomadNodeEntry({listing, termsHash, revision, regis
   try {
     const wallet = '0x' + Buffer.from(keccak_256(secp256k1.getPublicKey(bytes, false).slice(1))).subarray(-20).toString('hex');
     if (wallet !== registeredWallet.toLowerCase()) throw Error('The sealed wallet does not match the registered entrant.');
-    const at = clock(), message = Buffer.from(`Nomad bounty ${listing}: enter at ${at}`);
+    const at = clock();
+    if (!(Date.parse(row.closes) > at)) throw Error('The bounty closed before signing.'); // the key read can outlast the open window
+    const message = Buffer.from(`Nomad bounty ${listing}: enter at ${at}`);
     const digest = keccak_256(Buffer.concat([Buffer.from(`\x19Ethereum Signed Message:\n${message.length}`), message]));
     const signature = secp256k1.sign(digest, bytes, {lowS: true});
     return {
-      url: url + '/enter', method: 'POST', headers: {'if-match': revision, 'content-type': 'application/json'},
+      url: url + '/enter', method: 'POST', headers: {...(realEtag(revision) ? {'if-match': revision} : {}), 'content-type': 'application/json'},
       body: {wallet, at, signature: '0x' + signature.toCompactHex() + (27 + signature.recovery).toString(16)},
     };
   } finally {
