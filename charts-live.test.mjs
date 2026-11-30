@@ -141,8 +141,8 @@ test('track: history from the pool\'s own swaps, caught up to the live cursor, s
       if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + (Number(BigInt(p[0])) - 4000)).toString(16)};
       if (m === 'eth_getLogs') {
         const from = Number(BigInt(p[0].fromBlock));
-        if (from <= 4500) { h.doo.cursor = 5010; cursorMoves++; return [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 4500, 0)]; }
-        return [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(2e-4, 18, 6), 5005, 0)];
+        if (from <= 4500) { h.doo.cursor = 5010; cursorMoves++; return [v3log(WETH_POOL, -(10n ** 18n), 1000n * 10n ** 6n, spFor(1000, 18, 6), 4500, 0)]; }
+        return [v3log(WETH_POOL, -(10n ** 18n), 2000n * 10n ** 6n, spFor(2000, 18, 6), 5005, 0)];
       }
       return null;
     },
@@ -151,11 +151,11 @@ test('track: history from the pool\'s own swaps, caught up to the live cursor, s
   const h = harness(answer);
   await h.doo.ready;
   h.doo.cursor = 5000;
-  await h.doo.track(JAZZ_POOL);
-  assert.ok(h.doo.tracked.has(JAZZ_POOL));
-  const tr = h.doo.trades.get(JAZZ_POOL);
+  await h.doo.track(WETH_POOL);   // any pool but $JAZZ loads its last 24 h ($JAZZ loads from its pool's first block)
+  assert.ok(h.doo.tracked.has(WETH_POOL));
+  const tr = h.doo.trades.get(WETH_POOL);
   assert.equal(tr.length, 2, 'the history and the catch-up both landed, once each');
-  assert.ok(Math.abs(tr[1].price - 2e-4) / 2e-4 < 1e-6);
+  assert.ok(Math.abs(tr[1].price - 2000) / 2000 < 1e-6);
   assert.equal(cursorMoves, 1);
   assert.equal(h.doo.trend.size, 0, 'history never counts toward live trending');
 });
