@@ -1,5 +1,5 @@
 import {contestEffort} from './growth-contest.mjs';
-import {catInvites, normalizeEffort, scoreSeason, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, shareMessage} from './growth-loop.mjs';
+import {catInvites, normalizeEffort, scoreSeason, enrollEntrant, fileEffort, issueInvite, readSeason, recordConnection, resolveInvite, revokeInvite, SEASON, shareMessage} from './growth-loop.mjs';
 
 const HEADERS = {'content-type':'application/json; charset=utf-8', 'cache-control':'private, no-store',
   'referrer-policy':'no-referrer', 'x-content-type-options':'nosniff'};
@@ -49,7 +49,14 @@ const activeLanes = env => EFFORT_LANES.filter(lane => String(env.GROWTH_LANES |
 
 export async function growthRoute(req, env, deps) {
   const url = new URL(req.url);
-  if (env.GROWTH_LOOP !== '1' && !(env.GROWTH_CANARY === '1' && url.pathname === '/growth/canary')) {
+  const boardOnly = env.GROWTH_BOARD_ONLY === '1';
+  const feed = url.pathname === '/growth/season/1/feed';
+  const seasonRead = req.method === 'GET' && (url.pathname === '/growth/season/1' || (boardOnly && feed));
+  const canary = env.GROWTH_CANARY === '1' && url.pathname === '/growth/canary';
+  if (boardOnly && !canary && (!seasonRead || Date.now() < Date.parse(SEASON.opensAt))) {
+    return json({error:'Not found.'}, 404);
+  }
+  if (!boardOnly && env.GROWTH_LOOP !== '1' && !canary) {
     return json({error:'Not found.'}, 404);
   }
   if (SHARE_PATHS.has(url.pathname) && env.GROWTH_SHARE !== '1') return json({error:'Not found.'},404);
@@ -64,10 +71,10 @@ export async function growthRoute(req, env, deps) {
   return cors(await dispatch().catch(e => json({error:e.status ? e.message : 'Growth receipts are unavailable. Try again.'}, e.status || 503)));
 
   async function dispatch() {
-    if (req.method === 'GET' && url.pathname === '/growth/season/1') {
+    if (seasonRead) {
       const offset = Number(url.searchParams.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) return json({error:'Use a whole nonnegative offset.'}, 400);
-      const lanes = activeLanes(env);
+      const lanes = activeLanes(env).filter(lane => !boardOnly || lane !== 'invite');
       let rows = [], contestPending = false;
       if (lanes.includes('contest')) {
         try { rows = await contestEffort(db,env.GROWTH_ENTRANT_KEY); }
@@ -76,8 +83,11 @@ export async function growthRoute(req, env, deps) {
           contestPending = true;
         }
       }
-      return json({...await readSeason(db, offset, rows), activeLanes:contestPending ? lanes.filter(lane=>lane!=='contest') : lanes,
-        ...(contestPending ? {unavailableLanes:['contest']} : {})});
+      const available = contestPending ? lanes.filter(lane => lane !== 'contest') : lanes;
+      const score = await readSeason(db, offset, rows, {feed, lanes:boardOnly ? available : null});
+      const state = {activeLanes:available, ...(contestPending ? {unavailableLanes:['contest']} : {})};
+      if (feed) return json({season:score.season, receipts:score.decisions, next:score.next, ...state});
+      return json({...score, ...state});
     }
     if (req.method === 'OPTIONS' && ['/growth/share','/growth/resolve','/growth/revoke'].includes(url.pathname) && req.headers.get('origin') === CITY) {
       return new Response(null, {status:204, headers:{...HEADERS,'access-control-allow-methods':'POST', 'access-control-allow-headers':'content-type'}});
@@ -133,7 +143,7 @@ export async function growthRoute(req, env, deps) {
 // A connector service authenticates its already-verified completion. Plain MCP clients
 // can carry the invite alias but cannot claim credit by initializing or writing metadata.
 export async function acceptConnectorCompletion(req, message, url, env) {
-  if (env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1' || message.method !== 'initialize') return null;
+  if (env.GROWTH_BOARD_ONLY === '1' || env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1' || message.method !== 'initialize') return null;
   const handoff = url.searchParams.get('join');
   const event = message.params?._meta?.['newjazzcity/verified-connection'];
   if (!event || typeof event !== 'object' || !await trusted(req, env.GROWTH_CONNECTOR_SECRET)) return null;
@@ -144,7 +154,7 @@ export async function acceptConnectorCompletion(req, message, url, env) {
 }
 
 export async function growthRecord(env, cat) {
-  if (env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1') return {};
+  if (env.GROWTH_BOARD_ONLY === '1' || env.GROWTH_LOOP !== '1' || env.GROWTH_SHARE !== '1') return {};
   const [invites, calls] = await Promise.allSettled([
     catInvites(env.QDB, cat),
     env.QDB.prepare('SELECT n FROM njc_callouts WHERE cat=? AND scored_at IS NOT NULL ORDER BY n DESC LIMIT 50').bind(cat).all(),
