@@ -47,7 +47,7 @@ export async function findLaunchpad(rpc, coin) {
   const w = words(rec);
   if (w && w.length >= 9 && low(asAddr(w[0])) === low(coin))
     return {launchpad: 'pons', adapter: 1, target: PONS_ESCROW, quote: low(asAddr(w[4])), recipient: low(asAddr(w[3])),
-      move: splitter => ({to: PONS_FACTORY, data: S.ponsMove + aw(coin) + aw(splitter)}), note: 'Fees Pons already credited to the current recipient stay with it; claim them first.'};
+      move: splitter => ({to: PONS_FACTORY, data: S.ponsMove + aw(coin) + aw(splitter)}), note: 'Fees already credited to the current recipient stay with it; claim them first.'};
   const i = pools.findIndex(r => words(r)?.[0]);
   if (i >= 0) {
     const hook = RIPPLES_HOOKS[i], pid = pools[i], [cfg] = await rpc([call(hook, S.ripplesConfig + pid.slice(2))]), c = words(cfg);
@@ -89,7 +89,7 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, b
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
   const to = isAddr(payee) ? payee : from, lp = await findLaunchpad(rpc, coin);
   const pair = lp ? lp.quote : quote;
-  if (!isAddr(pair)) throw Error('Not a Pons, Ripples or FOBO coin: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
+  if (!isAddr(pair)) throw Error('No launch record from the $JAZZ launch venue, Ripples or FOBO: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
   const adapter = lp ? lp.adapter : 0, target = lp ? lp.target : ETH;
   const by = isAddr(bringer) ? low(bringer) : ZERO; // no bringer named: none is recorded, and the router pays that part to New Jazz City
   const createData = S.createV3 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target) + aw(by);

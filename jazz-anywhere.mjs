@@ -83,7 +83,7 @@ const PAY = {
 export async function creatorTaxBps(rpc) {
   const r = await rpc('eth_call', [{to: FACTORY, data: '0x3cf28b5a' + JAZZ.slice(2).padStart(64, '0')}, 'latest']);
   const w = i => (r || '').slice(2 + 64 * i, 2 + 64 * (i + 1));
-  if (low('0x' + w(0).slice(24)) !== JAZZ) throw new Error('the $JAZZ Pons record did not answer');
+  if (low('0x' + w(0).slice(24)) !== JAZZ) throw new Error('the $JAZZ launch record did not answer');
   return Number(BigInt('0x' + w(8)));
 }
 

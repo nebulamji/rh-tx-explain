@@ -29,3 +29,17 @@ test('the default list is the everyday tools; find_tool finds the rest and run_t
   const bad = (await mcp({method: 'tools/call', params: {name: 'cat_self', arguments: {cat: 9999}}})).result;
   assert.equal(bad.isError, true);
 });
+
+
+test('public MCP copy describes launch fees and launch plans in plain words', async () => {
+  const {tools} = (await mcp({method: 'tools/list'}, '?full=1&actions=on')).result;
+  assert.doesNotMatch(JSON.stringify(tools), /\bPons\b/);
+  assert.match(tools.find(t => t.name === 'agent_title').description, /launch creator fees/);
+  assert.match(tools.find(t => t.name === 'pons_launch').title, /Launch a coin on Robinhood Chain/);
+  assert.match(RAILS().find(r => r.rail === 'escrow releases and creator fees').assets, /launch creator fees/);
+  const docs = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
+  assert.doesNotMatch(docs, /\bPons\b/);
+  const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'pons staking'}}})).result.structuredContent.tools;
+  assert.ok(found.some(t => t.name === 'stake_kit_setup'));
+  assert.doesNotMatch(JSON.stringify(found), /\bPons\b/);
+});

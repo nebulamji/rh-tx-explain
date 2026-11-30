@@ -45,7 +45,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   if (!name) return refuse('name is the coin\'s name (1-64 characters).');
   if (!/^[A-Z0-9]{1,16}$/.test(symbol)) return refuse('symbol is 1-16 letters or digits.');
   const logo = clean(args.logo, 512);
-  if (!/^(https:\/\/|ipfs:\/\/)\S+$/.test(logo)) return refuse('logo is an https:// or ipfs:// link to the picture (Pons stores the link on chain).');
+  if (!/^(https:\/\/|ipfs:\/\/)\S+$/.test(logo)) return refuse('logo is an https:// or ipfs:// link to the picture (the launch stores the link on chain).');
   const pairName = String(args.pair || 'ETH').toUpperCase().replace(/^\$/, ''), pair = PAIRS[pairName];
   if (!pair) return refuse(`pair is ${Object.keys(PAIRS).join(', ')}.`);
   const feeTo = args.creatorFeeRecipient == null ? deployer : String(args.creatorFeeRecipient);
@@ -65,9 +65,9 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
     code = r[3].result; owner = r[4].result && r[4].result.length >= 66 ? '0x' + r[4].result.slice(26, 66) : null;
     feeCode = r[5].result; feeOwner = r[6].result && r[6].result.length >= 66 ? '0x' + r[6].result.slice(26, 66) : null;
   } catch (e) { return refuse('Robinhood Chain did not answer: ' + String(e.message).slice(0, 120), 'unavailable'); }
-  if (fee == null || !econ || econ.length < 66) return refuse('The Pons factory did not answer.', 'unavailable');
+  if (fee == null || !econ || econ.length < 66) return refuse('The launch factory did not answer.', 'unavailable');
   if (pairName !== 'ETH' && approved === false)
-    return refuse(`Pons has not approved ${pairName === 'JAZZ' ? '$JAZZ' : pairName} as a pair token (its factory answers PairTokenNotApproved). Pair with ETH or USDG today; ${pairName === 'JAZZ' ? '$JAZZ' : pairName} opens once Pons approves it.`, 'pair-not-approved');
+    return refuse(`The launch factory has not approved ${pairName === 'JAZZ' ? '$JAZZ' : pairName} as a pair token (its factory answers PairTokenNotApproved). Pair with ETH or USDG today; ${pairName === 'JAZZ' ? '$JAZZ' : pairName} opens once the factory approves it.`, 'pair-not-approved');
   const data = sel(LAUNCH) + encode({tuple: [PARAMS, 'uint', 'address']},
     [[name, symbol, logo, description, socials, feeTo, taxBps, 0, econ.slice(2, 66), salt], 0, pair]);
   // A Tokenbound (ERC-6551) wallet launches through execute(), sent by its owner: the factory then records the Cat's wallet as the deployer.
@@ -81,19 +81,19 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
     const ret = s.result; const tok = ret ? (isCatWallet ? '0x' + ret.slice(2 + 128 + 24, 2 + 128 + 64) : '0x' + ret.slice(26, 66)) : null;
     simulation = ret ? {ok: true, token: tok, note: 'simulated with the launch fee credited to the deployer; fund it before sending'} : {ok: false, error: String(s.error?.data || s.error?.message || 'reverted').slice(0, 160)};
   } catch (e) { simulation = {ok: null, error: 'not simulated: ' + String(e.message).slice(0, 120)}; }
-  // 11-27: a contract recipient alone can claim (claim() on the Pons fee escrow) and alone can move the stream
-  // (transferCreatorFeeRecipient); one that can't make those calls strands the fees until Pons's owner redirects them after a
+  // 11-27: a contract recipient alone can claim (claim() on the creator fee escrow) and alone can move the stream
+  // (transferCreatorFeeRecipient); one that can't make those calls strands the fees until the launch operator redirects them after a
   // 3-day timelock ($JAZZ's own splitter, 11-24). A JazzCat's ERC-6551 wallet can: its owner sends execute().
   const warnings = [];
   const feeIsContract = typeof feeCode === 'string' && feeCode.length > 2 && !feeCode.toLowerCase().startsWith('0xef0100');
   if (feeIsContract && !(feeOwner && !/^0x0{40}$/.test(feeOwner)))
-    warnings.push(`creatorFeeRecipient ${feeTo} is a contract. Only it can claim the fees (claim() on the Pons fee escrow) and only it can move them to a new recipient (transferCreatorFeeRecipient). If it can't make those calls, the fees are stuck until Pons's owner redirects them after a 3-day timelock.`);
+    warnings.push(`creatorFeeRecipient ${feeTo} is a contract. Only it can claim the fees (claim() on the creator fee escrow) and only it can move them to a new recipient (transferCreatorFeeRecipient). If it can't make those calls, the fees are stuck until the launch operator redirects them after a 3-day timelock.`);
   else if (feeIsContract) warnings.push(`creatorFeeRecipient ${feeTo} is a contract wallet owned by ${feeOwner}: the owner claims through it (execute()).`);
   else if (feeCode === undefined) warnings.push(`creatorFeeRecipient ${feeTo} could not be checked just now. Use a wallet you control.`);
-  return {schema: 'njc-pons-launch/v1', status: 'ready', chainId: 4663, network: 'Robinhood Chain', venue: 'Pons (v2)', pair: pairName,
+  return {schema: 'njc-pons-launch/v1', status: 'ready', chainId: 4663, network: 'Robinhood Chain', venue: 'Robinhood Chain launch factory', factory: PONS_FACTORY, pair: pairName,
     transaction: tx, deployer, ...(isCatWallet ? {via: `the deployer is an ERC-6551 wallet: its owner ${owner} sends execute(); the deployer must hold the ${Number(fee) / 1e18} ETH launch fee`} : {}),
     launchFeeWei: fee.toString(), predictedToken: simulation.ok ? simulation.token : null, simulation, salt: '0x' + salt.toLowerCase(),
-    fees: {to: feeTo, creatorTaxBps: taxBps, how: 'Per Pons\'s docs: the creator fee recipient gets 70% of Pons\'s 1% trade fee plus the creator tax, paid in the pair token, claimed from the Pons fee escrow by the recipient itself.'},
+    fees: {to: feeTo, creatorTaxBps: taxBps, how: 'The creator fee recipient gets 70% of the launch venue’s 1% trade fee plus the creator tax, paid in the pair token. The recipient claims it from the creator fee escrow.'},
     notes: ['No opening buy is included; buy after launch if you want to.', 'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'New Jazz City never signs or holds funds.'],
     ...(warnings.length ? {warnings} : {}),
     execution: false, custody: false};
@@ -104,8 +104,8 @@ function execData(fee, inner) {
   return addrWord(PONS_FACTORY) + word(fee) + word(128) + word(0) + word(b) + padded;
 }
 
-export const PONS_TOOL = {name: 'pons_launch', title: 'Launch a coin on Pons, Robinhood Chain (unsigned plan)',
-  description: 'Free. Prepares a coin launch on Pons v2 (Robinhood Chain) for your own wallet, or for a JazzCat\'s own ERC-6551 wallet (then it returns the Cat wallet\'s execute() for its owner to send, and the Cat\'s wallet is the deployer on chain). Paired with ETH or USDG; $JAZZ is refused until Pons approves it as a pair token. Read live from the Pons factory (launch fee, pair, economics) and simulated. No opening buy. New Jazz City never signs or holds funds.',
+export const PONS_TOOL = {name: 'pons_launch', title: 'Launch a coin on Robinhood Chain (unsigned plan)',
+  description: 'Free. Prepares a coin launch on Robinhood Chain for your own wallet, or for a JazzCat\'s own ERC-6551 wallet (then it returns the Cat wallet\'s execute() for its owner to send, and the Cat\'s wallet is the deployer on chain). Pair with ETH or USDG. The factory must approve $JAZZ before it can be used as a pair token. Read live from the launch factory (launch fee, pair, economics) and simulated. No opening buy. New Jazz City never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     deployer: {type: 'string', description: 'the 0x wallet that launches: yours, or a JazzCat\'s ERC-6551 wallet'}, name: {type: 'string'}, symbol: {type: 'string'},
     logo: {type: 'string', description: 'https:// or ipfs:// link to the picture'}, description: {type: 'string'},

@@ -105,7 +105,7 @@ test('pons_launch: warns when creatorFeeRecipient is a contract with no owner; r
     return new Response(JSON.stringify(res.map((x, i) => calls[i].method === 'eth_getCode' && String(calls[i].params[0]).toLowerCase() === SPLITTER ? {...x, result: '0x6080'} : x)), {status: 200});
   };
   const r = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: SPLITTER}, {fetcher: f});
-  assert.equal(r.status, 'ready'); assert.match(r.warnings.join(' '), /stuck until Pons's owner/);
+  assert.equal(r.status, 'ready'); assert.match(r.warnings.join(' '), /stuck until the launch operator/);
   const plain = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
   assert.equal(plain.warnings, undefined);
   const bad = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: '0x14791c5aa6232334056f66ec273ee1e26fe6806e'}, {fetcher: rhFetch()});

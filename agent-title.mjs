@@ -9,7 +9,7 @@ const SITE = 'https://newjazzcity.pages.dev';
 // that read fails, the stored one comes back marked stale with a warning, never passed off as current.
 export const TITLE_MAX_AGE_MIN = 360;
 export const AGENT_TITLE_TOOL = {name: 'agent_title', title: 'Read the title of any AI agent on Robinhood Chain',
-  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, Pons creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
+  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, launch creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
   inputSchema: {type: 'object', properties: {id: {type: 'integer', minimum: 1}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 
 export async function readCapped(r, cap = 131072) {
@@ -75,6 +75,10 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     ? readDeadline(1500, signal => brainchainRecordForAgent(id, data.card, (url, options) => fetcher(url, {...options, signal})))
     : brainchainRecordForAgent(id, data.card, fetcher);
   const brainchain = byId && data.card ? await readBrainchain().catch(() => null) : null;
+  if (byId && Array.isArray(data.lines)) {
+    data = {...data, lines: data.lines.map(line => typeof line === 'string'
+      ? line.replace(/^Pons creator fees\b/, 'Launch creator fees') : line)};
+  }
   const incomplete = data.complete === false || data.verdict === 'INCOMPLETE';
   return {...(freshness?.stale ? {stale: true, warning: freshness.warning, next: {do: 'Retry agent_title before relying on the stored title.'}} : {}), ...data, ...(incomplete ? {partial: true, next: {do: 'The title is incomplete. Retry agent_title before relying on its wallet or control.'}} : {}), ...(byAddr ? {next: data.agents.length ? {do: 'Choose an agent ID from the list and call agent_title with that id.'} : {do: 'Check the wallet address and chain. If you only need open work, call jobs_board.'}} : {}), ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${SITE}/title/${id}` : `${SITE}/title/${address}`};
 }

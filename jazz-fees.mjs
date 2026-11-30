@@ -83,12 +83,12 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
   const recv = n(received), toH = n(toHolders), hBps = n(holderBps), bBps = n(builderBps);
   let price = null;
   if (quote) { try { const q = await quote(); if (q?.tokensOut) { const per = Number(BigInt(q.tokensOut) / 10n ** 12n) / 1e6;
-    price = {jazzPerUsdg: per, usdgPerJazz: per ? 1 / per : null, impliedFdvUsdg: per ? Math.round(1e9 / per) : null, source: 'native Pons V2 curve quote for 1 USDG, after base fee and creator tax; FDV assumes the 1,000,000,000 supply'}; } } catch {} }
+    price = {jazzPerUsdg: per, usdgPerJazz: per ? 1 / per : null, impliedFdvUsdg: per ? Math.round(1e9 / per) : null, source: 'native launch curve quote for 1 USDG, after base fee and creator tax; FDV assumes the 1,000,000,000 supply'}; } } catch {} }
   const u = v => v == null ? null : usd(v);
   return {schema: 'njc-jazz-fees/v2', observedAt: new Date(clock()).toISOString(), chainId: 4663, asOfBlock: Number(latest),
     token: JAZZ, curveContract: JAZZ_CURVE, feeEscrow: PONS_FEE_ESCROW, creatorTaxBps: CREATOR_TAX_BPS,
     creatorTax: {creditedUsdg: usd(credited), taxToEscrowUsdg: usd(taxed), ponsShareUsdg: usd(taxed > credited ? taxed - credited : 0n), sweeps: tax.length,
-      note: 'credited is what the Pons fee escrow credited to $JAZZ\'s creator-fee recipient (the City wallet before the switch, the splitter after). taxToEscrow is all creator tax the curve swept to the escrow, including Pons\'s protocol share. Pons sweeps in batches, so sweeps are not trades.'},
+      note: 'credited is what the creator fee escrow credited to $JAZZ\'s creator-fee recipient (the City wallet before the switch, the splitter after). taxToEscrow is all creator tax the curve swept to the escrow, including the venue’s protocol share. The curve sweeps in batches, so sweeps are not trades.'},
     route: {
       recipientNow, recipientIsSplitter: recipientNow == null ? null : recipientNow === JAZZ_SPLITTER,
       legacy: {recipient: city.toLowerCase(), creditedUsdg: usd(creditedCity), claimedUsdg: usd(claimed), waitingAtEscrowUsdg: u(n(waitCity)),
