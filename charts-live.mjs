@@ -755,6 +755,21 @@ export class ChartsLive {
     for (const [ws, sub] of this.sockets) if (sub.pools.has(pool)) { try { ws.send(s); } catch { this.sockets.delete(ws); } }
   }
 
+  // New paper fills go out once each, oldest first. The high-water mark (the newest fill already sent) is kept in storage, so
+  // a restarted or evicted object never replays old fills as new: on its very first read it only records where the feed is.
+  async paperPush(env) {
+    const {items} = await paperEvents(env, 200);   // newest first
+    if (this.paperHw === undefined) this.paperHw = (await this.ctx.storage.get('paper:hw')) ?? null;
+    if (!items.length) return;
+    const hw = this.paperHw, top = {at: items[0].at, hash: items[0].hash};
+    if (!hw) { this.paperHw = top; await this.ctx.storage.put('paper:hw', top); return; }
+    const i = items.findIndex(x => x.hash === hw.hash);
+    const fresh = (i >= 0 ? items.slice(0, i) : items.filter(x => x.at && x.at > hw.at)).reverse();
+    if (!fresh.length) return;
+    this.paperHw = top; await this.ctx.storage.put('paper:hw', top);
+    for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
+  }
+
   async pushPeriodic() {
     const t = this.now();
     if (t - (this.lastTrend || 0) < 15_000) return;
@@ -764,13 +779,7 @@ export class ChartsLive {
     // Paper autoportfolio fills (the box writes them to KV): new ones go to viewers who asked, once a minute at most.
     if ([...this.sockets.values()].some(sub => sub.paper) && t - (this.lastPaper || 0) >= 60_000) {
       this.lastPaper = t;
-      paperEvents(this.env, 200).then(({items}) => {
-        this.paperSeen ??= new Set();
-        const fresh = items.filter(x => x.hash && !this.paperSeen.has(x.hash)).reverse();
-        for (const x of fresh) this.paperSeen.add(x.hash);
-        if (this.paperSeen.size > 1000) this.paperSeen = new Set([...this.paperSeen].slice(-500));
-        for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
-      }).catch(() => {});
+      if (!this.paperBusy) { this.paperBusy = true; this.paperPush(this.env).catch(() => {}).finally(() => { this.paperBusy = false; }); }
     }
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
@@ -894,7 +903,7 @@ export class ChartsLive {
         return json({seq: this.feedSeq, next, liveSince: this.since, items,
           note: 'New sealed rounds, reveals and settlements on Call Book v3, every Cat and every agent (house rounds marked). Outcomes only: a call\'s asset and direction are its Cat\'s strategy and are never listed. Paper results. Not financial advice.'});
       }
-      if (path === '/charts/paper') return json(await paperEvents(this.env, Math.min(200, Number(q.get('limit')) || 50)));   // the City's paper autoportfolio fills
+      if (path === '/charts/paper') return json(await paperEvents(this.env, q.get('limit')));   // the City's paper autoportfolio fills
       if (path === '/charts/calls/rank') {
         const r = this.env.USAGE ? await this.env.USAGE.get('calls:ranking', 'json').catch(() => null) : null;
         return r ? json(r) : json({error: 'the ranking is not published yet'}, 503);

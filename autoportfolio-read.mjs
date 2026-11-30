@@ -21,12 +21,18 @@ export async function paperRecord(env, n) {
   if (!v || Number(v.cat) !== Number(n) || v.paper !== true) return null;
   const positions = Object.fromEntries(Object.entries(v.book?.positions || {}).filter(([a]) => ADDR.test(a))
     .map(([a, p]) => [a, {amount: num(p?.amount), costUsdg: num(p?.cost)}]));
+  // Only the current holder's era: on a sale the record resets for the buyer, so receipts stamped with an earlier control
+  // era (and everything before them) are not this holder's.
+  const all = Array.isArray(v.receipts) ? v.receipts : [], era = v.book?.epoch;
+  let from = 0;
+  if (era) for (let i = all.length - 1; i >= 0; i--) if (all[i]?.epoch && all[i].epoch !== era) { from = i + 1; break; }
   return {paper: true, label: PAPER_LABEL, positions, realizedUsdg: num(v.book?.realizedUsdg) ?? 0,
-    recent: (v.receipts || []).slice(-20).map(paperRow).filter(Boolean).reverse()};
+    recent: all.slice(from).slice(-20).map(paperRow).filter(Boolean).reverse()};
 }
 
-export async function paperEvents(env, limit = 50) {
+export async function paperEvents(env, limit) {
+  const want = Math.trunc(Number(limit)), n = want >= 1 ? Math.min(200, want) : 50;   // 1..200; missing, zero, negative or junk = 50
   const v = env?.USAGE ? await env.USAGE.get('autoportfolio:events', 'json').catch(() => null) : null;
   const items = (v?.paper === true && Array.isArray(v.events) ? v.events : []).map(paperRow).filter(r => r && r.kind === 'paper-fill');
-  return {paper: true, label: PAPER_LABEL, items: items.slice(-Math.min(200, limit)).reverse()};
+  return {paper: true, label: PAPER_LABEL, items: items.slice(-n).reverse()};
 }
