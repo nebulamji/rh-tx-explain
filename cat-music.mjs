@@ -303,6 +303,9 @@ export async function finishMusic(deps) {
   } catch {
     // The shared claim table is created on the first payment. No pending claims exist before then.
   }
+  // Settlement starts only after claim linking succeeds, so a stale unlinked order never reached it.
+  await deps.db.prepare(`DELETE FROM cat_music_jobs WHERE state IN ('paying','unknown')
+    AND claim_id IS NULL AND payment IS NULL AND started<?`).bind(deps.now()-600_000).run();
   await deps.db.prepare(`UPDATE cat_music_jobs SET state='unknown'
     WHERE (state='paying' AND started<?) OR (state='sending' AND checked<?)`)
     .bind(deps.now() - 600_000,deps.now() - 600_000).run();

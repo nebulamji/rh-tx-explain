@@ -2919,8 +2919,8 @@ async function routeRequest(req, env, ctx) {
           }, {db: deps.db}, async (claim, authorization) => {
             const current = await ownerEpochOf(cat).catch(() => null);
             if (!current || !sameHands(owner, current)) throw Error('The Cat’s holder could not be rechecked. Ask for a new quote.');
-            const [head] = await deps.rpc([['eth_blockNumber', []]]);
-            const block = Number.parseInt(head, 16);
+            const [head] = await deps.rpc([['eth_getBlockByNumber', ['finalized', false]]]);
+            const block = Number.parseInt(head?.number, 16);
             if (!Number.isSafeInteger(block) || block < 1) throw Error('The City could not verify the payment starting block. Try again.');
             const linked = await deps.db.prepare(`UPDATE cat_music_jobs SET claim_id=?,auth_nonce=?,auth_recipient=?,auth_expires=?,scan_block=?
               WHERE id=? AND cat=? AND state='paying'`)

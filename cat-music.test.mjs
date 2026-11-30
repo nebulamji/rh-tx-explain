@@ -212,7 +212,7 @@ test('Worker checkout refuses mismatched payers, retries explicit refusals and n
     if (url.pathname.startsWith('/api/v2/')) return deps.fetch(target,options);
     const body = JSON.parse(options.body);
     return Response.json(body.map(r => ({jsonrpc:'2.0',id:r.id,result:
-      r.method === 'eth_blockNumber' ? '0xaa' : r.params[0].data.startsWith('0x6352211e') ? '0x' + address.slice(2).padStart(64,'0') : '0x' + '7'.padStart(64,'0')})));
+      r.method === 'eth_getBlockByNumber' ? {number:'0xaa'} : r.params[0].data.startsWith('0x6352211e') ? '0x' + address.slice(2).padStart(64,'0') : '0x' + '7'.padStart(64,'0')})));
   });
   const quote = async () => {
     const body = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'cat_music',arguments:{cat:1,brief}}};
@@ -394,5 +394,18 @@ test('finalized absence through expiry releases the reservation without starting
   finalizedTime++;
   await finishMusic(deps);
   assert.equal(received.length,0);
+  assert.equal((await buy(await quote())).status,'rendering');
+});
+
+
+test('cron releases a stale reservation only if no settlement claim could have started', async t => {
+  const {deps,quote,buy,advance} = fixture(t,4980);
+  const q = await quote();
+  const interrupted = await buy(q,{charge:async () => {throw Error('interrupted before linking payment claim');}});
+  assert.equal(interrupted.status,'unknown');
+  await assert.rejects(buy(await quote()),/total spending limit/);
+  advance(601_000);
+  await finishMusic(deps);
+  await assert.rejects(musicStatus('1',q.job,deps,origin),{status:404});
   assert.equal((await buy(await quote())).status,'rendering');
 });
