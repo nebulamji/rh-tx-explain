@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {bucket, etOffset, decodeSwap, trade, price01, fold, interp, lookalike, trendRow, sides, ChartsLive, chartsRoute,
+  TOPIC, PM, USDG, WETH, JAZZ, JAZZ_POOL, WETH_POOL} from './charts-live.mjs';
+
+const w = v => (v < 0n ? (1n << 256n) + v : v).toString(16).padStart(64, '0');
+const data = (...xs) => '0x' + xs.map(x => w(BigInt(x))).join('');
+const Q96 = 2n ** 96n;
+const spFor = (price, d0, d1) => BigInt(Math.round(Math.sqrt(price / 10 ** (d0 - d1)) * 2 ** 48)) * 2n ** 48n;// sqrt(p)·2^96
+const JAZZ_META = {kind: 'v4', token0: JAZZ, token1: USDG, dec0: 18, dec1: 6, sym0: 'JAZZ', sym1: 'USDG'};
+const WETH_META = {kind: 'v3', token0: WETH, token1: USDG, dec0: 18, dec1: 6, sym0: 'WETH', sym1: 'USDG'};
+const v4log = (pool, a0, a1, sp, block = 100, li = 0) => ({topics: [TOPIC.v4, pool, '0x' + '0'.repeat(64)], address: PM, data: data(a0, a1, sp, 1, 0, 0), blockNumber: '0x' + block.toString(16), logIndex: '0x' + li.toString(16), transactionHash: '0x' + 'ab'.repeat(32)});
+const v3log = (pool, a0, a1, sp, block = 100, li = 1) => ({topics: [TOPIC.v3, '0x' + '0'.repeat(64), '0x' + '0'.repeat(64)], address: pool, data: data(a0, a1, sp, 1, 0), blockNumber: '0x' + block.toString(16), logIndex: '0x' + li.toString(16), transactionHash: '0x' + 'cd'.repeat(32)});
+
+test('New York day candles: 1d starts at midnight ET, 6h at midnight/6/noon/6 ET; small frames are plain multiples', () => {
+  const t = Date.UTC(2026, 11, 1, 12, 34, 56) / 1000;
+  assert.equal(etOffset(t), -18000);
+  assert.equal(bucket(t, '1d'), Date.UTC(2026, 11, 1, 5) / 1000);
+  assert.equal(bucket(t, '6h'), Date.UTC(2026, 11, 1, 11) / 1000);
+  assert.equal(bucket(t, '12h'), Date.UTC(2026, 11, 1, 5) / 1000);
+  assert.equal(bucket(t, '5m'), Date.UTC(2026, 11, 1, 12, 30) / 1000);
+  assert.equal(bucket(t, '1m'), Date.UTC(2026, 11, 1, 12, 34) / 1000);
+  assert.equal(etOffset(Date.UTC(2026, 6, 1) / 1000), -14400);
+});
+
+test('v4 $JAZZ buy: trader side, price from sqrtPrice, USD volume', () => {
+  const s = decodeSwap(v4log(JAZZ_POOL, 10n ** 18n * 1000n, -100_000n, spFor(1e-4, 18, 6)));
+  assert.equal(s.pool, JAZZ_POOL);
+  const x = trade(JAZZ_META, s, null);
+  assert.ok(Math.abs(x.price - 1e-4) / 1e-4 < 1e-6);
+  assert.equal(x.side, 'buy'); assert.equal(x.amount, 1000); assert.equal(x.usd, 0.1); assert.equal(x.token, JAZZ);
+});
+
+test('v3 WETH/USDG: pool-side amounts flip to the trader; WETH is the coin, USDG the unit', () => {
+  const s = decodeSwap(v3log(WETH_POOL, -(10n ** 18n), 1638n * 10n ** 6n, spFor(1638, 18, 6)));
+  assert.deepEqual(sides(WETH_META), {base: 0, quote: 1});
+  const x = trade(WETH_META, s, null);
+  assert.ok(Math.abs(x.price - 1638) < 1e-6); assert.equal(x.side, 'buy'); assert.equal(x.usd, 1638);
+});
+
+test('v2 coin/WETH sell priced through ETH', () => {
+  const coin = '0x0000000000000000000000000000000000000001';// below WETH: token0
+  const m = {kind: 'v2', token0: coin, token1: WETH, dec0: 18, dec1: 18, sym0: 'COIN', sym1: 'WETH'};
+  const log = {topics: [TOPIC.v2, '0x' + '0'.repeat(64), '0x' + '0'.repeat(64)], address: '0x' + '22'.repeat(20), data: data(5000n * 10n ** 18n, 0, 0, 10n ** 18n), blockNumber: '0x1', logIndex: '0x0', transactionHash: '0x' + '11'.repeat(32)};
+  const x = trade(m, decodeSwap(log), 2000);
+  assert.ok(Math.abs(x.price - 0.4) < 1e-12); assert.equal(x.side, 'sell'); assert.equal(x.usd, 2000); assert.equal(x.amount, 5000);
+  assert.equal(trade(m, decodeSwap(log), null), null, 'a WETH pair with no ETH price yet is not priced');
+});
+
+test('fold: same candle updates, new candle opens, an older trade only widens its own candle, keep trims', () => {
+  const l = [];
+  fold(l, 60, 1, 10, 3); fold(l, 60, 3, 5, 3); fold(l, 60, 2, 1, 3);
+  assert.deepEqual(l, [[60, 1, 3, 1, 2, 16, 3]]);
+  fold(l, 120, 5, 1, 3); fold(l, 60, 0.5, 1, 3);
+  assert.deepEqual(l[0], [60, 1, 3, 0.5, 2, 17, 4]);
+  fold(l, 180, 1, 1, 3); fold(l, 240, 1, 1, 3);
+  assert.equal(l.length, 3); assert.equal(l[0][0], 120);
+});
+
+test('interp, look-alikes, trending window', () => {
+  const at = interp([[100, 1000], [200, 1100]]);
+  assert.equal(at(150), 1050); assert.equal(at(50), 1000); assert.equal(at(300), 1100);
+  assert.equal(lookalike('USDG', '0x' + '99'.repeat(20)), true); assert.equal(lookalike('USDG', USDG), false); assert.equal(lookalike('PEPE', '0x' + '99'.repeat(20)), false);
+  const b = new Map([[0, [2, 10, 1, 1.5]], [3600, [1, 5, 2, 2]]]);
+  assert.deepEqual(trendRow(b, 3700, 3600), {swaps: 3, volumeUsd: 15, price: 2, changePct: 100}, 'a 5-minute bucket overlapping the window edge counts');
+  assert.deepEqual(trendRow(b, 4000, 3600), {swaps: 1, volumeUsd: 5, price: 2, changePct: 0});
+  const r = trendRow(b, 3700, 86400);
+  assert.equal(r.swaps, 3); assert.equal(r.volumeUsd, 15); assert.equal(r.changePct, 100);
+});
+
+function harness(answer) {
+  const store = new Map();
+  const storage = {get: async k => (Array.isArray(k) ? new Map(k.filter(x => store.has(x)).map(x => [x, store.get(x)])) : store.get(k)),
+    put: async o => { for (const [k, v] of Object.entries(o)) store.set(k, structuredClone(v)); }, getAlarm: async () => null, setAlarm: async () => {}};
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push(url);
+    if (String(url).includes('dexscreener')) return Response.json(answer.dex(url));
+    const body = JSON.parse(init.body);
+    return Response.json(body.map(c => ({jsonrpc: '2.0', id: c.id, result: answer.rpc(c.method, c.params)})));
+  };
+  let now = Date.UTC(2026, 11, 1, 15) ;
+  const doo = new ChartsLive({storage, blockConcurrencyWhile: f => f()}, {USAGE: {get: async () => null}}, {fetchImpl, now: () => now});
+  return {doo, store, calls, tick: ms => { now += ms; }};
+}
+
+test('a live tick: every swap counted for trending, tracked pools get candles and trades, unknown pools queue for naming', async () => {
+  const UNKNOWN = '0x' + '77'.repeat(32), T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const answer = {
+    rpc: (m, p) => {
+      if (m === 'eth_blockNumber') return '0x' + (1100).toString(16);
+      if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (p[0] === '0x' + (1081).toString(16) ? T0 : T0 + 19).toString(16)};
+      if (m === 'eth_getLogs') {
+        if (p[0].address === PM) return [v4log(JAZZ_POOL, 10n ** 18n * 1000n, -100_000n, spFor(1e-4, 18, 6), 1090, 0), v4log(UNKNOWN, 5n, -5n, spFor(1, 18, 18), 1091, 0)];
+        if (p[0].topics[0] === TOPIC.v3) return [v3log(WETH_POOL, -(10n ** 18n), 1638n * 10n ** 6n, spFor(1638, 18, 6), 1095, 1)];
+        return [];
+      }
+      if (m === 'eth_call') return '0x' + w(18n);
+      return null;
+    },
+    dex: () => ({pairs: [{pairAddress: UNKNOWN, baseToken: {address: '0x' + '33'.repeat(20), symbol: 'NEW'}, quoteToken: {address: WETH, symbol: 'WETH'}}]}),
+  };
+  const h = harness(answer);
+  await h.doo.ready;
+  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {});
+  await h.doo.tick();
+  assert.equal(h.doo.cursor, 1100);
+  assert.ok(Math.abs(h.doo.ethUsd - 1638) < 1e-6);
+  const c = h.doo.candles.get(JAZZ_POOL)['1m'];
+  assert.equal(c.length, 1); assert.equal(c[0][6], 1); assert.equal(c[0][5], 0.1);
+  assert.equal(h.doo.trades.get(JAZZ_POOL).length, 1);
+  assert.equal(h.doo.trend.size, 3, 'all three pools counted, named or not');
+  assert.ok(h.doo.meta.get(UNKNOWN), 'the unknown pool was named through DexScreener in the same tick');
+  assert.deepEqual([h.doo.meta.get(UNKNOWN).sym0, h.doo.meta.get(UNKNOWN).sym1], ['WETH', 'NEW'], 'token0 is the lower address');
+  const rows = h.doo.trending(3600, 10);
+  assert.deepEqual(rows.map(r => r.symbol), ['JAZZ'], 'WETH is the unit, not a trending coin; the new pool had no priced trade yet');
+});
+
+test('routes: bad input is refused before any read; status answers', async () => {
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const get = async p => (await h.doo.fetch(new Request('https://x.test' + p)));
+  assert.equal((await get('/charts/candles?token=nope')).status, 400);
+  assert.equal((await get(`/charts/candles?token=${USDG}`)).status, 400);
+  assert.equal((await get(`/charts/candles?pool=${JAZZ_POOL}&tf=2m`)).status, 400, 'a bad timeframe is refused before anything loads');
+  assert.equal((await get('/charts/trending?window=7d')).status, 400);
+  assert.equal((await get('/charts/cat/0')).status, 404);
+  assert.equal((await get('/charts/live')).status, 426);
+  const st = await (await get('/charts/status')).json();
+  assert.equal(st.viewers, 0);
+  assert.equal((await chartsRoute(new Request('https://x.test/charts/status'), {})).status, 404, 'no binding = switched off');
+  assert.equal((await chartsRoute(new Request('https://x.test/charts/status', {method: 'POST'}), {CHARTS_LIVE: {}})).status, 405);
+});
+
+test('track: history from the pool\'s own swaps, caught up to the live cursor, switched on once', async () => {
+  const T0 = Date.UTC(2026, 11, 1, 14) / 1000;
+  let cursorMoves = 0;
+  const answer = {
+    rpc: (m, p) => {
+      if (m === 'eth_blockNumber') return '0x' + (5000).toString(16);
+      if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + (Number(BigInt(p[0])) - 4000)).toString(16)};
+      if (m === 'eth_getLogs') {
+        const from = Number(BigInt(p[0].fromBlock));
+        if (from <= 4500) { h.doo.cursor = 5010; cursorMoves++; return [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(1e-4, 18, 6), 4500, 0)]; }
+        return [v4log(JAZZ_POOL, 10n ** 18n, -100n, spFor(2e-4, 18, 6), 5005, 0)];
+      }
+      return null;
+    },
+    dex: () => ({pairs: []}),
+  };
+  const h = harness(answer);
+  await h.doo.ready;
+  h.doo.cursor = 5000;
+  await h.doo.track(JAZZ_POOL);
+  assert.ok(h.doo.tracked.has(JAZZ_POOL));
+  const tr = h.doo.trades.get(JAZZ_POOL);
+  assert.equal(tr.length, 2, 'the history and the catch-up both landed, once each');
+  assert.ok(Math.abs(tr[1].price - 2e-4) / 2e-4 < 1e-6);
+  assert.equal(cursorMoves, 1);
+  assert.equal(h.doo.trend.size, 0, 'history never counts toward live trending');
+});

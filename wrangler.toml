@@ -53,3 +53,12 @@ class_name = "CityLive"
 [[migrations]]
 tag = "city-live-v1"
 new_sqlite_classes = ["CityLive"]
+
+# Live charts (charts-live.mjs): one object reads every Robinhood Chain swap while anyone is watching. Read only.
+[[durable_objects.bindings]]
+name = "CHARTS_LIVE"
+class_name = "ChartsLive"
+
+[[migrations]]
+tag = "charts-live-v1"
+new_sqlite_classes = ["ChartsLive"]
