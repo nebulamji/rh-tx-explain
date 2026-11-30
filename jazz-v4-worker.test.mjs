@@ -24,7 +24,7 @@ globalThis.fetch = async (url, init = {}) => {
     const result = qhooks === 'no-route' ? {isError: true, content: [{type: 'text', text: 'No route for this token right now.'}]} : {content: [{type: 'text', text: 'x'}]};
     return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result}), {status: 200, headers: {'content-type': 'application/json'}});
   }
-  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : c.method === 'eth_blockNumber' ? '0x786c2f2' : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
+  const one = c => { const r = c.method === 'eth_call' ? ethCall(c.params) : c.method === 'eth_getBlockByNumber' ? {number: '0x786c2f2', hash: '0x' + 'ef'.repeat(32)} : null; return r == null ? {jsonrpc: '2.0', id: c.id, error: {code: -32000, message: 'unavailable'}} : {jsonrpc: '2.0', id: c.id, result: r}; };
   if (Array.isArray(body)) return new Response(JSON.stringify(body.map(one)), {status: 200});
   if (body?.method) return new Response(JSON.stringify(one(body)), {status: 200});
   return new Response('offline', {status: 404});
@@ -40,7 +40,7 @@ test('no QHooks route: buy_jazz answers with the direct USDG plan on $JAZZ\'s ow
   assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300));
   assert.equal(qhooksCalls, 1, 'QHooks was asked first and said no route (Codex c3fbc47 P3)');
   const p = r.structuredContent;
-  assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.inputCurrency, 'USDG'); assert.equal(p.transactions.length, 3); assert.equal(p.quote.block, '0x786c2f2');
+  assert.equal(p.route, 'uniswap-v4-direct'); assert.equal(p.inputCurrency, 'USDG'); assert.equal(p.transactions.length, 3); assert.deepEqual(p.quote.block, {number: '0x786c2f2', hash: '0x' + 'ef'.repeat(32)});
   assert.equal(p.transactions[2].to, ROUTER); assert.match(p.inPlainWords, /Pons's pool hook takes about/);
   assert.doesNotMatch(r.content[0].text, /QHooks|no route|outage/i, 'no public mention of the other route');
 });

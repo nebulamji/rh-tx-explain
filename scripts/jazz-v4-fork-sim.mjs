@@ -9,7 +9,7 @@ let id = 0;
 const rpc = async (method, params) => { const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: ++id, method, params})}); const j = await r.json(); if (j.error) throw Error(method + ': ' + JSON.stringify(j.error)); return j.result; };
 assert.equal(parseInt(await rpc('eth_chainId', []), 16), 4663, 'a fork of Robinhood Chain');
 const call = (to, data, block = 'latest') => rpc('eth_call', [{to, data}, block]);
-const blockNumber = () => rpc('eth_blockNumber', []);
+const blockNumber = async () => { const b = await rpc('eth_getBlockByNumber', ['latest', false]); return {blockHash: b.hash, number: b.number}; };
 const bal = async (token, who) => BigInt(await call(token, '0x70a08231' + who.slice(2).padStart(64, '0')));
 const send = async (from, t) => {
   const h = await rpc('eth_sendTransaction', [{from, to: t.to, data: t.data, value: t.value, gas: '0x7a1200'}]);

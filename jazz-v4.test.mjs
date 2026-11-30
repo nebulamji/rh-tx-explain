@@ -43,6 +43,9 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
   assert.equal(p.signed, false); assert.equal(p.broadcast, false); assert.equal(p.execution, false);
   assert.ok(log.every(x => [V4_QUOTER, STATE_VIEW].includes(x.to)), 'reads only the quoter and StateView');
   assert.ok(log.length === 3 && log.every(x => x.block === '0x786c2f2'), 'every read at one block (Codex c3fbc47 P2)'); assert.equal(p.quote.block, '0x786c2f2'); assert.equal(p.quote.feeIsEstimate, true);
+  const H = '0x' + 'cd'.repeat(32), byHash = [];
+  const ph = await jazzBuyV4({usdgAtoms: 5_000_000n, trader: T}, {call: stubCall(byHash), blockNumber: async () => ({blockHash: H, number: '0x786c2f2'}), now: () => NOW});
+  assert.ok(byHash.every(x => x.block?.blockHash === H), 'pinned by hash when the reader gives one (Codex 342aba3 P2)'); assert.deepEqual(ph.quote.block, {number: '0x786c2f2', hash: H});
   assert.match(a.what, /USDG is 0x5fc5360d0400a0fd4f2af552add042d716f1d168 on Robinhood Chain: fake USDG tokens exist/, 'the approval warns about fake USDG');
   assert.match(p.warning, /fake USDG tokens exist, so check every full address/);
   assert.doesNotMatch(JSON.stringify(p), /QHooks|no route|outage/i, 'no mention of another route being down');
@@ -52,7 +55,7 @@ test('ETH buy: one transaction with the ETH as value, wrap, v3 to USDG, v4 to $J
   const p = await jazzBuyV4({ethWei: 2n * 10n ** 15n, trader: T, slippageBps: 50}, {call: stubCall(), blockNumber: async () => '0x100', now: () => NOW});
   assert.equal(p.transactions.length, 1); const t = p.transactions[0];
   assert.equal(t.to, ROUTER); assert.equal(t.value, '0x' + (2n * 10n ** 15n).toString(16));
-  assert.ok(t.data.includes('03' + '0b0010'.padEnd(62, '0')), 'commands WRAP_ETH, V3_SWAP_EXACT_IN, V4_SWAP');
+  assert.ok(t.data.includes('04' + '0b00100c'.padEnd(62, '0')), 'commands WRAP_ETH, V3_SWAP_EXACT_IN, V4_SWAP, UNWRAP_WETH (leftover WETH back to the signer)');
   const usdg = 2n * 10n ** 15n * 1676n / 10n ** 12n;
   assert.equal(p.ethLeg.usdgQuoted, usdg.toString()); assert.equal(p.ethLeg.usdgMinimum, (usdg * 9950n / 10000n).toString());
   assert.ok(t.data.includes(w(BigInt(p.quote.minimumOutputAtoms))));

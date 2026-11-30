@@ -20,7 +20,8 @@ export const POOL_KEY = {currency0: JAZZ, currency1: USDG, fee: 0, tickSpacing: 
 
 const U256 = (1n << 256n) - 1n, BPS = 10000n, Q192 = 1n << 192n;
 const CONTRACT_BALANCE = 1n << 255n, ADDRESS_THIS = '0x0000000000000000000000000000000000000002', OPEN_DELTA = 0n;
-const CMD = {V3_SWAP_EXACT_IN: 0x00, WRAP_ETH: 0x0b, V4_SWAP: 0x10};
+const CMD = {V3_SWAP_EXACT_IN: 0x00, WRAP_ETH: 0x0b, UNWRAP_WETH: 0x0c, V4_SWAP: 0x10};
+const MSG_SENDER = '0x0000000000000000000000000000000000000001';
 const ACT = {SWAP_EXACT_IN_SINGLE: 0x06, SETTLE: 0x0b, SETTLE_ALL: 0x0c, TAKE_ALL: 0x0f};
 
 // ---- ABI words (fixed shapes only) ----
@@ -87,9 +88,12 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
   if ((usdgAtoms == null) === (ethWei == null)) throw Error('Pass usdg or eth');
   if (!/^0x[0-9a-f]{40}$/.test(trader) || /^0x0{40}$/.test(trader)) throw Error('Exact nonzero trader address required');
   if (!Number.isSafeInteger(slippageBps) || slippageBps < 0 || slippageBps > 500) throw Error('slippageBps must be an integer from 0 to 500');
-  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), block = typeof blockNumber === 'function' ? await blockNumber() : null;
-  // Every read pins to this concrete block; without one there is no plan (Codex b160747 P2, 9644159 P3).
-  if (!/^0x[0-9a-f]+$/i.test(String(block))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
+  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), got = typeof blockNumber === 'function' ? await blockNumber() : null;
+  // Every read pins to one concrete block: by hash when the reader gives one (EIP-1898, so an RPC failover during a reorg
+  // can't mix pool states: Codex 342aba3 P2), else by number; without one there is no plan (Codex b160747 P2, 9644159 P3).
+  const byHash = got && typeof got === 'object' && /^0x[0-9a-f]{64}$/i.test(String(got.blockHash));
+  if (!byHash && !/^0x[0-9a-f]+$/i.test(String(got))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
+  const block = byHash ? {blockHash: got.blockHash} : got, blockLabel = byHash ? {number: got.number ?? null, hash: got.blockHash} : got;
   // The plan says what it spends: the caller checks inputCurrency before signing (Codex 9644159 P2).
   let usdgIn = usdgAtoms, ethLeg = null;
   if (ethWei != null) {
@@ -126,14 +130,16 @@ export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippa
     // means no per-hop floor, the USDG minimum above guards this leg.
     const pathEnc = bytes(path);
     const v3 = '0x' + wa(ADDRESS_THIS) + w(ethWei) + w(BigInt(ethLeg.usdgMinimum)) + w(6 * 32) + w(0) + w(6 * 32 + pathEnc.length / 2) + pathEnc + w(0);
-    transactions = [tx(ROUTER, execute([CMD.WRAP_ETH, CMD.V3_SWAP_EXACT_IN, CMD.V4_SWAP], [wrap, v3, v4], deadline), ethWei,
+    // Any WETH the v3 leg did not use goes back to the signer as ETH (Codex 342aba3 P2): nothing is left in the shared router.
+    const unwrap = '0x' + wa(MSG_SENDER) + w(0);
+    transactions = [tx(ROUTER, execute([CMD.WRAP_ETH, CMD.V3_SWAP_EXACT_IN, CMD.V4_SWAP, CMD.UNWRAP_WETH], [wrap, v3, v4, unwrap], deadline), ethWei,
       `Buy at least ${fmt(minOut, 18)} $JAZZ for exactly ${fmtExact(ethWei, 18)} ETH (ETH to USDG, then USDG to $JAZZ on $JAZZ's pool), in one transaction`)];
   }
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'uniswap-v4-direct', graduated: true,
     why: 'Buys official $JAZZ on its own pool through Uniswap\'s published Robinhood Chain contracts.',
     pool: {id: POOL_ID, key: POOL_KEY, quoteToken: USDG}, router: ROUTER, permit2: PERMIT2, quoter: V4_QUOTER,
     inputCurrency: ethWei == null ? 'USDG' : 'ETH (native)', ...(ethWei == null ? {amountInUsdgAtoms: usdgIn.toString()} : {amountInWei: ethWei.toString(), ethLeg}),
-    quote: {block, expectedOutputAtoms: out.toString(), minimumOutputAtoms: minOut.toString(), slippageBps, deadline: Number(deadline),
+    quote: {block: blockLabel, expectedOutputAtoms: out.toString(), minimumOutputAtoms: minOut.toString(), slippageBps, deadline: Number(deadline),
       hookFeePercent: hookPct, priceMovePercent: movePct, costVsSpotPercent: costPct, feeIsEstimate: true,
       feeNote: 'Estimated from quotes at one block: a 0.01 USDG buy against the pool price is the hook\'s cut; this buy\'s extra cost is its price move.'},
     inPlainWords: `Pons's pool hook takes about ${hookPct}% of a $JAZZ buy (an estimate from live quotes). At this size the buy also moves the price about ${movePct}%. You get at least ${fmt(minOut, 18)} $JAZZ, or the trade does not happen.`,
