@@ -91,6 +91,7 @@ test('season boundaries, late filing, caps, duplicates and approved judges', () 
   assert.equal(result.decisions.find(x=>x.lane==='wear').points,1);
   assert.equal(result.decisions.find(x=>x.lane==='contest').points,0);
   assert.deepEqual(scoreSeason([...rows].reverse()),scoreSeason(rows));
+  assert.equal(SEASON.closesAt,'2026-12-21T00:00:00.000Z');
   const close = Date.parse(SEASON.closesAt), late = 48*3600000;
   assert.throws(()=>normalizeEffort(effort({at:close}),close),{status:409});
   assert.doesNotThrow(()=>normalizeEffort(effort({at:close-1}),close+late-1));
