@@ -490,3 +490,23 @@ test('the internal proof cannot exceed the shared lifetime cap', async t => {
   await assert.rejects(runInternalMusic('1',deps,origin),{status:409});
   assert.equal(received.length,0);
 });
+
+
+test('an uncertain internal POST conserves the debit and the public checkout cannot claim its ID', async t => {
+  const {deps,quote,buy,advance} = fixture(t,5);
+  const {runInternalMusic,INTERNAL_MUSIC_ID} = await import('./cat-music.mjs');
+  const q = await quote();
+  await assert.rejects(buy({...q,job:INTERNAL_MUSIC_ID},{charge:async () => assert.fail('operator ID is reserved')}),{status:404});
+  const upstream=deps.fetch;
+  let posts=0;
+  deps.fetch=async (url,opts) => {
+    if (url.endsWith('/generate')) { posts++; throw Error('upstream timed out'); }
+    return upstream(url,opts);
+  };
+  assert.equal((await runInternalMusic('1',deps,origin)).status,'unknown');
+  advance(601_000);
+  await finishMusic(deps);
+  assert.equal((await runInternalMusic('1',deps,origin)).status,'unknown');
+  assert.equal((await deps.db.prepare('SELECT SUM(credits) AS credits FROM cat_music_jobs').first()).credits,20);
+  assert.equal(posts,1);
+});

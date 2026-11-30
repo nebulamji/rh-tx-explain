@@ -63,7 +63,8 @@ const rowOf = (db, cat, id) => db.prepare('SELECT * FROM cat_music_jobs WHERE ca
 const track = (row, origin) => ({
   job: row.id, status: row.state, prompt: row.prompt, ...(row.payer === INTERNAL_MUSIC_PAYER ? {internal: true} : {}), ...(row.payment ? {payment: row.payment} : {}),
   ...(row.state === 'complete' ? {track: `${origin}/cat/${row.cat}/music/${row.id}/audio`} : {}),
-  next: {
+  next: row.payer === INTERNAL_MUSIC_PAYER ? (row.state === 'complete' ? 'Play the internal test track from its direct link.' :
+    'Check the internal test from the operator CLI. No holder payment was taken.') : {
     paying: 'Payment is being checked. Check this request again before paying anything else.',
     paid: 'Your payment was recorded. Your Cat will start the track shortly.',
     sending: 'Your payment was recorded. Check this request again before paying anything else.',
@@ -149,6 +150,7 @@ export async function runInternalMusic(cat, deps, origin) {
 
 export async function musicOrder(cat, id, order, deps, {paying, charge, origin}) {
   checkCat(cat);
+  if (id === INTERNAL_MUSIC_ID) throw failure(404, 'Use the request ID from your music quote.');
   if (typeof id !== 'string' || !MUSIC_ID.test(id)) throw failure(400, 'Use the request ID from your music quote.');
   if (!enabled(deps)) throw failure(503, 'Music is unavailable right now. Try again later.');
   const {expires, signature, brief} = order || {};
@@ -330,7 +332,7 @@ export async function finishMusic(deps) {
   }
   // Settlement starts only after claim linking succeeds, so a stale unlinked order never reached it.
   await deps.db.prepare(`DELETE FROM cat_music_jobs WHERE state IN ('paying','unknown')
-    AND claim_id IS NULL AND payment IS NULL AND started<?`).bind(deps.now()-600_000).run();
+    AND claim_id IS NULL AND payment IS NULL AND payer<>? AND started<?`).bind(INTERNAL_MUSIC_PAYER,deps.now()-600_000).run();
   await deps.db.prepare(`UPDATE cat_music_jobs SET state='unknown'
     WHERE (state='paying' AND started<?) OR (state='sending' AND checked<?)`)
     .bind(deps.now() - 600_000,deps.now() - 600_000).run();
