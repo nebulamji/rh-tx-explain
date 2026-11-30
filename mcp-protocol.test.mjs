@@ -43,7 +43,9 @@ test('the initial instructions, catalog, City brief and llms.txt lead with holde
   assert.match(holder.setupForAgent, /--bearer-token-env-var JAZZCAT_HOLDER_TOKEN/);
   assert.match(brief, /fake USDG/);
   assert.equal(holder.server, 'https://newjazzcity.pages.dev/mcp');
-  for (const client of ['claude', 'codex', 'cursor']) assert.ok(Object.values(holder.clientCommands).includes(`npx jazzcat connect ${client} --holder`));
+  assert.match(briefPage, /Usage counts.*temporary caller hashes for the current UTC date and the previous two/);
+  assert.match(briefPage, /For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job/);
+  for (const reply of [self, llms, instructions, tools[0]]) assert.doesNotMatch(JSON.stringify(reply), /npx jazzcat connect [^"\s]+ --holder/);
   for (const text of [instructions, tools[0].description, self.content[0].text]) {
     assert.doesNotMatch(text, /cat_self|enroll_cat|cat_mode|--holder|Authorization:|\/mcp/);
     assert.match(text, /What can my Cat do\?/);

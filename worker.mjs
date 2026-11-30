@@ -30,7 +30,7 @@ import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND, stableUnits} from './cat-record.mjs';
 import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} from './wallet-actions.mjs';
 import {rheilonCrewsOf} from './rheilon.mjs';
-import {brief, referenceBrief, RAILS, HOLDER_CATALOG, HOLDER_CLIENTS, HOLDER_MCP_URL, HOLDER_SETUP, HOLDER_TOOLS, PAIR_STEP, PAIR_URL} from './njc-brief.mjs';
+import {brief, referenceBrief, RAILS, HOLDER_CATALOG, HOLDER_MCP_URL, HOLDER_SETUP, HOLDER_TOOLS, PAIR_STEP, PAIR_URL} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
 import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
 // The page after an Orbio sign-in on an account that isn't the Cat's holder (review 2026-11-28 #9): it says whose Cat the
@@ -3401,7 +3401,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method === 'tools/call' && m.params?.name === NJC_SELF_TOOL.name) {
       const r = {brief: brief(), holder: {pair: PAIR_URL, signIn: PAIR_STEP, server: HOLDER_MCP_URL,
-        connection: 'jazzcats', clientCommands: HOLDER_CLIENTS, setupForAgent: HOLDER_SETUP, tools: HOLDER_TOOLS.map(tool => ({...tool, needsPairing: true}))},
+        connection: 'jazzcats', setupForAgent: HOLDER_SETUP, tools: HOLDER_TOOLS.map(tool => ({...tool, needsPairing: true}))},
         paidIn: RAILS(), qhooksReferrals: await cityReferrals(ctx, 1500), endpoints: {mcp: url.origin + '/mcp', fullToolList: url.origin + '/mcp?full=1&actions=on', readOnlyToolList: url.origin + '/mcp?full=1', llms: url.origin + '/llms.txt', blocklist: url.origin + '/guard/blocklist', city: 'https://newjazzcity.pages.dev', jobs: 'https://newjazzcity.pages.dev/api/jobs'}};
       return ok({content: [{type: 'text', text: r.brief}], structuredContent: r});
     }
