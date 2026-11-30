@@ -75,6 +75,7 @@ const u256 = w => BigInt('0x' + w);
 const words = data => { const d = data.slice(2), out = []; for (let i = 0; i < d.length; i += 64) out.push(d.slice(i, i + 64)); return out; };
 const cors = {'access-control-allow-origin': '*', 'cache-control': 'no-store'};
 const json = (body, status = 200) => Response.json(body, {status, headers: cors});
+const lim = (q, def, max) => Math.max(1, Math.min(max, Math.floor(Number(q.get('limit')) || def)));   // never 0, negative or huge
 
 // The New York offset from UTC at time t (seconds; -18000 in winter, -14400 in summer).
 const ET_FULL = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});
@@ -198,6 +199,7 @@ async function rpcBatch(calls, fetchImpl = fetch) {
           const m = String(x.error.message || 'error');
           // a quota or rate limit is the provider's problem: try the next one; only a range or result-size refusal splits
           if (/rate|quota|request limit|too many requests|credits|capacity/i.test(m)) throw Error(m);
+          if (/revert|invalid opcode|out of gas|nonexistent|invalid token/i.test(m)) throw Object.assign(Error(m), {final: true});   // the call's own answer: never retried
           if (/block range|spans|query returned more than|results|exceed|allowed for this request|too large/i.test(m)) throw Object.assign(Error(m), {split: true});
           throw Error(m);
         }
@@ -205,7 +207,7 @@ async function rpcBatch(calls, fetchImpl = fetch) {
       }
       for (let k = 0; k < calls.length; k++) if (!(k in out)) throw Error('a batch answer is missing a result');   // never a partial answer
       return out;
-    } catch (e) { if (e.split) throw e; err = e; await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
+    } catch (e) { if (e.split || e.final) throw e; err = e; await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
   }
   throw Error(`Robinhood Chain read failed: ${err?.message}`);
 }
@@ -297,7 +299,7 @@ export class ChartsLive {
       chunks('tokenPool', [...this.tokenPool]), chunks('calls:feed', this.feed));
     if (this.ethUsd) puts.ethUsd = this.ethUsd;
     puts['calls:seq'] = this.feedSeq;
-    puts.firstBlock = Object.fromEntries([...this.firstBlock].filter(([k]) => this.tracked.has(k)));
+    puts.firstBlock = Object.fromEntries([...this.firstBlock].filter(([k, v]) => v != null && (this.tracked.has(k) || this.saved.has(k))).slice(-500));
     puts['calls:gap'] = this.callsGap;
     await st.put(puts);   // ≤ 50 keys (meta 6, tokenPool 20, feed 5, cursor and the rest): one atomic checkpoint
   }
@@ -452,6 +454,19 @@ export class ChartsLive {
     this.upTo.set(pool, to); this.markDirty(pool);
   }
 
+  // Full: the least recently asked-for pool that nobody is watching, isn't a seed, has nothing unsaved and has had at least
+  // 10 minutes, gives up its slot (its history stays on disk). Nobody can hold the slots: a new ask displaces the oldest.
+  makeRoom() {
+    const now = this.now(), watched = new Set([...this.sockets.values()].flatMap(sub => [...sub.pools]));
+    const seeds = new Set([JAZZ_POOL, WETH_POOL, ...Object.values(PARTNERS).map(a => this.tokenPool.get(a)?.pool).filter(Boolean)]);
+    const free = [...this.tracked].filter(p => !seeds.has(p) && !watched.has(p) && !this.dirty.has(p) && now - (this.used.get(p) || 0) >= 600_000)
+      .sort((a, b) => (this.used.get(a) || 0) - (this.used.get(b) || 0));
+    if (!free.length) return false;
+    const p = free[0];
+    this.tracked.delete(p); this.candles.delete(p); this.trades.delete(p); this.lag.delete(p); this.used.delete(p);
+    return true;
+  }
+
   // Pools nobody has asked for in 6 hours stop being read live (their saved history stays and resumes on the next ask).
   evict() {
     const now = this.now();
@@ -511,11 +526,13 @@ export class ChartsLive {
     if (!m) { if (!this.wanted.has(s.pool)) this.wanted.set(s.pool, {kind: s.kind, n: 0}); this.wanted.get(s.pool).n++; return tally(0, null); }
     if (m.unknown) return tally(0, null);
     const block = Number(BigInt(l.blockNumber));
-    if (!into && this.tracked.has(s.pool) && (block <= (this.upTo.get(s.pool) ?? -1) || (!repair && this.lag.has(s.pool)))) { tally(0, null); return; }
+    if (!into && this.tracked.has(s.pool) && block <= (this.upTo.get(s.pool) ?? -1)) return;   // already counted and folded
+    const lagging = !into && !repair && this.tracked.has(s.pool) && this.lag.has(s.pool);
     if (s.pool === WETH_POOL && live) { const p = price01(m, s); if (p) this.ethUsd = p; }
     const x = trade(m, s, live ? this.ethUsd : this.ethAt(t, block, Number(BigInt(l.logIndex ?? '0x0'))));
     if (!x) return tally(0, null);
-    tally(x.usd, x.price);
+    tally(x.usd, x.price);   // trending counts every live swap at its value, a lagging pool's included
+    if (lagging) return;      // its candles and trades come from the repair (which never counts trending)
     if (!into && !this.tracked.has(s.pool)) return;
     const cs = into?.candles || this.candles.get(s.pool) || {};
     for (const tf of Object.keys(TF)) cs[tf] = fold(cs[tf] || [], bucket(t, tf), x.price, x.usd, KEEP[tf]);
@@ -580,16 +597,35 @@ export class ChartsLive {
         }));
       } catch { /* each pool below backs off on its own if its decimals are missing */ }
     }
+    let v4Looks = 0;
     for (const [p, w] of todo) {
       const d = byId.get(p);
       if (!d) { this.wanted.set(p, {...w, retryAt: now + 10 * 60_000}); continue; }
       const b = String(d.baseToken.address).toLowerCase(), q = String(d.quoteToken.address).toLowerCase();
-      const [token0, token1] = b < q ? [b, q] : [q, b];
-      const sym = a => (a === b ? d.baseToken.symbol : d.quoteToken.symbol), nm = a => (a === b ? d.baseToken.name : d.quoteToken.name) ?? null;
+      // The pool's own token order, from chain: v2/v3 token0()/token1(); v4 its Initialize event (five a round). The index
+      // can report WETH for a v4 pool's native ETH side, so its addresses are never sorted into an order.
+      let pair = null;
+      if (w.kind === 'v4') { if (v4Looks++ < 5) pair = await this.v4Currencies(p).catch(() => null); }
+      else pair = await Promise.all(['0x0dfe1681', '0xd21220a7'].map(sel => rpcBatch([['eth_call', [{to: p, data: sel}, 'latest']]], this.fetch_).then(r => '0x' + String(r[0]).slice(-40).toLowerCase()))).catch(() => null);
+      if (!pair) { this.wanted.set(p, {...w, retryAt: now + 2 * 60_000}); continue; }
+      const [token0, token1] = pair;
+      const side = a => (a === b ? 'base' : a === q ? 'quote' : a === NATIVE && (b === WETH || q === WETH) ? (b === WETH ? 'base' : 'quote') : null);
+      if (!side(token0) || !side(token1)) { this.wanted.set(p, {...w, retryAt: now + 10 * 60_000}); continue; }   // the index and the chain disagree: not named
+      const sym = a => (a === NATIVE ? 'ETH' : side(a) === 'base' ? d.baseToken.symbol : d.quoteToken.symbol), nm = a => (a === NATIVE ? 'Ether' : (side(a) === 'base' ? d.baseToken.name : d.quoteToken.name) ?? null);
       if (!dec.has(token0) || !dec.has(token1)) { this.wanted.set(p, {...w, retryAt: now + 10 * 60_000}); continue; }
       this.meta.set(p, {kind: w.kind, token0, token1, dec0: dec.get(token0), dec1: dec.get(token1), sym0: sym(token0), sym1: sym(token1), name0: nm(token0), name1: nm(token1)});
       this.wanted.delete(p);
     }
+  }
+
+  // A v4 pool's currencies, from its Initialize event at the PoolManager (one-topic reads in 9M-block windows).
+  async v4Currencies(id) {
+    const [h] = await rpcBatch([['eth_blockNumber', []]], this.fetch_), head = Number(BigInt(h));
+    for (let a = head > 100_000_000 ? 100_000_000 : 0; a <= head; a += 9_000_000) {   // the PoolManager is younger than block 100M
+      const [ls] = await rpcBatch([['eth_getLogs', [{address: PM, topics: ['0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438', id], fromBlock: hex(a), toBlock: hex(Math.min(head, a + 8_999_999))}]]], this.fetch_);
+      if (ls?.length) return ['0x' + ls[0].topics[2].slice(26).toLowerCase(), '0x' + ls[0].topics[3].slice(26).toLowerCase()];
+    }
+    return null;
   }
 
   // The deepest Robinhood Chain pool for a coin, against USDG or WETH/ETH (cached for an hour).
@@ -607,7 +643,7 @@ export class ChartsLive {
     const p = ps[0];
     if (!p) { this.tokenPool.set(token, {pool: null, at: this.now()}); return null; }
     const pool = String(p.pairAddress).toLowerCase();
-    if (!this.meta.has(pool)) this.wanted.set(pool, {kind: await this.kindOf(pool), n: 1e9});
+    if (!this.meta.has(pool)) this.wanted.set(pool, {kind: await this.kindOf(pool), n: 1000});
     this.tokenPool.set(token, {pool, at: this.now()});
     return pool;
   }
@@ -619,7 +655,7 @@ export class ChartsLive {
     if (this.tracked.has(pool)) { this.used.set(pool, this.now()); return Promise.resolve(); }
     this.tracking ??= new Map();
     if (!this.tracking.has(pool)) {
-      if (this.tracked.size + this.tracking.size >= MAX_TRACKED) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
+      if (this.tracked.size + this.tracking.size >= MAX_TRACKED && !this.makeRoom()) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
       this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));   // the slot is held while it loads, freed if it fails
     }
     return this.tracking.get(pool);
@@ -627,7 +663,7 @@ export class ChartsLive {
 
   async load1(pool) {
 
-    if (!this.meta.get(pool)) { this.wanted.set(pool, {kind: this.wanted.get(pool)?.kind || await this.kindOf(pool), n: 1e9}); await this.resolve(); }
+    if (!this.meta.get(pool)) { this.wanted.set(pool, {kind: this.wanted.get(pool)?.kind || await this.kindOf(pool), n: 1000}); await this.resolve(); }
     const m = this.meta.get(pool);
     if (!m || m.unknown) throw Object.assign(Error('this pool is not named yet; try again in a minute'), {status: 503});
     if (!m.kind) throw Object.assign(Error('this pool is not a Uniswap v2, v3 or v4 pool'), {status: 404});
@@ -653,7 +689,8 @@ export class ChartsLive {
     // A fresh ETH-quoted pool's history starts no earlier than the WETH/USDG history that prices it, so no swap is skipped
     // unpriced inside a range marked complete. (Restored history keeps its own start.)
     if (fresh && quote !== USDG && pool !== WETH_POOL) upTo = Math.max(upTo, (this.firstBlock.get(WETH_POOL) ?? head) - 1);
-    if (fresh || !this.firstBlock.has(pool)) this.firstBlock.set(pool, upTo + 1);
+    if (fresh) this.firstBlock.set(pool, upTo + 1);                                       // a fresh load starts here
+    else if (!this.firstBlock.has(pool) && back?.firstBlock) this.firstBlock.set(pool, back.firstBlock);   // a backfill says where it starts
     const filter = m.kind === 'v4' ? {address: PM, topics: [TOPIC.v4, pool]} : {address: pool, topics: [TOPIC[m.kind]]};
     for (let pass = 0; pass < 5 && head > upTo; pass++) {
       const logs = await this.poolLogs(filter, upTo + 1, head);
@@ -814,11 +851,12 @@ export class ChartsLive {
 
   // A Cat's wallet: its ERC-6551 account (Tokenbound AccountV3, salt 0, Robinhood Chain), the same address cat_self gives.
   async walletOf(n) {
-    this.wallets ??= new Map();
+    this.wallets ??= new Map(); this.unminted ??= new Map();
+    if ((this.unminted.get(n) || 0) > this.now()) throw Object.assign(Error('this JazzCat has not been minted'), {status: 404});
     if (!this.wallets.has(n)) {
       // Only a minted Cat has a wallet here: the registry would compute an address for any id (ownerOf reverts if unminted).
       const owner = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + n.toString(16).padStart(64, '0')}, 'latest']]], this.fetch_).then(r => r[0], e => (/revert|nonexistent|invalid token|OwnerQueryForNonexistentToken/i.test(e.message) ? null : Promise.reject(e)));
-      if (!owner || owner === '0x' || /^0x0*$/.test(owner)) throw Object.assign(Error('this JazzCat has not been minted'), {status: 404});
+      if (!owner || owner === '0x' || /^0x0*$/.test(owner)) { this.unminted.set(n, this.now() + 600_000); if (this.unminted.size > 500) this.unminted.clear(); throw Object.assign(Error('this JazzCat has not been minted'), {status: 404}); }
       const p = x => x.replace(/^0x/, '').padStart(64, '0');
       const [r] = await rpcBatch([['eth_call', [{to: REGISTRY, data: '0x246a0021' + p(ACCOUNT_IMPL) + p('0') + p((4663).toString(16)) + p(GENESIS) + p(n.toString(16))}, 'latest']]], this.fetch_);
       this.wallets.set(n, '0x' + r.slice(-40));
@@ -843,11 +881,11 @@ export class ChartsLive {
       if (path === '/charts/trending') {
         const w = {'5m': 300, '1h': 3600, '24h': 86400}[q.get('window') || '1h'];
         if (!w) return json({error: 'window is 5m, 1h or 24h'}, 400);
-        return json({window: q.get('window') || '1h', countingSince: this.since, coins: this.trending(w, Math.min(100, Number(q.get('limit')) || 25)),
+        return json({window: q.get('window') || '1h', countingSince: this.since, coins: this.trending(w, lim(q, 25, 100)),
           note: 'All Uniswap v2, v3 and v4 swaps on Robinhood Chain, priced in USD through USDG or WETH. Look-alike coins and $JAZZCAT are left out.'});
       }
       if (path === '/charts/calls') {
-        const since = Math.max(0, Number(q.get('since')) || 0), limit = Math.min(FEED, Number(q.get('limit')) || 100);
+        const since = Math.max(0, Number(q.get('since')) || 0), limit = lim(q, 100, FEED);
         // With since: the next page in delivery order, and `next` to ask for after it (nothing retained is skipped).
         // Without: the newest events by block.
         const items = q.has('since') ? this.feed.filter(x => x.seq > since).sort((a, b) => a.seq - b.seq).slice(0, limit)
@@ -878,7 +916,7 @@ export class ChartsLive {
         const back = this.env.USAGE ? await this.env.USAGE.get('charts:cat:' + n, 'json').catch(() => null) : null;
         return json({cat: n, backfill: back ? {asOf: back.asOf, value: back.value, earnings: back.earnings, positions: back.positions} : null, now: await this.catNow(n),
           valueNote: back ? null : 'the day-by-day history joins from the box backfill; the live point and positions are read now',
-          rule: 'value in USD (USDG at 1); cost basis = each coin\'s value when it arrived; P&L is on paper until sold'});
+          rule: 'value in USD (USDG at 1); cost basis = each coin\'s value when it arrived; unrealized = value now less that cost. Chart data for the holder\'s own Cat, not advice.'});
       }
       const token = String(q.get('token') || q.get('address') || '').toLowerCase(), poolQ = String(q.get('pool') || '').toLowerCase();
       if (!['/charts/candles', '/charts/trades', '/charts/token'].includes(path)) return json({error: 'not found'}, 404);
@@ -898,7 +936,7 @@ export class ChartsLive {
       const base = m && sd ? {token: sd.base === 0 ? m.token0 : m.token1, symbol: sd.base === 0 ? m.sym0 : m.sym1, quote: sd.quote ? m.sym1 : m.sym0,
         quoteToken: sd.quote ? m.token1 : m.token0} : null;   // the unit's own contract: only USDG, WETH or native ETH by address
       const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token, sd.base === 0 ? m.name0 : m.name1) : false, liveSince: this.since};
-      if (path === '/charts/trades') return json({...head, trades: (this.trades.get(pool) || []).slice(-Math.min(200, Number(q.get('limit')) || 50)).reverse()});
+      if (path === '/charts/trades') return json({...head, trades: (this.trades.get(pool) || []).slice(-lim(q, 50, 200)).reverse()});
       if (path === '/charts/token') {
         const c = this.candles.get(pool) || {}, d = c['1m'] || [], now = Math.floor(this.now() / 1000);   // 1-minute candles: the 24 h edge is exact to the minute
         const day = d.filter(x => x[0] >= now - 86400);
@@ -906,7 +944,7 @@ export class ChartsLive {
           high24h: day.length ? Math.max(...day.map(x => x[2])) : null, low24h: day.length ? Math.min(...day.map(x => x[3])) : null});
       }
       const list = (this.candles.get(pool) || {})[tf] || [];
-      return json({...head, tf, candles: list.slice(-Math.min(KEEP[tf], Number(q.get('limit')) || 300)), columns: ['t', 'open', 'high', 'low', 'close', 'volumeUsd', 'trades']});
+      return json({...head, tf, candles: list.slice(-lim(q, 300, KEEP[tf])), columns: ['t', 'open', 'high', 'low', 'close', 'volumeUsd', 'trades']});
     } catch (e) {
       return json({error: String(e.message).slice(0, 200)}, e.status || 502);
     }
@@ -920,6 +958,7 @@ export class ChartsLive {
     const sub = {pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
+    const say = o => { try { server.send(JSON.stringify(o)); } catch { this.sockets.delete(server); } };   // a closed socket is dropped, never thrown
     server.addEventListener('message', async ev => {
       let m;
       try { m = JSON.parse(String(ev.data).slice(0, 4000)); } catch { return; }
@@ -927,15 +966,18 @@ export class ChartsLive {
         if (sub.pools.size >= 20) break;   // 20 coins a viewer
         const x = String(a).toLowerCase();
         try {
-          const pool = this.meta.has(x) ? x : isAddr(x) ? await this.poolFor(x) : isPool(x) ? x : null;
+          // a coin address, a v2/v3 pool address, or a v4 pool id
+          let pool = this.meta.has(x) ? x : isAddr(x) ? await this.poolFor(x) : isPool(x) ? x : null;
+          if (!pool && isAddr(x) && await this.kindOf(x)) pool = x;
           if (pool) { await this.track(pool); sub.pools.add(pool); }
-        } catch (e) { server.send(JSON.stringify({type: 'error', subscribe: x, error: String(e.message).slice(0, 120)})); }
+          else say({type: 'error', subscribe: x, error: 'no Robinhood Chain pool against USDG or WETH found for this'});
+        } catch (e) { say({type: 'error', subscribe: x, error: String(e.message).slice(0, 120)}); }
       }
       for (const n of (Array.isArray(m.cats) ? m.cats : []).slice(0, 5)) if (Number.isInteger(n) && n >= 1 && n <= 5678 && sub.cats.size < 5) sub.cats.add(n);   // 5 Cats a viewer
       if (typeof m.trending === 'boolean') sub.trending = m.trending;
       if (typeof m.calls === 'boolean') sub.calls = m.calls;
       if (typeof m.paper === 'boolean') sub.paper = m.paper;
-      server.send(JSON.stringify({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls}));
+      say({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls, paper: sub.paper});
     });
     const drop = () => this.sockets.delete(server);
     server.addEventListener('close', drop); server.addEventListener('error', drop);
