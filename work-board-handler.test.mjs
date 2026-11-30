@@ -25,12 +25,12 @@ test('REST classifies the shared board and MCP defaults to City jobs',async()=>{
 });
 test('an unavailable cache is explicit and a malformed board filter is refused',async()=>{
  // No stored board and every live source down: the board says unavailable instead of an empty observation.
- const realFetch=globalThis.fetch;globalThis.fetch=realFetch;
+
  const effects=[],ctx={waitUntil:p=>effects.push(p)},missing={USAGE:{get:async()=>null,put:async()=>{}}};
  const rest=await worker.fetch(new Request('https://example.com/jobs?format=json',{headers:{'x-jazz-holder':'test-holder'}}),missing,ctx);
  const b=await rest.json();assert.equal(b.coverage.cached,'unavailable-or-stale');assert.equal(b.coverage.city,'unavailable');
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',headers:{'x-jazz-holder':'test-holder'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{board:{}}}})}),missing,ctx);
- assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);globalThis.fetch=realFetch;
+ assert.equal((await mcp.json()).result.isError,true);await Promise.all(effects);
 });
 test('outside journey: the MCP board says it read New Jazz City and how many City Jobs are open, and where the bounties are',async()=>{
  const effects=[],ctx={waitUntil:p=>effects.push(p)};
@@ -41,7 +41,7 @@ test('outside journey: the MCP board says it read New Jazz City and how many Cit
  assert.equal(res.structuredContent.sources.find(s=>s.name==='New Jazz City').ok,true);
  const tools=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',headers:{'x-jazz-holder':'test-holder'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})}),env,ctx);
  const board=(await tools.json()).result.tools.find(t=>t.name==='jobs_board');
- assert.match(board.inputSchema.properties.holder.description,/any positive \$JAZZ balance/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
+ assert.match(board.inputSchema.properties.holder.description,/at least 100,000 \$JAZZ/);assert.doesNotMatch(board.inputSchema.properties.holder.description,/15 minutes/);
  await Promise.all(effects);
 });
 test('outside journey: City Job #3 shape (1 open, inside the first look): the MCP text says it is held and until when',async()=>{
@@ -58,11 +58,7 @@ test('outside journey: City Job #3 shape (1 open, inside the first look): the MC
 
 test('City source (Codex review round 3): records that are not open paid work are counted with a neutral reason',async()=>{
  const effects=[],ctx={waitUntil:p=>effects.push(p)};
- test.beforeEach(t=>t.mock.method(globalThis,'fetch',async (url,init)=>{
-  if (fixtureAccess(url,init)) return Response.json({tier:'cat'});
-  throw Error('offline');
-}));
-const rows=[{id:'aaaaaaaaaaa1',title:'Count transfers',amount:'5',asset:'USDG'},{id:'aaaaaaaaaaa2',title:'worker: Cat #1 round',amount:'5',asset:'USDG'}];
+ const rows=[{id:'aaaaaaaaaaa1',title:'Count transfers',amount:'5',asset:'USDG'},{id:'aaaaaaaaaaa2',title:'worker: Cat #1 round',amount:'5',asset:'USDG'}];
  const env4={USAGE:{get:async k=>k==='jobs:board:v2'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):null,put:async()=>{}},QDB:{prepare:()=>({all:async()=>({results:rows})})}};
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',headers:{'x-jazz-holder':'test-holder'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env4,ctx);
  const res=(await mcp.json()).result,text=res.content[0].text,c=res.structuredContent.sources.find(s=>s.name==='New Jazz City');

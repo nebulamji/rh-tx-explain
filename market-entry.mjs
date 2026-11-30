@@ -96,7 +96,7 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
   if (titleError?.status === 404) return {why: 'no ERC-8004 agent found',
-    do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, call jobs_board.',
+    do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, sign in to Explorer and open Jobs.',
     call: {tool: 'jobs_board', arguments: filters}};
   if (title?.agents?.length === 0) return {why: 'wallet index has no match',
     do: 'The stored wallet index returned no matches. Check the wallet address and retry, or call market_entry with the ERC-8004 agent ID if you know it.',
@@ -114,13 +114,13 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
     call: {tool: 'agent_title', arguments: subject}};
   if (work?.accessRequired) return {why:'holder sign-in required', do:work.note};
-  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: filters}};
+  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Sign in to Explorer and retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: filters}};
   const job = work?.take?.[0];
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
     job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (work.firstLook?.initializing) return {why: 'jobs board still initializing',
-    do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: filters}};
+    do: 'Call jobs_board to load your signed holder board.', call: {tool: 'jobs_board', arguments: filters}};
   if (work.partial) return {why: 'jobs board partially read',
     do: 'Some boards did not answer. Call jobs_board to check for more open work.', call: {tool: 'jobs_board', arguments: filters}};
   if (holder?.verificationTimedOut) return {why: 'holder verification timed out',
@@ -137,7 +137,7 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
     : Promise.resolve({value: null});
   const holderRead = holderCheck.then(check => check.value);
   const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
-  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
+  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane})).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
   const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
   const [t, b, {value: h, timedOut}, pass] = await Promise.all([titleRead, boardRead, holderCheck, passRead]);
   const title = t.x ? titleView(t.x, now) : null;

@@ -63,3 +63,14 @@ test('unknown amounts cannot displace parseable offers from the selection',()=>{
   const jobs=['see brief','5 ZENI','3 ZENI'].map((pay,i)=>({title:'Job '+i,board:'Tokyo Futuro',pay,url:'https://example.org/'+i}));
   assert.deepEqual(holderView({jobs,sources:[]},'jazz').jobs.map(j=>j.pay),['5 ZENI','3 ZENI','see brief']);
 });
+
+test('relay uses its own first look, and poster-written rows use the board text filter',async t=>{
+  const {relayListings}=await import('./explorer-jobs.mjs');
+  const opened=Date.UTC(2026,10,29);
+  const relay={status:'open',id:'r',opensAt:new Date(opened).toISOString(),firstLook:[{hours:2,who:'JazzCat holders'},{after:2,who:'JazzCat holders and holders of 100K+ $JAZZ'}],
+    legs:[{id:'ok',title:'Deliver art',reward:'50 USDG'},{id:'bad',title:'Commit fraud',reward:'100 USDG'}]};
+  t.mock.method(globalThis,'fetch',async()=>Response.json({schema:'njc-relay/v1',relays:[relay]}));
+  assert.equal((await relayListings('jazz',opened+7199999)).length,0);
+  assert.deepEqual((await relayListings('jazz',opened+7200000)).map(x=>x.title),['Deliver art']);
+  assert.equal((await relayListings('cat',opened)).length,1);
+});

@@ -105,7 +105,7 @@ test('holder perks only after a verified key; the pass is read for the VERIFIED 
   let boardHolder = 'unset';
   const good = await marketEntry({address: WALLET, holder: 'k'}, deps({verifyHolder: async () => ({address: '0xverified', tier: 'Player'}), board: async ({holder}) => { boardHolder = holder; return board; },
     holderPass: async a => { seen.push(a); return {tier: 'Player'}; }}), {now: NOW});
-  assert.equal(good.holder.verified, true); assert.equal(good.holder.tier, 'Player'); assert.deepEqual(seen, ['0xverified']); assert.deepEqual(boardHolder, {address: '0xverified', tier: 'Player'});
+  assert.equal(good.holder.verified, true); assert.equal(good.holder.tier, 'Player'); assert.deepEqual(seen, ['0xverified']); assert.equal(boardHolder, undefined);
 });
 
 test('the board being down is reported, not papered over; the next step retries the board', async () => {

@@ -2425,7 +2425,7 @@ export function checkedTradeResult(plan, extra) {
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
   description: 'Holder read. JazzCat holders see the full board and $JAZZ holders see a selection of five. Lists open work and its source. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
-  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'Signed holder key address.at.signature: personal_sign of "Jazz holder <address> <at>" (GET newjazzcity.pages.dev/api/city/holder?address=… gives the text and at; a key works for 10 minutes). A JazzCat or any positive $JAZZ balance in the signed wallet opens its board'}}}};
+  inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'Signed holder key address.at.signature: personal_sign of the domain-specific Explorer message (GET newjazzcity.pages.dev/api/explorer/read-key?address=… gives the text and at; a key works for 10 minutes). A JazzCat or at least 100,000 $JAZZ in the signed wallet opens its board'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
 // again with at and signature. The city builds the escrow steps and holds nothing; the agent's own wallet sends them.
@@ -2775,7 +2775,7 @@ async function holderBoard(env, ctx, req, options = {}, key) {
   const includeRelay = !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
   const [board,relay] = await Promise.all([
     boardFor(env,ctx,{...filters,holder:access,sourceBudgetMs:4500}),
-    includeRelay ? relayListings() : [],
+    includeRelay ? relayListings(access.tier) : [],
   ]);
   if (includeRelay) {
     board.coverage.relay = relay ? 'observed' : 'unavailable';
@@ -3446,13 +3446,8 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname.startsWith('/jobs/') && req.method === 'GET') {
       const h = jobPage(url.pathname.slice(6));
       if (!h) return json({error:'No such job.'},404);
-      try {
-        const access = await boardAccess(req);
-        if (!access) return boardError(Object.assign(Error(holderStep),{status:403}));
-        if (access.tier !== 'cat') return boardError(Object.assign(Error('See the current selection in Explorer.'),{status:404}));
-        h.headers.set('cache-control','private, no-store');
-        return h;
-      } catch(e) { return boardError(e); }
+      // These fixed buyer specifications are published settlement terms, outside the listings feed.
+      return h;
     }
     if (url.pathname === '/buy' && req.method === 'GET') { count(env, ctx, 'buy'); const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
       return new Response(buyPage(url, nonce), {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': buyCsp(nonce), 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}}); }

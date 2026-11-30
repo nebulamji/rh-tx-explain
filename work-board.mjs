@@ -40,7 +40,7 @@ export function nomadBountyFacts(raw) {
  const sponsor=(name.text&&!name.withheld)||account?{...(name.text&&!name.withheld?{name:name.text}:{}),...(account?{account}:{})}:null;
  return {...(prize?{prize}:{}),...(places?{places}:{}),...(sponsor?{sponsor}:{}),...(name.withheld||raw.withheld===true?{withheld:true}:{})};
 }
-function row(raw,now,fresh,sourceIds,city=false){
+export function row(raw,now,fresh,sourceIds,city=false){
  if(!raw||typeof raw!=='object'||!text(raw.board,120)||!text(raw.title,600))return null;
  if([raw.title,raw.pay,raw.take,raw.description].some(disallowedWork))return null;
  const t=said(raw.title,600),p=said(raw.pay,200),c=typeof raw.closes==='string'?said(raw.closes,300):null,k=said(raw.take,400);
@@ -178,7 +178,7 @@ export function projectWorkBoard(cache,{now=Date.now(),city=null,board='',holder
  const cityOpens=cityHeldRows.filter(r=>{const due=deadline(r.closes);return due===null||due>opensOf(r);}).map(opensOf).sort((a,b)=>a-b);
  const cityHeld={n:cityHeldRows.length,nextOpensAt:cityOpens.length?new Date(cityOpens[0]).toISOString():null};
  return {schema:'njc-work-board/v2',at:typeof cache?.at==='string'?cache.at:null,observedAt:new Date(now).toISOString(),
-  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??null,early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/city/holder?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
+  count:jobs.length,jobs,firstLook:{minutes:FIRST_LOOK_MS/60_000,holder:!!holder,...(holder?{tier:holder.tier?.name??(typeof holder.tier==='string'?holder.tier:null),early:jobs.filter(r=>r.firstLook).length}:{held,how:'Send x-jazz-holder: <address>.<at>.<signature> (or the MCP holder argument) to see new work first: $JAZZ holders from 100K. Get the text to sign from newjazzcity.pages.dev/api/explorer/read-key?address=…; a key works for 10 minutes.'})},signals:select('credit-lead'),assigned:select('assigned'),participation:select('participation'),
   expired:select('expired'),held:select('held'),sources:[...(list(cache?.sources)??[]),...citySource(city,cityFresh,cityRows,cityHeld,cityWork.length)],coverage:{cached:fresh?'observed':'unavailable-or-stale',
     city:cityFresh?'observed':'unavailable',completeMarket:false,fundingVerified:false},
   ...(cache?.truncated===true?{truncated:true}:{}),

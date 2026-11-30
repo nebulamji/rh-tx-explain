@@ -1,5 +1,6 @@
+import {row} from './work-board.mjs';
 // All filters run after the wallet's board is chosen, including the MCP named-board filter.
-export const holderStep = 'Sign in to Explorer with a wallet holding $JAZZ or a JazzCat. Agents can send a signed x-jazz-holder key.';
+export const holderStep = 'Sign in to Explorer with a wallet holding a JazzCat or at least 100,000 $JAZZ. Agents can obtain the Explorer read-key message at https://newjazzcity.pages.dev/api/explorer/read-key?address=<wallet>.';
 export async function boardAccess(request, key) {
   const headers = new Headers();
   const credential = key || request?.headers.get('x-jazz-holder');
@@ -8,23 +9,26 @@ export async function boardAccess(request, key) {
   else if (request?.headers.get('authorization')?.startsWith('Bearer jc_')) headers.set('authorization',request.headers.get('authorization'));
   else if (cookies.length) headers.set('cookie',cookies.join('; '));
   else return null;
-  const r = await fetch('https://newjazzcity.pages.dev/api/explorer/access',{headers, redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(12000)});
+  const r = await fetch('https://newjazzcity.pages.dev/api/explorer/access',{headers, redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(3500)});
   if ([401,403].includes(r.status)) return null;
   if (!r.ok) throw Error('Wallet verification is unavailable. Retry in a moment.');
   const access = await r.json();
   if (!['cat','jazz'].includes(access.tier)) throw Error('Could not verify holder access.');
+  if (access.tier === 'jazz' && access.firstLook !== true) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
   return access;
 }
 
 // Relay rules are public, but entry, caps and settlement remain with the relay.
-export async function relayListings() {
+export async function relayListings(tier,now=Date.now()) {
   try {
     const response = await fetch('https://newjazzcity.pages.dev/api/relay',{redirect:'manual',signal:AbortSignal.timeout(3000)});
     const board = response.ok && await response.json();
     if (board.schema !== 'njc-relay/v1' || !Array.isArray(board.relays)) return null;
-    return board.relays.filter(r=>['testing','open','live'].includes(r.status) && Date.parse(r.opensAt)<=Date.now())
+    return board.relays.filter(r=>['testing','open','live'].includes(r.status) && Date.parse(r.opensAt)<=now &&
+      (tier==='cat' || (Array.isArray(r.firstLook) && r.firstLook.some(w=>w.who==='JazzCat holders and holders of 100K+ $JAZZ' &&
+        Number.isFinite(w.after) && w.after>=0 && now>=Date.parse(r.opensAt)+w.after*3600000))))
       .flatMap(r=>r.legs.map(l=>({cityId:r.id+'-'+l.id,board:'New Jazz City',title:l.title, pay:l.reward,
-        url:'https://newjazzcity.pages.dev/relay/#'+encodeURIComponent(r.id+'-'+l.id),kind:'work',fundingVerified:false})));
+        url:'https://newjazzcity.pages.dev/relay/#'+encodeURIComponent(r.id+'-'+l.id),kind:'work',fundingVerified:false}))).map(item=>row(item,now,true,false,true)).filter(item=>item?.kind==='work');
   } catch { return null; }
 }
 
