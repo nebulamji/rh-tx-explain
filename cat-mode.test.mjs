@@ -156,13 +156,20 @@ test('review round 4: an unreadable enrollment list is unknown, never manual; sc
 test('all Cats mode uses one wallet signature and never loops through per-Cat endpoints', async () => {
   const {isActionCall} = await import('./worker.mjs');
   assert.equal(isActionCall('cat_mode', {all: true, mode: 'auto'}), true);
-  const deadline = new Date(Date.now() + 120_000).toISOString();
+  const issuedAt = new Date().toISOString(), deadline = new Date(Date.parse(issuedAt) + 120_000).toISOString();
+  const until = new Date(Date.parse(issuedAt) + 30 * 86400e3).toISOString(), nonce = '0b1c2d3e-0000-4000-8000-000000000000';
+  const et = new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
+  const display = et.format(new Date(until)) + ' ET';
   const urls = [], deps = {site: async url => {
     urls.push(url);
     const catIds = Array.from({length: 15}, (_, index) => index + 1);
     return {holder: HOLDER, cats: 15, catIds, planVersion: 2,
-      message: `Put these JazzCats to work: ${catIds.map(id => '#' + id).join(', ')}.`,
-      until: '2026-12-30', signBefore: deadline, nonce: 'fixture'};
+      message: ['New Jazz City activation','','Site: https://newjazzcity.pages.dev',`Holder: ${HOLDER}`,'Network: Robinhood Chain',
+        `Put these JazzCats to work: ${catIds.map(id => '#'+id).join(', ')}.`,
+        `The City can match them to jobs they can do and deliver that work until ${display}.`,
+        'This replaces existing City Jobs enrollments and their end dates. Any work limits you already set still apply. Use the City’s stop-all option to end this enrollment early. Pay lands in each Cat’s own wallet when released.',
+        'This signature cannot move funds, approve a token or spend from any wallet. There is no gas charge.', `Nonce: ${nonce}`].join('\n'),
+      issuedAt, until, signBefore: deadline, nonce};
   }};
   const link = await catMode({all: true, mode: 'auto'}, deps);
   assert.equal(link.signatures, undefined);
@@ -194,6 +201,9 @@ test('all Cats mode uses one wallet signature and never loops through per-Cat en
   assert.ok(phrase.unless.test('Don’t put all my Cats to work'));
   assert.ok(phrase.unless.test('Stop sending my Cats to work'));
   assert.equal(phrase.re.test('Enroll all my Cats in staking'), false);
+  assert.equal(phrase.re.test('Enroll all my Cats in City Guard'), false);
+  const partial = {site: async () => ({...await deps.site('partial'), message:'Put these JazzCats to work: #1.'})};
+  await assert.rejects(catMode({all:true,mode:'auto',holder:HOLDER},partial), /unfamiliar consent text/);
   assert.ok(phrase.re.test('Turn on auto mode for all my Cats'));
   assert.ok(phrase.re.test('Set all my Cats to auto mode'));
   assert.ok(phrase.re.test('Put all my Cats into auto mode'));

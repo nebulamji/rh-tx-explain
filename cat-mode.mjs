@@ -74,15 +74,25 @@ async function allCatsMode(args, deps) {
   if (plan?.planVersion !== 2 && plan?.cats > 0)
     return {error: 'The exact Cat list could not be verified for signing. Try again when the secure update is live.'};
   if (plan?.cats === 0) return {error: 'That wallet holds no eligible JazzCats. Use the wallet that holds them.', link};
+  const ids = plan?.catIds, issued = Date.parse(plan?.issuedAt), end = Date.parse(plan?.until), deadline = Date.parse(plan?.signBefore);
+  if (deadline <= Date.now()) return {error: 'The signing deadline has passed. Ask for a fresh activation plan.'};
   if (!plan || !Number.isSafeInteger(plan.cats) || plan.cats < 1 || typeof plan.message !== 'string' ||
       typeof plan.holder !== 'string' || plan.holder.toLowerCase() !== args.holder.toLowerCase() ||
-      typeof plan.nonce !== 'string' || typeof plan.until !== 'string' || !Number.isFinite(Date.parse(plan.until)) || !Number.isFinite(Date.parse(plan.signBefore)) ||
-      !Array.isArray(plan.catIds) || plan.catIds.length !== plan.cats || new Set(plan.catIds).size !== plan.cats ||
-      plan.catIds.some(id => !Number.isSafeInteger(id) || id < 1 || id > 5678) ||
-      !plan.message.split('\n').includes(`Put these JazzCats to work: ${plan.catIds.map(id => '#' + id).join(', ')}.`))
+      !/^[0-9a-f-]{36}$/i.test(plan.nonce || '') || !(end > issued && end-issued <= 30 * 86400e3) ||
+      !(deadline > issued && deadline-issued <= 300000) ||
+      !Array.isArray(ids) || ids.length !== plan.cats || new Set(ids).size !== plan.cats ||
+      ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 5678))
     throw fail('The City could not confirm the wallet’s Cats. Open the work page or try again.', 503);
-  if (Date.parse(plan.signBefore) <= Date.now()) return {error: 'The signing deadline has passed. Ask for a fresh activation plan.'};
-  const untilDisplay = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short'}).format(new Date(plan.until)) + ' ET';
+  // The signing page rebuilds this same v2 consent message before it opens the wallet.
+  const untilDisplay = new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', year:'numeric', month:'short',
+    day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}).format(new Date(end)) + ' ET';
+  const expected = ['New Jazz City activation','',`Site: ${SITE}`,`Holder: ${plan.holder}`,'Network: Robinhood Chain',
+    `Put these JazzCats to work: ${ids.map(id => '#'+id).join(', ')}.`,
+    `The City can match them to jobs they can do and deliver that work until ${untilDisplay}.`,
+    'This replaces existing City Jobs enrollments and their end dates. Any work limits you already set still apply. Use the City’s stop-all option to end this enrollment early. Pay lands in each Cat’s own wallet when released.',
+    'This signature cannot move funds, approve a token or spend from any wallet. There is no gas charge.',
+    `Nonce: ${plan.nonce}`].join('\n');
+  if (plan.message !== expected) throw fail('The City returned unfamiliar consent text. Start a fresh plan on the work page.',503);
   return {...common, cats: plan.cats, until: plan.until, untilDisplay, next: 'Open the City’s work page and check the full wallet address, Cats and end date on the fresh plan. Sign once in your own wallet.'};
 }
 
