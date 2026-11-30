@@ -322,3 +322,36 @@ test('calls feed: sealed, revealed and settled events, outcomes only, pushed to 
   const c = await (await h.doo.fetch(new Request('https://x.test/charts/calls/cat/4'))).json();
   assert.equal(c.season.status, 'empty'); assert.equal(c.season.row, null); assert.equal(c.allCalls.row.rank, 1); assert.equal(c.recent.length, 1);
 });
+
+test('round 4: a failed save keeps pools unsaved; a pause\'s Call Book events are repaired into the feed; trending ages out; unminted Cats are 404', async () => {
+  const store = new Map();
+  let fail = true;
+  const doo = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : store.get(k)), put: async o => { if (fail) throw Error('write failed'); for (const [k, v] of Object.entries(o)) store.set(k, v); },
+    getAlarm: async () => null, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()}, {}, {fetchImpl: async () => Response.json([])});
+  await doo.ready;
+  doo.candles.set(JAZZ_POOL, {'1m': [[60, 1, 1, 1, 1, 1, 1]]}); doo.markDirty(JAZZ_POOL);
+  await assert.rejects(doo.persist(true));
+  assert.ok(doo.dirty.has(JAZZ_POOL), 'still unsaved after the failed write');
+  fail = false; await doo.persist(true);
+  assert.ok(!doo.dirty.has(JAZZ_POOL)); assert.ok(store.has(`c:${JAZZ_POOL}:1m`));
+  const {CALL_BOOK} = await import('./charts-live.mjs');
+  const T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const sealedAt = b => ({address: CALL_BOOK, topics: [TOPIC.sealed, '0x' + w(BigInt(b)), '0x' + w(1n)], data: data(0, 2, 1, 0), blockNumber: '0x' + b.toString(16), logIndex: '0x0', transactionHash: '0x' + 'cc'.repeat(32)});
+  const h = harness({rpc: (m, p) => {
+    if (m === 'eth_blockNumber') return '0x' + (20000).toString(16);
+    if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (T0 + Number(BigInt(p[0]))).toString(16)};
+    if (m === 'eth_getLogs') { const f = Number(BigInt(p[0].fromBlock)), t = Number(BigInt(p[0].toBlock)); return p[0].address === CALL_BOOK && p[0].topics[0] === TOPIC.sealed ? [5000, 19000].filter(b => b >= f && b <= t).map(sealedAt) : []; }
+    if (m === 'eth_call') throw Object.assign(Error('execution reverted'), {rpc: true});
+    return null;
+  }, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.cursor = 1000;
+  await h.doo.tick();
+  const types = h.doo.feed.map(x => `${x.round}${x.late ? ' late' : ''}`).sort();
+  assert.deepEqual(types, ['19000', '5000 late'], 'the event inside the pause came back through the repair, marked late');
+  assert.equal(h.doo.callsGap.length, 0);
+  h.doo.trend.set('0x' + 'ab'.repeat(32), new Map([[0, [1, 1, 1, 1]]]));
+  h.doo.prune();
+  assert.ok(!h.doo.trend.has('0x' + 'ab'.repeat(32)), 'a pool with only old buckets leaves trending');
+  assert.equal((await h.doo.fetch(new Request('https://x.test/charts/cat/5000'))).status, 404);
+});

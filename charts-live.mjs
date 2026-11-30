@@ -207,8 +207,8 @@ export class ChartsLive {
   constructor(ctx, env, {fetchImpl = fetch, now = () => Date.now()} = {}) {
     this.ctx = ctx; this.env = env; this.fetch_ = fetchImpl; this.now = now;
     this.meta = new Map(Object.entries(KNOWN)); this.wanted = new Map(); this.tokenPool = new Map();
-    this.candles = new Map(); this.trades = new Map(); this.trend = new Map(); this.dirty = new Set();
-    this.feed = []; this.feedSeq = 0;
+    this.candles = new Map(); this.trades = new Map(); this.trend = new Map(); this.dirty = new Map(); this.stamp = 0;
+    this.feed = []; this.feedSeq = 0; this.callsGap = [];
     this.sockets = new Map(); this.cursor = 0; this.since = null; this.lastHit = 0; this.persisted = 0; this.ethUsd = null; this.catCache = new Map();
     this.ready = ctx.blockConcurrencyWhile ? ctx.blockConcurrencyWhile(() => this.load()) : this.load();
   }
@@ -230,6 +230,7 @@ export class ChartsLive {
     this.ethUsd = (await st.get('ethUsd')) || null;
     const f = (await st.get('calls:feed')) || {seq: 0, items: []};
     this.feed = f.items; this.feedSeq = f.seq;
+    this.callsGap = (await st.get('calls:gap')) || [];
     // Where the live reader stopped, and per pool the last block folded into its saved candles: a restart resumes there,
     // never re-counting a saved swap and never leaving a hole.
     this.cursor = (await st.get('cursor')) || 0;
@@ -244,15 +245,19 @@ export class ChartsLive {
     const trim = c => [c[0], +c[1].toPrecision(8), +c[2].toPrecision(8), +c[3].toPrecision(8), +c[4].toPrecision(8), Math.round(c[5] * 100) / 100, c[6]];
     // Each pool's keys go in one put (atomic), its block mark with them; the shared state and cursor go last.
     const groups = [];
-    for (const p of this.dirty) {
+    for (const [p, stamp] of [...this.dirty]) {
       const g = {};
       for (const [tf, list] of Object.entries(this.candles.get(p) || {})) g[`c:${p}:${tf}`] = list.map(trim);
       if (this.trades.has(p)) g['t:' + p] = this.trades.get(p);
       g['u:' + p] = this.upTo.get(p) ?? null;   // the block these candles are complete through, in the same write
-      groups.push(g);
+      groups.push({p, stamp, kv: g});
     }
-    this.dirty.clear();
-    for (let i = 0; i < groups.length; i += 10) await st.put(Object.assign({}, ...groups.slice(i, i + 10)));
+    // A pool stays unsaved until the write that carries it succeeds, and a change made during the write keeps it unsaved.
+    for (let i = 0; i < groups.length; i += 10) {
+      const part = groups.slice(i, i + 10);
+      await st.put(Object.assign({}, ...part.map(g => g.kv)));
+      for (const g of part) if (this.dirty.get(g.p) === g.stamp) this.dirty.delete(g.p);
+    }
     puts.cursor = this.cursor;
     puts.tracked = [...this.tracked];
     this.prune();
@@ -262,8 +267,11 @@ export class ChartsLive {
     puts.tokenPool = Object.fromEntries(this.tokenPool);
     if (this.ethUsd) puts.ethUsd = this.ethUsd;
     puts['calls:feed'] = {seq: this.feedSeq, items: this.feed};
+    puts['calls:gap'] = this.callsGap;
     await st.put(puts);
   }
+
+  markDirty(pool) { this.dirty.set(pool, ++this.stamp); }
 
   // Caches stay bounded: coin lookups (negative ones expire after an hour) at 2,000, unnamed pools at 2,000, empty trend rows gone.
   prune() {
@@ -271,7 +279,8 @@ export class ChartsLive {
     for (const [k, v] of this.tokenPool) if (!v.pool && v.at < now - 3600_000) this.tokenPool.delete(k);
     if (this.tokenPool.size > 2000) [...this.tokenPool].sort((a, b) => a[1].at - b[1].at).slice(0, this.tokenPool.size - 2000).forEach(([k]) => this.tokenPool.delete(k));
     if (this.wanted.size > 2000) [...this.wanted].sort((a, b) => a[1].n - b[1].n).slice(0, this.wanted.size - 2000).forEach(([k]) => this.wanted.delete(k));
-    for (const [k, b] of this.trend) if (!b.size) this.trend.delete(k);
+    const oldest = Math.floor(now / 1000) - TREND_BUCKET * TREND_KEEP;
+    for (const [k, b] of this.trend) { for (const t of b.keys()) { if (t < oldest) b.delete(t); else break; } if (!b.size) this.trend.delete(k); }
     const seen = new Set([...this.trend.keys(), ...this.tracked, ...Object.keys(KNOWN)]);
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
   }
@@ -306,6 +315,7 @@ export class ChartsLive {
       // After a pause: every tracked pool catches up from its own swaps (exact), chain-wide trending restarts here.
       this.gap = {from, to: head - WINDOW};
       for (const pool of this.tracked) this.lag.add(pool);
+      this.callsGap.push([from, head - WINDOW]);   // the Calls feed gets every event in the pause too, repaired below
       from = head - WINDOW;
     }
     // Read in pieces: a piece the node refuses or caps is halved; the cursor moves only through pieces read in full.
@@ -340,9 +350,25 @@ export class ChartsLive {
     for (const pool of [...this.lag].slice(0, 5)) {
       try { await this.catchUp(pool, through); this.lag.delete(pool); } catch (e) { this.lastError = `catch-up ${pool}: ${String(e.message).slice(0, 100)}`; }
     }
+    await this.repairCalls();
     this.evict();
     await this.resolve();
     this.pushPeriodic().catch(() => {});
+  }
+
+  // Seals, reveals and settlements from a pause, read from the Call Book itself and added to the feed (marked late), oldest
+  // range first; a failed read keeps the range for the next tick.
+  async repairCalls() {
+    if (!this.callsGap.length) return;
+    const [from, to] = this.callsGap[0];
+    try {
+      const logs = [];
+      for (const t of [TOPIC.sealed, TOPIC.revealed, TOPIC.scored]) logs.push(...await this.poolLogs({address: CALL_BOOK, topics: [t]}, from, to));
+      logs.sort((x, y) => Number(BigInt(x.blockNumber) - BigInt(y.blockNumber)) || Number(BigInt(x.logIndex) - BigInt(y.logIndex)));
+      const at = logs.length ? await this.anchors(from, to, logs.map(l => Number(BigInt(l.blockNumber)))) : null;
+      for (const l of logs) this.call(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {late: true});
+      this.callsGap.shift();
+    } catch (e) { this.lastError = `calls repair ${from}-${to}: ${String(e.message).slice(0, 100)}`; }
   }
 
   // One tracked pool's own swaps from its last folded block to `to`, folded as history (never counted as live trending).
@@ -353,7 +379,8 @@ export class ChartsLive {
     const logs = await this.poolLogs(m.kind === 'v4' ? {address: PM, topics: [TOPIC.v4, pool]} : {address: pool, topics: [TOPIC[m.kind]]}, from, to);
     const at = logs.length ? await this.anchors(from, to, logs.map(l => Number(BigInt(l.blockNumber)))) : null;
     for (const l of logs) { try { this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, repair: true}); } catch { /* skip a bad log */ } }
-    this.upTo.set(pool, to); this.dirty.add(pool);
+    this.upTo.set(pool, to); this.markDirty(pool);
+    if (pool === WETH_POOL) { const last = this.trades.get(WETH_POOL)?.at(-1); if (last) this.ethUsd = last.price; }   // the live ETH quote catches up too
   }
 
   // Pools nobody has asked for in 6 hours stop being read live (their saved history stays and resumes on the next ask).
@@ -413,16 +440,16 @@ export class ChartsLive {
     const tr = into?.trades || this.trades.get(s.pool) || [];
     tr.push(row); if (tr.length > TRADES) tr.splice(0, tr.length - TRADES);
     if (into) return;
-    this.candles.set(s.pool, cs); this.trades.set(s.pool, tr); this.dirty.add(s.pool);
+    this.candles.set(s.pool, cs); this.trades.set(s.pool, tr); this.markDirty(s.pool);
     if (live) this.broadcast(s.pool, {type: 'trade', token: x.token, symbol: x.symbol, lookalike: lookalike(x.symbol, x.token), pool: s.pool, ...row,
       candles: Object.fromEntries(Object.keys(TF).map(tf => [tf, cs[tf][cs[tf].length - 1]]))});
   }
 
   // A Cat Calls event: into the feed (the newest 500) and out to every viewer who asked for calls.
-  call(l, t) {
+  call(l, t, {late = false} = {}) {
     const e = callEvent(l, t);
     if (!e) return;
-    const item = {seq: ++this.feedSeq, ...e};
+    const item = {seq: ++this.feedSeq, ...e, ...(late ? {late: true} : {})};
     this.feed.push(item);
     if (this.feed.length > FEED) this.feed.splice(0, this.feed.length - FEED);
     const msg = JSON.stringify({...item, type: 'call', event: item.type});   // on the socket every Calls message is type "call"; event says which
@@ -533,7 +560,7 @@ export class ChartsLive {
     }
     // From here the live reader adds this pool's trades; nothing awaits between the last catch-up and the switch.
     if (this.cursor > upTo) this.lag.add(pool);   // the live reader stayed ahead of the passes: repair the rest before live folding
-    this.candles.set(pool, into.candles); this.trades.set(pool, into.trades); this.upTo.set(pool, upTo); this.tracked.add(pool); this.dirty.add(pool);
+    this.candles.set(pool, into.candles); this.trades.set(pool, into.trades); this.upTo.set(pool, upTo); this.tracked.add(pool); this.markDirty(pool);
     if (pool === WETH_POOL && !this.ethUsd) this.ethUsd = into.candles['1m']?.at(-1)?.[4] ?? null;
   }
 
@@ -555,7 +582,7 @@ export class ChartsLive {
         const [r] = await rpcBatch([['eth_getLogs', [{...filter, fromBlock: hex(a), toBlock: hex(b)}]]], this.fetch_);
         if (r.length >= 10_000) throw Object.assign(Error('cap'), {split: true});
         out.push(...r);
-      } catch (e) { if (b - a < 2000) throw e; const mid = Math.floor((a + b) / 2); await go(a, mid); await go(mid + 1, b); }
+      } catch (e) { if (!e.split || b <= a) throw e; const mid = Math.floor((a + b) / 2); await go(a, mid); await go(mid + 1, b); }
     };
     for (let a = from; a <= to; a += 9_000_000) await go(a, Math.min(to, a + 8_999_999));
     return out.sort((x, y) => Number(BigInt(x.blockNumber) - BigInt(y.blockNumber)) || Number(BigInt(x.logIndex) - BigInt(y.logIndex)));
@@ -632,6 +659,9 @@ export class ChartsLive {
   async walletOf(n) {
     this.wallets ??= new Map();
     if (!this.wallets.has(n)) {
+      // Only a minted Cat has a wallet here: the registry would compute an address for any id (ownerOf reverts if unminted).
+      const owner = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + n.toString(16).padStart(64, '0')}, 'latest']]], this.fetch_).then(r => r[0], e => (/revert|nonexistent|invalid token|OwnerQueryForNonexistentToken/i.test(e.message) ? null : Promise.reject(e)));
+      if (!owner || owner === '0x' || /^0x0*$/.test(owner)) throw Object.assign(Error('this JazzCat has not been minted'), {status: 404});
       const p = x => x.replace(/^0x/, '').padStart(64, '0');
       const [r] = await rpcBatch([['eth_call', [{to: REGISTRY, data: '0x246a0021' + p(ACCOUNT_IMPL) + p('0') + p((4663).toString(16)) + p(GENESIS) + p(n.toString(16))}, 'latest']]], this.fetch_);
       this.wallets.set(n, '0x' + r.slice(-40));
