@@ -183,7 +183,7 @@ async function rpcBatch(calls, fetchImpl = fetch) {
   let err;
   for (let i = 0; i < RPCS.length * 2; i++) {
     try {
-      const r = await fetchImpl(RPCS[i % RPCS.length], {method: 'POST', headers: {'content-type': 'application/json'},
+      const r = await fetchImpl(RPCS[i % RPCS.length], {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(15_000),   // covers the body too
         body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
       if (r.status === 429 || r.status >= 500) throw Error(`HTTP ${r.status}`);
       const b = await r.json();
@@ -315,9 +315,13 @@ export class ChartsLive {
       // After a pause: every tracked pool catches up from its own swaps (exact), chain-wide trending restarts here.
       this.gap = {from, to: head - WINDOW};
       for (const pool of this.tracked) this.lag.add(pool);
-      this.callsGap.push([from, head - WINDOW]);   // the Calls feed gets every event in the pause too, repaired below
+      this.callsGap.push([from, head - WINDOW - 1]);   // the skipped blocks only: the live read starts at head - WINDOW
       from = head - WINDOW;
+      this.cursor = from - 1;   // the pause now belongs to the repair queue, so a failed live read can't queue it twice
     }
+    // Any tracked pool whose saved mark is behind this window (a cold start, a pool loaded before the first tick) repairs
+    // from its own swaps; live trades skip it until then.
+    for (const pool of this.tracked) if ((this.upTo.get(pool) ?? 0) < from - 1) this.lag.add(pool);
     // Read in pieces: a piece the node refuses or caps is halved; the cursor moves only through pieces read in full.
     const got = [];
     let a = from, span = head - from + 1;
@@ -449,9 +453,16 @@ export class ChartsLive {
   call(l, t, {late = false} = {}) {
     const e = callEvent(l, t);
     if (!e) return;
-    const item = {seq: ++this.feedSeq, ...e, ...(late ? {late: true} : {})};
-    this.feed.push(item);
-    if (this.feed.length > FEED) this.feed.splice(0, this.feed.length - FEED);
+    const id = `${Number(BigInt(l.blockNumber))}:${l.transactionHash}:${Number(BigInt(l.logIndex ?? '0x0'))}`;
+    this.feedIds ??= new Set(this.feed.map(x => x.id));
+    if (this.feedIds.has(id)) return;   // the same log, read twice (a repair next to a live read), is published once
+    const item = {seq: ++this.feedSeq, id, logIndex: Number(BigInt(l.logIndex ?? '0x0')), ...e, ...(late ? {late: true} : {})};
+    this.feed.push(item); this.feedIds.add(id);
+    if (this.feed.length > FEED) {
+      // keep the newest 500 by block: a repaired pause never pushes out newer settlements
+      this.feed.sort((a, b) => a.block - b.block || a.logIndex - b.logIndex);
+      for (const x of this.feed.splice(0, this.feed.length - FEED)) this.feedIds.delete(x.id);
+    }
     const msg = JSON.stringify({...item, type: 'call', event: item.type});   // on the socket every Calls message is type "call"; event says which
     for (const [ws, sub] of this.sockets) if (sub.calls) { try { ws.send(msg); } catch { this.sockets.delete(ws); } }
   }
@@ -472,7 +483,7 @@ export class ChartsLive {
     if (!todo.length) return;
     let pairs = [];
     try {
-      const r = await this.fetch_(`https://api.dexscreener.com/latest/dex/pairs/robinhood/${todo.map(([p]) => p).join(',')}`);
+      const r = await this.fetch_(`https://api.dexscreener.com/latest/dex/pairs/robinhood/${todo.map(([p]) => p).join(',')}`, {signal: AbortSignal.timeout(10_000)});
       pairs = (await r.json())?.pairs || [];
     } catch { return; }
     const byId = new Map(pairs.map(p => [String(p.pairAddress).toLowerCase(), p]));
@@ -504,7 +515,7 @@ export class ChartsLive {
     if (token === WETH) return WETH_POOL;
     const hit = this.tokenPool.get(token);
     if (hit && hit.at > this.now() - 3600_000) return hit.pool;
-    const r = await this.fetch_(`https://api.dexscreener.com/latest/dex/tokens/${token}`);
+    const r = await this.fetch_(`https://api.dexscreener.com/latest/dex/tokens/${token}`, {signal: AbortSignal.timeout(10_000)});
     const ps = ((await r.json())?.pairs || []).filter(p => p.chainId === 'robinhood' && ['v2', 'v3', 'v4'].includes((p.labels || [])[0] || (p.dexId === 'uniswap' ? 'v2' : '')))
       .filter(p => QUOTES.includes(String(p.quoteToken.address).toLowerCase()) || QUOTES.includes(String(p.baseToken.address).toLowerCase()))
       .sort((a, b) => ((b.liquidity || {}).usd || 0) - ((a.liquidity || {}).usd || 0));
@@ -555,7 +566,7 @@ export class ChartsLive {
         for (const l of logs) this.take(l, Math.floor(at(Number(BigInt(l.blockNumber)))), {live: false, into});
       }
       upTo = head;
-      if (!this.cursor) this.cursor = head;
+      if (!this.cursor) break;   // before the first tick there is no live reader to catch up to; tick() starts it
       head = this.cursor;   // the live reader may have moved on while this loaded: catch up to it
     }
     // From here the live reader adds this pool's trades; nothing awaits between the last catch-up and the switch.
@@ -618,7 +629,11 @@ export class ChartsLive {
     if (want.length) { const s = JSON.stringify({type: 'trending', window: '1h', coins: this.trending(3600, 25)}); for (const [ws] of want) { try { ws.send(s); } catch { this.sockets.delete(ws); } } }
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
-      const cats = [...new Set([...this.sockets.values()].flatMap(sub => [...sub.cats]))].slice(0, 50);
+      // 50 a round, rotating through every Cat someone is watching, so no viewer waits on another's disconnect.
+      const all = [...new Set([...this.sockets.values()].flatMap(sub => [...sub.cats]))].sort((a, b) => a - b);
+      this.catTurn = all.length ? (this.catTurn || 0) % all.length : 0;
+      const cats = [...all.slice(this.catTurn, this.catTurn + 50), ...all.slice(0, Math.max(0, this.catTurn + 50 - all.length))].slice(0, 50);
+      this.catTurn += 50;
       if (cats.length) this.catLoop = (async () => {
         for (const n of cats) {
           let msg;
@@ -691,7 +706,8 @@ export class ChartsLive {
       }
       if (path === '/charts/calls') {
         const since = Math.max(0, Number(q.get('since')) || 0), limit = Math.min(FEED, Number(q.get('limit')) || 100);
-        return json({seq: this.feedSeq, liveSince: this.since, items: this.feed.filter(x => x.seq > since).slice(-limit).reverse(),
+        const items = this.feed.filter(x => x.seq > since).sort((a, b) => b.block - a.block || b.logIndex - a.logIndex).slice(0, limit);   // newest first by block
+        return json({seq: this.feedSeq, liveSince: this.since, items,
           note: 'New sealed rounds, reveals and settlements on Call Book v3, every Cat and every agent (house rounds marked). Outcomes only: a call\'s asset and direction are its Cat\'s strategy and are never listed. Paper results. Not financial advice.'});
       }
       if (path === '/charts/calls/rank') {

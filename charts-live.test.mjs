@@ -102,7 +102,7 @@ test('a live tick: every swap counted for trending, tracked pools get candles an
   };
   const h = harness(answer);
   await h.doo.ready;
-  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {});
+  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {}); h.doo.upTo.set(JAZZ_POOL, 1080);   // as load1() leaves it
   await h.doo.tick();
   assert.equal(h.doo.cursor, 1100);
   assert.ok(Math.abs(h.doo.ethUsd - 1638) < 1e-6);
@@ -182,7 +182,7 @@ test('restart: the cursor and each pool\'s block mark come back, so no saved swa
     }, dex: () => ({pairs: []})};
   const h = harness(answer);
   await h.doo.ready;
-  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {});
+  h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {}); h.doo.upTo.set(JAZZ_POOL, 1080);   // as load1() leaves it
   await h.doo.tick();
   await h.doo.persist(true);
   const again = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map(k.filter(x => h.store.has(x)).map(x => [x, h.store.get(x)])) : h.store.get(k)),
@@ -354,4 +354,25 @@ test('round 4: a failed save keeps pools unsaved; a pause\'s Call Book events ar
   h.doo.prune();
   assert.ok(!h.doo.trend.has('0x' + 'ab'.repeat(32)), 'a pool with only old buckets leaves trending');
   assert.equal((await h.doo.fetch(new Request('https://x.test/charts/cat/5000'))).status, 404);
+});
+
+test('round 5: a repaired event next to a live one is published once; a cold-start pool load leaves the cursor to tick(); the newest events survive a big repair', async () => {
+  const {CALL_BOOK} = await import('./charts-live.mjs');
+  const h = harness({rpc: () => null, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const ev = b => ({address: CALL_BOOK, topics: [TOPIC.sealed, '0x' + w(BigInt(b)), '0x' + w(1n)], data: data(0, 1, 1, 0), blockNumber: '0x' + b.toString(16), logIndex: '0x3', transactionHash: '0x' + b.toString(16).padStart(64, '0')});
+  h.doo.call(ev(700), 1); h.doo.call(ev(700), 1, {late: true});
+  assert.equal(h.doo.feed.length, 1, 'same log, one item');
+  for (let b = 1; b <= 600; b++) h.doo.call(ev(b), 1, {late: true});   // an old repair bigger than the feed
+  assert.equal(h.doo.feed.length, 500);
+  assert.ok(h.doo.feed.some(x => x.block === 700), 'the newest event (block 700) is kept');
+  const r = await (await h.doo.fetch(new Request('https://x.test/charts/calls?limit=3'))).json();
+  assert.deepEqual(r.items.map(x => x.block), [700, 600, 599], 'newest first by block');
+  // a pool loaded before the first tick does not set the shared cursor
+  const T0 = Date.UTC(2026, 11, 1, 15) / 1000;
+  const g = harness({rpc: (m, p) => m === 'eth_blockNumber' ? '0x' + (5000).toString(16) : m === 'eth_getBlockByNumber' ? {timestamp: '0x' + (T0 + Number(BigInt(p[0]))).toString(16)} : m === 'eth_getLogs' ? [] : null, dex: () => ({pairs: []})});
+  await g.doo.ready;
+  await g.doo.track(WETH_POOL);
+  assert.equal(g.doo.cursor, 0, 'tick() owns the cursor');
+  assert.ok(g.doo.tracked.has(WETH_POOL));
 });
