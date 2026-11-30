@@ -100,3 +100,11 @@ test('the final RPC unavailable error carries no node text (it can reach a plan 
   assert.equal(e.message, 'RPC unavailable: refused, not JSON HTTP 503');
   assert.ok(!e.message.includes(echo));
 });
+
+test('an invalid-params answer (-32602) is the call itself even when worded like load: thrown at once, no other node asked', async () => {
+  for (const message of ['too many arguments, want at most 2', 'invalid argument 1: hex string without 0x prefix']) {
+    const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code: -32602, message}})], [B]: [ok('0x')]});
+    await assert.rejects(jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), e => e.message === message && e.rpc === true);
+    assert.deepEqual(n.calls, [A]);
+  }
+});
