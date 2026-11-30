@@ -49,7 +49,7 @@ test('USDG buy: exact approvals to Permit2 and the router, a V4_SWAP with the li
 });
 
 test('ETH buy: one transaction with the ETH as value, wrap, v3 to USDG, v4 to $JAZZ', async () => {
-  const p = await jazzBuyV4({ethWei: 2n * 10n ** 15n, trader: T, slippageBps: 50}, {call: stubCall(), now: () => NOW});
+  const p = await jazzBuyV4({ethWei: 2n * 10n ** 15n, trader: T, slippageBps: 50}, {call: stubCall(), blockNumber: async () => '0x100', now: () => NOW});
   assert.equal(p.transactions.length, 1); const t = p.transactions[0];
   assert.equal(t.to, ROUTER); assert.equal(t.value, '0x' + (2n * 10n ** 15n).toString(16));
   assert.ok(t.data.includes('03' + '0b0010'.padEnd(62, '0')), 'commands WRAP_ETH, V3_SWAP_EXACT_IN, V4_SWAP');
@@ -69,14 +69,16 @@ test('encodings: the 2.1.2 single-swap layout carries minHopPriceX36 before hook
 });
 
 test('refusals: one amount, an exact trader, slippage 0-500', async () => {
-  const call = stubCall();
-  await assert.rejects(jazzBuyV4({usdgAtoms: 1n, ethWei: 1n, trader: T}, {call}), /Pass usdg or eth/);
-  await assert.rejects(jazzBuyV4({trader: T}, {call}), /Pass usdg or eth/);
-  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: '0x' + '0'.repeat(40)}, {call}), /trader/);
-  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: 'ABAB'}, {call}), /trader/);
-  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T, slippageBps: 501}, {call}), /slippageBps/);
+  const call = stubCall(), B = {blockNumber: async () => '0x100'};
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1n, ethWei: 1n, trader: T}, {call, ...B}), /Pass usdg or eth/);
+  await assert.rejects(jazzBuyV4({trader: T}, {call, ...B}), /Pass usdg or eth/);
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: '0x' + '0'.repeat(40)}, {call, ...B}), /trader/);
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: 'ABAB'}, {call, ...B}), /trader/);
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T, slippageBps: 501}, {call, ...B}), /slippageBps/);
   assert.equal(fmt(46223267915917478355005n, 18), '46,223.267915');
   await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T}, {call, blockNumber: async () => null}), /did not give a block/, 'no block, no plan');
-  const tiny = await jazzBuyV4({ethWei: 1_900_000_000_000n, trader: T}, {call, now: () => NOW});
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T}, {call}), /did not give a block/, 'no block reader, no plan');
+  await assert.rejects(jazzBuyV4({usdgAtoms: 1_000_000n, trader: T}, {call, blockNumber: async () => 'latest'}), /did not give a block/, "'latest' is not a block");
+  const tiny = await jazzBuyV4({ethWei: 1_900_000_000_000n, trader: T}, {call, ...B, now: () => NOW});
   assert.match(tiny.transactions[0].what, /for exactly 0\.0000019 ETH/, 'the exact ETH, not truncated');
 });

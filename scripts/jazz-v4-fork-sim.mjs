@@ -8,7 +8,8 @@ const RPC = process.argv[2]; if (!RPC) throw Error('usage: jazz-v4-fork-sim.mjs 
 let id = 0;
 const rpc = async (method, params) => { const r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: ++id, method, params})}); const j = await r.json(); if (j.error) throw Error(method + ': ' + JSON.stringify(j.error)); return j.result; };
 assert.equal(parseInt(await rpc('eth_chainId', []), 16), 4663, 'a fork of Robinhood Chain');
-const call = (to, data) => rpc('eth_call', [{to, data}, 'latest']);
+const call = (to, data, block = 'latest') => rpc('eth_call', [{to, data}, block]);
+const blockNumber = () => rpc('eth_blockNumber', []);
 const bal = async (token, who) => BigInt(await call(token, '0x70a08231' + who.slice(2).padStart(64, '0')));
 const send = async (from, t) => {
   const h = await rpc('eth_sendTransaction', [{from, to: t.to, data: t.data, value: t.value, gas: '0x7a1200'}]);
@@ -22,7 +23,7 @@ const funded = await send(USDG_SOURCE, {to: USDG, data: '0xa9059cbb' + trader.sl
 assert.equal(funded.status, '0x1', 'trader funded with 50 USDG on the fork');
 
 // 1. USDG -> $JAZZ: approve Permit2, Permit2 allowance to the router, execute V4_SWAP.
-const p = await jazzBuyV4({usdgAtoms: 5_000_000n, trader, slippageBps: 100}, {call});
+const p = await jazzBuyV4({usdgAtoms: 5_000_000n, trader, slippageBps: 100}, {call, blockNumber});
 assert.equal(p.transactions.length, 3);
 const jazz0 = await bal(JAZZ, trader), usdg0 = await bal(USDG, trader);
 for (const t of p.transactions) { const rc = await send(trader, t); assert.equal(rc.status, '0x1', 'tx ok: ' + t.what); }
@@ -34,7 +35,7 @@ assert.ok(gotJazz >= BigInt(p.quote.minimumOutputAtoms), 'at least the minimum')
 assert.equal(await bal(USDG, ROUTER), 0n, 'nothing left in the router');
 
 // 2. ETH -> USDG -> $JAZZ in one transaction.
-const e = await jazzBuyV4({ethWei: 2n * 10n ** 15n, trader, slippageBps: 100}, {call});
+const e = await jazzBuyV4({ethWei: 2n * 10n ** 15n, trader, slippageBps: 100}, {call, blockNumber});
 assert.equal(e.transactions.length, 1);
 const jazz1 = await bal(JAZZ, trader);
 const rc = await send(trader, e.transactions[0]); assert.equal(rc.status, '0x1', 'ETH buy ok');
@@ -45,7 +46,7 @@ for (const tkn of [USDG, WETH, JAZZ]) assert.equal(await bal(tkn, ROUTER), 0n, '
 assert.equal(BigInt(await rpc('eth_getBalance', [ROUTER, 'latest'])), 0n, 'no ETH left in the router');
 
 // 3. A minimum the pool can't meet reverts and moves nothing.
-const tight = await jazzBuyV4({usdgAtoms: 1_000_000n, trader, slippageBps: 0}, {call});
+const tight = await jazzBuyV4({usdgAtoms: 1_000_000n, trader, slippageBps: 0}, {call, blockNumber});
 const raised = tight.transactions[2].data.replace(tight.quote.minimumOutputAtoms.length ? BigInt(tight.quote.minimumOutputAtoms).toString(16).padStart(64, '0') : 'x', (BigInt(tight.quote.minimumOutputAtoms) * 2n).toString(16).padStart(64, '0'));
 assert.notEqual(raised, tight.transactions[2].data, 'the minimum is in the calldata');
 for (const t of tight.transactions.slice(0, 2)) assert.equal((await send(trader, t)).status, '0x1');

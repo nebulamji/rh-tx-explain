@@ -83,13 +83,14 @@ const pctBps = (part, whole) => whole > 0n ? Math.round(Number(part * 1000000n /
  * deps: {call(to, data, block) -> hex, blockNumber() -> hex block tag, now()}. Every read uses one block (Codex c3fbc47 P2), so
  * pool movement between reads never shows up as hook fee or price move.
  */
-export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippageBps = 100}, {call, blockNumber = async () => 'latest', now = Date.now}) {
+export async function jazzBuyV4({usdgAtoms = null, ethWei = null, trader, slippageBps = 100}, {call, blockNumber, now = Date.now}) {
   if ((usdgAtoms == null) === (ethWei == null)) throw Error('Pass usdg or eth');
   if (!/^0x[0-9a-f]{40}$/.test(trader) || /^0x0{40}$/.test(trader)) throw Error('Exact nonzero trader address required');
   if (!Number.isSafeInteger(slippageBps) || slippageBps < 0 || slippageBps > 500) throw Error('slippageBps must be an integer from 0 to 500');
-  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), block = await blockNumber();
-  // Every read pins to this block; without a real one there is no plan (Codex b160747 P2).
-  if (block !== 'latest' && !/^0x[0-9a-f]+$/i.test(String(block))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
+  const slip = BigInt(slippageBps), deadline = BigInt(Math.floor(now() / 1000) + 600), block = typeof blockNumber === 'function' ? await blockNumber() : null;
+  // Every read pins to this concrete block; without one there is no plan (Codex b160747 P2, 9644159 P3).
+  if (!/^0x[0-9a-f]+$/i.test(String(block))) throw Object.assign(Error('The chain did not give a block to quote at. Ask again in a moment.'), {status: 503});
+  // The plan says what it spends: the caller checks inputCurrency before signing (Codex 9644159 P2).
   let usdgIn = usdgAtoms, ethLeg = null;
   if (ethWei != null) {
     const usdgOut = await quoteV3EthToUsdg(call, ethWei, block);
