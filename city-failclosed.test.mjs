@@ -79,3 +79,68 @@ test('Enter your Cat: a "guard" enrollment is read on the guard\'s resolver and 
     } finally { globalThis.fetch = real; }
   }
 });
+
+test('a recent v2 enrollment needs live v2 control and revocation reads to participate', async t => {
+  const guard = '0x7978A2F859fB10f3993a97Eeb1310e0cCC41bB49';
+  const resolver = '0x72f131f6dBF783e8ff002D4a27Db15f6a9133f28';
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const word = n => n.toString(16).padStart(64, '0');
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + word(0) + word(1);
+  const grant = {type: 'guard', hash, guard, guardVersion: '2', resolver};
+  const cat = {cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: NOW};
+  const deps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)};
+  const cases = [
+    {name: 'active', revoked: '0x' + word(0), enrolled: 1},
+    {name: 'revoked', revoked: '0x' + word(1), dropped: 'revoked'},
+    {name: 'invalid boolean', revoked: '0x' + word(2), skipped: true},
+    {name: 'unavailable revocation', skipRpc: 'guard', skipped: true},
+    {name: 'unavailable control', skipRpc: 'resolver', skipped: true, controlOnly: true},
+    {name: 'malformed guard address', grants: {...grant, guard: {toLowerCase: 1}}, skipped: true, noRpc: true},
+    {name: 'unreadable stored JSON', rawGrant: '{', skipped: true, noRpc: true},
+    {name: 'wrong resolver metadata', grants: {...grant, resolver: guard}, skipped: true, noRpc: true},
+    {name: 'missing hash on a legacy guard grant', grants: {type: 'guard'}, skipped: true, noRpc: true},
+    {name: 'missing hash on a tagged v1 grant', grants: {type: 'guard', guardVersion: '1', guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', resolver: '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1'}, skipped: true, noRpc: true},
+    {name: 'malformed guard version', grants: {...grant, guardVersion: {toString: null}}, skipped: true, noRpc: true},
+    {name: 'unknown guard version', grants: {...grant, guardVersion: '3'}, skipped: true, noRpc: true},
+    {name: 'changed control', control: control.replace(fp.slice(2), '2'.repeat(64)), dropped: 'changed hands', controlOnly: true},
+  ];
+  for (const c of cases) await t.test(c.name, async st => {
+    const reads = [], signals = new Set();
+    st.mock.method(globalThis, 'fetch', async (url, init) => {
+      signals.add(init.signal);
+      const request = JSON.parse(init.body);
+      const {to, data} = request.params[0];
+      const target = to.toLowerCase() === resolver.toLowerCase() ? 'resolver' : 'guard';
+      reads.push([to.toLowerCase(), data.slice(0, 10)]);
+      if (c.skipRpc === target) throw Error('fixture RPC unavailable');
+      return Response.json({jsonrpc: '2.0', id: request.id, result: target === 'resolver' ? c.control ?? control : c.revoked});
+    });
+    const db = fakeDb([{...cat, grant_json: c.rawGrant ?? JSON.stringify(c.grants ?? grant)}]);
+    const r = await cityRound({QDB: db, CITY_RPC: 'https://fixture.example'}, deps);
+    assert.equal(r.enrolled, c.enrolled ?? 0);
+    assert.deepEqual(r.dropped.map(x => x.why), c.dropped ? [c.dropped] : []);
+    assert.equal(!!r.skipped?.length, !!c.skipped);
+    assert.equal(db.updates.length, c.skipped ? 0 : 1);
+    assert.equal(signals.size, c.noRpc ? 0 : 1, 'the grant reads share a deadline');
+    assert.deepEqual(reads, c.noRpc ? [] : [[resolver.toLowerCase(), '0x8127a896'],
+      ...(c.controlOnly ? [] : [[guard.toLowerCase(), '0x328a93e8']])]);
+  });
+});
+
+test('a stale legacy grant sits out when v2 has used the check budget', async t => {
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const guard = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', resolver = '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28';
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + '0'.repeat(127) + '1';
+  const v2 = JSON.stringify({type: 'guard', hash, guard, guardVersion: '2', resolver});
+  const row = n => ({cat: n, holder, control: fp, expires: NOW / 1000 + 86400, checked: 0, grant_json: v2});
+  const rows = [...Array.from({length: 40}, (_, i) => row(i + 1)), {...row(41), grant_json: '{}'}];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const {id, params} = JSON.parse(init.body);
+    assert.ok([guard, resolver].includes(params[0].to), 'the budget prevents another on-chain check');
+    return Response.json({jsonrpc: '2.0', id, result: params[0].to === resolver ? control : '0x' + '0'.repeat(64)});
+  });
+  const report = await cityRound({QDB: fakeDb(rows), CITY_RPC: 'https://fixture.example'},
+    {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)});
+  assert.equal(report.enrolled, 40);
+  assert.deepEqual(report.skipped, [{cat: 41, why: 'grant check deferred to next round'}]);
+});
