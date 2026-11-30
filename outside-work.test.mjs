@@ -53,7 +53,7 @@ test('Nomad filters dates, closed and prohibited jobs and fingerprints changes i
   assert.equal(bounded.checks.at(-1).length, 300);
   const [linked] = await nomadRows(response([{...b, result: 'Publish the result. https://example.net/a example.org/other'}]), now);
   assert.equal(linked.checks.at(-1), 'Publish the result.');
-  const cached = [{...rows[0], checks: ['Read the public result.', 'Run a sybil']}];
+  const cached = [{...rows[0], checks: ['Read the public result.', 'Run a sybil', {toString:0}]}];
   const [filtered] = projectWorkBoard({at: new Date(now).toISOString(), jobs: cached}, {now}).jobs;
   assert.deepEqual(filtered.checks, ['Read the public result.']);
   assert.equal(filtered.withheld, true);

@@ -35,7 +35,7 @@ function row(raw,now,fresh,sourceIds){
  const t=said(raw.title,600),p=said(raw.pay,200),c=typeof raw.closes==='string'?said(raw.closes,300):null,k=said(raw.take,400);
  const source=outsideSources.get(raw.board);
  const checks=source&&Array.isArray(raw.checks)
-  ? raw.checks.slice(0,5).map(check=>disallowedWork(check)?{withheld:true}:said(check,300))
+  ? raw.checks.slice(0,5).map(check=>typeof check!=='string'||disallowedWork(check)?{withheld:true}:said(check,300))
   : [];
  const r={board:text(raw.board,120),title:t.text,pay:p.text,
   ...(source?{source,checks:checks.filter(check=>check.text&&!check.withheld).map(check=>check.text)}:{}),
