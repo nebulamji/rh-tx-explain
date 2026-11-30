@@ -18,13 +18,24 @@ import {readFile} from 'node:fs/promises';
 import {readX} from './scripts/growth/read-x.mjs';
 const draft = process.env.NJC_SEASON_LAUNCH_PLAN || '/srv/njc/tg/drafts/plan-season1-live.json';
 const approved = JSON.parse(await readFile(draft,'utf8')).posts?.[0]?.text;
-const comparable = s => s.normalize('NFKC').replace(/(?:https?:\/\/|newjazzcity\.pages\.dev\/)\S+/gi,'<link>')
-  .replace(/\s+/g,' ').trim();
+const urlPattern = /(?:https?:\/\/|newjazzcity\.pages\.dev\/)\S+/gi;
+const comparable = s => s.normalize('NFKC').replace(urlPattern,'<link>').replace(/\s+/g,' ').trim();
+const linkKey = raw => {
+  const url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://'+raw);
+  if (url.protocol === 'http:' && url.host === 'newjazzcity.pages.dev') url.protocol = 'https:';
+  return url.href;
+};
 const post = await readX('post',process.argv[2]);
+const approvedLinks = (approved?.match(urlPattern) || []).map(linkKey);
+const visibleLinks = (post.text?.match(urlPattern) || []).map(linkKey);
+const expandedLinks = new Map((post.urlEntities || []).map(({short,expanded}) => [linkKey(short),expanded]));
+const publishedLinks = visibleLinks.map(link => new URL(link).host === 't.co' ?
+  linkKey(expandedLinks.get(link) || link) : link);
 const now = Date.now();
 const at = Number((BigInt(post.id) >> 22n) + 1288834974657n);
 if (post.author !== '1446844674036092930' || typeof approved !== 'string' || !/\bseason\s*1\b/i.test(approved) || !/\bis live\b/i.test(approved) ||
     typeof post.text !== 'string' || comparable(post.text) !== comparable(approved) ||
+    JSON.stringify(publishedLinks) !== JSON.stringify(approvedLinks) ||
     post.replyTo || /\b(?:starts soon|coming soon)\b/i.test(post.text || '') ||
     !Number.isSafeInteger(at) || Math.floor(at/1000)*1000 !== post.at ||
     at > now || at < Date.parse('2026-11-30T05:00:00Z') || at >= Date.parse('2026-12-21T00:00:00Z'))
