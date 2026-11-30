@@ -77,8 +77,11 @@ export async function ownCatPiece(db, secret, body, {controlOf, catWalletOf, isH
     const original = await sql.prepare(`SELECT entrant,at,json_extract(body,'$.work') AS media,
       json_extract(body,'$.postId') AS post, json_extract(body,'$.eligible') AS eligible FROM growth_effort WHERE id=?`)
       .bind('piece:' + post.sourceReceipt).first();
-    if (!original?.eligible || original.entrant === entrant || original.media === row.sha256 ||
-        original.at >= post.at || original.post !== post.sourcePost)
+    const sourceJob = jobId.exec(post.sourceReceipt)?.[1];
+    const maker = sourceJob ? await sql.prepare('SELECT holder FROM njc_texel_works WHERE id=?').bind(sourceJob).first() :
+      await sql.prepare('SELECT payer AS holder FROM cat_music_jobs WHERE id=?').bind(trackId.exec(post.sourceReceipt)[1]).first();
+    if (!original?.eligible || !address.test(maker?.holder || '') || maker.holder.toLowerCase() === row.holder.toLowerCase() ||
+        original.entrant === entrant || original.media === row.sha256 || original.at >= post.at || original.post !== post.sourcePost)
       throw fail(409, 'A remix needs an earlier original by a different linked holder.');
   }
   return {...body, entrant, media:row.sha256, postId:post.id, sourceReceipt:post.sourceReceipt,

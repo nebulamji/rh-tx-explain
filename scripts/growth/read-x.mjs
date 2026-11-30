@@ -40,7 +40,7 @@ if (kind === 'profile') {
   const data = tweet?.legacy, long = tweet?.note_tweet?.note_tweet_results?.result;
   if (!author || !data) throw Error('Post or author missing.');
   const links = [...(data.entities?.urls || []), ...(long?.entity_set?.urls || [])].map(x=>x.expanded_url).filter(x=>typeof x==='string');
-  console.log(JSON.stringify({id,author,text:long?.text ?? data.full_text,at:Date.parse(data.created_at),links,replyTo:data.in_reply_to_status_id_str ?? null,media:(data.extended_entities?.media || data.entities?.media || []).length>0,readAt:Date.now()}));
+  console.log(JSON.stringify({id,author,text:long?.text ?? data.full_text,at:Date.parse(data.created_at),links,replyTo:data.in_reply_to_status_id_str ?? null,quote:data.quoted_status_id_str ?? null,media:(data.extended_entities?.media || data.entities?.media || []).length>0,readAt:Date.now()}));
 }
 `;
 

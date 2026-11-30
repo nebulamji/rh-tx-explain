@@ -63,7 +63,7 @@ export async function artEvidence({cat, receipt, post, sourceReceipt, sourcePost
     observed.media === true && observed.text?.split(/\s+/).includes(receipt);
   if (observed.id !== post || (!recordLink && !orbioPointer))
     throw Error('The X post does not link this exact Cat piece.');
-  if (sourceReceipt && (!(JOB.test(sourceReceipt) || MUSIC.test(sourceReceipt)) || !XID.test(sourcePost) || !observed.links.some(url => linksPost(url,sourcePost))))
+  if (sourceReceipt && (!(JOB.test(sourceReceipt) || MUSIC.test(sourceReceipt)) || !XID.test(sourcePost) || !(observed.quote === sourcePost || observed.replyTo === sourcePost || observed.links?.some(url => linksPost(url,sourcePost)))))
     throw Error('The remix post does not link the original X post.');
   const entrant = await entrantFor(key,linkedAuthor ?? observed.author);
   return {lane:sourceReceipt ? 'remix' : 'piece', entrant, cat:Number(cat), receipt, at:observed.at,
@@ -112,6 +112,12 @@ export async function wearDay({db, roster, catOf, match, reader = readX, key, fi
   return report;
 }
 
+async function liveWear(now) {
+  const response = await fetch(ROOT + '/growth/season/1', {headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)});
+  const board = response.ok ? await response.json() : null;
+  return !!(board?.activeLanes?.includes('wear') && Date.parse(board.season?.opensAt) <= now && Date.parse(board.season?.closesAt) > now);
+}
+
 async function main([kind, ...args]) {
   const secrets = process.env.NJC_GROWTH_SECRET_DIR || '/run/njc-private/ops/growth-season1';
   const key = (await readFile(join(secrets,'entrant-key'),'utf8')).trim();
@@ -123,6 +129,7 @@ async function main([kind, ...args]) {
     const evidence = await artEvidence({cat,receipt,post,sourceReceipt,sourcePost,linkedAuthor},{key});
     console.log(JSON.stringify({verified:true,lane:evidence.lane,recorded:preview ? false : await file(evidence)}));
   } else if (kind === 'wear') {
+    if (!preview && !await liveWear(Date.now())) { console.log('The live wear lane is closed.'); return; }
     const site = process.env.NJC_GROWTH_SITE || '/srv/njc/integration/newjazzcity-site';
     const fromSite = path => import(pathToFileURL(join(site,path)));
     const [{d1}, {references,readAvatar,matchAvatar,decode,fingerprint}, {catsControlledBy}] = await Promise.all([
