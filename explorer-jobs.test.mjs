@@ -5,8 +5,11 @@ import worker from './worker.mjs';
 import {readCityWork,projectWorkBoard} from './work-board.mjs';
 
 test('published City payouts lead, then comparable USDG value, then original token groups',async()=>{
-  const base={amount:'50',asset:'USDG',asset_token:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',poster:'0xc13d826a266c798062fbdf9376761fbea42c3ad0',agreement:0,funded_block:234};
-  const city=await readCityWork({prepare:()=>({all:async()=>({results:['Moth','Suited Apes','Other','Small'].map((title,i)=>({...base,title,id:String(i).padStart(12,'0'),amount:['50','50','99','1'][i]}))})})});
+  const base={amount:'50',asset:'USDG',asset_token:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',poster:'0xc13d826a266c798062fbdf9376761fbea42c3ad0',status:'open'};
+  const db={prepare:()=>({bind:()=>({first:async()=>({units:200000000})}),all:async()=>({results:['Moth','Suited Apes','Other','Small'].map((title,i)=>({...base,title,id:String(i).padStart(12,'0'),amount:['50','50','99','1'][i]}))})})};
+  const city=await readCityWork(db,async ()=>'200000000');
+  const partial=await readCityWork(db,async ()=>'199999999');
+  assert.ok(partial.jobs.every(job=>!job.featured));
   const rows=Array.from({length:6},(_,i)=>({board:i%2?'Tokyo Futuro':'Nomad bounties',title:'Job '+i,url:'https://example.com/'+i,pay:(i+1)+' ZENI',valueUSDG:1000,featured:true}));
   const b=projectWorkBoard({at:new Date().toISOString(),jobs:rows,sources:[]},{city,holder:{}});
   const full=holderView(b,'cat');
@@ -43,4 +46,20 @@ test('uses only the holder credential and stops on an unavailable verifier',asyn
   assert.equal((await boardAccess(req)).tier,'cat');
   status=503;
   await assert.rejects(()=>boardAccess(req),/unavailable/);
+});
+
+test('both market-entry formats remain private and explain holder-only work',async t=>{
+  t.mock.method(globalThis,'fetch',async ()=>new Response(null,{status:503}));
+  for (const accept of ['application/json','text/html']) {
+    const request=new Request('https://example.org/entry?id=1',{headers:{accept}});
+    const response=await worker.fetch(request,{},{waitUntil(){}});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    if (accept==='application/json') assert.equal((await response.json()).work.accessRequired,true);
+  }
+});
+
+test('unknown amounts cannot displace parseable offers from the selection',()=>{
+  const jobs=['see brief','5 ZENI','3 ZENI'].map((pay,i)=>({title:'Job '+i,board:'Tokyo Futuro',pay,url:'https://example.org/'+i}));
+  assert.deepEqual(holderView({jobs,sources:[]},'jazz').jobs.map(j=>j.pay),['5 ZENI','3 ZENI','see brief']);
 });

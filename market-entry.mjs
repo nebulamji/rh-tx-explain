@@ -63,6 +63,7 @@ export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true})
 }
 
 export function workView(b, {limit = 5} = {}) {
+  if (b?.accessRequired) return {ok:false,accessRequired:true,sources:[],note:b.note};
   const sources = (b?.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null,
     ...(s.error === 'Read timed out' ? {error: s.error} : {})}));
   if (!b || !sources.some(source => source.ok)) return {ok: false, sources, note: 'The jobs board did not answer; nothing is claimed about open work.'};
@@ -112,6 +113,7 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     call: {tool: 'market_entry', arguments: {...subject, ...filters}}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
     call: {tool: 'agent_title', arguments: subject}};
+  if (work?.accessRequired) return {why:'holder sign-in required', do:work.note};
   if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: filters}};
   const job = work?.take?.[0];
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
@@ -135,7 +137,7 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
     : Promise.resolve({value: null});
   const holderRead = holderCheck.then(check => check.value);
   const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
-  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(() => null);
+  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
   const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
   const [t, b, {value: h, timedOut}, pass] = await Promise.all([titleRead, boardRead, holderCheck, passRead]);
   const title = t.x ? titleView(t.x, now) : null;

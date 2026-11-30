@@ -138,7 +138,7 @@ test('default MCP and site projection share the outside first-look clock and kee
     body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: args}})}), env, ctx)).json()).result;
   const ext = () => worker.fetch(new Request('https://example.com/jobs/outside',{headers:{'x-jazz-holder':'test-holder'}}), env, ctx);
   assert.equal((await ext()).status, 404);
-  assert.deepEqual((await read()).structuredContent.sources.map(x => x.name), ['New Jazz City']);
+  assert.deepEqual((await read()).structuredContent.sources.map(x => x.name), ['New Jazz City','City Relay']);
   assert.equal((await read({board: 'Bucks'})).isError, true);
   env.OUTSIDE_WORK = 'on';
   assert.equal((await read()).structuredContent.jobs.length, 1);

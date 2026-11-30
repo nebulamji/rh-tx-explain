@@ -77,20 +77,39 @@ function row(raw,now,fresh,sourceIds,city=false){
 export function parseWorkCache(raw){
  try{return typeof raw==='string'&&raw.length<=1024*1024?JSON.parse(raw):null;}catch{return null;}
 }
-export async function readCityWork(db){
+const JOBS_POOL = '0xc13d826a266c798062fbdf9376761fbea42c3ad0';
+const OFFICIAL_USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+const featuredAsk = j => j.poster?.toLowerCase() === JOBS_POOL && j.asset_token?.toLowerCase() === OFFICIAL_USDG &&
+  Number(j.amount) === 50 && /\b(moth|suited apes)\b/i.test(j.title);
+
+// Pool funding precedes publication. Bull escrow only exists once a taker is awarded the job.
+// Cover every still-unescrowed pool obligation, not the same 50 USDG once for each listing.
+async function coversPoolBook(db, balance) {
+  if (!balance) return false;
+  try {
+    const [units,book] = await Promise.all([
+      balance(OFFICIAL_USDG,JOBS_POOL),
+      db.prepare(`SELECT sum(CAST(round(CAST(amount AS REAL)*1000000) AS INTEGER)) AS units FROM city_jobs
+        WHERE lower(poster)=? AND lower(asset_token)=? AND status IN ('open','awarded')`).bind(JOBS_POOL,OFFICIAL_USDG).first(),
+    ]);
+    return /^\d+$/.test(units ?? '') && Number.isSafeInteger(book?.units) && book.units > 0 && BigInt(units) >= BigInt(book.units);
+  } catch { return false; }
+}
+export async function readCityWork(db,balance){
  try{
   if(!db)return {status:'unavailable',jobs:[]};
   // lane was added 11-24; a database without the column yet answers without it.
   const q=cols=>db.prepare(`SELECT ${cols} FROM city_jobs WHERE status='open' ORDER BY created DESC LIMIT 101`).all();
   // mode/created/expiry_hours (Codex review round 4): a swarm job takes entries only until created + expiry_hours (the site's
   // swarmCloses), though its status stays 'open'; that deadline goes in closes, so a closed swarm job projects as expired.
-  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours,asset_token,poster,funded_block,agreement').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours')).catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
+  const {results}=await q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours,asset_token,poster').catch(()=>q('id,title,spec,amount,asset,hire_cat,lane,mode,created,expiry_hours')).catch(()=>q('id,title,spec,amount,asset,hire_cat,lane')).catch(()=>q('id,title,spec,amount,asset,hire_cat'));
   if(!Array.isArray(results)||results.length>100)throw Error('bounded City source required');
+  const covered = results.some(featuredAsk) && await coversPoolBook(db,balance);
   const jobs=results.filter(j=>!disallowedWork(j.spec)).map(j=>{
    if(typeof j.id!=='string'||!/^[0-9a-f]{12}$/.test(j.id)||typeof j.title!=='string'||typeof j.amount!=='string')throw Error('invalid public City fields');
    return {board:'New Jazz City',title:j.title,pay:j.amount+' '+(j.asset||'USDG'),url:'https://newjazzcity.pages.dev/api/jobs/'+j.id,
-    ...(j.asset_token?.toLowerCase() === '0x5fc5360d0400a0fd4f2af552add042d716f1d168' && /^\d{1,15}(?:\.\d{1,6})?$/.test(j.amount) ? {valueUSDG:Number(j.amount),
-     featured: Number(j.amount) === 50 && j.poster?.toLowerCase() === '0xc13d826a266c798062fbdf9376761fbea42c3ad0' && Number(j.funded_block)>0 && j.agreement!=null && /\b(moth|suited apes)\b/i.test(j.title)}:{}),
+    ...(j.asset_token?.toLowerCase() === OFFICIAL_USDG && /^\d{1,15}(?:\.\d{1,6})?$/.test(j.amount) ? {valueUSDG:Number(j.amount),
+     featured: covered && featuredAsk(j)}:{}),
     ...(j.hire_cat?{targetCat:j.hire_cat}:{}),...(LANES.includes(j.lane)?{lane:j.lane}:{}),
     ...(j.mode==='swarm'&&Number.isFinite(Number(j.created))&&Number(j.expiry_hours)>0?{closes:new Date(Number(j.created)+Number(j.expiry_hours)*3600e3).toISOString()}:{})};
   });

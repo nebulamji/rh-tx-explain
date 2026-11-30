@@ -66,7 +66,7 @@ test('MCP paid work scopes both response formats to an explicitly named board', 
   const standard = await call('jobs_board', {});
   assert.equal(sharedReads, 0);
   assert.deepEqual(standard.structuredContent.jobs.map(j => j.title), ['Audit defenses against referral farming and detect fake referrals']);
-  assert.deepEqual(standard.structuredContent.sources.map(j => j.name), ['New Jazz City']);
+  assert.deepEqual(standard.structuredContent.sources.map(j => j.name), ['New Jazz City','City Relay']);
   assert.doesNotMatch(JSON.stringify(standard), /Tokyo|Claus|ZENI|Test a service/i);
   const specific = await call('run_tool', {name: 'jobs_board', arguments: {board: ' tokyo futuro '}});
   assert.deepEqual(specific.structuredContent.jobs.map(j => j.title), ['Read a block', 'Check a block']);

@@ -2703,7 +2703,7 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const cityOnly = scope?.boards[0] === CITY_SOURCE.name;
   const [unscopedWork, city] = await Promise.all([
     cityOnly ? null : liveWork(env, ctx, sourceBudgetMs || (trackOutside ? 3500 : 0)),
-    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB)).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB),
+    outsideOnly || (scope && !cityOnly) ? null : sourceBudgetMs ? readDeadline(sourceBudgetMs, () => readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner))).catch(() => ({status: 'unavailable', jobs: []})) : readCityWork(env.QDB,(asset,owner)=>liveTokenBalance('rh',asset,owner)),
   ]);
   const inScope = (rows, field, names) => Array.isArray(rows) ? rows.filter(row => names.includes(row?.[field])) : undefined;
   const work = unscopedWork && scope ? {...unscopedWork, jobs: inScope(unscopedWork.jobs, 'board', scope.boards),
@@ -2717,16 +2717,16 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   const outsideHidden = new Set();
   const firstSeenKey = 'jobs:firstSeen';
   const readFirstSeen = () => env.USAGE?.get(firstSeenKey);
-  let map = null;
+  let map = null, readFailed = false;
   try {
     const stored = outsideOnly ? null : await (sourceBudgetMs ? readDeadline(450, readFirstSeen) : readFirstSeen());
     map = JSON.parse(stored || 'null');
-  } catch {}
+  } catch { readFailed = true; }
   const seed = !map || typeof map !== 'object'; map = seed ? {} : map;
   // A scoped seed records the boards it observed. The first full read seeds other boards
   // without erasing timestamps already established by scoped reads.
   const partial = Array.isArray(map.initializedBoards) ? map.initializedBoards : seed ? [] : null;
-  const initializing = seed && !!sourceBudgetMs;
+  const initializing = seed && readFailed;
   let changed = seed;
   for (const r of all) {
     if (trackOutside && r.board !== CITY_SOURCE.name) continue;
@@ -2777,15 +2777,14 @@ async function holderBoard(env, ctx, req, options = {}, key) {
     boardFor(env,ctx,{...filters,holder:access,sourceBudgetMs:4500}),
     includeRelay ? relayListings() : [],
   ]);
-  if (includeRelay) board.coverage.relay = relay ? 'observed' : 'unavailable';
-  if (relay?.length) {
-    board.jobs.push(...relay);
-    const source = board.sources.find(s=>s.name === CITY_SOURCE.name);
-    if (source) { source.open += relay.length; source.rows += relay.length; }
+  if (includeRelay) {
+    board.coverage.relay = relay ? 'observed' : 'unavailable';
+    if (relay) board.jobs.push(...relay);
+    board.sources.push({name:'City Relay',ok:!!relay,rows:relay?.length || 0,read:'https://newjazzcity.pages.dev/api/relay'});
   }
   return holderView(board,access.tier,options);
 }
-const boardError = e => new Response(JSON.stringify({error:e.message}), {status:e.status || 503,headers:{'content-type':'application/json','cache-control':'private, no-store'}});
+const boardError = e => new Response(JSON.stringify({error:e.message}), {status:e.status || 503,headers:{'content-type':'application/json','cache-control':'private, no-store','access-control-allow-origin':'*'}});
 async function jobsBoard(env, url, req, ctx) {
   const lane = url.searchParams.get('lane') || '';
   if (lane && !LANES.includes(lane)) return json({error: `lane is ${LANES.join(', ')}.`}, 400);
@@ -3439,7 +3438,9 @@ async function routeRequest(req, env, ctx) {
       for (const k of ['id', 'address', 'payTo', 'lane']) if (q.get(k)) args[k] = k === 'id' ? Number(q.get(k)) : q.get(k);
       const key = req.headers.get('x-jazz-holder'); if (key) args.holder = key;
       try { const r = await marketEntry(args, entryDeps(env, ctx, req, key));
-        return q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r); }
+        const response = q.get('format') !== 'json' && (req.headers.get('accept') || '').includes('text/html') ? entryPage(r) : json(r);
+        response.headers.set('cache-control','private, no-store');
+        return response; }
       catch (e) { return json({error: e.message}, e.status || 502); }
     }
     if (url.pathname.startsWith('/jobs/') && req.method === 'GET') {
@@ -3448,7 +3449,7 @@ async function routeRequest(req, env, ctx) {
       try {
         const access = await boardAccess(req);
         if (!access) return boardError(Object.assign(Error(holderStep),{status:403}));
-        if (access.tier !== 'cat') return json({error:'See the current selection in Explorer.'},404);
+        if (access.tier !== 'cat') return boardError(Object.assign(Error('See the current selection in Explorer.'),{status:404}));
         h.headers.set('cache-control','private, no-store');
         return h;
       } catch(e) { return boardError(e); }

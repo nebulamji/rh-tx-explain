@@ -30,13 +30,13 @@ export async function relayListings() {
 
 function listedPay(job) {
   const m = /^(\d{1,15}(?:\.\d{1,9})?)\s+\$?([A-Z0-9]{2,12})$/.exec(job.pay || '');
-  return m ? {amount:Number(m[1]),token:m[2]} : {amount:0,token:'~'};
+  return m ? {amount:Number(m[1]),token:m[2]} : {amount:0,token:''};
 }
 function rank(a,b) {
   const ap = listedPay(a), bp = listedPay(b);
   return Number(!!b.featured) - Number(!!a.featured) ||
     (b.valueUSDG ?? -1) - (a.valueUSDG ?? -1) ||
-    ap.token.localeCompare(bp.token) || bp.amount - ap.amount ||
+    Number(!!bp.token) - Number(!!ap.token) || ap.token.localeCompare(bp.token) || bp.amount - ap.amount ||
     a.board.localeCompare(b.board) || a.url.localeCompare(b.url) || a.title.localeCompare(b.title);
 }
 export function holderView(b, tier, {scope,lane,outsideOnly} = {}) {
@@ -46,6 +46,8 @@ export function holderView(b, tier, {scope,lane,outsideOnly} = {}) {
   const matches = j => (!scope || scope.boards.includes(j.board)) && (!lane || lane === j.lane) && (!outsideOnly || j.board !== 'New Jazz City');
   const jobs = visible.filter(matches);
   const lanes = Object.fromEntries(['signals','assigned','held','expired','participation'].map(k => [k,tier === 'cat' ? (b[k] || []).filter(matches) : []]));
-  const sources = b.sources.filter(s => (!scope || scope.sources.includes(s.name)) && (!outsideOnly || s.name !== 'New Jazz City'));
-  return {...b,...lanes,jobs,count:jobs.length,sources,access:tier,firstLook:{...b.firstLook,early:jobs.filter(j=>j.firstLook).length}};
+  const includeSource = s => (!scope || scope.sources.includes(s.name) || (s.name === 'City Relay' && scope.boards.includes('New Jazz City'))) &&
+    (!outsideOnly || !['City Relay','New Jazz City'].includes(s.name));
+  const sources = b.sources.filter(includeSource);
+  return {...b,...lanes,...(b.refreshSources ? {refreshSources:b.refreshSources.filter(includeSource)}:{}),jobs,count:jobs.length,sources,access:tier,firstLook:{...b.firstLook,early:jobs.filter(j=>j.firstLook).length}};
 }
