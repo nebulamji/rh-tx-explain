@@ -1,0 +1,67 @@
+// jsonRpc over public nodes (jazz-anywhere.mjs). 11-30: Base eth_getCode from Cloudflare failed about 1 call in 5 because
+// a busy node's JSON-RPC rate-limit error was taken as final and the second node was never asked.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {jsonRpc, baseWalletCheck} from './jazz-anywhere.mjs';
+
+const A = 'https://a.example', B = 'https://b.example';
+const reply = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+// script: url -> list of responses, used in order; records every call
+const nodes = script => { const calls = []; const left = Object.fromEntries(Object.entries(script).map(([u, l]) => [u, [...l]]));
+  return {calls, fetcher: async u => { calls.push(u); const next = left[u].shift(); if (next instanceof Error) throw next; return next(); }}; };
+const quiet = {log: null, sleep: async () => {}};
+const ok = r => () => reply(200, {jsonrpc: '2.0', id: 1, result: r});
+
+test('a JSON-RPC rate-limit error from the first node falls through to the second', async () => {
+  const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error: {code: -32005, message: 'rate limit exceeded'}})], [B]: [ok('0x')]});
+  assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', ['0x' + '1'.repeat(40), 'latest']), '0x');
+  assert.deepEqual(n.calls, [A, B]);
+});
+
+test('HTTP 429, a 5xx and a non-JSON page are node failures, not answers', async () => {
+  for (const bad of [() => reply(429, {jsonrpc: '2.0', id: 1, error: {code: 429, message: 'Too Many Requests'}}), () => reply(503, '<html>busy</html>'), () => reply(200, '<html>blocked</html>'), () => reply(403, 'forbidden')]) {
+    const n = nodes({[A]: [bad], [B]: [ok('0x6080')]});
+    assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x6080');
+    assert.deepEqual(n.calls, [A, B]);
+  }
+});
+
+test('when every node refuses fast, the list gets one more round after a pause', async () => {
+  const busy = () => reply(429, 'Too Many Requests'); let slept = 0;
+  const n = nodes({[A]: [busy, busy], [B]: [busy, ok('0x')]});
+  assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, log: null, sleep: async ms => { slept = ms; }})('eth_getCode', []), '0x');
+  assert.deepEqual(n.calls, [A, B, A, B]); assert.equal(slept, 300);
+});
+
+test('two failed rounds end in RPC unavailable, and baseWalletCheck still asks for a recipient', async () => {
+  const busy = () => reply(429, 'Too Many Requests');
+  const n = nodes({[A]: [busy, busy], [B]: [busy, busy]});
+  const rpc = jsonRpc([A, B], {fetcher: n.fetcher, ...quiet});
+  await assert.rejects(rpc('eth_getCode', []), /RPC unavailable: HTTP 429/);
+  const m = nodes({[A]: [busy, busy], [B]: [busy, busy]});
+  await assert.rejects(baseWalletCheck({trader: '0x' + 'a'.repeat(40)}, jsonRpc([A, B], {fetcher: m.fetcher, ...quiet})), /could not check your Base wallet type/);
+});
+
+test('a revert is the node answering about the call: thrown at once with its message, no other node asked', async () => {
+  for (const error of [{code: 3, message: 'execution reverted: ERC20: transfer amount exceeds balance'}, {code: -32000, message: 'execution reverted'}, {code: -32602, message: 'invalid argument 0: hex string has length 3'}]) {
+    const n = nodes({[A]: [() => reply(200, {jsonrpc: '2.0', id: 1, error})], [B]: [ok('0x')]});
+    await assert.rejects(jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_call', []), e => e.message === error.message && e.rpc === true);
+    assert.deepEqual(n.calls, [A]);
+  }
+});
+
+test('no second round after a slow first round (a timeout is never doubled)', async () => {
+  let now = 0; const realNow = Date.now; Date.now = () => now;
+  try {
+    const slow = () => { now += 4500; return reply(504, 'Gateway Timeout'); };
+    const n = nodes({[A]: [slow], [B]: [slow]});
+    await assert.rejects(jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), /RPC unavailable/);
+    assert.deepEqual(n.calls, [A, B]);
+  } finally { Date.now = realNow; }
+});
+
+test('a thrown fetch (network error or abort) moves to the next node', async () => {
+  const n = nodes({[A]: [new TypeError('fetch failed')], [B]: [ok('0x')]});
+  assert.equal(await jsonRpc([A, B], {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
+  assert.deepEqual(n.calls, [A, B]);
+});

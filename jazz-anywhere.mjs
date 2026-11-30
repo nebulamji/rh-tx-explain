@@ -40,17 +40,35 @@ const DOMAIN_TYPE = [{name: 'name', type: 'string'}, {name: 'version', type: 'st
 const RECEIVE_TYPES = [['from', 'address'], ['to', 'address'], ['value', 'uint256'], ['validAfter', 'uint256'], ['validBefore', 'uint256'], ['nonce', 'bytes32']];
 
 // One JSON-RPC call over a list of public nodes (errors carry the node's message, so a simulation failure is readable).
-export function jsonRpc(urls, {fetcher = globalThis.fetch} = {}) {
+// A node that is busy or refusing (HTTP 429/5xx, a non-JSON page, or a JSON-RPC rate-limit or capacity error) is a
+// node failure: the next node is tried, and the list gets one more round after a short pause. Only an answer about the
+// call itself (a revert, bad params) is thrown at once. 11-30: Base eth_getCode from Cloudflare failed about 1 call in 5
+// when a busy node's rate-limit error was taken as final and the second node was never asked.
+const NODE_BUSY = /rate.?limit|too many|capacity|exceeded|busy|overload|unavailable|timeout|timed out|try again|internal error|header not found|upstream|backend/i;
+export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs = 300, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console.warn} = {}) {
   return async (method, params) => {
-    let last;
-    for (const u of urls) {
-      try {
-        const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(8000), body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
-        const j = await r.json();
-        if (j?.error) { const e = new Error(String(j.error.message || 'rpc error').slice(0, 200)); e.rpc = true; throw e; }
-        if (j?.result === undefined) throw new Error('no result');
-        return j.result;
-      } catch (e) { if (e.rpc) throw e; last = e; }
+    let last; const start = Date.now();
+    for (let round = 0; round < rounds; round++) {
+      if (round) { if (Date.now() - start > 4000) break; await sleep(pauseMs); }   // a second round only after fast refusals, never after slow timeouts
+      for (const u of urls) {
+        try {
+          const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(8000), body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
+          const text = await r.text();
+          let j; try { j = JSON.parse(text); } catch { j = null; }
+          if (j?.error) {
+            const msg = String(j.error.message || 'rpc error').slice(0, 200);
+            if (!/revert/i.test(msg) && (r.status === 429 || r.status >= 500 || NODE_BUSY.test(msg) || [-32005, -32016, -32090, -32603].includes(j.error.code))) throw new Error(`node busy (HTTP ${r.status}): ${msg}`);
+            const e = new Error(msg); e.rpc = true; throw e;
+          }
+          if (!r.ok) throw new Error(`HTTP ${r.status}: ${text.slice(0, 80)}`);
+          if (j?.result === undefined) throw new Error('no result');
+          return j.result;
+        } catch (e) {
+          if (e.rpc) throw e;
+          last = e;
+          log?.(`jsonRpc ${method} ${new URL(u).host}: ${String(e?.message || e).slice(0, 160)}`);
+        }
+      }
     }
     throw new Error('RPC unavailable: ' + String(last?.message || last).slice(0, 120));
   };
