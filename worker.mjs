@@ -1171,7 +1171,8 @@ async function catPage(n, url) {
 // A Cat's record in one read (cat-record.mjs), kept 5 minutes per Cat: the Book, its own wallet's USDG, in-kind
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
-// A Cat's cold record read in flight in this isolate (Codex review f6eca45): a quick cat_self retry joins it, never a second read.
+// A Cat's cold budgeted record read in flight in this isolate (Codex review f6eca45): a quick cat_self retry joins it, never a
+// second read. Its starter keeps it alive with waitUntil and stores it; REST reads never join or register (Codex 8e3f10e).
 const recordInflight = new Map();
 // One read per key in flight: a caller arriving while it runs joins it; the entry clears once done(p) settles.
 export function joinInflight(map, key, start, done = p => p) {
@@ -1273,7 +1274,9 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
   // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
   const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
-  const {p: parts, joined} = joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full));
+  // Only budgeted reads that keep the work alive (waitUntil below) and store it are shared; a REST read stays its own (Codex 8e3f10e).
+  const {p: parts, joined} = budgetMs && ctx?.waitUntil ? joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full))
+    : {p: recordParts(n, env), joined: false};
   const full = parts.then(x => x.full);
   if (!budgetMs) return full;
   const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
