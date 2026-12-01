@@ -23,6 +23,10 @@ export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, max
 export const QUICK_MAX_USDG = 100;
 export const WINDOW = {min: 1, max: 168, default: 24};
 export const KINDS = ['optimistic', 'payer_release', 'arbiter_escrow'];
+// Bull's cross-chain settlement (12-01, laptop MARKET): a payer whose money is on another EVM chain bridges USDC to USDG at
+// its OWN address on Robinhood Chain (Bull's plan; the third-party Relay bridge), then opens the deal there. The deal always
+// settles on Robinhood Chain: a JazzCat's wallet (ERC-6551) works only there, so a Cat is never paid on another chain.
+export const PAYER_CHAINS = ['robinhood', 'base', 'arc', 'elysium'];
 export const bullRef = env => /^0x[0-9a-fA-F]{40}$/.test(env?.BULL_REF || '') ? env.BULL_REF.toLowerCase() : BULL_REF_DEFAULT;
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -80,12 +84,13 @@ export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bul
     amountUsdg: {type: ['string', 'number'], description: `USDG, ${LIMITS.minUsdg} to ${LIMITS.maxUsdg}`},
     terms: {type: 'string', description: `what is delivered, up to ${LIMITS.terms} characters; Bull locks its hash in the agreement`},
     arbiter: {type: 'string', description: 'optional full 0x address of a third wallet that confirms delivery'},
+    payerChain: {type: 'string', enum: PAYER_CHAINS, description: 'optional: where the payer\'s money is now (default robinhood). From base, arc or elysium the payer bridges USDC to USDG at its own address first (Bull\'s plan); the deal always settles on Robinhood Chain, where a Cat is paid'},
     kind: {type: 'string', enum: KINDS, description: `optional deal type. Default: optimistic up to ${QUICK_MAX_USDG} USDG with no arbiter (paid automatically after windowHours unless the payer objects), payer_release above, arbiter_escrow with an arbiter`},
     windowHours: {type: 'integer', minimum: WINDOW.min, maximum: WINDOW.max, description: `optimistic only: hours the payer has to object, default ${WINDOW.default}; must end before expiryHours`},
     expiryHours: {type: 'integer', minimum: LIMITS.minHours, maximum: LIMITS.maxHours, description: `default ${LIMITS.defaultHours}`}}}};
 
 // One line for llms.txt and the City brief, next to the other tools.
-export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
+export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?, payerChain?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
 
 export function checkDealArgs(a = {}) {
   const payer = String(a.payer || '').trim(), payee = String(a.payee || '').trim(), arbiter = a.arbiter == null || a.arbiter === '' ? null : String(a.arbiter).trim();
@@ -116,7 +121,25 @@ export function checkDealArgs(a = {}) {
     const hit = w && listed(w);
     if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
   }
-  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours, kind, window};
+  const payerChain = a.payerChain == null || a.payerChain === '' ? 'robinhood' : String(a.payerChain).trim().toLowerCase();
+  if (!PAYER_CHAINS.includes(payerChain)) throw new Error(`payerChain is where the payer's money is now: ${PAYER_CHAINS.join(', ')} (Solana payers: not yet). The deal itself always settles on Robinhood Chain.`);
+  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours, kind, window, payerChain};
+}
+
+// The bridge part of a cross-chain deal: Bull's read-only plan (no key, no signature) for the payer, pinned to settle on
+// Robinhood Chain. The bridge transactions themselves come from Bull (bull_bridge_quote / POST /bridge/quote), built and
+// checked by Bull for the payer's own address; New Jazz City does not relay third-party bridge calldata.
+export async function bridgePlan(d, {fetch: f = globalThis.fetch} = {}) {
+  const how = {quote: {method: 'POST', url: BULL_API + '/bridge/quote', body: {fromChain: d.payerChain, toChain: 'robinhood', amount: null, user: low(d.payer)}, mcp: 'bull_bridge_quote'},
+    status: BULL_API + '/bridge/status?id=<quote id>', note: `Bull's bridge (the third-party Relay) pays only the payer's own address. Send its steps from ${low(d.payer)} on ${d.payerChain}, wait for status confirmed, then send this deal's steps from the same address on Robinhood Chain.`};
+  const plan = await f(BULL_API + '/bridge/plan', {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-bull-lane/1'},
+    body: JSON.stringify({buyer: low(d.payer), settlementChain: 'robinhood', amount: d.amount, seller: low(d.payee)}), signal: AbortSignal.timeout(15000)}).then(r => r.json()).catch(() => null);
+  if (!plan || typeof plan !== 'object') return {from: d.payerChain, unavailable: "Bull's bridge plan didn't answer; ask again, or call bull_bridge_plan at Bull.", ...how};
+  if (plan.settlementChain !== 'robinhood') throw new Error(`Bull's bridge plan settles on ${plan.settlementChain}, not Robinhood Chain; nothing to sign.`);
+  const amount = /^\d+(\.\d{1,6})?$/.test(String(plan.bridgeAmount ?? '')) ? String(plan.bridgeAmount) : null;
+  return {from: plan.originChain || d.payerChain, needed: !!plan.bridgeNeeded, feasible: !!plan.feasible, amount, asset: plan.assetMode === 'usdc_usdg' ? 'USDC on ' + (plan.originChain || d.payerChain) + ' arrives as USDG' : (plan.asset || null),
+    reason: typeof plan.reason === 'string' ? plan.reason.slice(0, 300) : null, missing: Array.isArray(plan.missing) ? plan.missing.map(m => String(m?.message || '').slice(0, 300)).filter(Boolean) : [],
+    ...how, quote: {...how.quote, body: {...how.quote.body, amount}}};
 }
 
 // Bull's answer is relayed only if it is the deal that was asked for: the same terms hash, every step from the payer, and
@@ -158,11 +181,12 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
   const deal = await f(BULL_API + path, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-bull-lane/1'}, body: JSON.stringify(body), signal: AbortSignal.timeout(15000)})
     .then(r => r.json()).catch(() => null);
   checkBullSteps(deal, d);
-  return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.kind, windowHours: d.window,
+  const bridge = d.payerChain === 'robinhood' ? null : await bridgePlan(d, {fetch: f});
+  return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.kind, windowHours: d.window, payerChain: d.payerChain, ...(bridge ? {bridge} : {}),
     payer: low(d.payer), payee: low(d.payee), arbiter: d.arbiter ? low(d.arbiter) : null, asset: 'USDG', amount: d.amount, expiryHours: d.hours,
     terms: d.terms, termsHash: low(deal.termsHash), agreementContract: low(deal.agreement), feeUsd: deal.feeUsd ?? null, feePaidIn: 'ETH, by the payer, on top of the amount (createAgreement value)',
     expiresAt: deal.expiresAt ?? null, quoteExpiresAt: deal.quoteExpiresAt ?? null, ref, steps: deal.steps,
-    next: deal.next || 'Send the steps from the payer wallet, in order.',
+    next: bridge?.needed ? `First bridge from ${bridge.from} (bridge.quote), wait until it is confirmed, then send the steps from the payer wallet on Robinhood Chain, in order. If the bridge outlasts quoteExpiresAt, ask bull_deal again for fresh steps.` : (deal.next || 'Send the steps from the payer wallet, in order.'),
     release: d.kind === 'optimistic' ? `Optimistic: unless the payer objects on ${low(deal.agreement)} within ${d.window} hours of funding, the payee is paid; after the window anyone can release to the payee.`
       : d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
       : `The payer attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`,

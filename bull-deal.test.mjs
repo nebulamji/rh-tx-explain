@@ -171,3 +171,40 @@ test('bull_deal accepts a live Bull v5 plan and refuses the retired v4 contract'
     return new Response(JSON.stringify({chainId: 4663, agreement: V4, termsHash: hash(body.terms), steps: s}), {headers: {'content-type': 'application/json'}}); };
   await assert.rejects(bullDealPlan(args, {fetch: onV4}), /does not create the agreement on its agreements contract/);
 });
+
+// Bull cross-chain settlement (12-01): a payer whose money is on Base pays a JazzCat on Robinhood Chain.
+const CAT_WALLET = '0xc0b60dd250e1f8baaf1011b70e1ee298b8258e06'; // JazzCat #589's own wallet (deployed 12-01)
+const PLAN = {bridgeNeeded: true, feasible: false, reason: 'bridge 5.25 USDC -> about 5+ USDG', settlementChain: 'robinhood', originChain: 'base', asset: 'USDG', assetMode: 'usdc_usdg',
+  amount: '5', shortfall: '5', bridgeAmount: '5.25', missing: [{message: 'Send about 0.0003 more ETH to the buyer on Robinhood Chain (gas and the protocol fee).'}, {message: 'The buyer needs 5.25 USDC on Base.'}]};
+const bullX = (plan = PLAN) => { const b = bull(), calls = b.calls;
+  const f = async (url, init) => { if (String(url).endsWith('/bridge/plan')) { calls.push({url: String(url), body: JSON.parse(init.body)}); return new Response(JSON.stringify(plan), {headers: {'content-type': 'application/json'}}); } return b.f(url, init); };
+  return {f, calls}; };
+
+test('cross-chain: a Base payer pays a Cat on Robinhood Chain; Bull\'s bridge plan is pinned to settle on Robinhood Chain', async () => {
+  let b = bullX(), r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'Read my vault', payerChain: 'base'}, {fetch: b.f});
+  assert.equal(r.chain, 'Robinhood Chain'); assert.equal(r.payerChain, 'base'); assert.equal(r.payee, CAT_WALLET);
+  const planCall = b.calls.find(c => c.url.endsWith('/bridge/plan'));
+  assert.deepEqual(planCall.body, {buyer: PAYER, settlementChain: 'robinhood', amount: '5', seller: CAT_WALLET}, 'read-only plan, settlement pinned to Robinhood Chain');
+  assert.equal(r.bridge.from, 'base'); assert.equal(r.bridge.needed, true); assert.equal(r.bridge.amount, '5.25');
+  assert.deepEqual(r.bridge.quote.body, {fromChain: 'base', toChain: 'robinhood', amount: '5.25', user: PAYER}, 'the bridge pays the payer\'s own address');
+  assert.match(r.bridge.missing[0], /ETH to the buyer on Robinhood Chain/); assert.match(r.next, /First bridge from base/);
+  assert.equal(r.steps.length, 2, 'the Robinhood Chain steps are the same checked approve + createAgreement');
+  assert.ok(!JSON.stringify(r).includes('"to":"' + CAT_WALLET + '","chainId":8453'), 'nothing pays the Cat on Base');
+  // Bull's plan settling anywhere but Robinhood Chain is refused
+  b = bullX({...PLAN, settlementChain: 'base'});
+  await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f}), /settles on base, not Robinhood Chain/);
+  // no bridge needed: the deal goes straight on Robinhood Chain
+  b = bullX({...PLAN, bridgeNeeded: false, feasible: true, missing: []});
+  r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f});
+  assert.equal(r.bridge.needed, false); assert.doesNotMatch(r.next, /First bridge/);
+  // Bull's plan down: the steps still come, with how to plan the bridge
+  b = bull(); r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'arc'}, {fetch: async (u, i) => String(u).endsWith('/bridge/plan') ? Promise.reject(Error('down')) : b.f(u, i)});
+  assert.match(r.bridge.unavailable, /didn't answer/); assert.equal(r.bridge.quote.body.fromChain, 'arc');
+  // default stays Robinhood Chain with no bridge call; Solana and unknown chains are refused before any call
+  b = bullX(); r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x'}, {fetch: b.f});
+  assert.equal(r.payerChain, 'robinhood'); assert.equal(r.bridge, undefined); assert.ok(!b.calls.some(c => c.url.endsWith('/bridge/plan')));
+  for (const bad of ['solana', 'ethereum', 'BASE ']) { const x = bullX();
+    if (bad.trim().toLowerCase() === 'base') { const ok = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: bad}, {fetch: x.f}); assert.equal(ok.payerChain, 'base'); continue; }
+    await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: bad}, {fetch: x.f}), /payerChain is where/); assert.equal(x.calls.length, 0); }
+  assert.ok(BULL_DEAL_TOOL.inputSchema.properties.payerChain.enum.includes('base'));
+});
