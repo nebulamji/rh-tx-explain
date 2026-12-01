@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bucket, etOffset, decodeSwap, trade, price01, fold, interp, lookalike, trendRow, sides, ChartsLive, chartsRoute,
+import {bucket, etOffset, decodeSwap, trade, price01, fold, interp, lookalike, trendRow, sides, ChartsLive, chartsRoute, BUDGET,
   TOPIC, PM, USDG, WETH, JAZZ, JAZZ_POOL, WETH_POOL} from './charts-live.mjs';
 
 const w = v => (v < 0n ? (1n << 256n) + v : v).toString(16).padStart(64, '0');
@@ -69,6 +69,9 @@ test('interp, look-alikes, trending window', () => {
   const r = trendRow(b, 3700, 86400);
   assert.equal(r.swaps, 3); assert.equal(r.volumeUsd, 15); assert.equal(r.changePct, 100);
 });
+
+// A connected viewer, as socket() leaves one: only an open socket keeps the live reader running.
+const viewer = (doo, sub = {}) => { const ws = {sent: [], send(m) { this.sent.push(m); }}; doo.sockets.set(ws, {ip: '1.2.3.4', pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false, ...sub}); return ws; };
 
 function harness(answer) {
   const store = new Map();
@@ -450,6 +453,7 @@ test('round 7: trending survives a restart and every checkpoint value stays unde
   const h = harness({rpc: () => null, dex: () => ({pairs: []})});
   await h.doo.ready;
   h.doo.poolFor = async () => null;
+  viewer(h.doo);   // only a viewer runs the reader
   await h.doo.alarm();
   assert.ok(!h.doo.seedDone?.size, 'nothing marked done'); assert.ok(h.doo.seedNext.size >= 1, 'a retry is scheduled');
 });
@@ -490,6 +494,7 @@ test('round 9: ETH-quoted pools wait for the WETH/USDG repair; the alarm never w
   let resolved = false;
   h.doo.historyRound = () => new Promise(() => {});   // a history round that never ends
   h.doo.tick = async () => { resolved = true; };
+  viewer(h.doo);
   await h.doo.alarm();
   assert.ok(resolved, 'the alarm finished its tick and rescheduled without waiting on history');
 });
@@ -760,4 +765,96 @@ test('review delta at d2feb83: a displacing load is charged first and refunded i
   node.doo.fetch_ = async (u, init) => Response.json(JSON.parse(init.body).map(c => ({jsonrpc: '2.0', id: c.id, error: {message: 'header not found'}})));
   const P = '0x' + '8a'.repeat(20);
   await assert.rejects(node.doo.kindOf(P)); assert.ok(!node.doo.kinds.has(P));
+});
+
+// Forward fix for live d7b4c4a (12-01): "Illegal invocation" on every lookup, and the shared read proxy saturated by a reader
+// that ran for 10 minutes after any HTTP hit.
+const OFFICIAL_RPC = 'https://rpc.mainnet.chain.robinhood.com', PROXY_RPC = 'https://njc-read-proxy.vercel.app/api/rpc';
+
+test('fix d7b4c4a (a): pool lookups and names call fetch as a plain function, as Workers requires', async () => {
+  const P = '0x' + '61'.repeat(20), COIN = '0x' + '62'.repeat(20), seen = [];
+  // Workers' fetch checks its receiver and throws when called as a method of anything else; Node's doesn't, so this one does.
+  const fetchImpl = function (url, init) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    seen.push(String(url));
+    if (String(url).includes('/tokens/')) return Promise.resolve(Response.json({pairs: [{chainId: 'robinhood', labels: ['v2'], dexId: 'uniswap', pairAddress: P,
+      baseToken: {address: COIN, symbol: 'CN'}, quoteToken: {address: USDG, symbol: 'USDG'}, liquidity: {usd: 5}}]}));
+    if (String(url).includes('/pairs/')) return Promise.resolve(Response.json({pairs: [{pairAddress: P, baseToken: {address: COIN, symbol: 'CN', name: 'Coin'},
+      quoteToken: {address: USDG, symbol: 'USDG', name: 'USDG'}}]}));
+    const body = JSON.parse(init.body), word = a => '0x' + a.slice(2).padStart(64, '0');
+    return Promise.resolve(Response.json(body.map(c => ({jsonrpc: '2.0', id: c.id,
+      result: c.params[0].data === '0x0dfe1681' ? word(USDG) : c.params[0].data === '0xd21220a7' ? word(COIN) : '0x' + w(18n)}))));
+  };
+  assert.throws(() => fetchImpl.call({}, 'https://x.test'), /Illegal invocation/, 'the stand-in bites like Workers');
+  const doo = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => null, setAlarm: async () => {}},
+    blockConcurrencyWhile: f => f()}, {}, {fetchImpl, now: () => Date.UTC(2026, 11, 1, 15)});
+  await doo.ready;
+  doo.kinds.set(P, {kind: 'v2', at: doo.now()});
+  assert.equal(await doo.poolFor(COIN), P, 'the coin lookup answers');
+  await doo.resolve(1, [P]);
+  assert.deepEqual([doo.meta.get(P)?.sym0, doo.meta.get(P)?.sym1], ['USDG', 'CN'], 'the pool is named');
+  assert.ok(seen.some(u => u.includes('/tokens/')) && seen.some(u => u.includes('/pairs/')) && seen.includes(OFFICIAL_RPC));
+});
+
+test('fix d7b4c4a (b): with no viewer, HTTP reads start nothing and send no read; an open socket runs the reader, and it stops with the last one', async () => {
+  const h = harness({rpc: (m, p) => (m === 'eth_blockNumber' ? '0x' + (2000).toString(16) : m === 'eth_getBlockByNumber' ? {timestamp: '0x' + (Date.UTC(2026, 11, 1, 15) / 1000).toString(16)}
+    : m === 'eth_getLogs' ? [] : m === 'eth_call' ? '0x' + w(18n) : null), dex: () => ({pairs: []})});
+  let alarms = 0;
+  h.doo.ctx.storage.setAlarm = async () => { alarms++; };
+  await h.doo.ready;
+  // A $JAZZ chart in memory, as an earlier viewer session leaves it.
+  h.doo.tracked.add(JAZZ_POOL); h.doo.meta.set(JAZZ_POOL, JAZZ_META); h.doo.candles.set(JAZZ_POOL, {'5m': [[1, 1, 1, 1, 1, 0, 0]]}); h.doo.upTo.set(JAZZ_POOL, 1990); h.doo.cursor = 1990;
+  const get = p => h.doo.fetch(new Request('https://x.test' + p, {headers: {'cf-connecting-ip': '1.2.3.4'}}));
+  const paths = ['/charts/status', '/charts/trending', '/charts/calls', `/charts/candles?token=${JAZZ}&tf=5m`, `/charts/token?token=${JAZZ}`, `/charts/trades?pool=${JAZZ_POOL}`];
+  for (let i = 0; i < 25; i++) for (const p of paths) assert.equal((await get(p)).status, 200, p);
+  assert.equal(h.calls.length, 0, '150 HTTP reads: not one chain or index read');
+  assert.equal(alarms, 0, 'and no reader started');
+  const c = await (await get(`/charts/candles?token=${JAZZ}&tf=5m`)).json();
+  assert.equal(c.updating, false, 'the answer says the candles are not being extended'); assert.equal(c.throughBlock, 1990);
+  // An alarm left over (set before a restart) reads nothing without a viewer and does not reschedule.
+  await h.doo.alarm();
+  assert.equal(h.calls.length, 0); assert.equal(alarms, 0);
+  // A viewer: the reader ticks and reschedules.
+  const ws = viewer(h.doo);
+  await h.doo.alarm(); await h.doo.history;
+  assert.ok(h.calls.length > 0, 'a viewer starts reads'); assert.equal(alarms, 1); assert.equal(h.doo.cursor, 2000);
+  assert.equal((await (await get('/charts/status')).json()).updating, true);
+  // The last viewer leaves: the next alarm saves and stops.
+  h.doo.sockets.delete(ws);
+  const before = h.calls.length;
+  await h.doo.alarm();
+  assert.equal(h.calls.length, before, 'no reads after the last viewer'); assert.equal(alarms, 1, 'and no next alarm');
+});
+
+test('fix d7b4c4a (b): the read budget caps the proxy at its burst plus 1 call a second, and an HTTP ask over budget answers 503 at once', async () => {
+  let now = Date.UTC(2026, 11, 1, 15);
+  const sent = {[OFFICIAL_RPC]: 0, [PROXY_RPC]: 0};
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    sent[url] += body.length;
+    return Response.json(body.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_blockNumber' ? '0x' + Math.floor(now / 250).toString(16)
+      : c.method === 'eth_getBlockByNumber' ? {timestamp: '0x' + Math.floor(now / 1000).toString(16)} : c.method === 'eth_getLogs' ? [] : '0x' + w(18n)})));
+  };
+  // The official RPC refusing everything (as it does this object's batches), so every read falls to the proxy.
+  const off = BUDGET[OFFICIAL_RPC], keep = {...off};
+  Object.assign(off, {rate: 0, burst: 0});
+  try {
+    const doo = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => null, setAlarm: async () => {}},
+      blockConcurrencyWhile: f => f()}, {}, {fetchImpl, now: () => now});
+    await doo.ready;
+    viewer(doo);
+    const t0 = now;
+    for (let i = 0; i < 60; i++) { await doo.alarm(); await doo.history; now += 3000; }   // 3 simulated minutes of 3-second ticks
+    const secs = (now - t0) / 1000;
+    assert.equal(sent[OFFICIAL_RPC], 0, 'a refused budget sends nothing');
+    assert.ok(sent[PROXY_RPC] <= BUDGET[PROXY_RPC].burst + secs * BUDGET[PROXY_RPC].rate, `proxy calls ${sent[PROXY_RPC]} within ${BUDGET[PROXY_RPC].burst} + ${secs}/s`);
+    assert.ok(doo.reads.proxy.refused > 0, 'the uncapped reader would have asked for more');
+    assert.ok(doo.cursor > 0, 'the reader still moves inside the budget');
+    // Over budget, an HTTP ask is refused at once, never held or retried with waits.
+    doo.budget.get(PROXY_RPC).tokens = 0;
+    const t = Date.now(), r = await doo.fetch(new Request('https://x.test/charts/cat/5'));
+    assert.equal(r.status, 503); assert.ok(Date.now() - t < 1000, 'answered without waiting');
+    const st = await (await doo.fetch(new Request('https://x.test/charts/status'))).json();
+    assert.ok(st.reads.proxy.calls > 0 && st.reads.proxy.refused > 0, 'status shows the budget');
+  } finally { Object.assign(off, keep); }
 });

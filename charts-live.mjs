@@ -10,6 +10,12 @@ import {fakeToken} from './fake-tokens.mjs';
 import {skeleton} from './lookalike.mjs';
 import {paperEvents} from './autoportfolio-read.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
+// Read budgets, in JSON-RPC calls (a batch of n costs n), refilled every second up to a burst. The read proxy serves every
+// worker read (Cat records, cat_self), so this object may use only a slice of it: live d7b4c4a sent its 3-second tick,
+// catch-up and naming there with no cap and saturated it ("upstream busy" on every worker read). The official RPC refuses
+// this object's batches often (a rate limit), so it has a cap too. Over budget, a read is refused before it is sent: a tick
+// waits for the next alarm, history backs off, an HTTP ask gets 503.
+export const BUDGET = {[RPCS[0]]: {name: 'official', rate: 2, burst: 40}, [RPCS[1]]: {name: 'proxy', rate: 1, burst: 40}};
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
   v4: '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f',
@@ -64,7 +70,7 @@ const NOT_PROMOTED = new Set(['0x623bd60147c0369599016c8bb1592f5f5722acd8']);
 const OFFICIAL = {USDG, WETH, JAZZ, ...PARTNERS};
 export const TF = {'1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '6h': 21600, '12h': 43200, '1d': 86400};
 const KEEP = {'1m': 1440, '5m': 864, '15m': 672, '30m': 672, '1h': 720, '6h': 480, '12h': 360, '1d': 400};
-const TRADES = 200, TICK = 3000, IDLE = 10 * 60_000, WINDOW = 3000, SELF_BACKFILL = 700_000, TREND_BUCKET = 300, TREND_KEEP = 288;
+const TRADES = 200, TICK = 3000, WINDOW = 3000, SELF_BACKFILL = 700_000, TREND_BUCKET = 300, TREND_KEEP = 288;
 // Memory: a tracked pool holds at most ~5,600 candles + 200 trades (~0.6 MB); 60 pools stay near 40 MB, well inside the
 // 128 MB isolate with trending, names and the feed. Unwatched pools leave after 6 h (their history stays on disk).
 const MAX_SOCKETS = 500, MAX_TRACKED = 60, PERSIST = 30_000;
@@ -201,7 +207,7 @@ export function trendRow(b, now, window) {
 }
 
 async function rpcBatch(calls, fetchImpl = fetch) {
-  let err, perCallSeen = false;
+  let err, perCallSeen = false, budgetSeen = false;
   for (let i = 0; i < RPCS.length * 2; i++) {
     try {
       const r = await fetchImpl(RPCS[i % RPCS.length], {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(15_000),   // covers the body too
@@ -225,9 +231,14 @@ async function rpcBatch(calls, fetchImpl = fetch) {
       }
       for (let k = 0; k < calls.length; k++) if (!(k in out)) throw Error('a batch answer is missing a result');   // never a partial answer
       return out;
-    } catch (e) { if (e.split || e.final) throw e; err = e; if (e.perCall) perCallSeen = true; if (i === RPCS.length * 2 - 1) break; await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
+    } catch (e) {
+      if (e.split || e.final) throw e;
+      err = e; if (e.perCall) perCallSeen = true; if (e.budget) budgetSeen = true;
+      if (i === RPCS.length * 2 - 1) break;
+      if (!e.budget) await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1)));   // a rate limit waits longer; a refused budget never waits
+    }
   }
-  throw Object.assign(Error(`Robinhood Chain read failed: ${err?.message}`), perCallSeen ? {perCall: true} : {});   // a call's own error seen on any provider stays tagged
+  throw Object.assign(Error(`Robinhood Chain read failed: ${err?.message}`), perCallSeen ? {perCall: true} : {}, budgetSeen ? {budget: true, status: 503} : {});   // a call's own error seen on any provider stays tagged
 }
 
 // Shared state goes in chunks of 100 entries, so no single stored value nears the 128 KiB limit.
@@ -246,12 +257,16 @@ async function unchunk(st, prefix) {
 
 export class ChartsLive {
   constructor(ctx, env, {fetchImpl = fetch, now = () => Date.now()} = {}) {
-    this.ctx = ctx; this.env = env; this.fetch_ = fetchImpl; this.now = now;
+    this.ctx = ctx; this.env = env; this.now = now;
+    // A plain function, never a method: Workers' fetch called as this.fetch_(…) throws "Illegal invocation" (live d7b4c4a:
+    // every pool lookup and name read failed). Every RPC read also passes the budget gate here, whoever calls it.
+    this.budget = new Map(); this.reads = {};
+    this.fetch_ = (url, init) => (this.spend(url, init) ? fetchImpl(url, init) : Promise.reject(Object.assign(Error('read budget used up; try again shortly'), {budget: true, status: 503})));
     this.meta = new Map(Object.entries(KNOWN)); this.wanted = new Map(); this.tokenPool = new Map();
     this.candles = new Map(); this.trades = new Map(); this.trend = new Map(); this.dirty = new Map(); this.stamp = 0;
     this.feed = []; this.feedSeq = 0; this.callsGap = [];
     this.decimals = new Map([[USDG, 6], [WETH, 18], [NATIVE, 18], [JAZZ, 18]]);   // known units first, whatever runs first
-    this.sockets = new Map(); this.cursor = 0; this.since = null; this.lastHit = 0; this.persisted = 0; this.ethUsd = null; this.catCache = new Map();
+    this.sockets = new Map(); this.cursor = 0; this.since = null; this.persisted = 0; this.ethUsd = null; this.catCache = new Map();
     this.ready = ctx.blockConcurrencyWhile ? ctx.blockConcurrencyWhile(() => this.load()) : this.load();
   }
 
@@ -339,20 +354,35 @@ export class ChartsLive {
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
   }
 
+  // Takes a read's cost from its RPC's budget (BUDGET), or refuses it. Anything else (DexScreener) is not an RPC read.
+  spend(url, init) {
+    const b = BUDGET[url];
+    if (!b) return true;
+    let n = 1;
+    try { const body = JSON.parse(init?.body); if (Array.isArray(body)) n = body.length; } catch {}
+    const t = this.now(), s = this.budget.get(url) || {tokens: b.burst, at: t}, r = (this.reads[b.name] ??= {calls: 0, refused: 0});
+    s.tokens = Math.min(b.burst, s.tokens + Math.max(0, t - s.at) / 1000 * b.rate); s.at = t; this.budget.set(url, s);
+    if (s.tokens < n) { r.refused += n; return false; }
+    s.tokens -= n; r.calls += n;
+    return true;
+  }
+
+  // Only a live viewer (an open socket) starts the reader. An HTTP read never does: live d7b4c4a kept reading for 10 minutes
+  // after any /charts/ hit, and that saturated the shared read proxy.
   async wake() {
-    this.lastHit = this.now();
     if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(this.now() + 50);
   }
 
   async alarm() {
     await this.ready;
+    // No viewer: nothing is read. The state is saved and the reader stops until a socket opens.
+    if (!this.sockets.size) { try { await this.persist(true); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; } return; }
     try { await this.tick(); } catch (e) { this.lastError = String(e.message).slice(0, 200); }
     this.pushPaper();
     // History work (seed loads, repairs) runs in the background: the next live tick is scheduled at once, whatever it costs.
     this.history ??= this.historyRound().catch(e => { this.lastError = `history: ${String(e.message).slice(0, 120)}`; }).finally(() => { this.history = null; });
     try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
-    if (this.sockets.size || this.now() - this.lastHit < IDLE) await this.ctx.storage.setAlarm(this.now() + TICK);
-    else { try { await this.persist(true); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; } }
+    await this.ctx.storage.setAlarm(this.now() + TICK);
   }
 
   // Background history work, one round at a time: WETH/USDG first (it prices every ETH-quoted pool), then the other lagging
@@ -637,7 +667,7 @@ export class ChartsLive {
   trendDrop(k) { const b = this.trend.get(k); if (b) this.trendBuckets -= b.size; this.trend.delete(k); this.trendUnnamed.delete(k); }
 
   // Name the busiest unnamed pools through DexScreener's public pairs API (30 a call), decimals from chain.
-  async resolve(limit = 30, only = null) {
+  async resolve(limit = 10, only = null) {   // 10 a tick: about 40 reads at most, inside the budget
     const now = this.now();
     if ((this.resolveWait || 0) > now) return;   // the index said no (a rate limit, an error): wait, never read it as "no such pair"
     const todo = (only ? only.filter(p => this.wanted.has(p)).map(p => [p, this.wanted.get(p)]) : [...this.wanted].sort((a, b) => b[1].n - a[1].n))
@@ -1010,12 +1040,12 @@ export class ChartsLive {
 
   async fetch(req) {
     await this.ready;
-    await this.wake();
     const url = new URL(req.url), q = url.searchParams, path = url.pathname;
     try {
-      if (path === '/charts/live') return this.socket(req);
+      if (path === '/charts/live') { const r = this.socket(req); if (r.status === 101) await this.wake(); return r; }   // only a viewer starts the reader
       if (path === '/charts/status') return json({block: this.cursor, liveSince: this.since, tracked: this.tracked.size, named: this.meta.size, naming: this.wanted.size,
-        pools: this.trend.size, viewers: this.sockets.size, catchingUp: this.lag.size, ethUsd: this.ethUsd, lastError: this.lastError || null, gap: this.gap || null});
+        pools: this.trend.size, viewers: this.sockets.size, catchingUp: this.lag.size, ethUsd: this.ethUsd, lastError: this.lastError || null, gap: this.gap || null,
+        updating: this.sockets.size > 0, reads: this.reads});
       if (path === '/charts/trending') {
         const w = {'5m': 300, '1h': 3600, '24h': 86400}[q.get('window') || '1h'];
         if (!w) return json({error: 'window is 5m, 1h or 24h'}, 400);
@@ -1076,7 +1106,9 @@ export class ChartsLive {
       }
       const base = m && sd ? {token: sd.base === 0 ? m.token0 : m.token1, symbol: sd.base === 0 ? m.sym0 : m.sym1, quote: sd.quote ? m.sym1 : m.sym0,
         quoteToken: sd.quote ? m.token1 : m.token0} : null;   // the unit's own contract: only USDG, WETH or native ETH by address
-      const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token, sd.base === 0 ? m.name0 : m.name1) : false, liveSince: this.since};
+      // updating: a viewer keeps the live reader on, so these candles grow each tick; otherwise they end at throughBlock.
+      const head = {pool, kind: m?.kind ?? null, ...(base || {}), lookalike: base ? lookalike(base.symbol, base.token, sd.base === 0 ? m.name0 : m.name1) : false, liveSince: this.since,
+        throughBlock: this.upTo.get(pool) ?? null, updating: this.sockets.size > 0};
       if (path === '/charts/trades') return json({...head, trades: (this.trades.get(pool) || []).slice(-lim(q, 50, 200)).reverse()});
       if (path === '/charts/token') {
         const c = this.candles.get(pool) || {}, d = c['1m'] || [], now = Math.floor(this.now() / 1000);   // 1-minute candles: the 24 h edge is exact to the minute
