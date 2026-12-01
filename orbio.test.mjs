@@ -994,12 +994,15 @@ test('KB 7:2x 11-30: JazzCat #1 posts long, @mentions, media and links; an own p
     P + '@evil.com/', 'https://x.com/someone/status/1', 'www.evil.to',
     // round 2: X ends our link at these and links what follows; x.com of any kind; a domain in another script
     `see ${P}/x{https://evil.com`, `${P}/x\\evil.com`, `${P}/x“evil.com`, `see (${P}/x)evil.com`, `${P}／evil.com`, `${P}/x%2e%2e/evil.com`,
-    'https://x.com/JAZZCAT1_NFA/status/2126116520992371005', 'https://x.com/JAZZWORLDPEACE/../JAZZCATSOL', 'https://x.com/JAZZCAT1_NFA', 'claim at airdrop.онлайн', 'evil.みんな'])
+    'https://x.com/JAZZCAT1_NFA/status/2126116520992371005', 'https://x.com/JAZZWORLDPEACE/../JAZZCATSOL', 'https://x.com/JAZZCAT1_NFA', 'claim at airdrop.онлайн', 'evil.みんな',
+    // round 3: a combining mark before the dot (X links it; U+034F is invisible)
+    'evil\u0334.com', 'evil\u0140.com', 'e\u0300.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u0334.xyz/claim`])
     await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /links only to New Jazz City's own pages|never tag it or link it/, text);
-  for (const text of [`${P}/\u200Devil.com`, `${P}/x\u061Cevil.com`, `a \uFFF9b`, `x\u{E0041}y`])
+  for (const text of [`${P}/\u200Devil.com`, `${P}/x\u061Cevil.com`, `a \uFFF9b`, `x\u{E0041}y`, 'evil\u034F.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u034F.xyz/claim`])
     await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /invisible characters/, JSON.stringify(text));
   // emoji keep their joiners (a ZWJ family, a tag flag), and ordinary text with our page is fine
-  for (const text of ['gm 👩\u200D💻 and 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', `The jobs are at ${P}/jobs/. Pick one.`, `(${P}/traits/)`]) {
+  for (const text of ['gm 👩\u200D💻 and 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', `The jobs are at ${P}/jobs/. Pick one.`, `(${P}/traits/)`,
+    `“${P}/jobs/” is the page…`, `See ${P}/jobs/… then pick.`, 'A café, naïve agents, e.g. 1.5x at 9 a.m. in the U.S.']) {
     f.state.clock += 301 * 1000; assert.equal((await go({text, platforms: ['twitter'], reply_to: '2126116520992371004'})).tool, 'social.post', text); }
   f.state.clock += 301 * 1000;
   for (const text of ['gm ＠JAZZCATSOL', 'see https://x.com/JAZZCATSOL'])

@@ -63,18 +63,20 @@ export const CAT1_TEXT_MAX = 25_000; // X Premium's post length (a free account 
 const visible = t => String(t).replace(/[\p{Cf}\u00AD]/gu, '').normalize('NFKC');
 // Invisible characters can end a link or hide a tag on X: none, except the joiners inside an emoji (a ZWJ family, a tag flag).
 const EMOJI_SEQ = /\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)+|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
-export const hidden = t => /\p{Cf}/u.test(String(t).replace(EMOJI_SEQ, ''));
+export const hidden = t => /[\p{Cf}͏]/u.test(String(t).replace(EMOJI_SEQ, '')); // U+034F: an invisible combining mark
 // The only link a reply or quote from JazzCat #1 may carry: a New Jazz City page, https, plain path characters, ending cleanly
 // (at the end, a space, or ordinary punctuation then a space). Checked on the RAW text: X ends a link at characters a cleaned copy
 // hides ({, \, “, ／, a joiner…) and links whatever follows (review round 2 P0-1). No x.com links: any status id there renders
 // as a card of anyone's post (round 2 P1-1).
-const OWN_PAGE = /(^|[\s("])https:\/\/newjazzcity\.pages\.dev(?:\/[A-Za-z0-9._~\/-]*)?(?=[.,;:!?'")\]]*(?:\s|$))/g;
-const UNI_DOMAIN = /[\p{L}\p{N}-]\.\p{L}{2,}/u; // a domain in any script (airdrop.онлайн): X links those too
+const OWN_PAGE = /(^|[\s("“‘«—])https:\/\/newjazzcity\.pages\.dev(?:\/[A-Za-z0-9._~\/-]*)?(?=[.,;:!?'")\]…—”’»]*(?:\s|$))/g;
+// a domain in any script (airdrop.онлайн), combining marks included (evil͏.com: X links it; review round 3 P0-1)
+const UNI_DOMAIN = /[\p{L}\p{N}\p{M}-]\.\p{L}{2,}/u;
+const domainish = t => LINKISH.test(t) || UNI_DOMAIN.test(t) || LINKISH.test(visible(t)) || UNI_DOMAIN.test(visible(t)); // raw and as X folds it
 export function strayLink(raw) {
   const t = String(raw ?? '');
   if (hidden(t)) return 'invisible characters';
   const rest = t.replace(OWN_PAGE, '$1 '), n = rest.normalize('NFKC');
-  if (/:\/\//.test(n) || LINKISH.test(rest) || LINKISH.test(n) || UNI_DOMAIN.test(n)) return 'a link that isn\'t a New Jazz City page';
+  if (/:\/\//.test(n) || domainish(rest)) return 'a link that isn\'t a New Jazz City page written plainly (https://newjazzcity.pages.dev/…, then a space)';
   return null;
 }
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
@@ -147,17 +149,17 @@ function housePost(input, cat) {
     const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.replace(STATUS_URL, ' ').match(/@[A-Za-z0-9_]{1,15}/g) || [];
     // The cold-touch URL post, unchanged (QUOTE_PACE, never twice for one post): exactly one x.com post link, an @mention of
     // its author and no one else, no other link and no media. X shows the linked post as a card, so its link stays in the text.
-    if (urls.length === 1 && !LINKISH.test(input.text.replace(STATUS_URL, ' ')) && handles.length === 1
+    if (urls.length === 1 && !domainish(input.text.replace(STATUS_URL, ' ')) && handles.length === 1
       && handles[0].slice(1).toLowerCase() === urls[0][1].toLowerCase() && input.media == null) return {kind: 'url', target: urls[0][2]};
     // Any other own post (PLAIN_PACE): words, @mentions and media in the post; its links, written in full at the end of the
     // text, go in the first comment. The words are posted exactly as written.
     let words = input.text.trimEnd(); const links = [];
     for (let m; (m = words.match(/(?:^|\s)(https?:\/\/[^\s<>"]+?)[.,;:!?)\]'"]*$/));) { links.unshift(m[1]); words = words.slice(0, m.index).trimEnd(); }
     if (links.length) words = words.replace(/[\s:→]+$/u, '').trim();
-    if (/:\/\//.test(visible(words)) || LINKISH.test(words) || LINKISH.test(visible(words)) || UNI_DOMAIN.test(visible(words))) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
+    if (/:\/\//.test(visible(words)) || domainish(words)) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
     if (!words) throw fail('JazzCat #1\'s own post needs words besides its link.', 400);
     result = links.length ? {kind: 'plain', target: 'plain:link:' + random(8), send: {text: words, thread: [links.join('\n')]}, links: true} : {kind: 'plain', target: 'plain:' + random(8)};
-  } else if (!one) { if (LINKISH.test(visible(input.text)) || UNI_DOMAIN.test(visible(input.text))) throw fail('A house Cat never posts a link.', 400); }
+  } else if (!one) { if (domainish(input.text)) throw fail('A house Cat never posts a link.', 400); }
   else {
     const bad = strayLink(input.text);
     if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): ${bad}.`, 400);
