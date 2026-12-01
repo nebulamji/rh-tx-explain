@@ -1212,7 +1212,8 @@ async function catPage(n, url) {
 // settlements, token-paid reads naming it, and its title's reputation. Any source that fails is named, never guessed.
 const recordCache = new Map();
 // A Cat's cold budgeted record read in flight in this isolate (Codex review f6eca45): a quick cat_self retry joins it, never a
-// second read. Its starter keeps it alive with waitUntil and stores it; REST reads never join or register (Codex 8e3f10e).
+// second read. Its starter keeps it alive with waitUntil and stores it; an unbudgeted REST read never joins or registers
+// (Codex 8e3f10e); a REST read with ?budget is budgeted like cat_self and does.
 const recordInflight = new Map();
 // One read per key in flight: a caller arriving while it runs joins it; the entry clears once done(p) settles, and one older
 // than maxAgeMs (past the starter's waitUntil window, so possibly cancelled) is replaced by a fresh read (Codex dbfa7e1).
@@ -1297,8 +1298,12 @@ async function ownerEpochOf(n) {
 }
 // The record route: a live read; if it fails (the RPC rate limit, a timeout), the last good copy, only while the Cat's
 // owner and epoch read live match it, labelled with the live error. A rate-limited RPC is a 503, not a missing Cat.
-export async function recordOrLastGood(n, env) {
-  try { return {body: await catRecordRead(n, env)}; } catch (e) {
+// ?budget=<ms> (1,000 to 20,000) asks for cat_self's budgeted read instead: the 10-minute cache, the title waited for only
+// RECORD_TITLE_WAIT_MS (reputation then pending), and the epoch-checked last good copy when the rest is late. A cold
+// title read takes 11-18 s on the site, so without it the route can take 20 s (Talk gives the record about 10 s).
+export const recordBudgetOf = v => { const ms = Number(v); return v != null && String(v).trim() !== '' && Number.isFinite(ms) && ms > 0 ? Math.min(20_000, Math.max(1_000, Math.round(ms))) : 0; };
+export async function recordOrLastGood(n, env, {ctx = null, budgetMs = 0} = {}) {
+  try { return {body: await catRecordRead(n, env, ctx, budgetMs)}; } catch (e) {
     const kv = env?.USAGE?.get ? env.USAGE : null;
     if (kv) {
       const [st, f] = await Promise.all([kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null), ownerEpochOf(n).catch(() => null)]);
@@ -1315,7 +1320,8 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
   // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
   const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
-  // Only budgeted reads that keep the work alive (waitUntil below) and store it are shared; a REST read stays its own (Codex 8e3f10e).
+  // Only budgeted reads that keep the work alive (waitUntil below) and store it are shared (cat_self, and REST with ?budget);
+  // an unbudgeted REST read stays its own (Codex 8e3f10e).
   const {p: parts, joined} = budgetMs && ctx?.waitUntil ? joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full))
     : {p: recordParts(n, env), joined: false};
   const full = parts.then(x => x.full);
@@ -1325,9 +1331,9 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
   if (!joined) ctx?.waitUntil?.(full.then(async v => {
-    if (v.pending?.length || v.musicUnavailable) return;
+    if (v.pending?.length || v.musicUnavailable || !v.whole) return;   // a degraded record (a source failed) is never cached (review f496cdd P3-1)
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
-    if (!kv || !v.whole) return;
+    if (!kv) return;
     const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
     if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
     const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
@@ -3412,9 +3418,17 @@ async function routeRequest(req, env, ctx) {
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/);
       if (c && req.method === 'GET' && Number(c[1]) <= 5678) {
         count(env, ctx, 'cat-record');
-        const [r, named, growth, paper, pd] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1]), growthRecord(env, Number(c[1])), paperRecord(env, Number(c[1]), {controlOf: n => guardControlOf(n, calls => rpcBatch(calls, OFFICIAL))}), env?.QDB?.prepare ? propDeskOf(env.QDB, c[1]) : null]);   // propDesk (prop-desk.mjs): only on Cats that claimed at the City's trading desk; read only   // shown only while the live holder and era match
+        // With ?budget the whole answer keeps to it (review f496cdd P2): a side read still out at the budget, or failed, is
+        // left out and named in pending; it is never guessed.
+        const budgetMs = recordBudgetOf(url.searchParams.get('budget')), late = [];
+        const side = (p, label, fallback) => (budgetMs ? within(Promise.resolve(p).catch(() => (late.push(label), fallback)), budgetMs, label, late).then(v => (v === PENDING ? fallback : v)) : p);
+        const [r, named, growth, paper, pd] = await Promise.all([recordOrLastGood(c[1], env, {ctx, budgetMs}), side(officialNameOf(c[1]), 'officialName', null), side(growthRecord(env, Number(c[1])), 'growth', {}),
+          side(paperRecord(env, Number(c[1]), {controlOf: n => guardControlOf(n, calls => rpcBatch(calls, OFFICIAL))}), 'autoportfolio', null),   // shown only while the live holder and era match
+          side(env?.QDB?.prepare ? propDeskOf(env.QDB, c[1]) : null, 'propDesk', null)]);   // propDesk (prop-desk.mjs): only on Cats that claimed at the City's trading desk; read only
         const {scoredReceiptShares = [], ...credits} = growth;
-        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
+        const body = late.length && !r.status ? {...r.body, pending: [...(r.body.pending || []), ...late]} : r.body;
+        if (budgetMs && !r.status && body.partial) r.status = 202;   // the record itself is still being read: the body says what is missing
+        return json(r.status && r.status !== 202 ? stableUnits(body) : {...stableUnits(body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
       }
     }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
