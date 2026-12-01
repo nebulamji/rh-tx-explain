@@ -20,7 +20,7 @@ const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy
 // and everything else. The two lanes add up to the provider's share.
 export const BUDGET = {[RPCS[0]]: {name: 'official', live: {rate: 4, burst: 40}, rest: {rate: 4, burst: 80}},
   [RPCS[1]]: {name: 'proxy', live: {rate: 0.5, burst: 20}, rest: {rate: 0.5, burst: 30}}};
-export const MAX_WAIT = 60_000, READ_TIMEOUT = 15_000, CAT_DEADLINE = 20_000;
+export const MAX_WAIT = 60_000, READ_TIMEOUT = 15_000, CAT_DEADLINE = 20_000, CAT_INFLIGHT = 3;
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
   v4: '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f',
@@ -379,6 +379,14 @@ export class ChartsLive {
     try { const body = JSON.parse(init?.body); if (Array.isArray(body)) n = body.length; } catch {}
     const key = url + ' ' + lane, t = this.now(), s = this.budget.get(key) || {tokens: b.burst, at: t}, r = (this.reads[`${p.name} ${lane}`] ??= {callsSent: 0, callsRefused: 0, waitedMs: 0});
     s.tokens = Math.min(b.burst, s.tokens + Math.max(0, t - s.at) / 1000 * b.rate); s.at = t; this.budget.set(key, s);
+    // The live tick borrows the rest lane's unused tokens before it waits (review 68563f8 P2-2): the provider's total
+    // never grows, and an idle rest lane gives live charts its share.
+    if (lane === 'live' && s.tokens < n) {
+      const rb = p.rest, rk = url + ' rest', rs = this.budget.get(rk) || {tokens: rb.burst, at: t};
+      rs.tokens = Math.min(rb.burst, rs.tokens + Math.max(0, t - rs.at) / 1000 * rb.rate); rs.at = t; this.budget.set(rk, rs);
+      const need = n - s.tokens;   // tokens move between the lanes, never appear: the provider's total holds
+      if (rs.tokens >= need) { rs.tokens -= need; s.tokens += need; }
+    }
     const wait = s.tokens >= n ? 0 : ((n - s.tokens) / b.rate) * 1000;
     if (n > b.burst || wait > MAX_WAIT) { r.callsRefused += n; throw Object.assign(Error('read budget used up; try again shortly'), {budget: true, status: 503}); }
     s.tokens -= n; r.callsSent += n;
@@ -506,9 +514,10 @@ export class ChartsLive {
     for (const pool of this.tracked) if (!this.lag.has(pool) && (this.upTo.get(pool) ?? 0) < through) this.upTo.set(pool, through);
     // A pool behind its mark (a pause, a failed read) catches up from its own swaps in the background history round; until
     // then live trades skip it, so the repair can't count anything twice.
-    await this.repairCalls();
     this.evict();
-    await this.resolve();
+    // Calls repair and naming read on the rest lane: in the background, so outside load never holds the live loop
+    // (review 68563f8 P2-1), one round at a time.
+    this.side ??= Promise.all([this.repairCalls(), this.resolve()]).catch(() => {}).finally(() => { this.side = null; });
     this.pushPeriodic().catch(() => {});
   }
 
@@ -978,7 +987,7 @@ export class ChartsLive {
       if (cats.length) this.catLoop = (async () => {
         for (const n of cats) {
           let msg;
-          try { msg = JSON.stringify({type: 'cat', ...(await this.catNow(n))}); } catch { continue; }
+          try { msg = JSON.stringify({type: 'cat', ...(await this.catNowShared(n))}); } catch { continue; }
           for (const [ws, sub] of this.sockets) if (sub.cats.has(n)) { try { ws.send(msg); } catch { this.sockets.delete(ws); } }
         }
       })().finally(() => { this.catLoop = null; });
@@ -1144,6 +1153,7 @@ export class ChartsLive {
         // An uncached Cat costs about 19 reads: it counts as a lookup, per client and in all, like a new coin. Cached means
         // catNow's own rule (15 s, same backfill block); a read already in flight for this Cat is shared, not charged.
         const hit = this.catCache.get(n), cached = hit && hit.at >= this.now() - 15_000 && hit.asOfBlock === (back?.asOfBlock ?? null);
+        if (!cached && !this.catInflight?.has(n) && (this.catInflight?.size || 0) >= CAT_INFLIGHT) return json({error: 'Cat wallet reads are busy right now; try again in a moment'}, 503);   // review 68563f8 P2-3
         if (!cached && !this.catInflight?.has(n) && !this.lookup(req.headers.get('cf-connecting-ip') || 'unknown')) return json({error: 'too many Cat wallets looked up; try again in a minute'}, 429);
         // One deadline for the ask (review 6ebe593 P2-1): past it the answer is 503 and the read finishes for the next ask.
         let t; const late = new Promise(r => { t = setTimeout(() => r(null), CAT_DEADLINE); });
