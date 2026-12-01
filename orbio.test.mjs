@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioStatus, orbioConnect, orbioCallback, orbioConfirm, orbioDisconnect, orbioDisconnectText, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
-  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest} from './orbio.mjs';
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest, QUOTES_SQL} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
@@ -983,10 +983,19 @@ test('KB 7:2x 11-30: JazzCat #1 posts long, @mentions, media and links; an own p
   assert.equal(last().allow_links, true); assert.ok(Number(last().max_cost) > 0.2 && Number(last().max_cost) <= 0.3, 'the link rate, capped');
   // a link in the middle is refused (the words are posted as written), and so is a bare domain
   next();
-  for (const [args, why] of [[own('Read https://a.example/x first, then decide.'), /Put links at the end/], [own('Pools priced (see dexscreener.com) on the weekend.'), /Put links at the end/]])
+  for (const [args, why] of [[own('Read https://a.example/x first, then decide.'), /Put links at the end/], [own('Pools priced (see dexscreener.com) on the weekend.'), /Put links at the end/],
+    [own('Pools priced (see dexscreener\u200B.com) on the weekend.'), /invisible characters/], [own('a \u202Eflipped line'), /invisible characters/], [own('The old handle ＠JAZZCATSOL is gone.'), /never tag it or link it/]])
     await assert.rejects(go(args), why);
-  // replies and quotes keep a link in their text, at X's link rate; the shared 5-minute clock still holds
+  // replies and quotes answer other people: their links are New Jazz City's own only (a stranger's tag must never make him post
+  // someone else's link: review cat1-post-rules P0-1), however the link is dressed
   f.state.clock += 301 * 1000;
+  for (const text of ['Love it https://evil.com<3', 'see https://evil.com>', 'the guide: bit.ly/claim-jazz', 'drainer.site/claim', 'airdrop.finance now', 'https://newjazzcity.pages.dev.evil.com/x',
+    'https://newjazzcity.pages.dev@evil.com/', 'https://x.com/someone/status/1', 'www.evil.to'])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /links only to New Jazz City's own pages|never tag it or link it/, text);
+  for (const text of ['gm ＠JAZZCATSOL', 'see https://x.com/JAZZCATSOL'])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /never tag it or link it/, text);
+  for (const text of ['hi @JAZZ\u200BCATSOL', 'evil\u200B.com', 'https://newjazzcity.pages.dev/\u200B@evil'])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /invisible characters/, text);
   await go({text: 'The receipt: https://newjazzcity.pages.dev/jobs/42', platforms: ['twitter'], reply_to: '2126116520992371005'});
   assert.equal(last().text, 'The receipt: https://newjazzcity.pages.dev/jobs/42'); assert.equal(last().allow_links, true); assert.equal(last().thread, undefined);
   await assert.rejects(go({text: 'too soon', platforms: ['twitter'], reply_to: '2126116520992371006'}), e => e.status === 429 && /5 minutes apart/.test(e.message));
@@ -998,6 +1007,19 @@ test('KB 7:2x 11-30: JazzCat #1 posts long, @mentions, media and links; an own p
   f.state.clock += 600 * 1000;
   await assert.rejects(go(own('And another, too soon.')), e => e.status === 429 && /2 hours apart/.test(e.message));
   // (the other house Cats keep replies only, 280 characters and no link: 'house social: replies only' above)
+});
+
+test('KB 7:2x 11-30: a linked own post\'s first comment is a reply, so it counts against the 50 replies a day (AGENTS.md)', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const go = args => orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), now = Math.floor(f.state.clock / 1000);
+  await f.deps.db.prepare(QUOTES_SQL).run(); // the worker's own schema
+  for (let i = 0; i < 50; i++) await f.deps.db.prepare('INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) VALUES (?, ?, ?, ?)').bind('r' + i, 1, 'reply:x' + i, now - 3600 - i).run();
+  await assert.rejects(go({text: 'The receipts: https://newjazzcity.pages.dev/jobs/', platforms: ['twitter']}), e => e.status === 429 && /50 replies .*first comment is a reply/.test(e.message));
+  assert.equal((await go({text: 'A thesis with no link goes out: it adds no reply.', platforms: ['twitter']})).tool, 'social.post');
 });
 
 // Review 2026-11-28 §6: a 401 on the first try (nothing ran) and then a timeout or a 5xx on the retry (it may have

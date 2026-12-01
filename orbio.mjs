@@ -41,7 +41,7 @@ export const QUOTE_CATS = Object.freeze([1]);
 // Cold outreach (laptop's lane decision 11-27, "X's named route"): X refuses API quotes of cold posts, so Cat #1 may also
 // make ONE kind of its own top-level post, a URL POST: exactly one x.com/<handle>/status/<id> link of the post it answers
 // (X shows it as a quote card), an @mention of that same handle and no one else, no other link and no media, sent with
-// allow_links at X's link rate ($0.20, capped at HOUSE_URL_POST_CAP). Any other own post is refused. Quotes and URL posts
+// allow_links at X's link rate ($0.20, capped at HOUSE_URL_POST_CAP). Any other own post is a plain own post (below). Quotes and URL posts
 // share one pace (QUOTE_PACE: 25 in 24 hours, 10 minutes apart), never the same post twice.
 export const HOUSE_URL_POST_CAP = 300_000;
 export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
@@ -51,12 +51,19 @@ export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
 // KB 7:2x PM ET 11-30 (binding: "on X he is an on-chain agent; his one content rule is theses, never financial advice"; keep only
 // money and safety limits): his posts are long (the account is Premium: up to CAT1_TEXT_MAX), may @mention and carry media, and
 // may carry links: in his own post every link goes in the FIRST COMMENT under it (Orbio's thread, one follow-up post replying to
-// it, sent with allow_links at X's link rate, capped at HOUSE_URL_POST_CAP); in a reply or a quote the link stays in the text.
+// it, sent with allow_links at X's link rate, capped at HOUSE_URL_POST_CAP; that comment counts against REPLY_PACE). A reply or a
+// quote answers other people, so its links stay in the text and may only be New Jazz City's own (REPLY_LINK): a stranger's tag must
+// never make him post someone else's link (review cat1-post-rules P0-1).
 // That first comment is KB's explicit exception to "no reply-for-show on our own posts". Still refused: @JAZZCATSOL (not ours
 // any more), a bare domain in his own post's words (write it in full, https://…, so it goes in the comment), and every pace.
 // The other house Cats keep the reply-only, 280-character, no-link rules.
 export const PLAIN_PACE = Object.freeze({perDay: 6, gapS: 7200});
 export const CAT1_TEXT_MAX = 25_000; // X Premium's post length (a free account allows 280)
+const REPLY_LINK = /^https:\/\/(?:newjazzcity\.pages\.dev|njc-tx-explain\.departmentofjazz\.workers\.dev|(?:x|twitter)\.com\/(?:JAZZCAT1_NFA|JAZZWORLDPEACE))(?:[\/?#][^\s<>"]*)?$/i;
+// what X would read: invisible characters gone and look-alike forms folded (a fullwidth ＠ is an @)
+const visible = t => String(t).replace(/[\p{Cf}\u00AD]/gu, '').normalize('NFKC');
+// every link-like word in a reply or quote is a full link to New Jazz City's own pages (split at <, > too: X ends a link there)
+const foreignLink = t => visible(t).split(/[\s<>]+/).map(w => w.replace(/^[(\["'«]+/, '').replace(/[.,;:!?)\]'"»]+$/, '')).find(w => LINKISH.test(w) && !REPLY_LINK.test(w));
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -118,7 +125,9 @@ function housePost(input, cat) {
   else if (kind === 'reply' && (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to))) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
   const max = one ? CAT1_TEXT_MAX : 280;
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > max) throw fail(`text is 1-${max.toLocaleString('en-US')} characters.`, 400);
-  if (/@JAZZCATSOL\b/i.test(input.text)) throw fail('@JAZZCATSOL is not ours any more: never tag it. JazzCat #1 is @JAZZCAT1_NFA.', 400);
+  // invisible characters (zero-width spaces, bidi controls) can end a link or hide a tag on X (an emoji's joiner stays)
+  if (/[\u00AD\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u.test(input.text)) throw fail('text carries invisible characters (zero-width or direction marks): write it plainly.', 400);
+  if (/@JAZZCATSOL\b|(?:x|twitter)\.com\/JAZZCATSOL\b/i.test(visible(input.text))) throw fail('@JAZZCATSOL is not ours any more: never tag it or link it. JazzCat #1 is @JAZZCAT1_NFA.', 400);
   let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
   if (kind === 'own') {
     // Mentions are read from the text outside the link, never from inside it (Codex, #223).
@@ -132,11 +141,13 @@ function housePost(input, cat) {
     let words = input.text.trimEnd(); const links = [];
     for (let m; (m = words.match(/(?:^|\s)(https?:\/\/[^\s<>"]+?)[.,;:!?)\]'"]*$/));) { links.unshift(m[1]); words = words.slice(0, m.index).trimEnd(); }
     if (links.length) words = words.replace(/[\s:→]+$/u, '').trim();
-    if (/https?:\/\//i.test(words) || LINKISH.test(words)) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
+    if (/https?:\/\//i.test(visible(words)) || LINKISH.test(visible(words))) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
     if (!words) throw fail('JazzCat #1\'s own post needs words besides its link.', 400);
-    result = {kind: 'plain', target: 'plain:' + random(8), ...(links.length ? {send: {text: words, thread: [links.join('\n')]}, links: true} : {})};
-  } else if (LINKISH.test(input.text)) {
+    result = links.length ? {kind: 'plain', target: 'plain:link:' + random(8), send: {text: words, thread: [links.join('\n')]}, links: true} : {kind: 'plain', target: 'plain:' + random(8)};
+  } else if (LINKISH.test(visible(input.text))) {
     if (!one) throw fail('A house Cat never posts a link.', 400);
+    const bad = foreignLink(input.text);
+    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): not ${bad.slice(0, 80)}.`, 400);
     result.links = true; // JazzCat #1's reply or quote keeps its link in the text, at X's link rate
   }
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
@@ -164,16 +175,17 @@ async function reservePost(db, cat, touch, now) {
   const token = random(12), c = Number(cat), kind = touch.kind;
   const target = kind === 'reply' ? 'reply:' + random(8) : touch.target;
   const isReply = kind === 'reply', isPlain = kind === 'plain', dedupe = !isReply && !isPlain;
+  const asReply = isReply || String(target).startsWith('plain:link:'); // a linked own post's first comment is a reply too
   const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
     WHERE COALESCE((SELECT MAX(at) FROM njc_orbio_quotes), 0) <= ?
-    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) < ?)
+    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) < ?)
     AND (? = 1 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) < ?)
     AND (? = 1 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%'), 0) <= ?)
     AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) < ?)
     AND (? = 0 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'), 0) <= ?)
     AND (? = 0 OR NOT EXISTS (SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?))`)
     .bind(token, c, target, now, now - SHARED_GAP_S,
-      isReply ? 1 : 0, now - 86400, REPLY_PACE.perDay,
+      asReply ? 1 : 0, now - 86400, REPLY_PACE.perDay,
       isReply ? 1 : 0, c, now - 86400, QUOTE_PACE.perDay,
       isReply ? 1 : 0, c, now - QUOTE_PACE.gapS,
       isPlain ? 1 : 0, c, now - 86400, PLAIN_PACE.perDay,
@@ -181,7 +193,7 @@ async function reservePost(db, cat, touch, now) {
       dedupe ? 1 : 0, c, target).run();
   if (r?.meta?.changes) return token;
   const m = await db.prepare(`SELECT (SELECT MAX(at) FROM njc_orbio_quotes) AS lastAny,
-    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS nReply, (SELECT MIN(at) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS oldReply,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) AS nReply, (SELECT MIN(at) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) AS oldReply,
     (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS nQuote, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS oldQuote,
     (SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%') AS lastQuote,
     (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS nPlain, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS oldPlain,
@@ -196,7 +208,7 @@ async function reservePost(db, cat, touch, now) {
   if (!isReply && m.lastQuote && now - n(m.lastQuote) < QUOTE_PACE.gapS)
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(n(m.lastQuote) + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
   if (!isReply && n(m.nQuote) >= QUOTE_PACE.perDay) throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(n(m.oldQuote) + 86400)}. Nothing was called.`, 429);
-  if (isReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCAT1_NFA in 24 hours is the most: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
+  if (asReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCAT1_NFA in 24 hours is the most${isReply ? '' : ' (a linked own post\'s first comment is a reply)'}: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
   if (m.lastAny && now - n(m.lastAny) < SHARED_GAP_S)
     throw fail(`@JAZZCAT1_NFA posts go at least ${SHARED_GAP_S / 60} minutes apart (replies, quotes and own posts share one clock): the next can go at ${isoS(n(m.lastAny) + SHARED_GAP_S)}. Nothing was called.`, 429);
   throw fail('Another @JAZZCAT1_NFA post took the slot just now; nothing was called. Try again in a moment.', 409);
