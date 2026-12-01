@@ -45,8 +45,8 @@
       "Outcomes only for Cat Calls: a call's asset, direction and size are never shown.",
       "Fakes are flagged: the City blocklist and look-alike tickers and names (fake-tokens.mjs), on both sides of a pool; $JAZZCAT never trends.",
       "Prices only from what was known at each swap's time; unknown cost basis stays unknown.",
-      "Public input is bounded per client: 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all), at most 40 coins watched live in all, so an HTTP ask can always take an unwatched slot.",
-      "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing."
+      "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing.",
+      "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 10 pools kept protected by its asks, at most 40 coins watched live in all, 3 messages waiting per socket. Trending holds at most 300 unnamed and 1,500 named pools."
     ],
     "predicates": [
       {
@@ -91,6 +91,14 @@
           "charts-live.test.mjs review at da3d8ba case"
         ],
         "observable_consequence": "One client cannot hold every slot or every connection; no saved history has a hole."
+      },
+      {
+        "id": "review-45e1705",
+        "statement": "The 5 important and 3 minor findings of the delta review at 45e1705 are fixed.",
+        "evidence_required": [
+          "charts-live.test.mjs review delta at 45e1705 case"
+        ],
+        "observable_consequence": "Viewers of $JAZZ never run out of budget; a cached miss or a refreshing client can't drain reads or slots; trending memory is bounded."
       }
     ]
   },
@@ -390,6 +398,6 @@
     "M3: Merge + deploy + live read-back of every /charts route"
   ],
   "buildable_shape": "One read-only Durable Object streaming Robinhood Chain swaps and Cat Calls as live charts, plus the box backfill.",
-  "spec_id": "fsp_783b7dc98b29d60474d8",
-  "content_hash": "783b7dc98b29d60474d84f60fe44f5e60f041cee37124d54b39c9d63b70bc484"
+  "spec_id": "fsp_d1be0b3f76768fbbe9a0",
+  "content_hash": "d1be0b3f76768fbbe9a0fc6e5147099dd7d6954e28a3befa03757fdcc80906a7"
 }
