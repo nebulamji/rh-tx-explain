@@ -58,6 +58,46 @@ test('review fixes: rows are matched to their decisions; a torn line never crash
   assert.equal(r.headers.get('cache-control'), 'no-store');
 });
 
+test('City Opening: the LIVE desk account is its own book: its own journal and chain, its own table and plain line, apart from the shadow positions', async () => {
+  const T = '0x' + 'ab'.repeat(20), TX = '0x' + '5e'.repeat(32);
+  const line = (prev, body) => { const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); return {...body, prev, hash}; };
+  const l1 = line('0'.repeat(64), {at: '2026-12-01T00:05:00.000Z', mode: 'live', account: 'city-desk', action: 'buy', token: T, symbol: '<i>PRIORS</i>', amountIn: '1200000000000000',
+    inCurrency: 'ETH', received: '2000000000000000000000', receivedCurrency: T, minOut: '1900000000000000000000', belowMin: false, usdg: 2, txs: [TX, 'javascript:alert(1)'], onRecord: false, why: 'City Opening pick: tradable by the book\'s rules'});
+  const liveJsonl = JSON.stringify(l1) + '\n';
+  const note = 'The City\'s trading desk funds a separate live account in JazzCat #1\'s own wallet: each trade worth 1 to 3 USDG, at most 2 open at a time.';
+  const shadow = journal(2);
+  const E = live => ({USAGE: {get: async () => ({...snap(shadow), live})}});
+  const L = {account: 'City trading desk', wallet: '0x1479be07e26976fd712db34f7bc1b8ac523f806e', caps: {minUsdgPerTrade: 1, maxUsdgPerTrade: 3, maxOpen: 2}, note, chain: {formula: 'same'}, liveJsonl};
+  const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E(L))).json();
+  assert.equal(j.chain.verifiedHere.decisions, 2, 'the shadow chain is untouched');
+  assert.equal(j.live.account, 'City trading desk'); assert.equal(j.live.chain.verifiedHere.ok, true); assert.ok(!('liveJsonl' in j.live));
+  assert.equal(j.live.trades.length, 1); assert.deepEqual(j.live.trades[0].txs, [TX], 'only full transaction hashes');
+  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/live.jsonl'), E(L))).text(), liveJsonl, 'served byte for byte, never caught by the held-back raw route');
+  assert.ok(!('decisions' in j), 'the raw shadow log stays held back while the live book is shown');
+  const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E(L))).text();
+  assert.match(html, /<h2>Live desk account \(1\)<\/h2>/); assert.ok(html.includes(TX)); assert.ok(html.includes('each trade worth 1 to 3 USDG'));
+  assert.match(html, /0\.0012 ETH/); assert.match(html, /<td>2000 <small>\(min 1900\)/);
+  assert.match(html, /<span class="bad">not yet<\/span>/, 'not on the record yet: never claimed');
+  assert.ok(!html.includes('<i>PRIORS</i>') && !html.includes('javascript:'), 'escaped, and a non-hash never renders');
+  assert.match(html, /Until it is met, the book stays shadow\./, 'the shadow gate line is as published'); assert.ok(!/qHooks|KB/.test(html));
+  const empty = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E({...L, liveJsonl: ''}))).text();
+  assert.ok(empty.includes('each trade worth 1 to 3 USDG') && /No live trades yet/.test(empty), 'the plain line shows before the first live trade');
+  const l2 = line(l1.hash, {at: '2026-12-01T01:00:00.000Z', mode: 'live', account: 'city-desk', action: 'recorded', token: T, txs: [TX]});
+  const l3 = line(l2.hash, {at: '2026-12-01T02:00:00.000Z', mode: 'live', account: 'city-desk', action: 'close', token: T, symbol: 'P', txs: [], why: 'closed: the wallet holds none of it'});
+  const L2 = {...L, liveJsonl: [l1, l2, l3].map(x => JSON.stringify(x)).join('\n') + '\n'};
+  const j2 = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E(L2))).json();
+  assert.equal(j2.live.chain.verifiedHere.ok, true); assert.equal(j2.live.trades[0].onRecord, true, 'a later recorded line puts it on the record');
+  assert.equal(j2.live.trades.length, 1, 'a close is not a trade'); assert.equal(j2.live.closes.length, 1);
+  const withheld = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E({...L, liveJsonl: '', chain: {formula: 'same', ok: false, why: 'prev does not match the hash before it', at: 3}}))).json();
+  assert.equal(withheld.live.chain.verifiedHere.ok, false, 'the publisher\'s verdict is kept, never an empty verified book'); assert.match(withheld.live.chain.verifiedHere.why, /withheld by the publisher/);
+  const wpage = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E({...L, liveJsonl: '', chain: {formula: 'same', ok: false, why: 'x'}}))).text();
+  assert.match(wpage, /does not verify/); assert.ok(!/No live trades yet/.test(wpage));
+  const tampered = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E({...L, liveJsonl: liveJsonl.replace('"buy"', '"sell"')}))).json();
+  assert.equal(tampered.live.chain.verifiedHere.ok, false);
+  const none = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(journal(2)))).text();
+  assert.match(none, /No live desk account yet/);
+});
+
 test('held back: a raw journal naming a source never reaches the page, book.json or any route; its head and row checks still hold', async () => {
   let prev = '0'.repeat(64); const ls = [];
   for (const why of ['entry: shipping (HEY 2026-11-27), 6 h 5%', 'entry: shipping (verified update, 2026-12-01), 6 h 4%']) {
@@ -77,4 +117,9 @@ test('held back: a raw journal naming a source never reaches the page, book.json
   assert.match(await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), on)).text(), /import \{createHash\} from 'node:crypto'/);
   const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
   assert.equal(j.chain.verifiedHere.ok, true); assert.equal(j.chain.verifiedHere.head, prev, 'the head is public, so the log can be checked when it is published');
+  // the live rows and note get the same rewrite on the page and in book.json
+  const lb = {at: '2026-12-01T00:05:00.000Z', mode: 'live', action: 'buy', token: '0x' + 'ab'.repeat(20), symbol: 'X', txs: [], why: 'entry: shipped (HEY 2026-11-29)'};
+  const lh = crypto.createHash('sha256').update('0'.repeat(64) + JSON.stringify(lb)).digest('hex');
+  const withLive = {USAGE: {get: async () => ({...snap(raw), live: {account: 'City trading desk', note: 'LIVE: Hey Research said so', chain: {formula: 'same'}, liveJsonl: JSON.stringify({...lb, prev: '0'.repeat(64), hash: lh}) + '\n'}})}};
+  for (const path of ['/cat/1/book', '/cat/1/book.json']) assert.ok(!/HEY|heyresearch|Hey Research/i.test(await (await cat1BookRoute(new URL('https://x.test' + path), withLive)).text()), 'live ' + path);
 });
