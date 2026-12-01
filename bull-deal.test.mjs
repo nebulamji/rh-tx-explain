@@ -199,6 +199,8 @@ test('cross-chain: a Base payer pays a Cat on Robinhood Chain; Bull\'s bridge pl
   assert.equal(b.calls.find(c => c.url.endsWith('/bridge/plan')).body.originChain, 'arc'); assert.equal(r.bridge.from, 'arc'); assert.equal(r.bridge.quote.body.fromChain, 'arc');
   b = bullX({...PLAN, originChain: 'base'});
   await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'elysium'}, {fetch: b.f}), /bridges from base, but the payer's money is on elysium/);
+  const {originChain, ...noOrigin} = PLAN; b = bullX(noOrigin);
+  await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f}), /bridges from an unnamed chain/, 'a plan with no origin fails closed (shell P3)');
   // no bridge needed: the deal goes straight on Robinhood Chain
   b = bullX({...PLAN, bridgeNeeded: false, feasible: true, missing: []});
   r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f});

@@ -137,7 +137,7 @@ export async function bridgePlan(d, {fetch: f = globalThis.fetch} = {}) {
   if (!plan || typeof plan !== 'object') return {from: d.payerChain, unavailable: "Bull's bridge plan didn't answer; ask again, or call bull_bridge_plan at Bull.", ...how};
   if (plan.settlementChain !== 'robinhood') throw new Error(`Bull's bridge plan settles on ${plan.settlementChain}, not Robinhood Chain; nothing to sign.`);
   // review-2 P2: Bull's planner defaults the origin to Base; the plan must be for the payer's own chain
-  if (plan.originChain && plan.originChain !== d.payerChain) throw new Error(`Bull's bridge plan bridges from ${plan.originChain}, but the payer's money is on ${d.payerChain}; nothing to sign.`);
+  if (plan.originChain !== d.payerChain) throw new Error(`Bull's bridge plan bridges from ${plan.originChain || 'an unnamed chain'}, but the payer's money is on ${d.payerChain}; nothing to sign.`); // fail closed: a missing origin too (shell P3)
   const amount = /^\d+(\.\d{1,6})?$/.test(String(plan.bridgeAmount ?? '')) ? String(plan.bridgeAmount) : null;
   return {from: d.payerChain, needed: !!plan.bridgeNeeded, feasible: !!plan.feasible, amount, asset: plan.assetMode === 'usdc_usdg' ? 'USDC on ' + d.payerChain + ' arrives as USDG' : (plan.asset || null),
     reason: typeof plan.reason === 'string' ? plan.reason.slice(0, 300) : null, missing: Array.isArray(plan.missing) ? plan.missing.map(m => String(m?.message || '').slice(0, 300)).filter(Boolean) : [],
