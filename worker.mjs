@@ -2775,7 +2775,7 @@ async function holderBoard(env, ctx, req, options = {}, key) {
   const filters = access.tier === 'cat' ? options : {};
   const includeRelay = !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
   const [board,relay] = await Promise.all([
-    boardFor(env,ctx,{...filters,holder:access,sourceBudgetMs:4500}),
+    boardFor(env,ctx,{...filters,holder:access.firstLook ? access : null,sourceBudgetMs:4500}),
     includeRelay ? relayListings(access.tier,Date.now(),async()=>{
       const seats=await readDeadline(900,()=>bandstandCached(env,ctx));
       return seats.stale || !access.address ? null : bandstandRow(seats,access.address).seat;
