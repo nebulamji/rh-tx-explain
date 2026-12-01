@@ -200,7 +200,7 @@ export function trendRow(b, now, window) {
 }
 
 async function rpcBatch(calls, fetchImpl = fetch) {
-  let err;
+  let err, perCallSeen = false;
   for (let i = 0; i < RPCS.length * 2; i++) {
     try {
       const r = await fetchImpl(RPCS[i % RPCS.length], {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(15_000),   // covers the body too
@@ -216,17 +216,17 @@ async function rpcBatch(calls, fetchImpl = fetch) {
           if (/rate|quota|request limit|too many requests|credits|capacity/i.test(m)) throw Error(m);
           if (/revert|invalid opcode|out of gas|nonexistent|invalid token/i.test(m)) throw Object.assign(Error(m), {final: true});   // the call's own answer: never retried
           if (/block range|spans|query returned more than|results|exceed|allowed for this request|too large/i.test(m)) throw Object.assign(Error(m), {split: true});
-          // any other error in a call's own slot is tagged perCall (retried, then kept tagged): reading one call at a time
-          // isolates it, whatever its words. kindOf caches only positive answers, so a node fault is never kept as 'not a pool'.
+          // any other error in a call's own slot is tagged perCall (retried; the tag is kept once seen): reading one call at a
+          // time isolates it, whatever its words. kindOf treats only a revert as 'not there', so a node fault is never stored.
           throw Object.assign(Error(m), {perCall: true});
         }
         out[x.id] = x.result;
       }
       for (let k = 0; k < calls.length; k++) if (!(k in out)) throw Error('a batch answer is missing a result');   // never a partial answer
       return out;
-    } catch (e) { if (e.split || e.final) throw e; err = e; if (i === RPCS.length * 2 - 1 && e.perCall) throw Object.assign(Error(`Robinhood Chain read failed: ${e.message}`), {perCall: true}); await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
+    } catch (e) { if (e.split || e.final) throw e; err = e; if (e.perCall) perCallSeen = true; if (i === RPCS.length * 2 - 1) break; await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
   }
-  throw Error(`Robinhood Chain read failed: ${err?.message}`);
+  throw Object.assign(Error(`Robinhood Chain read failed: ${err?.message}`), perCallSeen ? {perCall: true} : {});   // a call's own error seen on any provider stays tagged
 }
 
 // Shared state goes in chunks of 100 entries, so no single stored value nears the 128 KiB limit.
@@ -717,18 +717,20 @@ export class ChartsLive {
   // Start building a pool's candles: the box backfill from KV, else the pool's own last 24 h of swaps. The history is
   // built off to the side, caught up to the live cursor, and switched on in one synchronous step, so no live trade is lost
   // or counted twice while it loads.
-  track(pool, ip = null, retried = false) {
+  track(pool, ip = null, charged = false) {
     if (this.tracked.has(pool)) { this.used.set(pool, this.now()); return Promise.resolve(); }
     this.tracking ??= new Map();
     if (!this.tracking.has(pool)) {
       if (this.tracked.size + this.tracking.size >= MAX_TRACKED) {
         // Full: this load has to displace a pool. Only such loads are rate limited (a viewer opening coins while there is
-        // room is never held back), checked before anything is displaced and charged only when something was.
-        if (ip && !retried && !this.loadOk(ip, {peek: true})) return Promise.reject(Object.assign(Error('loading too many coins right now; try again in a minute'), {status: 429}));
+        // room is never held back). The charge is taken before anything is displaced and given back if nothing was; a
+        // charged ask displaces at most one pool, and if another ask took that slot meanwhile it is refused, not retried.
+        const full = Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503});
+        if (charged) return Promise.reject(full);
+        if (ip && !this.loadOk(ip)) return Promise.reject(Object.assign(Error('loading too many coins right now; try again in a minute'), {status: 429}));
         const room = this.makeRoom();
-        if (room === true && ip && !retried) this.loadOk(ip);
-        if (room === false) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
-        if (room !== true) return room.then(ok => { if (ok && ip && !retried) this.loadOk(ip); return ok || !retried ? this.track(pool, ip, true) : Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503})); });   // one more try if another ask took that slot
+        if (room === false) { if (ip) this.loadRefund(ip); return Promise.reject(full); }
+        if (room !== true) return room.then(ok => { if (!ok) { if (ip) this.loadRefund(ip); return Promise.reject(full); } return this.track(pool, ip, true); });
       }
       this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));   // the slot is held while it loads, freed if it fails
     }
@@ -790,6 +792,7 @@ export class ChartsLive {
 
   // Displacing loads a minute: IP_LOADS per client and ALL_LOADS in all (the object's own loads, with no client, and loads
   // into a free slot are not counted). peek checks without charging.
+  loadRefund(ip) { for (const k of [clientOf(ip), '*']) { const a = this.loads.get(k); if (a?.length) a.pop(); } }
   loadOk(ip, {peek = false} = {}) {
     const now = this.now(), cut = now - 60_000, c = clientOf(ip), live = k => (this.loads.get(k) || []).filter(t => t > cut);
     const mine = live(c), all = live('*');
@@ -826,7 +829,7 @@ export class ChartsLive {
   async kindOfRead(pool) {
     // Each probe on its own: the selector a pool doesn't have reverts, and that must not hide the one it does.
     // a revert is an answer (that selector isn't there); a node that can't be reached is not, and nothing is cached for it
-    const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], e => (e.final || e.perCall ? null : Promise.reject(e)));
+    const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], e => (e.final ? null : Promise.reject(e)));   // only a revert means 'not there'; any node fault rejects, nothing stored
     const [fee, res] = await Promise.all([probe('0xddca3f43'), probe('0x0902f1ac')]);
     if (fee && fee !== '0x' && fee.length === 66) return 'v3';
     if (res && res !== '0x' && res.length >= 194) return 'v2';

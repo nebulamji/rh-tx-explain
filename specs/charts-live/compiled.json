@@ -124,6 +124,14 @@
           "charts-live.test.mjs review delta at d726f77 case"
         ],
         "observable_consequence": "An over-budget client can't displace anyone; ordinary first views are never rate limited; a token with any EVM fault never breaks a Cat's wallet read."
+      },
+      {
+        "id": "review-d2feb83",
+        "statement": "The 2 important findings and 1 nit of the delta review at d2feb83 are fixed: a displacing load is charged before anything moves and refunded if nothing did, and a charged retry never displaces again; only a revert means 'not a pool' (a node fault rejects and nothing is stored); a call's own error seen on any provider keeps its tag.",
+        "evidence_required": [
+          "charts-live.test.mjs review delta at d2feb83 case"
+        ],
+        "observable_consequence": "The load budget can't be bypassed by storage faults or interleaving; a new coin is never wrongly marked 'not a pool'."
       }
     ]
   },
@@ -423,6 +431,6 @@
     "M3: Merge + deploy + live read-back of every /charts route"
   ],
   "buildable_shape": "One read-only Durable Object streaming Robinhood Chain swaps and Cat Calls as live charts, plus the box backfill.",
-  "spec_id": "fsp_c25b93ba110153fcf92c",
-  "content_hash": "c25b93ba110153fcf92ca6a7a506a1a5077972544041dec98eef6cd35e2b88da"
+  "spec_id": "fsp_21e746de8f8cebbbc521",
+  "content_hash": "21e746de8f8cebbbc521bf9e2f025909870fc7471e0f54853e9515f0983db516"
 }

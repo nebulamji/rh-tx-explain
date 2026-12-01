@@ -740,3 +740,24 @@ test('review delta at d726f77: only displacing loads are rate limited, checked b
   for (let i = 0; i < 30; i++) h.doo.count('spam', base + i * 300, 0, null);
   assert.ok(h.doo.trend.get('spam').size <= 13, 'an unnamed pool never holds a day of buckets');
 });
+
+test('review delta at d2feb83: a displacing load is charged first and refunded if nothing moved, a retry never displaces twice; a node fault is never stored as "not a pool"', async () => {
+  const h = harness({rpc: m => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getLogs' ? [] : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  const full = Array.from({length: 60}, (_, i) => '0x' + (0x10 + i).toString(16).padStart(2, '0').repeat(20));
+  const fill = () => { h.doo.tracked.clear(); for (const p of full) { h.doo.tracked.add(p); h.doo.loadedAt.set(p, h.doo.now()); h.doo.used.set(p, 0); } };
+  // every pool watched or graced: nothing can move, and the charge is given back
+  fill(); h.doo.sockets.set({send() {}}, {ip: 'w', pools: new Set(full), cats: new Set()});
+  const NEW = '0x' + 'ce'.repeat(20); h.doo.meta.set(NEW, {kind: 'v2'});
+  await assert.rejects(h.doo.track(NEW, '7.7.7.7'), /too many coins tracked/);
+  assert.equal((h.doo.loads.get('7.7.7.7') || []).length, 0, 'refunded: nothing was displaced');
+  // a charged retry that finds the tracker full again is refused, never a second displacement
+  h.doo.sockets.clear(); fill();
+  await assert.rejects(h.doo.track(NEW, '7.7.7.7', true), /too many coins tracked/);
+  assert.equal(h.doo.tracked.size, 60);
+  // a node fault in a call's own slot: kindOf rejects (nothing cached, nothing stored as kind null)
+  const node = harness({rpc: () => null, dex: () => ({pairs: []})}); await node.doo.ready;
+  node.doo.fetch_ = async (u, init) => Response.json(JSON.parse(init.body).map(c => ({jsonrpc: '2.0', id: c.id, error: {message: 'header not found'}})));
+  const P = '0x' + '8a'.repeat(20);
+  await assert.rejects(node.doo.kindOf(P)); assert.ok(!node.doo.kinds.has(P));
+});
