@@ -105,6 +105,8 @@ import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './c
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
+import {chartsRoute} from './charts-live.mjs';
+export {ChartsLive} from './charts-live.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
 import {bandAction, bandsRead, paperRead, datasetJsonl} from './callout-bands.mjs';
 import {gatherWork} from './work-sources.mjs';
@@ -3020,6 +3022,8 @@ async function routeRequest(req, env, ctx) {
     }
     const url = new URL(req.url);
     if (url.pathname.startsWith('/_city-live/')) return cityLiveSwitch(req, env);
+    // Live charts (KB 1:37–1:44 PM ET 11-30): candles, trades, trending and Cat wallets, read live from Robinhood Chain (charts-live.mjs).
+    if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
         isHouse: houseHolder,
