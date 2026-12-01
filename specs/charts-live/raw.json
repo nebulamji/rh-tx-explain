@@ -16,7 +16,8 @@
    "Fakes are flagged: the City blocklist and look-alike tickers and names (fake-tokens.mjs), on both sides of a pool; $JAZZCAT never trends.",
    "Prices only from what was known at each swap's time; unknown cost basis stays unknown.",
    "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing.",
-   "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 10 pools kept protected by its asks, at most 40 coins watched live in all, 3 messages waiting per socket. Trending holds at most 300 unnamed and 1,500 named pools."
+   "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 40 coins watched live in all, 3 messages waiting per socket. Trending holds at most 800 pools in all (200 unnamed), counted at entry.",
+   "A tracked pool is protected from displacement only for its first 10 minutes after loading; asks never extend it, so reloads are bounded and no client can hold a slot by asking again; the least recently asked unwatched pool goes first, saved first if it has unsaved candles, and kept if it got watched meanwhile."
   ],
   "predicates": [
    {
@@ -69,6 +70,14 @@
      "charts-live.test.mjs review delta at 45e1705 case"
     ],
     "observable_consequence": "Viewers of $JAZZ never run out of budget; a cached miss or a refreshing client can't drain reads or slots; trending memory is bounded."
+   },
+   {
+    "id": "review-d167397",
+    "statement": "The 5 important and 6 minor findings of the delta review at d167397 are fixed.",
+    "evidence_required": [
+     "charts-live.test.mjs review delta at d167397 case and the updated slot, client and trend checks"
+    ],
+    "observable_consequence": "Slots and reloads are bounded for any mix of clients; trending memory has a hard total; one bad token never breaks a Cat's wallet read."
    }
   ]
  },
