@@ -4,7 +4,8 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {ed25519} from '@noble/curves/ed25519';
 import {keccak_256} from '@noble/hashes/sha3';
 import {getAddressDecoder} from '@solana/addresses';
-import {catLegs, bindLeg, registerTx, personalHash, recoverSigner, legMessage} from './legs.mjs';
+import {catLegs, bindLeg, registerTx, personalHash, recoverSigner, legMessage, arcRaetoLeg, LEG_CHAINS} from './legs.mjs';
+import {EVM, CHAIN_KEYS} from './chains.mjs';
 
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 const CAT1 = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', SOLPAY = 'BifYmwXuP9jBY4YZSACwcNAhcNabKcxzgkMxCUJZq8gL';
@@ -28,7 +29,7 @@ const leg = (r, n) => r.legs.find(l => l.network === n);
 
 test('house Cat: RH pays the City, other EVM chains pay the City wallet, the Cat wallet is never quoted off Robinhood Chain', async () => {
   const r = await catLegs(house, {cityWallet: CITY, solPayTo: SOLPAY, fetcher: chainFetcher({code: {[CITY]: DELEGATED}})});
-  assert.deepEqual(r.legs.map(l => l.network), ['rh', 'base', 'bnb', 'eth', 'arb', 'solana']);
+  assert.deepEqual(r.legs.map(l => l.network), ['rh', 'base', 'bnb', 'eth', 'arb', 'solana', 'arc']);
   assert.equal(leg(r, 'rh').payee, CITY);
   for (const n of ['base', 'bnb', 'eth', 'arb']) { assert.equal(leg(r, n).payee, CITY); assert.notEqual(leg(r, n).payee, CAT1); assert.match(leg(r, n).catWalletHere, /^not deployed/); }
   assert.equal(leg(r, 'solana').payee, SOLPAY);
@@ -102,3 +103,31 @@ test('register tx: unsigned ERC-8004 register(string) on the chain\'s registry, 
   await assert.rejects(registerTx({chain: 'rh', account: a.address, uri}), /base, bnb/);
 });
 test('signature recovery round-trips', () => { const k = evmKey(); assert.equal(recoverSigner('hi', sign(k.priv, 'hi')), k.address); assert.equal(recoverSigner('hi', '0x12'), null); });
+
+// Raeto on Arc, slice 2a (journey 12-01): the Cat's Arc presence is its Raeto account, never an on-chain payee.
+test('Arc: a Raeto account entry, never an on-chain payee or account, and Arc stays out of the EVM chains', async () => {
+  const r = await catLegs(house, {cityWallet: CITY, solPayTo: SOLPAY, fetcher: chainFetcher({code: {[CITY]: DELEGATED}})});
+  const arc = leg(r, 'arc');
+  assert.equal(arc.chain, 'eip155:5042');
+  assert.equal(arc.kind, 'raeto-account');
+  assert.equal(arc.payee, null, 'no raw transfer is ever quoted on Arc');
+  assert.equal(arc.account, null, 'the Cat address is not presented as an Arc account');
+  assert.equal(arc.raeto.account, CAT1, 'the Raeto account is the Cat wallet address, lowercase');
+  assert.match(arc.refusal, /never be moved/);
+  assert.match(arc.raeto.payVia, /Raeto Pay/);
+  assert.equal(EVM.arc, undefined); assert.ok(!CHAIN_KEYS.includes('arc')); assert.ok(!LEG_CHAINS.includes('arc'));
+  for (const l of r.legs) if (l.network !== 'rh') assert.notEqual(l.payee, CAT1, `the Cat wallet is never a payee on ${l.network}`);
+});
+
+test('Arc: the entry needs no chain read (it answers the same when every RPC is down)', async () => {
+  const down = async () => { throw Error('rpc down'); };
+  const r = await catLegs(house, {cityWallet: CITY, solPayTo: SOLPAY, fetcher: down});
+  assert.deepEqual(leg(r, 'arc'), arcRaetoLeg(house));
+  assert.equal(leg(r, 'rh').payee, CITY, 'the Robinhood Chain leg is unchanged');
+});
+
+test('Arc cannot be bound as a leg', async () => {
+  const h = evmKey();
+  await assert.rejects(bindLeg({chain: 'arc', account: h.address}, {...house, owner: h.address, projectOwned: false}), /Arc is not a bindable leg/);
+  await assert.rejects(bindLeg({chain: 'arc', account: CAT1}, house), /not a bindable leg/);
+});

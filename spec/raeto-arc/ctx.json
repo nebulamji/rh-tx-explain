@@ -1,0 +1,33 @@
+{
+ "run_id": "njc-raeto-arc-20261201",
+ "objective": "Give every JazzCat its Raeto account on Arc the safe way: shown as the Cat's Arc entry in cat_legs and on its record as a Raeto account paid only through Raeto Pay, never as an on-chain Arc address, because a Cat's wallet has no owner on Arc.",
+ "target_product": "New Jazz City · Raeto on Arc, slice 2a (the Cat's Arc entry), owner journey, a delta on Explorer fsp_72addf3518c0a0fd4155",
+ "runtime": "rh-tx-explain worker (njc-tx-explain): legs.mjs catLegs/bindLeg + worker cat_self/cat_legs snapshot; no new storage, no keys, no chain reads",
+ "source_prefix": {
+  "through_stage": "F4",
+  "last_terminal_turn": "laptop 7:00 PM ET: owner RAETO ON ARC (KB 7:0x 'HUGE, ship immediately'), Mon Nov 30",
+  "sources": [
+   {
+    "ordinal": 1,
+    "stage": "F5",
+    "session_id": "njc-cat-home-explorer-desk-20261130",
+    "content_hash": "72addf3518c0a0fd4155bcd9bc220174c26af9236cb8e84640b37854614abb3a",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 2,
+    "stage": "F0",
+    "session_id": "raeto-on-arc-slice1-20261201",
+    "content_hash": "9f9f369e7f850d48580f33eab2c8fdd7b9ec2178ca72eac9dead83693592fb5b",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 3,
+    "stage": "F0",
+    "session_id": "cat-security-model-20261201",
+    "content_hash": "80fe9c8ebf894d413f7b74e68aa2e26d803aa7a9e6bc423b0183c2a55de48365",
+    "closure_state": "complete"
+   }
+  ]
+ }
+}
