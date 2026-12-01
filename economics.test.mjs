@@ -44,7 +44,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await worker.fetch(new Request('https://fixture.example/mcp?full=1&actions=on',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),{JAZZ_TOKEN:w},{})).json()).result.tools;
- assert.equal(listing.length,106); // Includes the three Morpho tools.
+ assert.equal(listing.length,106); // Includes the three Morpho tools. prop_desk_claim (11-30) is listed only once PROP_DESK=on.
  assert(listing.some(t=>t.name==='cat_music'));
  assert(['call_lookup','cat_call_post','cat_calls_log','cat_calls_grant','call_group','call_groups'].every(n=>listing.some(t=>t.name===n)) && !listing.some(t=>t.name==='callout_score'));
  assert(listing.some(t=>t.name==='bandstand'));
