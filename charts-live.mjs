@@ -12,10 +12,12 @@ import {paperEvents} from './autoportfolio-read.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
 // Read budgets, in JSON-RPC calls (a batch of n costs n), refilled every second up to a burst. The read proxy serves every
 // worker read (Cat records, cat_self), so this object may use only a slice of it: live d7b4c4a sent its 3-second tick,
-// catch-up and naming there with no cap and saturated it ("upstream busy" on every worker read). The official RPC refuses
-// this object's batches often (a rate limit), so it has a cap too. Over budget, a read is refused before it is sent: a tick
-// waits for the next alarm, history backs off, an HTTP ask gets 503.
-export const BUDGET = {[RPCS[0]]: {name: 'official', rate: 2, burst: 40}, [RPCS[1]]: {name: 'proxy', rate: 1, burst: 40}};
+// catch-up and naming there with no cap and saturated it ("upstream busy" on every worker read). The official RPC is the
+// provider meant to carry this object, so its share is larger. A read waits its turn for the budget (reads are reserved in
+// the order they ask, so the rate holds however many wait); one that would wait more than MAX_WAIT, or is bigger than the
+// burst, is refused before it is sent.
+export const BUDGET = {[RPCS[0]]: {name: 'official', rate: 8, burst: 120}, [RPCS[1]]: {name: 'proxy', rate: 1, burst: 40}};
+export const MAX_WAIT = 30_000;
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
   v4: '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f',
@@ -256,12 +258,12 @@ async function unchunk(st, prefix) {
 }
 
 export class ChartsLive {
-  constructor(ctx, env, {fetchImpl = fetch, now = () => Date.now()} = {}) {
-    this.ctx = ctx; this.env = env; this.now = now;
+  constructor(ctx, env, {fetchImpl = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+    this.ctx = ctx; this.env = env; this.now = now; this.sleep = sleep;
     // A plain function, never a method: Workers' fetch called as this.fetch_(…) throws "Illegal invocation" (live d7b4c4a:
     // every pool lookup and name read failed). Every RPC read also passes the budget gate here, whoever calls it.
-    this.budget = new Map(); this.reads = {};
-    this.fetch_ = (url, init) => (this.spend(url, init) ? fetchImpl(url, init) : Promise.reject(Object.assign(Error('read budget used up; try again shortly'), {budget: true, status: 503})));
+    this.budget = new Map(); this.reads = {}; this.fetches = 0;
+    this.fetch_ = async (url, init) => { this.fetches++; await this.spend(url, init); return fetchImpl(url, init); };
     this.meta = new Map(Object.entries(KNOWN)); this.wanted = new Map(); this.tokenPool = new Map();
     this.candles = new Map(); this.trades = new Map(); this.trend = new Map(); this.dirty = new Map(); this.stamp = 0;
     this.feed = []; this.feedSeq = 0; this.callsGap = [];
@@ -354,27 +356,42 @@ export class ChartsLive {
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
   }
 
-  // Takes a read's cost from its RPC's budget (BUDGET), or refuses it. Anything else (DexScreener) is not an RPC read.
-  spend(url, init) {
+  // Reserves a read's cost from its RPC's budget (BUDGET) and waits until it is covered, or refuses it (over MAX_WAIT, or
+  // bigger than the burst). The balance may go below zero while reads wait: each later read waits behind the earlier ones.
+  // Anything else (DexScreener) is not an RPC read. Counts are per attempt (rpcBatch tries each provider twice).
+  async spend(url, init) {
     const b = BUDGET[url];
-    if (!b) return true;
+    if (!b) return;
     let n = 1;
     try { const body = JSON.parse(init?.body); if (Array.isArray(body)) n = body.length; } catch {}
-    const t = this.now(), s = this.budget.get(url) || {tokens: b.burst, at: t}, r = (this.reads[b.name] ??= {calls: 0, refused: 0});
+    const t = this.now(), s = this.budget.get(url) || {tokens: b.burst, at: t}, r = (this.reads[b.name] ??= {callsSent: 0, callsRefused: 0, waitedMs: 0});
     s.tokens = Math.min(b.burst, s.tokens + Math.max(0, t - s.at) / 1000 * b.rate); s.at = t; this.budget.set(url, s);
-    if (s.tokens < n) { r.refused += n; return false; }
-    s.tokens -= n; r.calls += n;
-    return true;
+    const wait = s.tokens >= n ? 0 : ((n - s.tokens) / b.rate) * 1000;
+    if (n > b.burst || wait > MAX_WAIT) { r.callsRefused += n; throw Object.assign(Error('read budget used up; try again shortly'), {budget: true, status: 503}); }
+    s.tokens -= n; r.callsSent += n;
+    if (wait) { r.waitedMs += Math.round(wait); await this.sleep(wait); }
   }
 
   // Only a live viewer (an open socket) starts the reader. An HTTP read never does: live d7b4c4a kept reading for 10 minutes
-  // after any /charts/ hit, and that saturated the shared read proxy.
+  // after any /charts/ hit, and that saturated the shared read proxy. A save alarm set later (saveSoon) is brought forward.
   async wake() {
-    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(this.now() + 50);
+    const at = await this.ctx.storage.getAlarm();
+    if (!at || at > this.now() + 50) await this.ctx.storage.setAlarm(this.now() + 50);
+  }
+  // What an HTTP ask learned (a coin's pool, names, a loaded chart) is saved by one alarm, which reads nothing without a viewer.
+  async saveSoon() {
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(this.now() + PERSIST);
+  }
+  // A viewer that subscribed to nothing never gets a message, so a dead connection would keep the reader on: ping every 30 s.
+  pingViewers() {
+    if (this.now() - (this.lastPing || 0) < 30_000) return;
+    this.lastPing = this.now();
+    for (const ws of [...this.sockets.keys()]) { try { ws.send('{"type":"ping"}'); } catch { this.sockets.delete(ws); } }
   }
 
   async alarm() {
     await this.ready;
+    this.pingViewers();   // drops a viewer whose connection is gone
     // No viewer: nothing is read. The state is saved and the reader stops until a socket opens.
     if (!this.sockets.size) { try { await this.persist(true); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; } return; }
     try { await this.tick(); } catch (e) { this.lastError = String(e.message).slice(0, 200); }
@@ -968,7 +985,12 @@ export class ChartsLive {
       const at = head ? hex(head) : 'latest';
       // One batch; if any call in it fails (a token whose balanceOf reverts), each is read on its own and a failure is that coin unread.
       const calls = [['eth_getBalance', [wallet, at]], ...toks.map(a => ['eth_call', [{to: a, data: '0x70a08231' + padData}, at]])];
-      const res = await rpcBatch(calls, this.fetch_).catch(e => (e.final || e.split || e.perCall ? Promise.all(calls.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))) : Promise.reject(e)));   // only a revert reads one by one
+      // In batches of 20, so a wallet with many coins never needs more than the budget's burst at once.
+      const res = [];
+      for (let i = 0; i < calls.length; i += 20) {
+        const part = calls.slice(i, i + 20);
+        res.push(...await rpcBatch(part, this.fetch_).catch(e => (e.final || e.split || e.perCall ? Promise.all(part.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))) : Promise.reject(e))));   // only a revert reads one by one
+      }
       if (res[0] == null) throw Object.assign(Error('the wallet could not be read right now'), {status: 503});
       const known = this.decimals || new Map();
       const dec = {[JAZZ]: 18, [USDG]: 6, [WETH]: 18, ...Object.fromEntries([...known]), ...(back.decimals || {})};
@@ -1042,10 +1064,26 @@ export class ChartsLive {
     await this.ready;
     const url = new URL(req.url), q = url.searchParams, path = url.pathname;
     try {
-      if (path === '/charts/live') { const r = this.socket(req); if (r.status === 101) await this.wake(); return r; }   // only a viewer starts the reader
+      if (path === '/charts/live') {   // only a viewer starts the reader
+        const r = this.socket(req);
+        if (r.status === 101) {
+          try { await this.wake(); } catch (e) { for (const [ws, sub] of this.sockets) if (sub.req === req) { this.sockets.delete(ws); try { ws.close(1011, 'try again'); } catch {} } throw e; }
+        }
+        return r;
+      }
+      const before = this.fetches, out = await this.answer(req, url, q, path);
+      if (!this.sockets.size && (this.fetches !== before || this.dirty.size)) await this.saveSoon().catch(() => {});
+      return out;
+    } catch (e) {
+      return json({error: String(e.message).slice(0, 200)}, e.status || 502);
+    }
+  }
+
+  async answer(req, url, q, path) {
+    try {
       if (path === '/charts/status') return json({block: this.cursor, liveSince: this.since, tracked: this.tracked.size, named: this.meta.size, naming: this.wanted.size,
         pools: this.trend.size, viewers: this.sockets.size, catchingUp: this.lag.size, ethUsd: this.ethUsd, lastError: this.lastError || null, gap: this.gap || null,
-        updating: this.sockets.size > 0, reads: this.reads});
+        updating: this.sockets.size > 0, reads: this.reads, readsNote: 'calls counted per attempt (each provider is tried twice)'});
       if (path === '/charts/trending') {
         const w = {'5m': 300, '1h': 3600, '24h': 86400}[q.get('window') || '1h'];
         if (!w) return json({error: 'window is 5m, 1h or 24h'}, 400);
@@ -1081,6 +1119,9 @@ export class ChartsLive {
       if (cat) {
         const n = Number(cat[1]);
         if (n < 1 || n > 5678) return json({error: 'no such JazzCat'}, 404);
+        // An uncached Cat costs about 19 reads: it counts as a lookup, per client and in all, like a new coin.
+        const hit = this.catCache.get(n);
+        if (!(hit && hit.at >= this.now() - 15_000) && !this.lookup(req.headers.get('cf-connecting-ip') || 'unknown')) return json({error: 'too many Cat wallets looked up; try again in a minute'}, 429);
         const back = this.env.USAGE ? await this.env.USAGE.get('charts:cat:' + n, 'json').catch(() => null) : null;
         return json({cat: n, backfill: back ? {asOf: back.asOf, value: back.value, earnings: back.earnings, positions: back.positions} : null, now: await this.catNow(n),
           valueNote: back ? null : 'the day-by-day history joins from the box backfill; the live point and positions are read now',
@@ -1155,7 +1196,7 @@ export class ChartsLive {
     if ([...this.sockets.values()].filter(x => x.ip === ip).length >= IP_SOCKETS) return json({error: `at most ${IP_SOCKETS} live connections from one viewer`}, 429);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    const sub = {ip, ws: server, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
+    const sub = {ip, ws: server, req, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
     const say = o => { try { server.send(JSON.stringify(o)); } catch { this.sockets.delete(server); } };   // a closed socket is dropped, never thrown
