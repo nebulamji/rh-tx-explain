@@ -1,33 +1,46 @@
 // Paper autoportfolio on the Cat record and in the City feed (CAT-PLAN Lane 4; quant's runner, jc-jobs autoportfolio/).
 // The box runner writes each Cat's paper book and hash-chained receipts to this worker's KV (autoportfolio:cat:<n>) and the
-// City's latest paper fills (autoportfolio:events). This reads them back, shaped for the record and the feed. Read only:
-// paper trades move nothing, and every row says so.
+// City's latest paper fills (autoportfolio:events). This reads them back for the public record and feed. Read only: paper
+// trades move nothing, and every row says so.
+//
+// Public = results and records, never rules (KB 11-25, binding: a Cat's strategy is never public). So the public rows carry
+// when, which Cat, what kind (a paper fill or a refusal) and the receipt's hash chain: never the coin, the side, the size or
+// the reason, and never the positions. The holder's own detailed view comes through the holder-gated MCP.
 export const PAPER_LABEL = 'Paper trades: nothing was sent. Not financial advice.';
-const ADDR = /^0x[0-9a-f]{40}$/;
+export const GUARD_RESOLVER = '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28', GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';   // the resolver the runner reads
+const HEX64 = /^[0-9a-f]{64}$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const num = v => (Number.isFinite(Number(v)) ? Number(v) : null);
+const lower = a => String(a || '').toLowerCase();
 
-// One receipt, shaped for a holder: when, what, how much, and why (a fill's reason, or the rule that refused it).
-export function paperRow(x) {
-  if (!x || typeof x !== 'object') return null;
-  const token = String(x.fill?.token ?? x.intent?.token ?? '').toLowerCase();
-  return {at: typeof x.at === 'string' ? x.at : null, kind: x.kind === 'paper-fill' ? 'paper-fill' : 'refused', cat: num(x.cat),
-    side: ['buy', 'sell'].includes(x.fill?.side ?? x.intent?.side) ? (x.fill?.side ?? x.intent?.side) : null, token: ADDR.test(token) ? token : null,
-    usdg: num(x.fill?.usdg), why: String(x.kind === 'paper-fill' ? x.intent?.reason ?? '' : x.why ?? '').slice(0, 200) || null,
-    hash: /^[0-9a-f]{64}$/.test(String(x.hash)) ? x.hash : null, prev: /^[0-9a-f]{64}$/.test(String(x.prev)) ? x.prev : null};
+// The Cat's control now, from the same resolver the runner binds its eras to (guard v2's): {root, fingerprint}.
+export async function guardControlOf(n, rpc) {
+  const [r] = await rpc([['eth_call', [{to: GUARD_RESOLVER, data: '0x8127a896' + GENESIS.slice(2).padStart(64, '0') + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]]);
+  if (typeof r !== 'string' || r.length < 2 + 64 * 2) throw Error('no control read');
+  return {root: ('0x' + r.slice(26, 66)).toLowerCase(), fingerprint: ('0x' + r.slice(66, 130)).toLowerCase()};
 }
 
-export async function paperRecord(env, n) {
+// One receipt, as the public sees it: when, which Cat, what kind, and its place in the hash chain.
+export function paperRow(x) {
+  if (!x || typeof x !== 'object' || !ISO.test(String(x.at))) return null;
+  return {at: String(x.at), kind: x.kind === 'paper-fill' ? 'paper-fill' : 'refused', cat: num(x.cat),
+    hash: HEX64.test(String(x.hash)) ? String(x.hash) : null, prev: HEX64.test(String(x.prev)) ? String(x.prev) : null};
+}
+
+// The Cat record's paper part: only while the book belongs to the Cat's controller right now (holder and control era read
+// live, from the runner's resolver), and only the receipts of that era: from the first receipt stamped with it (anything
+// before is not provably this holder's). A failed read, a mismatch or an unstamped book shows nothing.
+export async function paperRecord(env, n, {controlOf} = {}) {
+  if (!controlOf) return null;
   const v = env?.USAGE ? await env.USAGE.get('autoportfolio:cat:' + n, 'json').catch(() => null) : null;
-  if (!v || Number(v.cat) !== Number(n) || v.paper !== true) return null;
-  const positions = Object.fromEntries(Object.entries(v.book?.positions || {}).filter(([a]) => ADDR.test(a))
-    .map(([a, p]) => [a, {amount: num(p?.amount), costUsdg: num(p?.cost)}]));
-  // Only the current holder's era: on a sale the record resets for the buyer, so receipts stamped with an earlier control
-  // era (and everything before them) are not this holder's.
-  const all = Array.isArray(v.receipts) ? v.receipts : [], era = v.book?.epoch;
-  let from = 0;
-  if (era) for (let i = all.length - 1; i >= 0; i--) if (all[i]?.epoch && all[i].epoch !== era) { from = i + 1; break; }
-  return {paper: true, label: PAPER_LABEL, positions, realizedUsdg: num(v.book?.realizedUsdg) ?? 0,
-    recent: all.slice(from).slice(-20).map(paperRow).filter(Boolean).reverse()};
+  if (!v || Number(v.cat) !== Number(n) || v.paper !== true || !v.book?.epoch || !v.book?.holder) return null;
+  const c = await controlOf(Number(n)).catch(() => null);
+  if (!c || lower(c.root) !== lower(v.book.holder) || lower(c.fingerprint) !== lower(v.book.epoch)) return null;
+  const all = Array.isArray(v.receipts) ? v.receipts : [], era = lower(v.book.epoch);
+  const from = all.findIndex(r => lower(r?.epoch) === era);
+  const mine = from < 0 ? [] : all.slice(from).filter(r => !r?.epoch || lower(r.epoch) === era);
+  const rows = mine.map(paperRow).filter(Boolean);
+  return {paper: true, label: PAPER_LABEL, fills: rows.filter(r => r.kind === 'paper-fill').length, refusals: rows.filter(r => r.kind === 'refused').length,
+    lastAt: rows.at(-1)?.at ?? null, recent: rows.slice(-20).reverse()};
 }
 
 export async function paperEvents(env, limit) {

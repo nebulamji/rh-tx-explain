@@ -44,7 +44,9 @@
       "Paper only: no keys, no signing, no sends, no approvals; nothing moves.",
       "Only the strategy file and market reads decide (A7); free text never does.",
       "Every gate fails closed when it can't be read: the City switch, the holder pause, the blocklist, the grant and control.",
-      "Exits are never trapped by entry rules: a held position sells past the list, market, pool and blocklist checks (a fresh sell quote and the control re-read still apply)."
+      "Exits are never trapped by entry rules: a held position sells past the list, market, pool and blocklist checks (a fresh sell quote and the control re-read still apply).",
+      "Public = results and records, never rules (KB 11-25, binding): the public record and City feed carry when, which Cat, what kind and the receipt hash chain only, never the coin, side, size, reason or positions; the holder's detailed view comes through the holder-gated MCP.",
+      "The record shows the paper part only while the book's holder and control era match the Cat's live control (read from the runner's own resolver), and only from the first receipt stamped with that era; a failed read or a mismatch shows nothing."
     ],
     "predicates": [
       {
@@ -371,6 +373,6 @@
     "M3: Enable the 5-minute timer; laptop sets ALERTS autoportfolio:paper on"
   ],
   "buildable_shape": "A paper autoportfolio runner inside each Cat's guard v2 grant, refusing per A4, recording every decision.",
-  "spec_id": "fsp_bad4dfe131b765540c16",
-  "content_hash": "bad4dfe131b765540c16e4c757ecffaa704948c370a8db0f0ffbbfbd1dbc6eab"
+  "spec_id": "fsp_68d95e5800cbfeb9dfd9",
+  "content_hash": "68d95e5800cbfeb9dfd9ddc4e73944d83bc5214256bc542d6f7a59f50182b38b"
 }

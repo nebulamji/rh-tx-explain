@@ -347,6 +347,7 @@ export class ChartsLive {
   async alarm() {
     await this.ready;
     try { await this.tick(); } catch (e) { this.lastError = String(e.message).slice(0, 200); }
+    this.pushPaper();
     // History work (seed loads, repairs) runs in the background: the next live tick is scheduled at once, whatever it costs.
     this.history ??= this.historyRound().catch(e => { this.lastError = `history: ${String(e.message).slice(0, 120)}`; }).finally(() => { this.history = null; });
     try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
@@ -884,9 +885,19 @@ export class ChartsLive {
     if (!items.length || items[0].hash === hw.hash) return;
     const i = hw.hash ? items.findIndex(x => x.hash === hw.hash) : -1;
     const newer = (i >= 0 ? items.slice(0, i) : items.filter(x => x.at && x.at > hw.at)).reverse();
+    if (!newer.length || (hw.at && top.at < hw.at)) return;   // the mark never moves backwards (a stale or older read is not news)
     await mark();
     const fresh = newer.filter(x => this.now() - Date.parse(x.at) <= 10 * 60_000);
     for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
+  }
+
+  // New paper fills to viewers who asked: at most once a minute, from every alarm (not only ticks that saw a new block, so a
+  // stalled chain read never holds them back past the 10-minute window).
+  pushPaper() {
+    const t = this.now();
+    if (this.paperBusy || ![...this.sockets.values()].some(sub => sub.paper) || t - (this.lastPaper || 0) < 60_000) return;
+    this.lastPaper = t; this.paperBusy = true;
+    this.paperPush(this.env).catch(() => {}).finally(() => { this.paperBusy = false; });
   }
 
   async pushPeriodic() {
@@ -895,11 +906,7 @@ export class ChartsLive {
     this.lastTrend = t;
     const want = [...this.sockets].filter(([, s]) => s.trending);
     if (want.length) { const s = JSON.stringify({type: 'trending', window: '1h', coins: this.trending(3600, 25)}); for (const [ws] of want) { try { ws.send(s); } catch { this.sockets.delete(ws); } } }
-    // Paper autoportfolio fills (the box writes them to KV): new ones go to viewers who asked, once a minute at most.
-    if ([...this.sockets.values()].some(sub => sub.paper) && t - (this.lastPaper || 0) >= 60_000) {
-      this.lastPaper = t;
-      if (!this.paperBusy) { this.paperBusy = true; this.paperPush(this.env).catch(() => {}).finally(() => { this.paperBusy = false; }); }
-    }
+    this.pushPaper();   // paper fills (the box writes them to KV): to viewers who asked, once a minute at most
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
       // 50 a round, rotating through every Cat someone is watching, so no viewer waits on another's disconnect.

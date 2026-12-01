@@ -14,7 +14,9 @@
    "Paper only: no keys, no signing, no sends, no approvals; nothing moves.",
    "Only the strategy file and market reads decide (A7); free text never does.",
    "Every gate fails closed when it can't be read: the City switch, the holder pause, the blocklist, the grant and control.",
-   "Exits are never trapped by entry rules: a held position sells past the list, market, pool and blocklist checks (a fresh sell quote and the control re-read still apply)."
+   "Exits are never trapped by entry rules: a held position sells past the list, market, pool and blocklist checks (a fresh sell quote and the control re-read still apply).",
+   "Public = results and records, never rules (KB 11-25, binding): the public record and City feed carry when, which Cat, what kind and the receipt hash chain only, never the coin, side, size, reason or positions; the holder's detailed view comes through the holder-gated MCP.",
+   "The record shows the paper part only while the book's holder and control era match the Cat's live control (read from the runner's own resolver), and only from the first receipt stamped with that era; a failed read or a mismatch shows nothing."
   ],
   "predicates": [
    {
