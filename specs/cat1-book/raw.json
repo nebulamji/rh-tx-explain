@@ -1,5 +1,5 @@
 {
- "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW. CITY OPENING (KB 6:5x PM ET 11-30): JazzCat #1's live desk trades (mode 'live' lines in the same decisions chain) are listed apart from the shadow positions, each with its transactions in full and a link to the on-chain-checked record.",
+ "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW. CITY OPENING (laptop 6:16 PM ET 11-30, two books): JazzCat #1's LIVE desk account is a separate book: its own journal and chain (snapshot field live, served raw at /cat/1/book/live.jsonl), its own table with a plain line shown before the first trade, each trade with its transactions in full and marked on the record only when it is; the shadow book and its gate stay as published.",
  "target": {
   "product": "New Jazz City · JazzCat #1 shadow book (/cat/1/book)",
   "delivery_class": "public read, read only",
@@ -14,7 +14,7 @@
    "Read only and labelled SHADOW: nothing was bought, sold or sent.",
    "The journal is served byte for byte; the page never recomputes from a summary.",
    "The publisher refuses to publish a chain that doesn't verify.",
-   "Shadow positions and live trades never mix: the shadow tables come from the shadow book; the Live section only from mode 'live' decisions, each listing only full 0x transaction hashes."
+   "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes."
   ],
   "predicates": [
    {
@@ -36,11 +36,11 @@
    },
    {
     "id": "live-apart",
-    "statement": "A mode 'live' decision renders in the Live section with its transactions in full (non-hash values dropped), its decision hash and reason; the chain verifies across shadow and live lines.",
+    "statement": "The live desk account renders from its own journal: its plain line before any trade, each trade with transactions in full, 'on the record' only when record_action succeeded, its chain re-verified here; book.json carries it as `live` for the opening answer.",
     "evidence_required": [
      "cat1-book.test.mjs City Opening case"
     ],
-    "observable_consequence": "Anyone can open each live transaction and recompute the chain."
+    "observable_consequence": "Anyone can tell shadow from live, open each live transaction and recompute both chains."
    }
   ]
  },

@@ -4,7 +4,8 @@
 //   /cat/1/book                    the page
 //   /cat/1/book.json               the same as JSON, with the chain re-verified here on every read
 //   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256
-// Read only. Nothing in the book was ever traded or sent.
+// Read only. The shadow book was never traded or sent. JazzCat #1's LIVE desk account is a separate book (laptop 6:16 PM ET
+// 11-30): its own journal and chain (snapshot field `live`), its own table, served raw at /cat/1/book/live.jsonl.
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ADDR = /^0x[0-9a-f]{40}$/i, HEX64 = /^[0-9a-f]{64}$/;
 const cors = {'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'};
@@ -59,16 +60,22 @@ export async function bookSnapshot(env) {
   const s = env?.USAGE ? await env.USAGE.get('cat1:book', 'json').catch(() => null) : null;
   if (!s || s.cat !== 1 || s.mode !== 'shadow' || typeof s.decisionsJsonl !== 'string') return null;
   const m = matchRows(s);
-  return {...s, open: m.open, closed: m.closed, chain: {...(s.chain || {}), verifiedHere: await verifyChain(s.decisionsJsonl), rowsMatched: m.rowsMatched}};
+  return {...s, open: m.open, closed: m.closed, chain: {...(s.chain || {}), verifiedHere: await verifyChain(s.decisionsJsonl), rowsMatched: m.rowsMatched}, liveView: await liveAccount(s)};
 }
 
-// Live trades (mode 'live' lines in the same decisions chain: JazzCat #1's own wallet, sent by its holder at the City's
-// trading desk), listed apart from the shadow positions, each with its transactions in full.
+// The LIVE desk account's trades, from its own journal (never the shadow one), each with its transactions in full.
 export function liveRows(s) {
-  return parsedLines(s.decisionsJsonl).filter(d => d && d.mode === 'live' && (d.action === 'buy' || d.action === 'sell')).map(d => ({
+  return parsedLines(s.live?.liveJsonl).filter(d => d && d.mode === 'live' && (d.action === 'buy' || d.action === 'sell')).map(d => ({
     at: d.at, side: d.action, token: ADDR.test(String(d.token)) ? String(d.token).toLowerCase() : null, symbol: d.symbol,
-    amountIn: d.amountIn, received: d.received, minOut: d.minOut, why: d.why, go: d.go, hash: d.hash,
+    amountIn: d.amountIn, received: d.received, receivedCurrency: d.receivedCurrency, minOut: d.minOut, belowMin: d.belowMin === true,
+    usdg: Number.isFinite(Number(d.usdg)) ? Number(d.usdg) : null, onRecord: d.onRecord === true, why: d.why, hash: d.hash,
     txs: (Array.isArray(d.txs) ? d.txs : []).filter(h => /^0x[0-9a-f]{64}$/i.test(String(h)))}));
+}
+// The live account as book.json shows it (tg-4d's opening answer reads this field): what it is, its caps, its chain, its trades.
+export async function liveAccount(s) {
+  if (!s.live || typeof s.live.liveJsonl !== 'string') return null;
+  const {liveJsonl, chain, ...rest} = s.live;
+  return {...rest, chain: {formula: chain?.formula, verifiedHere: await verifyChain(liveJsonl)}, trades: liveRows(s)};
 }
 
 function page(s, origin) {
@@ -81,27 +88,28 @@ function page(s, origin) {
   const closed = (s.closed || []).map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}<br>${esc(et(p.closedAt))}</td><td>${usd(p.costUsdg)}</td>
     <td>${esc(amount(p.tokens, dec[p.token]))}</td><td>${usd(p.exitUsdg)}</td><td>${usd(p.netUsdg)} <small>(${Number.isFinite(p.net) ? (p.net * 100).toFixed(1) + '%' : ''})</small></td>
     <td>${hash(p.entryHash)}<br>${hash(p.exitHash)} ${mark(p)}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
-  const g = s.gate || {}, live = liveRows(s);
-  const liveTable = live.map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}</td>
-    <td>${p.side === 'buy' ? `${esc(amount(p.amountIn, 18))} ETH` : esc(amount(p.amountIn, dec[p.token]))}</td>
-    <td>${p.side === 'buy' ? esc(amount(p.received, dec[p.token])) : `${esc(amount(p.received, 18))} ETH`} <small>(min ${p.side === 'buy' ? esc(amount(p.minOut, dec[p.token])) : esc(amount(p.minOut, 18)) + ' ETH'})</small></td>
-    <td>${p.txs.map(h => `<code>${esc(h)}</code>`).join('<br>')}</td><td>${hash(p.hash)}</td><td><small>${esc(p.why)}${p.go ? ` · go: ${esc(p.go)}` : ''}</small></td></tr>`).join('');
+  const g = s.gate || {}, lv = s.liveView, live = lv?.trades || [];
+  const unit = (v, cur) => (v === 'unmeasured' || v == null ? 'not measured' : cur === 'ETH' ? `${esc(amount(v, 18))} ETH` : esc(amount(v, dec[cur])));
+  const liveTable = live.map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}${p.usdg != null ? `<br><small>${usd(p.usdg)} USDG</small>` : ''}</td>
+    <td>${p.side === 'buy' ? unit(p.amountIn, 'ETH') : unit(p.amountIn, p.token)}</td>
+    <td>${unit(p.received, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)} <small>(min ${unit(p.minOut, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)})</small>${p.belowMin ? ' <span class="bad">under its minimum</span>' : ''}</td>
+    <td>${p.txs.map(h => `<code>${esc(h)}</code>`).join('<br>')}</td><td>${p.onRecord ? '<span class="ok">✓</span>' : '<span class="bad">not yet</span>'}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JazzCat #1 shadow book · New Jazz City</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d0b14;color:#eee}main{max-width:1100px;margin:auto;padding:20px}
+<title>JazzCat #1 shadow book and live desk account · New Jazz City</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d0b14;color:#eee}main{max-width:1100px;margin:auto;padding:20px}
 .banner{background:#3a2a00;border:1px solid #d9a400;color:#ffd75e;padding:10px 14px;border-radius:8px;font-weight:600}table{width:100%;border-collapse:collapse;margin:8px 0 22px;font-size:13px}
 th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align:top}code{font-size:12px;word-break:break-all}pre{background:#16131f;padding:10px;overflow:auto;font-size:12px}a{color:#9fd0ff}
 .ok{color:#7be39b}.bad{color:#ff8a8a}</style></head><body><main>
-<h1>JazzCat #1 · shadow book</h1>
+<h1>JazzCat #1 · shadow book and live desk account</h1>
 <p class="banner">${esc(s.label)}</p>
 <p>Since ${esc(et(s.opened))} · ${esc(s.runs)} hourly runs · last ${esc(et(s.updated))} · published ${esc(et(s.publishedAt))}</p>
-<p><b>Live gate</b> (${esc(g.rule)}): ${g.met ? '<span class="ok">met</span>' : `<span class="bad">not yet</span>: ${esc(g.closed)} closed, net ${usd(g.netUsdg)} USDG`}. Until then, the positions below stay shadow; live trades are listed apart, each with its transactions.</p>
+<p><b>Live gate</b> (${esc(g.rule)}): ${g.met ? '<span class="ok">met</span>' : `<span class="bad">not yet</span>: ${esc(g.closed)} closed, net ${usd(g.netUsdg)} USDG`}. Until it is met, the book stays shadow.</p>
 <p><b>Decisions chain:</b> ${ch.ok ? `<span class="ok">verified here</span>: ${esc(ch.decisions)} decisions, head <code>${esc(ch.head)}</code>` : `<span class="bad">does not verify</span> (${esc(ch.why)} at decision ${esc(ch.at + 1)})`}.
 <b>Positions against their decisions:</b> ${s.chain.rowsMatched ? '<span class="ok">every row matches its entry (and exit) decision</span>' : '<span class="bad">a row does not match its decision (marked ✗ below)</span>'}.
 <a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · <a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
 <h2>Open (${(s.open || []).length})</h2><table><thead><tr><th>Coin</th><th>Entered</th><th>Cost (USDG)</th><th>Quoted out</th><th>Latest mark (USDG)</th><th>Decision</th><th>Why</th></tr></thead><tbody>${open}</tbody></table>
 <h2>Closed (${(s.closed || []).length})</h2><table><thead><tr><th>Coin</th><th>In / out</th><th>Cost (USDG)</th><th>Quoted out</th><th>Exit quote (USDG)</th><th>Net (USDG)</th><th>Decisions</th><th>Why it closed</th></tr></thead><tbody>${closed}</tbody></table>
-<h2>Live (${live.length})</h2>${live.length ? `<p>Traded from JazzCat #1's own wallet (<code>0x1479be07e26976fd712db34f7bc1b8ac523f806e</code>), sent by its holder at the City's trading desk, through QHooks with New Jazz City as referrer. Each transaction is checked on chain on <a href="${esc(origin)}/cat/1/record">JazzCat #1's record</a>.</p>
-<table><thead><tr><th>Coin</th><th>When</th><th>Side</th><th>In</th><th>Received</th><th>Transactions</th><th>Decision</th><th>Why</th></tr></thead><tbody>${liveTable}</tbody></table>` : '<p>No live trades yet.</p>'}
+<h2>Live desk account (${live.length})</h2>${lv ? `<p>${esc(lv.note)}</p><p><b>Live chain:</b> ${lv.chain.verifiedHere.ok ? `<span class="ok">verified here</span>: ${esc(lv.chain.verifiedHere.decisions)} lines` : `<span class="bad">does not verify</span> (${esc(lv.chain.verifiedHere.why)})`} · <a href="${esc(origin)}/cat/1/book/live.jsonl">live.jsonl</a> · each transaction on <a href="${esc(origin)}/cat/1/record">JazzCat #1's record</a></p>
+${live.length ? `<table><thead><tr><th>Coin</th><th>When</th><th>Side</th><th>In</th><th>Received</th><th>Transactions</th><th>On the record</th><th>Why</th></tr></thead><tbody>${liveTable}</tbody></table>` : '<p>No live trades yet.</p>'}` : '<p>No live desk account yet.</p>'}
 <h2>Rules</h2><pre>${esc(JSON.stringify(s.rules, null, 1))}</pre><p>Never in the book:</p><pre>${esc(JSON.stringify(s.exclude, null, 1))}</pre>
 <h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
 <pre>// save as verify.mjs, then run: node verify.mjs   (Node 18 or later)
@@ -121,14 +129,15 @@ console.log('ok', lines.length, 'decisions, head', prev);</pre>
 
 export async function cat1BookRoute(url, env) {
   const p = url.pathname;
-  if (p !== '/cat/1/book' && p !== '/cat/1/book.json' && p !== '/cat/1/book/decisions.jsonl') return null;
+  if (p !== '/cat/1/book' && p !== '/cat/1/book.json' && p !== '/cat/1/book/decisions.jsonl' && p !== '/cat/1/book/live.jsonl') return null;
   const s = await bookSnapshot(env);
   if (!s) return Response.json({error: 'the shadow book is not published yet'}, {status: 503, headers: {...cors, 'cache-control': 'no-store'}});
+  if (p.endsWith('/live.jsonl')) return new Response(s.live?.liveJsonl ?? '', {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
   if (p.endsWith('.jsonl')) return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
   if (p.endsWith('.json')) {
-    const {decisionsJsonl, ...rest} = s;
+    const {decisionsJsonl, live: _raw, liveView, ...rest} = s;
     const lines = parsedLines(decisionsJsonl);   // a torn line is reported, never a crash
-    return Response.json({...rest, decisions: lines.filter(Boolean), unparsedLines: lines.filter(x => !x).length, live: liveRows(s), raw: url.origin + '/cat/1/book/decisions.jsonl'}, {headers: cors});
+    return Response.json({...rest, decisions: lines.filter(Boolean), unparsedLines: lines.filter(x => !x).length, live: liveView, raw: url.origin + '/cat/1/book/decisions.jsonl'}, {headers: cors});
   }
   return new Response(page(s, url.origin), {headers: {...cors, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"}});
 }
