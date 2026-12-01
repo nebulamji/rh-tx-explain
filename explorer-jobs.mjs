@@ -6,7 +6,6 @@ export async function boardAccess(request, key) {
   const credential = key || request?.headers.get('x-jazz-holder');
   const cookies = (request?.headers.get('cookie') || '').split(/;\s*/).filter(v => /^njc_explorer=/.test(v));
   if (credential) headers.set('x-jazz-holder',credential);
-  else if (request?.headers.get('authorization')?.startsWith('Bearer jc_')) headers.set('authorization',request.headers.get('authorization'));
   else if (cookies.length) headers.set('cookie',cookies.join('; '));
   else return null;
   const r = await fetch('https://newjazzcity.pages.dev/api/explorer/access',{headers, redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(3500)});
@@ -14,8 +13,8 @@ export async function boardAccess(request, key) {
   if (!r.ok) throw Error('Wallet verification is unavailable. Retry in a moment.');
   const access = await r.json();
   if (!['cat','jazz'].includes(access.tier)) throw Error('Could not verify holder access.');
-  if (access.tier === 'jazz' && access.firstLook !== true) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
-  return access;
+  if (access.tier === 'jazz' && access.eligibilityVersion !== 2) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
+  return {...access,firstLook:access.eligibilityVersion===2 && access.firstLook===true};
 }
 
 // Relay rules are public, but entry, caps and settlement remain with the relay.

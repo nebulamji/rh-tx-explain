@@ -40,9 +40,12 @@ test('uses only the holder credential and stops on an unavailable verifier',asyn
     assert.equal(new URL(url).origin,'https://newjazzcity.pages.dev');
     assert.equal(init.redirect,'manual');
     assert.equal(init.headers.get('cookie'),'njc_explorer=fixture');
+    assert.equal(init.headers.has('authorization'),false);
     return Response.json({tier:'cat'},{status});
   });
-  const req=new Request('https://example.org/jobs',{headers:{cookie:'unrelated=no; njc_explorer=fixture'}});
+  const authorization='Bearer jc_fixture';
+  assert.equal(await boardAccess(new Request('https://example.org/jobs',{headers:{authorization}})),null);
+  const req=new Request('https://example.org/jobs',{headers:{cookie:'unrelated=no; njc_explorer=fixture',authorization}});
   assert.equal((await boardAccess(req)).tier,'cat');
   status=503;
   await assert.rejects(()=>boardAccess(req),/unavailable/);
@@ -76,4 +79,12 @@ test('relay uses its own first look, and poster-written rows use the board text 
   assert.equal((await relayListings('jazz',opened,async()=>'headliner')).length,1);
   assert.equal((await relayListings('jazz',opened,async()=>'bandleader')).length,0);
   assert.equal((await relayListings('jazz',opened+900000,async()=>'bandleader')).length,1);
+});
+
+test('a new qualifying wallet gets its board without the early listing privilege',async t=>{
+  const req=new Request('https://example.org/jobs',{headers:{cookie:'njc_explorer=test'}});
+  let firstLook=false;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({tier:'jazz',eligibilityVersion:2,firstLook}));
+  assert.deepEqual(await boardAccess(req),{tier:'jazz',eligibilityVersion:2,firstLook:false});
+  firstLook=true;assert.equal((await boardAccess(req)).firstLook,true);
 });
