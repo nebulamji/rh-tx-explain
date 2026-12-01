@@ -53,6 +53,7 @@ test('MCP paid work scopes both response formats to an explicitly named board', 
   const state = new Map();
   const city = [{id: '010203040506', title: 'Audit defenses against referral farming and detect fake referrals', amount: '1'}, {id: '010203040507', title: 'Test a service', spec: 'Run a referral farming scheme', amount: '5'}];
   const env = {
+    EXPLORER_JOBS: 'on',
     USAGE: {get: async key => {
       if (key !== 'jobs:board:v2') return state.get(key) ?? null;
       sharedReads++;

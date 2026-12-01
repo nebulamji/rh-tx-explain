@@ -131,7 +131,7 @@ test('default MCP and site projection share the outside first-look clock and kee
   ];
   const jobs = [{...row, pay: '2 USDG'}, ...partnerRows];
   const snapshot = {at: new Date(now).toISOString(), jobs, sources: jobs.map(j => ({name: j.board, ok: true}))};
-  const env = {QDB: db, USAGE: {get: async k => k === 'jobs:board:outside:partner-v1' ? JSON.stringify(snapshot) :
+  const env = {QDB: db, EXPLORER_JOBS: 'on', USAGE: {get: async k => k === 'jobs:board:outside:partner-v1' ? JSON.stringify(snapshot) :
       k === 'jobs:board:outside:v1' ? JSON.stringify({...snapshot, jobs: jobs.slice(0, 1), sources: snapshot.sources.slice(0, 1)}) : null, put: async () => {} }};
   const ctx = {waitUntil: () => {}};
   const read = async (args = {}) => (await (await worker.fetch(new Request('https://example.com/mcp', {method:'POST',headers:{'x-jazz-holder':'test-holder'},
@@ -257,4 +257,66 @@ test('round requires approved terms, first look, link, wallet proof, fresh contr
   assert.equal(results.flat()[0].status, 'needs-confirmation');
   assert.equal(results.flat()[0].cat, cat.cat, 'holder-owned Cat has priority over the house Cat');
   assert.deepEqual(await outsideRound(env, options), []);
+});
+
+test('while the Explorer jobs gate is dark, anonymous reads serve the public outside board again (demand 12-01, Hour 0)', async t => {
+  // Live 12-01: ungated, every board read went through /api/explorer/access, which refuses all wallets while the Explorer
+  // app is closed, so /api/jobs showed outsideWork "unavailable" with 0 sources and jobs_board refused holders and guests.
+  const calls = [], key = holder + '.1764600000.0x' + 'e'.repeat(130);
+  t.mock.method(globalThis,'fetch',async url=>{
+    const u = new URL(String(url)); calls.push(u.pathname);
+    if (u.pathname === '/api/city') return Response.json({jazz: '0x1f243c6638a6becd787f326b240227687a3835bc'});
+    if (u.pathname === '/api/city/holder' && u.searchParams.get('address') === holder) return Response.json({holder: true, address: holder,
+      at: 1764600000, validUntil: Math.floor(Date.now() / 1000) + 600, day: new Date().toISOString().slice(0, 10),
+      balance: '200000' + '0'.repeat(18), min: '100000' + '0'.repeat(18), cats: 0});
+    throw Error('offline');
+  });
+  const db = database();
+  const partnerRows = [
+    {board: MAD_BOARD, title: 'Read market data', pay: '1 USDG', url: 'https://api.madcheck.xyz/v1/tasks/TSK-0008'},
+    {board: PRIORS_WORK_BOARD, title: 'Check a loan', pay: '1 USDG', url: 'https://priors.trade/api/work/0x' + 'a'.repeat(64)},
+  ];
+  const jobs = [{...row, pay: '2 USDG'}, ...partnerRows];
+  const snapshot = {at: new Date(now).toISOString(), jobs, sources: jobs.map(j => ({name: j.board, ok: true}))};
+  const env = {QDB: db, OUTSIDE_WORK: 'on', OUTSIDE_PARTNER_JOBS: 'on', JAZZ_TOKEN: '0x1f243c6638a6becd787f326b240227687a3835bc',
+    USAGE: {get: async k => k === 'jobs:board:outside:partner-v1' ? JSON.stringify(snapshot) :
+      k === 'jobs:board:outside:v1' ? JSON.stringify({...snapshot, jobs: jobs.slice(0, 1), sources: snapshot.sources.slice(0, 1)}) : null, put: async () => {} }};
+  const ctx = {waitUntil: () => {}};
+  const ext = async (headers = {}) => {
+    const r = await worker.fetch(new Request('https://example.com/jobs/outside', {headers}), env, ctx);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('cache-control'), 'private, no-store');
+    return r.json();
+  };
+  const mcp = async () => (await (await worker.fetch(new Request('https://example.com/mcp', {method: 'POST',
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jobs_board', arguments: {}}})}), env, ctx)).json()).result;
+
+  let view = await ext();
+  assert.equal(view.schema, 'njc-work-board/v2');
+  assert.equal(view.coverage.cached, 'observed');
+  assert.deepEqual(view.sources.map(s => s.name).sort(), ['MAD Tasks', 'Nomad bounties', 'Priors work']);
+  assert.equal(view.jobs.length, 0);
+  assert.equal(view.firstLook.held, 3);
+  assert.match(view.firstLook.how, /newjazzcity\.pages\.dev\/api\/city\/holder\?address=/);
+  assert.doesNotMatch(view.firstLook.how, /explorer/);
+
+  const early = await ext({'x-jazz-holder': key});
+  assert.equal(early.firstLook.holder, true);
+  assert.equal(early.jobs.length, 3);
+  assert.ok(early.jobs.every(j => j.firstLook === true));
+
+  const rest = await worker.fetch(new Request('https://example.com/jobs?format=json'), env, ctx);
+  assert.equal(rest.status, 200);
+  assert.ok((await rest.json()).sources.length > 0);
+  const m = await mcp();
+  assert.notEqual(m.isError, true);
+  assert.ok(m.structuredContent.sources.some(s => s.name === 'Nomad bounties'));
+
+  await db.prepare('UPDATE city_outside_seen SET observed=?').bind(now - FIRST_LOOK_MS - 1).run();
+  assert.equal((await ext()).jobs.length, 3);
+  assert.ok(!calls.includes('/api/explorer/access'), 'the dark gate never asks the closed Explorer');
+
+  env.EXPLORER_JOBS = 'on';
+  const gated = await worker.fetch(new Request('https://example.com/jobs/outside'), env, ctx);
+  assert.equal(gated.status, 403);
 });

@@ -22,7 +22,7 @@ test('published City payouts lead, then comparable USDG value, then original tok
 });
 
 test('anonymous REST and MCP return a wallet step even after first look expires',async()=>{
-  const env={OUTSIDE_WORK:'on'},ctx={waitUntil(){}};
+  const env={OUTSIDE_WORK:'on',EXPLORER_JOBS:'on'},ctx={waitUntil(){}};
   for(const path of ['/jobs?format=json','/jobs/outside']){
     const r=await worker.fetch(new Request('https://example.org'+path),env,ctx);
     assert.equal(r.status,403);
@@ -55,7 +55,7 @@ test('both market-entry formats remain private and explain holder-only work',asy
   t.mock.method(globalThis,'fetch',async ()=>new Response(null,{status:503}));
   for (const accept of ['application/json','text/html']) {
     const request=new Request('https://example.org/entry?id=1',{headers:{accept}});
-    const response=await worker.fetch(request,{},{waitUntil(){}});
+    const response=await worker.fetch(request,{EXPLORER_JOBS:'on'},{waitUntil(){}});
     assert.equal(response.status,200);
     assert.equal(response.headers.get('cache-control'),'private, no-store');
     if (accept==='application/json') assert.equal((await response.json()).work.accessRequired,true);

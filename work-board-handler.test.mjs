@@ -47,7 +47,7 @@ test('outside journey: the MCP board says it read New Jazz City and how many Cit
 test('outside journey: City Job #3 shape (1 open, inside the first look): the MCP text says it is held and until when',async()=>{
  const effects=[],ctx={waitUntil:p=>effects.push(p)},seenAt=Date.now()-60*60_000,row={id:'d854ab7541a5',title:'Re-derive the agent-flow index',amount:'110700',asset:'JAZZ'};
  const key=JSON.stringify(['New Jazz City','https://newjazzcity.pages.dev/api/jobs/'+row.id,row.title]);
- const env3={USAGE:{get:async k=>k==='jobs:board:v2'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):k==='jobs:firstSeen'?JSON.stringify({[key]:seenAt}):null,put:async()=>{}},
+ const env3={EXPLORER_JOBS:'on',USAGE:{get:async k=>k==='jobs:board:v2'?JSON.stringify({at:new Date().toISOString(),jobs:[],sources:[]}):k==='jobs:firstSeen'?JSON.stringify({[key]:seenAt}):null,put:async()=>{}},
   QDB:{prepare:()=>({all:async()=>({results:[row]})})}};
  const mcp=await worker.fetch(new Request('https://example.com/mcp',{method:'POST',headers:{'x-jazz-holder':'test-holder'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env3,ctx);
  const text=(await mcp.json()).result.content[0].text;
