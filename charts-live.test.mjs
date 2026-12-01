@@ -109,7 +109,7 @@ test('a live tick: every swap counted for trending, tracked pools get candles an
   const h = harness(answer);
   await h.doo.ready;
   h.doo.cursor = 1080; h.doo.tracked.add(JAZZ_POOL); h.doo.candles.set(JAZZ_POOL, {}); h.doo.upTo.set(JAZZ_POOL, 1080);   // as load1() leaves it
-  await h.doo.tick();
+  await h.doo.tick(); await h.doo.side;   // naming and Calls repair run beside the live loop
   assert.equal(h.doo.cursor, 1100);
   assert.ok(Math.abs(h.doo.ethUsd - 1638) < 1e-6);
   const c = h.doo.candles.get(JAZZ_POOL)['1m'];
@@ -357,7 +357,7 @@ test('round 4: a failed save keeps pools unsaved; a pause\'s Call Book events ar
   }, dex: () => ({pairs: []})});
   await h.doo.ready;
   h.doo.cursor = 1000;
-  await h.doo.tick();
+  await h.doo.tick(); await h.doo.side;
   const types = h.doo.feed.map(x => `${x.round}${x.late ? ' late' : ''}`).sort();
   assert.deepEqual(types, ['19000', '5000 late'], 'the event inside the pause came back through the repair, marked late');
   assert.equal(h.doo.callsGap.length, 0);
@@ -963,4 +963,33 @@ test('review 6ebe593 P1-1: a read\'s timeout starts after its budget wait, so a 
   // DexScreener reads bring their own signal and never wait.
   await doo.fetch_('https://api.dexscreener.com/latest/dex/pairs/robinhood/x', {signal: AbortSignal.timeout(10_000)});
   assert.equal(made.length, 2, 'no timeout made for a fetch that brought its own signal');
+});
+
+test('review 68563f8 P2s: the tick never waits on naming or the Calls repair; the live lane borrows idle rest tokens (the total holds); Cat reads in flight are capped', async () => {
+  // 1. A naming read that never ends doesn't hold the tick.
+  const h = harness({rpc: m => (m === 'eth_blockNumber' ? '0x' + (2000).toString(16) : m === 'eth_getBlockByNumber' ? {timestamp: '0x6000'} : m === 'eth_getLogs' ? [] : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  h.doo.cursor = 1990; h.doo.resolve = () => new Promise(() => {});
+  await h.doo.tick();
+  assert.equal(h.doo.cursor, 2000, 'the tick finished with naming still out');
+  // 2. Borrowing: the live lane, empty, takes from an idle rest lane at once; both lanes' tokens add up as before.
+  const d = h.doo, t = d.now(), url = OFFICIAL_RPC;
+  d.budget.set(url + ' live', {tokens: 0, at: t}); d.budget.set(url + ' rest', {tokens: 50, at: t});
+  const body = JSON.stringify(Array.from({length: 8}, (_, i) => ({jsonrpc: '2.0', id: i, method: 'eth_blockNumber', params: []})));
+  const before = d.now();
+  await d.spend(url, {body}, 'live');
+  assert.equal(d.now(), before, 'no wait');
+  assert.equal(d.budget.get(url + ' rest').tokens + d.budget.get(url + ' live').tokens, 42, '50 - 8: tokens moved, none appeared');
+  d.budget.set(url + ' live', {tokens: -5, at: d.now()}); d.budget.set(url + ' rest', {tokens: 3, at: d.now()});
+  await d.spend(url, {body}, 'live');   // rest can't cover the debt: the live read waits on its own lane
+  assert.ok(d.now() > before, 'it waited');
+  // 3. A fourth uncached Cat read while three are in flight is 503 at once.
+  const s = gapSim({gapBlocks: 0, swapEvery: 1e9}); await s.doo.ready;
+  s.doo.catNow = () => new Promise(() => {});
+  const ask = (n, ip) => s.doo.fetch(new Request(`https://x.test/charts/cat/${n}`, {headers: {'cf-connecting-ip': ip}}));
+  const pending = [ask(11, '1.0.0.1'), ask(12, '1.0.0.2'), ask(13, '1.0.0.3')];
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(s.doo.catInflight.size, 3);
+  assert.equal((await ask(14, '1.0.0.4')).status, 503, 'over the cap: busy at once');
+  void pending;
 });
