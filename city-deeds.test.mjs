@@ -1,7 +1,8 @@
 // city-deeds.mjs: the City's real-estate auction reads and unsigned plans, offline (a stub chain). Run: node --test city-deeds.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {deedAuction, deedRead, auctionView, decodePlace, units, jazzOf, JAZZ, TOPICS, DEEDS_TOOL} from './city-deeds.mjs';
+import {deedAuction, deedRead, auctionView, decodePlace, units, jazzOf, JAZZ, TOPICS, DEEDS_TOOL, OURS} from './city-deeds.mjs';
+import {readFileSync} from 'node:fs';
 
 const DEEDS = '0x' + 'de'.repeat(20), CITY = '0x' + 'c1'.repeat(20), ALICE = '0x' + 'a1'.repeat(20), HOLDER = '0x' + 'b0'.repeat(20), CATW = '0x' + 'ca'.repeat(20);
 const PLACE_HEX = '0x000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a0111111111111111111111111111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000126c6f742d626173732d626f726f7567682d31000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000134c6f7420312c204261737320426f726f75676800000000000000000000000000'; // cast abi-encode
@@ -92,4 +93,18 @@ test('worker: dark = unlisted and off the map; on = listed at the Title Gate', a
   assert(JSON.stringify(map).includes('deed_auction'));
   const dark = await worker.fetch(new Request('https://fixture.example/city/auction'), {}, {waitUntil() {}});
   assert.equal(dark.status, 200); assert.equal(dark.headers.get('access-control-allow-origin'), '*'); assert.equal((await dark.json()).opensSoon, true);
+});
+
+test("shell P2: New Jazz City's own wallets never bid: ours, a house Cat, a Cat in 2906; a holder's own Cat can", async () => {
+  for (const ours of ['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0xc13d826a266c798062fbdf9376761fbea42c3ad0'])
+    assert.match((await deedAuction({action: 'bid', amount: '2000', from: ours}, deps())).content[0].text, /own wallets don't bid/, ours);
+  const cat1 = await deedAuction({action: 'bid', amount: '2000', cat: 1}, deps({}, {catWallet: async () => '0x1479be07e26976fd712db34f7bc1b8ac523f806e', catHolder: async () => '0xff122dfec6029510aa36996ec6f5a67c84d75bdb'}));
+  assert.match(cat1.content[0].text, /own wallets don't bid/, 'JazzCat #1 (customer zero, held by house v2)');
+  const inCity = await deedAuction({action: 'bid', amount: '2000', cat: 4}, deps({}, {catHolder: async () => '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'}));
+  assert.match(inCity.content[0].text, /own wallets don't bid/, 'a Cat the City wallet 2906 holds');
+  assert.equal((await deedAuction({action: 'bid', amount: '2000', cat: 589}, deps())).structuredContent.next, 'bid', "a holder's own Cat bids");
+  // OURS covers every address in the site's ours.js
+  const site = '/srv/njc/integration/newjazzcity-site/functions/_lib/ours.js';
+  let src = null; try { src = readFileSync(site, 'utf8'); } catch {}
+  if (src) for (const m of src.match(/0x[0-9a-fA-F]{40}/g)) assert.ok(OURS.has(m.toLowerCase()), m);
 });

@@ -14,6 +14,16 @@ export const TOPICS = {bid: '0xa97c713bf38300f289622283dddce748d4a53960953ea2d4f
   started: '0xe20c7ed03b77b6bb73d1bf52d4e9c4eef09619d937947bd2e0313c7d13626e76'};
 const ADDR = /^0x[0-9a-f]{40}$/, low = a => String(a || '').toLowerCase(), word = v => BigInt(v).toString(16).padStart(64, '0'), aw = a => low(a).slice(2).padStart(64, '0');
 const big = h => (h && h !== '0x' ? BigInt(h) : 0n), addrOf = h => (h && h.length >= 66 ? '0x' + h.slice(-40).toLowerCase() : null);
+// New Jazz City's own wallets never bid in its auctions (shell 11:51 P2: the City bidding would read as fake demand).
+// The site's functions/_lib/ours.js OURS, plus the pools, gas station, judge, 2906 session key and the Bull partner ref
+// (lab.mjs OURS). A Cat held by any of these (house Cats #1-#3 and every Cat in 2906) can't bid either.
+export const OURS = new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0xb7e507034618e122aef4a032d1678453b3c9f60b',
+  '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', '0xdffe0cbe05cff4978b781da5f19ccf1ff0afc3c1',
+  '0x1479be07e26976fd712db34f7bc1b8ac523f806e', '0xe954b56c13aa94fb60f6b3b38657eb82be74cd82', '0x9601d2d736f3e5e7295fce258314392fc65139fd',
+  '0x03561c2e830f2f638aef4d875d20a840c6b68ff8', '0x505ab3fc875aae304da9468349ffcc8e066c6a30', '0xba7605d3195d14692526b4759cf6b8100caef201',
+  '0xc59db4f1ddd6da876847dc1b647276f4908d3c65', '0x9bb0bb14538c2ca006f46d23dda2f5f480d81429', '0x91eadf9b308b85458d652109981fc260c6bff5ba',
+  '0xc13d826a266c798062fbdf9376761fbea42c3ad0', '0x9b35a148b9441bd54c986c4b9e16dda1715c2933', '0x429a965fc8b7fc214a33e1ea0de6ece6df59a174',
+  '0xf4ddab4ad61ab96ca6361326fde48a567da6f81f', '0xfa088bee40d03261d5a42428c54543830ddd1ca7', '0x338363c90595b8a35539c5f232108cb4090f0d8e']);
 export const deedsAddress = env => (ADDR.test(low(env?.CITY_DEEDS)) ? low(env.CITY_DEEDS) : null);
 // $JAZZ has 18 decimals. Amounts come in as whole or decimal $JAZZ ("25000", "1250.5").
 export const units = s => { const m = /^(\d{1,12})(?:\.(\d{1,18}))?$/.exec(String(s ?? '').trim()); if (!m) return null; return BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0') || '0'); };
@@ -82,6 +92,7 @@ export async function deedAuction(a = {}, deps) {
     if (!big(p)) return fail(`Nothing to take back for ${wallet}.`);
     return done({...s, next: 'withdraw', wallet, refund: jazzOf(big(p)), steps: [wrap(deeds, SEL.withdraw, `take back ${jazzOf(big(p))} $JAZZ`)], sendFrom: cat ? holder : wallet});
   }
+  if (OURS.has(wallet) || (holder && OURS.has(holder))) return fail("New Jazz City's own wallets don't bid in its auctions.");
   if (!s.open) return fail(s.readyToSettle ? 'The auction has ended; it can be settled now.' : 'No place is up for auction right now.');
   const amt = units(a.amount); if (!amt) return fail('amount is the $JAZZ to bid, e.g. "25000".');
   const min = units(s.minBid); if (amt < min) return fail(`The next bid is at least ${s.minBid} $JAZZ.`);
