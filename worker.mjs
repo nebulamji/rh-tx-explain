@@ -193,23 +193,59 @@ async function rpcBatch(calls, list = RPCS) {
 // tg-4d deep review §10 nit: one batch has an overall budget across every retry, so a hanging node fails a read in about
 // 20 s instead of 8 × 7 s. Each attempt's timeout is capped by the time left, and a retry starts only if there's time.
 export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
+// The read proxy (njc-read-proxy) serves reads for the whole worker. When the official RPC refuses (429), every read fell
+// to it, and the retry loop alternated official and proxy up to 8 times: one cold read could hit a busy proxy about 4
+// times in 20 s (laptop 12-01 11:35 AM ET: one per-isolate budget, waits not refusals). Per isolate now:
+// - a read budget for the proxy in JSON-RPC calls (a batch of n costs n): a read waits its turn, never past its batch's
+//   deadline, and one that can't be covered in time goes to the other nodes instead;
+// - at most one proxy attempt per batch;
+// - a cool-off after the proxy answers busy (429 or 5xx), 10 s doubling to 60 s, while the other nodes alone are tried.
+export const READ_PROXY = 'https://njc-read-proxy.vercel.app/api/rpc';
+export const PROXY_BUDGET = {rate: 4, burst: 40, coolMs: 10_000, coolMaxMs: 60_000};
+const proxyState = {tokens: PROXY_BUDGET.burst, at: Date.now(), coolUntil: 0, cool: 0, sent: 0, skipped: 0, waitedMs: 0};
+export const proxyStats = () => ({...proxyState});
+export function proxyStateReset() { Object.assign(proxyState, {tokens: PROXY_BUDGET.burst, at: Date.now(), coolUntil: 0, cool: 0, sent: 0, skipped: 0, waitedMs: 0}); }
+async function proxyTake(n, maxWaitMs) {
+  const now = Date.now(), b = PROXY_BUDGET;
+  if (now < proxyState.coolUntil) return false;
+  proxyState.tokens = Math.min(b.burst, proxyState.tokens + Math.max(0, now - proxyState.at) / 1000 * b.rate); proxyState.at = now;
+  const wait = proxyState.tokens >= n ? 0 : ((n - proxyState.tokens) / b.rate) * 1000;
+  if (n > b.burst || wait > maxWaitMs) return false;
+  proxyState.tokens -= n;   // reserved now: later reads wait behind it
+  if (wait) { proxyState.waitedMs += Math.round(wait); await new Promise(res => setTimeout(res, wait)); }
+  return true;
+}
+const proxyBusy = () => { proxyState.cool = Math.min(PROXY_BUDGET.coolMaxMs, proxyState.cool ? proxyState.cool * 2 : PROXY_BUDGET.coolMs); proxyState.coolUntil = Date.now() + proxyState.cool; };
 export async function rpcBatchRaw(calls, list = RPCS) {
   const deadline = Date.now() + RPC_BUDGET.ms, left = () => deadline - Date.now();
   const retry = async (i, ms) => { if (i >= 7 || left() <= ms + 250) return false; await new Promise(res => setTimeout(res, ms)); return true; };
+  const others = list.some(u => u !== READ_PROXY);
+  let proxyTried = false, lastFail = null;   // the last real failure: what the read says if it ends on a skipped proxy
   for (let i = 0; ; i++) {
     const RPC = list[i % list.length];
+    if (RPC === READ_PROXY && others) {
+      // The proxy once per batch, inside the budget and outside a cool-off; otherwise straight on to the other nodes.
+      if (proxyTried || !(await proxyTake(calls.length, Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
+        proxyState.skipped++;
+        if (await retry(i, 0)) continue;
+        throw lastFail || new Error('RPC unavailable (the other nodes refused and the read proxy is busy); nothing was charged.');
+      }
+      proxyTried = true; proxyState.sent += calls.length;
+    }
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
     let r;
     try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(Math.max(250, Math.min(RPC_BUDGET.attemptMs, left())))}); }
-    catch (e) { if (await retry(i, 150 * (i + 1))) continue; throw new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); }
-    if (r.status === 429 && await retry(i, 400 * (i + 1))) continue;
-    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (await retry(i, 150 * (i + 1))) continue; throw new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); }
+    catch (e) { lastFail = new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
+    if (RPC === READ_PROXY && (r.status === 429 || r.status >= 500)) proxyBusy();   // "upstream busy": give it a rest
+    else if (RPC === READ_PROXY) proxyState.cool = 0;
+    if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(i, 400 * (i + 1))) continue; }
+    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { lastFail = new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
     // HEY Research F-3: a per-call error is never an empty answer. An execution revert is the call's own answer (null); any
     // other error (node error, rate limit, pruned state) fails this attempt and the next node is tried; in the end the read
     // throws, so a paid read is never settled on it. A range that is too large throws at once, for callers that split it.
     const bad = j.find(x => x?.error && !callReverted(x.error));
-    if (bad) { const m = String(bad.error.message || bad.error.code || 'error'); if (!rangeTooLarge(m) && await retry(i, 150 * (i + 1))) continue;
-      throw new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); }
+    if (bad) { const m = String(bad.error.message || bad.error.code || 'error'); lastFail = new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); if (!rangeTooLarge(m) && await retry(i, 150 * (i + 1))) continue;
+      throw lastFail; }
     const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
   }
 }
@@ -1136,22 +1172,50 @@ function coinHeadline(r) {
 // is not and is left out. ReceiptBookV2 continues it (its writer can be rotated by the City wallet), so row n = 242 + its seq.
 const BOOK_V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', BOOK_V1_FROM = 116385133, BOOK_V1_LAST = 242;
 const BOOK = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa', BOOK_FROM = 122378399, RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf';
-async function bookRows() {
-  // The node answers ≤10M blocks per log query: each book is read in 9M-block windows from its first block (BOOK_V1
-  // passed 7.4M blocks of span on 11-26; a single query would start failing about a week later and drop every row).
+// The book is read incrementally (quant 12-01). v1 is closed (rows 1-242 never change), so its logs are read once and
+// kept; v2's logs are kept with the block they are complete through, and each read asks only for the blocks after that.
+// A cold isolate takes both from the edge cache (one copy per colo) and reads only v2's tail. Before, every cold read
+// sent three 9M-block log queries: the record's slowest source (rows 9.5 s) and, through the read proxy, the one that
+// timed out (a 503 for the whole record at 21.7 s, 12-01 11:3x AM ET).
+// The last BOOK_REREAD blocks are read again every time (duplicates dropped), so a node a little behind another can't
+// leave a row out for good.
+const BOOK_KEYS = {v1: 'https://book.cache/v1', v2: 'https://book.cache/v2'}, BOOK_V2_PUT_MS = 60_000, BOOK_REREAD = 500;
+const bookMem = {v1: null, v2: null, v2PutAt: 0, inflight: null};
+const keepLog = l => ({data: l.data, topics: l.topics, transactionHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex});
+async function edgeGet(k) { try { const r = await globalThis.caches?.default?.match(new Request(k)); return r ? await r.json() : null; } catch { return null; } }
+async function edgePut(k, v, maxAge) { try { await globalThis.caches?.default?.put(new Request(k), new Response(JSON.stringify(v), {headers: {'cache-control': `public, max-age=${maxAge}`}})); } catch {} }
+export function bookCacheReset() { bookMem.v1 = null; bookMem.v2 = null; bookMem.v2PutAt = 0; bookMem.inflight = null; }   // tests
+export function bookRows() {
+  // One read at a time per isolate: callers arriving while it runs share it.
+  bookMem.inflight ??= bookRowsRead().finally(() => { bookMem.inflight = null; });
+  return bookMem.inflight;
+}
+async function bookRowsRead() {
+  // The node answers ≤10M blocks per log query: each range is read in 9M-block windows (BOOK_V1 passed 7.4M blocks of span
+  // on 11-26; a single query would start failing about a week later and drop every row).
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), top = Number(BigInt(head));
-  const wins = from => { const w = []; for (let b = from; b <= top; b += 9_000_000) w.push(['eth_getLogs', [{fromBlock: '0x' + b.toString(16), toBlock: b + 8_999_999 >= top ? 'latest' : '0x' + (b + 8_999_999).toString(16), topics: [RECORDED]}]]); return w; };
-  const w1 = wins(BOOK_V1_FROM).map(([m, [f]]) => [m, [{...f, address: BOOK_V1}]]), w2 = wins(BOOK_FROM).map(([m, [f]]) => [m, [{...f, address: BOOK}]]);
-  const got = await rpcBatch([...w1, ...w2], OFFICIAL);
+  const wins = (from, to, address) => { const w = []; for (let b = from; b <= to; b += 9_000_000) w.push(['eth_getLogs', [{address, fromBlock: '0x' + b.toString(16), toBlock: '0x' + Math.min(to, b + 8_999_999).toString(16), topics: [RECORDED]}]]); return w; };
+  let v1 = bookMem.v1 ?? (await edgeGet(BOOK_KEYS.v1))?.logs ?? null;
+  let v2 = bookMem.v2 ?? await edgeGet(BOOK_KEYS.v2);   // {logs, upTo}
+  if (v2 && !(Array.isArray(v2.logs) && Number.isInteger(v2.upTo) && v2.upTo >= BOOK_FROM - 1 && v2.upTo <= top)) v2 = null;   // a malformed or future copy is read again
+  const w1 = v1 ? [] : wins(BOOK_V1_FROM, top, BOOK_V1), from2 = v2 ? v2.upTo + 1 : BOOK_FROM, w2 = from2 <= top ? wins(from2, top, BOOK) : [];
+  const got = w1.length + w2.length ? await rpcBatch([...w1, ...w2], OFFICIAL) : [];
   const part = (a, b) => got.slice(a, b).some(x => x == null) ? null : got.slice(a, b).flat();
-  const v1 = part(0, w1.length), v2 = part(w1.length, got.length);
+  if (!v1) { const p1 = part(0, w1.length); if (p1) { v1 = p1.map(keepLog); bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } }
+  const tail = part(w1.length, got.length);
+  if (tail) {
+    const seen = new Set((v2?.logs || []).map(l => `${l.transactionHash}:${l.logIndex}`));
+    v2 = {logs: [...(v2?.logs || []), ...tail.map(keepLog).filter(l => !seen.has(`${l.transactionHash}:${l.logIndex}`))], upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, top - BOOK_REREAD)};
+    bookMem.v2 = v2;
+    if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
+  }
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
     return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
       chainId: Number(BigInt('0x' + w(1))), payTx: '0x' + w(2), workHash: '0x' + w(3), label: utf8(d.slice(off + 64, off + 64 + len)), recordTx: l.transactionHash, block: l.blockNumber ? Number(BigInt(l.blockNumber)) : null};
   };
   const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
-  const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2 || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
+  const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2?.logs || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
   rows.ignoredV1Rows = ignored;
   return rows;
 }
