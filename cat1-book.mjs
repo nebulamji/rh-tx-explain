@@ -3,8 +3,13 @@
 // quote, the rules, the live gate, and the decisions journal byte for byte. This serves it three ways:
 //   /cat/1/book                    the page
 //   /cat/1/book.json               the same as JSON, with the chain re-verified here on every read
-//   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256
+//   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256: HELD BACK for now
+//                                  (laptop 7:08 PM ET 11-30, until KB lifts the hold on a source name in early lines). The
+//                                  log stays on the box unchanged and is still verified here on every read; RAW_PUBLIC = true
+//                                  serves it again, and every past hash still verifies.
 // Read only. Nothing in the book was ever traded or sent.
+export const RAW_PUBLIC = false;
+export const HELD_LINE = 'Raw decision log held back for now; its hashes stay fixed, so it can be checked byte for byte when it\'s published.';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ADDR = /^0x[0-9a-f]{40}$/i, HEX64 = /^[0-9a-f]{64}$/;
 const cors = {'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'};
@@ -84,11 +89,11 @@ th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align
 <p><b>Live gate</b> (${esc(g.rule)}): ${g.met ? '<span class="ok">met</span>' : `<span class="bad">not yet</span>: ${esc(g.closed)} closed, net ${usd(g.netUsdg)} USDG`}. Until it is met, the book stays shadow.</p>
 <p><b>Decisions chain:</b> ${ch.ok ? `<span class="ok">verified here</span>: ${esc(ch.decisions)} decisions, head <code>${esc(ch.head)}</code>` : `<span class="bad">does not verify</span> (${esc(ch.why)} at decision ${esc(ch.at + 1)})`}.
 <b>Positions against their decisions:</b> ${s.chain.rowsMatched ? '<span class="ok">every row matches its entry (and exit) decision</span>' : '<span class="bad">a row does not match its decision (marked ✗ below)</span>'}.
-<a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · <a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
+${RAW_PUBLIC ? `<a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · ` : ''}<a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
 <h2>Open (${(s.open || []).length})</h2><table><thead><tr><th>Coin</th><th>Entered</th><th>Cost (USDG)</th><th>Quoted out</th><th>Latest mark (USDG)</th><th>Decision</th><th>Why</th></tr></thead><tbody>${open}</tbody></table>
 <h2>Closed (${(s.closed || []).length})</h2><table><thead><tr><th>Coin</th><th>In / out</th><th>Cost (USDG)</th><th>Quoted out</th><th>Exit quote (USDG)</th><th>Net (USDG)</th><th>Decisions</th><th>Why it closed</th></tr></thead><tbody>${closed}</tbody></table>
 <h2>Rules</h2><pre>${esc(JSON.stringify(s.rules, null, 1))}</pre><p>Never in the book:</p><pre>${esc(JSON.stringify(s.exclude, null, 1))}</pre>
-<h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
+${RAW_PUBLIC ? `<h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
 <pre>// save as verify.mjs, then run: node verify.mjs   (Node 18 or later)
 import {createHash} from 'node:crypto';
 const lines = (await (await fetch('${esc(origin)}/cat/1/book/decisions.jsonl')).text()).trim().split('\\n');
@@ -99,8 +104,8 @@ for (const l of lines) {
   if (p !== prev || h !== hash) throw Error('break at ' + d.at);
   prev = hash;
 }
-console.log('ok', lines.length, 'decisions, head', prev);</pre>
-<p><small>Quotes are qHooks' own (qhooks.com quote): a buy is booked at the quoted output less 1%, a mark is the quoted sell of exactly what the position holds, net of the router fee. Paper results. Not financial advice.</small></p>
+console.log('ok', lines.length, 'decisions, head', prev);</pre>` : `<h2>Check it yourself</h2><p>${esc(HELD_LINE)} Chain head: <code>${esc(ch.head)}</code>. Every entry and exit above names its decision hash.</p>`}
+<p><small>Quotes are QHooks' own (qhooks.com quote): a buy is booked at the quoted output less 1%, a mark is the quoted sell of exactly what the position holds, net of the router fee. Paper results. Not financial advice.</small></p>
 </main></body></html>`;
 }
 
@@ -109,11 +114,15 @@ export async function cat1BookRoute(url, env) {
   if (p !== '/cat/1/book' && p !== '/cat/1/book.json' && p !== '/cat/1/book/decisions.jsonl') return null;
   const s = await bookSnapshot(env);
   if (!s) return Response.json({error: 'the shadow book is not published yet'}, {status: 503, headers: {...cors, 'cache-control': 'no-store'}});
-  if (p.endsWith('.jsonl')) return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
+  if (p.endsWith('.jsonl')) {
+    if (!RAW_PUBLIC) return Response.json({error: HELD_LINE, head: s.chain.verifiedHere.head ?? null}, {status: 404, headers: {...cors, 'cache-control': 'no-store'}});
+    return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
+  }
   if (p.endsWith('.json')) {
     const {decisionsJsonl, ...rest} = s;
     const lines = parsedLines(decisionsJsonl);   // a torn line is reported, never a crash
-    return Response.json({...rest, decisions: lines.filter(Boolean), unparsedLines: lines.filter(x => !x).length, raw: url.origin + '/cat/1/book/decisions.jsonl'}, {headers: cors});
+    const raw = RAW_PUBLIC ? {decisions: lines.filter(Boolean), raw: url.origin + '/cat/1/book/decisions.jsonl'} : {rawLog: HELD_LINE};   // held back: rows, actions and the chain head stay
+    return Response.json({...rest, ...raw, unparsedLines: lines.filter(x => !x).length}, {headers: cors});
   }
   return new Response(page(s, url.origin), {headers: {...cors, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"}});
 }

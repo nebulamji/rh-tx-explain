@@ -26,8 +26,11 @@ test('page, JSON and raw journal are served; the page escapes everything and say
   const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(raw))).text();
   assert.match(html, /SHADOW/); assert.ok(!html.includes('<b>X</b>'), 'symbols are escaped'); assert.match(html, /verified here<\/span>: 2 decisions/);
   const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
-  assert.equal(j.decisions.length, 2); assert.equal(j.chain.verifiedHere.ok, true); assert.ok(!('decisionsJsonl' in j));
-  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), env(raw))).text(), raw);
+  assert.equal(j.chain.verifiedHere.ok, true); assert.ok(!('decisionsJsonl' in j));
+  // the raw log is held back for now (laptop 7:08 PM ET): not in book.json, not on its route; still verified here
+  assert.ok(!('decisions' in j)); assert.match(j.rawLog, /held back for now/);
+  const held = await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), env(raw));
+  assert.equal(held.status, 404); assert.match((await held.json()).error, /held back/);
   assert.equal(await cat1BookRoute(new URL('https://x.test/cat/1/bookx'), env(raw)), null);
   assert.equal((await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}})).status, 503);
 });
@@ -50,7 +53,22 @@ test('review fixes: rows are matched to their decisions; a torn line never crash
   assert.equal(j.unparsedLines, 1); assert.equal(j.chain.verifiedHere.ok, false);
   const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E)).text();
   assert.match(html, /<td>100<\/td>/, '0 decimals: the integer');
-  assert.match(html, /import \{createHash\} from 'node:crypto'/, 'the verifier is a runnable .mjs');
+  assert.match(html, /Raw decision log held back for now/); assert.ok(!html.includes('decisions.jsonl'), 'no link to the held-back log');
   const r = await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}});
   assert.equal(r.headers.get('cache-control'), 'no-store');
+});
+
+test('held back: a raw journal naming a source never reaches the page, book.json or any route; its head and row checks still hold', async () => {
+  let prev = '0'.repeat(64); const ls = [];
+  for (const why of ['entry: shipping (HEY 2026-11-27), 6 h 5%', 'entry: shipping (verified update, 2026-12-01), 6 h 4%']) {
+    const body = {at: '2026-12-01T00:00:00.000Z', mode: 'shadow', action: 'buy', token: '0x' + 'ab'.repeat(20), why};
+    const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); ls.push(JSON.stringify({...body, prev, hash})); prev = hash;
+  }
+  const raw = ls.join('\n') + '\n';
+  for (const path of ['/cat/1/book', '/cat/1/book.json', '/cat/1/book/decisions.jsonl']) {
+    const t = await (await cat1BookRoute(new URL('https://x.test' + path), env(raw))).text();
+    assert.ok(!t.includes('HEY'), path);
+  }
+  const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
+  assert.equal(j.chain.verifiedHere.ok, true); assert.equal(j.chain.verifiedHere.head, prev, 'the head is public, so the log can be checked when it is published');
 });

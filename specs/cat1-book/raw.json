@@ -13,7 +13,8 @@
   "invariants": [
    "Read only and labelled SHADOW: nothing was bought, sold or sent.",
    "The journal is served byte for byte; the page never recomputes from a summary.",
-   "The publisher refuses to publish a chain that doesn't verify."
+   "The publisher refuses to publish a chain that doesn't verify.",
+   "Until KB lifts the hold on a source name in early lines (laptop 7:08 PM ET 11-30), the raw decision log is not served (no decisions array in book.json, its route answers 404 with the held-back line); it stays on the box unchanged and is verified here on every read; the page shows the rows, actions and chain head with one plain line. RAW_PUBLIC = true publishes it again and every past hash still verifies."
   ],
   "predicates": [
    {
@@ -32,6 +33,14 @@
      "real snapshot: 28 decisions, head 93219b08…7f58, raw equals disk"
     ],
     "observable_consequence": "book.json chain.verifiedHere.ok = true."
+   },
+   {
+    "id": "raw-held",
+    "statement": "No public route carries the raw log while it is held back; the chain head stays public.",
+    "evidence_required": [
+     "cat1-book.test.mjs held back case"
+    ],
+    "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later."
    }
   ]
  },
