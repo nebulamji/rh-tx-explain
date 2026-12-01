@@ -711,3 +711,32 @@ test('review delta at d167397: an EVM fault in one balance call leaves the rest 
   down.doo.meta.set(P, {kind: 'v2'});
   assert.equal(down.doo.knownPool(P), true); assert.equal(down.doo.knownToken(P), false, 'as ?token= it is a coin ask, charged like any new coin');
 });
+
+test('review delta at d726f77: only displacing loads are rate limited, checked before anything is displaced; any per-call error reads balances one by one; unnamed pools keep an hour', async () => {
+  const h = harness({rpc: m => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getLogs' ? [] : null), dex: () => ({pairs: []})});
+  await h.doo.ready;
+  // with room, no limit: a client opening many coins is never held back (loadOk is not charged)
+  assert.equal(h.doo.loadOk('4.4.4.4', {peek: true}), true); assert.equal(h.doo.loads.has('4.4.4.4'), false, 'a peek charges nothing');
+  // full, over budget: refused before makeRoom, so no other viewer's pool is displaced
+  for (let i = 0; i < 4; i++) h.doo.loadOk('4.4.4.4');
+  const full = Array.from({length: 60}, (_, i) => '0x' + (0x10 + i).toString(16).padStart(2, '0').repeat(20));
+  h.doo.tracked.clear(); for (const p of full) { h.doo.tracked.add(p); h.doo.loadedAt.set(p, 0); h.doo.used.set(p, 0); }
+  const NEW = '0x' + 'ce'.repeat(20); h.doo.meta.set(NEW, {kind: 'v2'});
+  await assert.rejects(h.doo.track(NEW, '4.4.4.4'), /loading too many coins/);
+  assert.equal(h.doo.tracked.size, 60, 'nothing was displaced for a refused load');
+  // geth-style faults that no word list knew still isolate the one bad token
+  const BAD = '0x' + 'bd'.repeat(20);
+  const f = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: g => g()},
+    {USAGE: {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, tokens: [BAD], positions: {}})}}, {fetchImpl: async (u, init) => Response.json(JSON.parse(init.body).map(c => {
+      if (c.method === 'eth_call' && c.params[0].to === BAD && c.params[0].data.startsWith('0x70a08231')) return {jsonrpc: '2.0', id: c.id, error: {message: 'return data out of bounds'}};
+      const res = c.method === 'eth_blockNumber' ? '0x10' : c.method === 'eth_getBalance' ? '0x' + (10n ** 18n).toString(16) : c.method === 'eth_getLogs' ? [] : c.params?.[0]?.data?.startsWith('0x313ce567') ? '0x' + w(18n) : '0x' + w(0n);
+      return {jsonrpc: '2.0', id: c.id, result: res}; }))});
+  await f.ready;
+  const cat = await f.catNow(3);
+  assert.ok(cat.unread.includes(BAD)); assert.equal(cat.positions.find(x => x.token === 'ETH').amount, 1);
+  // an unnamed pool keeps its last hour of buckets only
+  h.doo.trend.clear(); h.doo.trendUnnamed.clear(); h.doo.trendBuckets = 0;
+  const base = Math.floor(h.doo.now() / 1000);
+  for (let i = 0; i < 30; i++) h.doo.count('spam', base + i * 300, 0, null);
+  assert.ok(h.doo.trend.get('spam').size <= 13, 'an unnamed pool never holds a day of buckets');
+});

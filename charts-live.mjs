@@ -68,7 +68,8 @@ const TRADES = 200, TICK = 3000, IDLE = 10 * 60_000, WINDOW = 3000, SELF_BACKFIL
 // 128 MB isolate with trending, names and the feed. Unwatched pools leave after 6 h (their history stays on disk).
 const MAX_SOCKETS = 500, MAX_TRACKED = 60, PERSIST = 30_000;
 // Per client (by connecting IP): sockets, coins watched across them, and new-coin lookups a minute; and watched coins in all,
-// so live viewers can never hold every slot an HTTP ask needs; new loads are rate limited (IP_LOADS per client, ALL_LOADS in all, a minute).
+// so live viewers can never hold every slot an HTTP ask needs; loads that displace a pool are rate limited (IP_LOADS per client,
+// ALL_LOADS in all, a minute).
 const IP_SOCKETS = 4, IP_WATCH = 20, WATCH_MAX = 40, IP_LOOKUPS = 10, ALL_LOOKUPS = 60, LOAD_GRACE = 600_000, IP_LOADS = 4, ALL_LOADS = 12;
 // Trending: the most recently active pools, evicted least-recently-active first, bounded by pools and by 5-minute buckets.
 const TREND_TOTAL = 4000, UNNAMED_MAX = 600, BUCKET_MAX = 250_000;
@@ -215,15 +216,15 @@ async function rpcBatch(calls, fetchImpl = fetch) {
           if (/rate|quota|request limit|too many requests|credits|capacity/i.test(m)) throw Error(m);
           if (/revert|invalid opcode|out of gas|nonexistent|invalid token/i.test(m)) throw Object.assign(Error(m), {final: true});   // the call's own answer: never retried
           if (/block range|spans|query returned more than|results|exceed|allowed for this request|too large/i.test(m)) throw Object.assign(Error(m), {split: true});
-          // a known EVM fault is the call's own answer (retried, then marked); anything else (a node fault) stays a plain error
-          if (/invalid jump|stack (underflow|overflow)|bad instruction|invalid instruction|write protection|static ?call|precompile|invalid (argument|address|params)/i.test(m)) throw Object.assign(Error(m), {callError: true});
-          throw Error(m);
+          // any other error in a call's own slot is tagged perCall (retried, then kept tagged): reading one call at a time
+          // isolates it, whatever its words. kindOf caches only positive answers, so a node fault is never kept as 'not a pool'.
+          throw Object.assign(Error(m), {perCall: true});
         }
         out[x.id] = x.result;
       }
       for (let k = 0; k < calls.length; k++) if (!(k in out)) throw Error('a batch answer is missing a result');   // never a partial answer
       return out;
-    } catch (e) { if (e.split || e.final) throw e; err = e; if (i === RPCS.length * 2 - 1 && e.callError) throw Object.assign(Error(`Robinhood Chain read failed: ${e.message}`), {callError: true}); await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
+    } catch (e) { if (e.split || e.final) throw e; err = e; if (i === RPCS.length * 2 - 1 && e.perCall) throw Object.assign(Error(`Robinhood Chain read failed: ${e.message}`), {perCall: true}); await new Promise(res => setTimeout(res, (/429|rate|quota/i.test(e.message) ? 1500 : 250) * (i + 1))); }   // a rate limit waits longer
   }
   throw Error(`Robinhood Chain read failed: ${err?.message}`);
 }
@@ -613,7 +614,7 @@ export class ChartsLive {
     if (!b) {
       // A new pool always gets in: the least recently active pool makes room (anyone can emit swap-shaped logs, so unnamed
       // pools, which trending never shows, have a share of their own).
-      if (unnamed && this.trendUnnamed.size >= UNNAMED_MAX) { const out = [...this.trendUnnamed][0]; if (out) this.trendDrop(out); }
+      if (unnamed && this.trendUnnamed.size >= UNNAMED_MAX) { const out = this.trendUnnamed.values().next().value; if (out) this.trendDrop(out); }
       b = new Map();
       if (unnamed) this.trendUnnamed.add(pool);
     }
@@ -621,7 +622,8 @@ export class ChartsLive {
     let c = b.get(k);
     if (!c) { c = [0, 0, null, null]; b.set(k, c); this.trendBuckets++; }
     c[0]++; c[1] += usd; if (price != null) { if (c[2] == null) c[2] = price; c[3] = price; }
-    for (const key of b.keys()) { if (key < k - TREND_BUCKET * TREND_KEEP) { b.delete(key); this.trendBuckets--; } else break; }
+    const keep = unnamed ? 12 : TREND_KEEP;   // an unnamed pool (never shown) keeps its last hour only, so spam can't crowd the bucket budget
+    for (const key of b.keys()) { if (key < k - TREND_BUCKET * keep) { b.delete(key); this.trendBuckets--; } else break; }
     this.trend.delete(pool); this.trend.set(pool, b);   // most recently active last
     if (this.trendUnnamed.has(pool)) { this.trendUnnamed.delete(pool); if (unnamed) this.trendUnnamed.add(pool); }
     while ((this.trend.size > TREND_TOTAL || this.trendBuckets > BUCKET_MAX) && this.trend.size > 1) {
@@ -720,11 +722,14 @@ export class ChartsLive {
     this.tracking ??= new Map();
     if (!this.tracking.has(pool)) {
       if (this.tracked.size + this.tracking.size >= MAX_TRACKED) {
+        // Full: this load has to displace a pool. Only such loads are rate limited (a viewer opening coins while there is
+        // room is never held back), checked before anything is displaced and charged only when something was.
+        if (ip && !retried && !this.loadOk(ip, {peek: true})) return Promise.reject(Object.assign(Error('loading too many coins right now; try again in a minute'), {status: 429}));
         const room = this.makeRoom();
+        if (room === true && ip && !retried) this.loadOk(ip);
         if (room === false) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
-        if (room !== true) return room.then(ok => (ok || !retried ? this.track(pool, ip, true) : Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}))));   // one more try if another ask took that slot
+        if (room !== true) return room.then(ok => { if (ok && ip && !retried) this.loadOk(ip); return ok || !retried ? this.track(pool, ip, true) : Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503})); });   // one more try if another ask took that slot
       }
-      if (ip && !this.loadOk(ip)) return Promise.reject(Object.assign(Error('loading too many coins right now; try again in a minute'), {status: 429}));
       this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));   // the slot is held while it loads, freed if it fails
     }
     return this.tracking.get(pool);
@@ -783,11 +788,13 @@ export class ChartsLive {
     if (pool === WETH_POOL && !this.ethUsd) this.ethUsd = into.candles['1m']?.at(-1)?.[4] ?? null;
   }
 
-  // New loads a minute: IP_LOADS per client and ALL_LOADS in all (the object's own loads, with no client, are not counted).
-  loadOk(ip) {
+  // Displacing loads a minute: IP_LOADS per client and ALL_LOADS in all (the object's own loads, with no client, and loads
+  // into a free slot are not counted). peek checks without charging.
+  loadOk(ip, {peek = false} = {}) {
     const now = this.now(), cut = now - 60_000, c = clientOf(ip), live = k => (this.loads.get(k) || []).filter(t => t > cut);
     const mine = live(c), all = live('*');
     if (mine.length >= IP_LOADS || all.length >= ALL_LOADS) return false;
+    if (peek) return true;
     this.loads.set(c, [...mine, now]); this.loads.set('*', [...all, now]);
     if (this.loads.size > 5000) for (const [k, a] of this.loads) if (!a.some(t => t > cut)) this.loads.delete(k);
     return true;
@@ -819,7 +826,7 @@ export class ChartsLive {
   async kindOfRead(pool) {
     // Each probe on its own: the selector a pool doesn't have reverts, and that must not hide the one it does.
     // a revert is an answer (that selector isn't there); a node that can't be reached is not, and nothing is cached for it
-    const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], e => (e.final || e.callError ? null : Promise.reject(e)));
+    const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], e => (e.final || e.perCall ? null : Promise.reject(e)));
     const [fee, res] = await Promise.all([probe('0xddca3f43'), probe('0x0902f1ac')]);
     if (fee && fee !== '0x' && fee.length === 66) return 'v3';
     if (res && res !== '0x' && res.length >= 194) return 'v2';
@@ -898,7 +905,7 @@ export class ChartsLive {
       const at = head ? hex(head) : 'latest';
       // One batch; if any call in it fails (a token whose balanceOf reverts), each is read on its own and a failure is that coin unread.
       const calls = [['eth_getBalance', [wallet, at]], ...toks.map(a => ['eth_call', [{to: a, data: '0x70a08231' + padData}, at]])];
-      const res = await rpcBatch(calls, this.fetch_).catch(e => (e.final || e.split || e.callError ? Promise.all(calls.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))) : Promise.reject(e)));   // only a revert reads one by one
+      const res = await rpcBatch(calls, this.fetch_).catch(e => (e.final || e.split || e.perCall ? Promise.all(calls.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))) : Promise.reject(e)));   // only a revert reads one by one
       if (res[0] == null) throw Object.assign(Error('the wallet could not be read right now'), {status: 503});
       const known = this.decimals || new Map();
       const dec = {[JAZZ]: 18, [USDG]: 6, [WETH]: 18, ...Object.fromEntries([...known]), ...(back.decimals || {})};

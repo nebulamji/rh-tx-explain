@@ -17,7 +17,7 @@
    "Prices only from what was known at each swap's time; unknown cost basis stays unknown.",
    "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing.",
    "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 40 coins watched live in all, 3 messages waiting per socket. Trending keeps the most recently active pools: a new pool always gets in and the least recently active makes room, at most 4,000 pools (600 unnamed) and 250,000 five-minute buckets.",
-   "A tracked pool is protected for its first 10 minutes after loading, capped across all clients so at least one unwatched pool is always free to drop; asks never extend it; new loads are rate limited (4 a minute per client, 12 in all), so displacement can't churn."
+   "A tracked pool is protected for its first 10 minutes after loading, capped across all clients so at least one unwatched pool is always free to drop; asks never extend it; loads that must displace a pool are rate limited (4 a minute per client, 12 in all), checked before anything is displaced and charged only when something was; a load into a free slot is never held back."
   ],
   "predicates": [
    {
@@ -86,6 +86,14 @@
      "charts-live.test.mjs updated trend, grace and kind-cache checks"
     ],
     "observable_consequence": "New coins appear in trending within minutes; no client or group of clients can hold every slot."
+   },
+   {
+    "id": "review-d726f77",
+    "statement": "The 3 important findings and 2 nits of the delta review at d726f77 are fixed: the load limit sits before any displacement and applies only to displacing loads; any error in a call's own slot reads balances one by one; unnamed pools keep their last hour only.",
+    "evidence_required": [
+     "charts-live.test.mjs review delta at d726f77 case"
+    ],
+    "observable_consequence": "An over-budget client can't displace anyone; ordinary first views are never rate limited; a token with any EVM fault never breaks a Cat's wallet read."
    }
   ]
  },
