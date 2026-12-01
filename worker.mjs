@@ -2783,7 +2783,19 @@ async function boardFor(env, ctx, {board = '', holder = null, lane = '', sourceB
   return {...result, ...(initializing ? {firstLook: {...result.firstLook, initializing}} : {}),
     ...(work?.refreshSources ? {refreshSources: work.refreshSources} : {})};
 }
+// The Explorer jobs gate is dark until EXPLORER_JOBS is "on" (laptop 11-30 7:03 PM ET: the Explorer pair ships dark). Its
+// access check reads the site's /api/explorer/access, which refuses every wallet while the Explorer app is closed, so the
+// ungated gate closed /jobs, /jobs/outside, jobs_board and market_entry's board for holders and guests alike (demand 12-01,
+// Hour 0). While dark, these read the board that was live before f2a8068: public, first look for a verified holder key.
+export const explorerJobsOn = env => env?.EXPLORER_JOBS === 'on';
 async function holderBoard(env, ctx, req, options = {}, key) {
+  if (!explorerJobsOn(env)) {
+    const holder = await readDeadline(3000, () => verifyHolder(key ?? req?.headers?.get?.('x-jazz-holder'), env)).catch(() => null);
+    const b = await boardFor(env, ctx, {...options, holder, sourceBudgetMs: options.outsideOnly ? 3500 : 4500});
+    // The key this path verifies signs the City holder text, not the Explorer read text (closed while dark).
+    return typeof b.firstLook?.how === 'string' ? {...b, firstLook: {...b.firstLook,
+      how: b.firstLook.how.replace('newjazzcity.pages.dev/api/explorer/read-key?address=', 'newjazzcity.pages.dev/api/city/holder?address=')}} : b;
+  }
   const access = await boardAccess(req,key);
   if (!access) throw Object.assign(Error(holderStep),{status:403});
   const filters = access.tier === 'cat' ? options : {};
