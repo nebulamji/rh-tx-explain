@@ -44,6 +44,9 @@ test('graduated route: QHooks ETH plan from eth or usdg, checked against the req
   await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, {qhooks: async (n, a) => ({structuredContent: {chain: '4663', token: a.token, trader: '0x' + 'cd'.repeat(20), amountIn: a.amountIn, transactions: [{}]}}), fetcher, rpcs: ['x']}), /does not match/);
   // The steps are checked and pinned: QHooks' router only, exactly the ETH asked, this wallet and chain, a real minimum output.
   assert.equal(p.router, '0x352a4a1d927ed21bddf5e22b1eed728714438bcd'); assert.equal(p.minimumOutputAtoms, String(5_000_000_000_000_000_000n * 9900n / 10000n));
+  // review-2 12-01 P1: QHooks' quote is passed through, so a signer can check minimumOutputAtoms against netAmountOut.
+  assert.equal(p.quote?.netAmountOut, String(5_000_000_000_000_000_000n));
+  assert.ok(BigInt(p.minimumOutputAtoms) * 10000n >= BigInt(p.quote.netAmountOut) * (10000n - 100n - 10n), 'the floor clears the quote less slippage');
   assert.ok(p.transactions.every(t => t.from === T && t.chainId === 4663));
   const bad = over => ({qhooks: async (n, a) => { const plan = qhooksPlan({token: a.token, amountIn: a.amountIn, trader: a.trader}); plan.transactions = plan.transactions.map(t => ({...t, ...over})); return {structuredContent: plan}; }, fetcher, rpcs: ['x']});
   await assert.rejects(jazzBuyGraduated({eth: '0.002', trader: T}, bad({to: '0x' + '35'.repeat(20)})), /not sent to QHooks' router/);
