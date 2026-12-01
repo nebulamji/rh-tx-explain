@@ -615,16 +615,17 @@ test('review at da3d8ba: a repair never moves a dropped pool\'s mark; per-viewer
   h.doo.fetch_ = async () => new Response('{"error":"rate"}', {status: 429});
   await h.doo.resolve();
   assert.equal(h.doo.wanted.get('0x' + '6b'.repeat(20)).retryAt, undefined); assert.ok(h.doo.resolveWait > 0);
-  // trending is bounded in memory, counted at entry: at most 200 unnamed pools (anyone can emit swap-shaped logs), 800 in all
-  h.doo.trend.clear(); h.doo.trendUnnamed.clear();
-  for (let i = 0; i < 200; i++) h.doo.count('junk' + i, 600, 0, null);
-  h.doo.count('junk-new', 600, 0, null); assert.ok(!h.doo.trend.has('junk-new') && h.doo.trend.size === 200);
-  h.doo.count(P, 600, 5, 1); assert.ok(h.doo.trend.has(P), 'a named pool still counts');
-  for (let i = 0; i < 200; i++) h.doo.meta.set('junk' + i, {kind: 'v2'});   // the unnamed ones get named later
-  h.doo.prune(); assert.equal(h.doo.trendUnnamed.size, 0);
+  // trending stays current and bounded: a new pool always gets in, the least recently active one makes room; unnamed pools
+  // have a share of 600; the map holds at most 4,000 pools and 250,000 five-minute buckets
+  h.doo.trend.clear(); h.doo.trendUnnamed.clear(); h.doo.trendBuckets = 0;
   const nowS = Math.floor(h.doo.now() / 1000);
-  for (let i = 0; i < 900; i++) { const k = 'n' + i; h.doo.meta.set(k, {kind: 'v2'}); h.doo.count(k, nowS, 1, 1); }
-  assert.equal(h.doo.trend.size, 800, 'naming pools later never lets the map grow past its total');
+  for (let i = 0; i < 600; i++) h.doo.count('junk' + i, nowS, 0, null);
+  h.doo.count('junk-new', nowS, 0, null);
+  assert.ok(h.doo.trend.has('junk-new') && !h.doo.trend.has('junk0') && h.doo.trendUnnamed.size === 600, 'the newest unnamed pool gets in; the least recently active unnamed one goes');
+  h.doo.count('junk1', nowS, 0, null);   // active again: moves to the back
+  for (let i = 0; i < 4100; i++) { const k = 'n' + i; h.doo.meta.set(k, {kind: 'v2'}); h.doo.count(k, nowS, 1, 1); }
+  assert.equal(h.doo.trend.size, 4000, 'at most 4,000 pools'); assert.ok(h.doo.trend.has('n4099'), 'the newest active pool is always in');
+  assert.ok(h.doo.trendBuckets <= 250_000 && h.doo.trendBuckets === [...h.doo.trend.values()].reduce((s, b) => s + b.size, 0), 'the bucket count is exact');
 });
 
 test('review delta at 45e1705: known coins cost nothing, asks are charged only when valid, cached misses and kinds cost no new reads, slots can\'t be held by refreshing, the socket queue is bounded, rate limits never fan out', async () => {
@@ -642,10 +643,11 @@ test('review delta at 45e1705: known coins cost nothing, asks are charged only w
   const say = [], sub = {ip: '8.8.8.8', pools: new Set(), cats: new Set()};
   await h.doo.subscribe(sub, ['not-an-address', 'x'.repeat(500)], o => say.push(o));
   assert.equal(h.doo.lookups.has('8.8.8.8'), false); assert.equal(say.length, 2);
-  // kindOf answers from its cache within the hour
+  // kindOf keeps a positive answer for the hour; 'not a pool' is asked again (a node fault is never cached as one)
   const A = '0x' + '3e'.repeat(20);
-  await h.doo.kindOf(A); const n = reads.length; await h.doo.kindOf(A);
-  assert.equal(reads.length, n, 'no new chain reads for the same address');
+  h.doo.kinds.set(A, {kind: 'v2', at: h.doo.now()}); const n = reads.length;
+  assert.equal(await h.doo.kindOf(A), 'v2'); assert.equal(reads.length, n, 'no new chain reads for a known kind');
+  const B = '0x' + '3f'.repeat(20); await h.doo.kindOf(B); assert.ok(!h.doo.kinds.has(B), 'a "not a pool" answer is not kept');
   // an IPv6 client is its /64
   const {clientOf} = await import('./charts-live.mjs').then(m => ({clientOf: m.clientOf ?? null}));
   if (clientOf) {
@@ -659,11 +661,15 @@ test('review delta at 45e1705: known coins cost nothing, asks are charged only w
   const T0 = Date.UTC(2026, 11, 1, 15);
   h.doo.tracked.clear(); h.doo.used.clear(); h.doo.loadedAt.clear(); h.doo.dirty.clear();
   const pools = Array.from({length: 3}, (_, i) => '0x' + (0x40 + i).toString(16).repeat(20));
-  for (const p of pools) { h.doo.tracked.add(p); h.doo.loadedAt.set(p, T0); h.doo.used.set(p, T0); }
-  assert.equal(h.doo.makeRoom(), false, 'all loaded within 10 minutes: none can be dropped (reloads are bounded)');
+  pools.forEach((p, i) => { h.doo.tracked.add(p); h.doo.loadedAt.set(p, T0 + i * 1000); h.doo.used.set(p, T0 + i * 1000); });
+  assert.equal(h.doo.makeRoom(), true, 'graced across all clients, but never all of them: an ask always finds room');
+  assert.ok(!h.doo.tracked.has(pools[0]), 'the oldest-loaded unwatched pool is the one left free');
   h.tick(11 * 60_000);
-  await h.doo.track(pools[0]); await h.doo.track(pools[1]);   // asked again: used moves, the grace does not
-  assert.equal(h.doo.makeRoom(), true); assert.ok(!h.doo.tracked.has(pools[2]), 'the least recently asked goes first, and asking never held a slot');
+  await h.doo.track(pools[1]);   // asked again: used moves, the grace does not
+  assert.equal(h.doo.makeRoom(), true); assert.ok(!h.doo.tracked.has(pools[2]) && h.doo.tracked.has(pools[1]), 'past the grace the least recently asked goes first');
+  // new loads are rate limited per client and in all
+  for (let i = 0; i < 4; i++) assert.equal(h.doo.loadOk('9.9.9.9'), true);
+  assert.equal(h.doo.loadOk('9.9.9.9'), false, 'a 5th load from one client in a minute waits');
   h.doo.tracked.clear();
   const D = '0x' + '5d'.repeat(20); h.doo.tracked.add(D); h.doo.used.set(D, 0); h.doo.markDirty(D); h.doo.candles.set(D, {});
   const W = '0x' + '5e'.repeat(20); h.doo.tracked.add(W); h.doo.used.set(W, 0); h.doo.markDirty(W); h.doo.candles.set(W, {});

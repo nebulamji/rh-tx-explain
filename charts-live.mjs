@@ -68,8 +68,10 @@ const TRADES = 200, TICK = 3000, IDLE = 10 * 60_000, WINDOW = 3000, SELF_BACKFIL
 // 128 MB isolate with trending, names and the feed. Unwatched pools leave after 6 h (their history stays on disk).
 const MAX_SOCKETS = 500, MAX_TRACKED = 60, PERSIST = 30_000;
 // Per client (by connecting IP): sockets, coins watched across them, and new-coin lookups a minute; and watched coins in all,
-// so live viewers can never hold every slot an HTTP ask needs. Trending holds at most TREND_TOTAL pools (UNNAMED_MAX unnamed).
-const IP_SOCKETS = 4, IP_WATCH = 20, WATCH_MAX = 40, IP_LOOKUPS = 10, ALL_LOOKUPS = 60, LOAD_GRACE = 600_000, TREND_TOTAL = 800, UNNAMED_MAX = 200;
+// so live viewers can never hold every slot an HTTP ask needs; new loads are rate limited (IP_LOADS per client, ALL_LOADS in all, a minute).
+const IP_SOCKETS = 4, IP_WATCH = 20, WATCH_MAX = 40, IP_LOOKUPS = 10, ALL_LOOKUPS = 60, LOAD_GRACE = 600_000, IP_LOADS = 4, ALL_LOADS = 12;
+// Trending: the most recently active pools, evicted least-recently-active first, bounded by pools and by 5-minute buckets.
+const TREND_TOTAL = 4000, UNNAMED_MAX = 600, BUCKET_MAX = 250_000;
 // A client is its IPv4 address, or its IPv6 /64 (one machine can rotate inside it).
 export const clientOf = ip => {
   const s = String(ip || 'unknown').toLowerCase();
@@ -213,7 +215,9 @@ async function rpcBatch(calls, fetchImpl = fetch) {
           if (/rate|quota|request limit|too many requests|credits|capacity/i.test(m)) throw Error(m);
           if (/revert|invalid opcode|out of gas|nonexistent|invalid token/i.test(m)) throw Object.assign(Error(m), {final: true});   // the call's own answer: never retried
           if (/block range|spans|query returned more than|results|exceed|allowed for this request|too large/i.test(m)) throw Object.assign(Error(m), {split: true});
-          throw Object.assign(Error(m), {callError: true});   // a call's own error (an EVM fault): retried, then marked
+          // a known EVM fault is the call's own answer (retried, then marked); anything else (a node fault) stays a plain error
+          if (/invalid jump|stack (underflow|overflow)|bad instruction|invalid instruction|write protection|static ?call|precompile|invalid (argument|address|params)/i.test(m)) throw Object.assign(Error(m), {callError: true});
+          throw Error(m);
         }
         out[x.id] = x.result;
       }
@@ -251,13 +255,13 @@ export class ChartsLive {
 
   async load() {
     const st = this.ctx.storage;
-    this.upTo = new Map(); this.lag = new Set(); this.saved = new Set(); this.seedNext = new Map(); this.gen = new Map(); this.lookups = new Map(); this.loadedAt = new Map(); this.evicting = new Set(); this.kinds = new Map(); this.trendUnnamed = new Set();
+    this.upTo = new Map(); this.lag = new Set(); this.saved = new Set(); this.seedNext = new Map(); this.gen = new Map(); this.lookups = new Map(); this.loadedAt = new Map(); this.evicting = new Set(); this.loads = new Map(); this.trendBuckets = 0; this.kinds = new Map(); this.trendUnnamed = new Set();
     this.used = new Map(Object.entries((await st.get('used')) || {}));   // when each pool was last asked for: the 6 h keep survives a restart
     this.firstBlock = new Map(Object.entries((await st.get('firstBlock')) || {}));   // where each pool's history starts
     this.tracked = new Set((await st.get('tracked')) || []);   // the first alarm seeds $JAZZ, WETH and the partner coins with history
     for (const [k, v] of await unchunk(st, 'meta')) this.meta.set(k, v);
     for (const [k, v] of await unchunk(st, 'tokenPool')) this.tokenPool.set(k, v);
-    for (const [k, rows] of await unchunk(st, 'trend')) this.trend.set(k, new Map(rows.map(([t, n, usd, a, b]) => [t, [n, usd, a, b]])));   // trending survives a restart
+    for (const [k, rows] of await unchunk(st, 'trend')) { this.trend.set(k, new Map(rows.map(([t, n, usd, a, b]) => [t, [n, usd, a, b]]))); this.trendBuckets = (this.trendBuckets || 0) + rows.length; }   // trending survives a restart
     for (const p of [...this.tracked]) {
       const got = await st.get([...Object.keys(TF).map(tf => `c:${p}:${tf}`), 't:' + p, 'u:' + p]);
       // A pool listed without its saved mark never finished saving its history: it loads again from scratch when asked.
@@ -327,7 +331,7 @@ export class ChartsLive {
     if (this.tokenPool.size > 2000) [...this.tokenPool].sort((a, b) => a[1].at - b[1].at).slice(0, this.tokenPool.size - 2000).forEach(([k]) => this.tokenPool.delete(k));
     if (this.wanted.size > 2000) [...this.wanted].sort((a, b) => a[1].n - b[1].n).slice(0, this.wanted.size - 2000).forEach(([k]) => this.wanted.delete(k));
     const oldest = Math.floor(now / 1000) - TREND_BUCKET * TREND_KEEP;
-    for (const [k, b] of this.trend) { for (const t of b.keys()) { if (t < oldest) b.delete(t); else break; } if (!b.size) this.trend.delete(k); }
+    for (const [k, b] of this.trend) { for (const t of b.keys()) { if (t < oldest) { b.delete(t); this.trendBuckets--; } else break; } if (!b.size) this.trend.delete(k); }
     for (const k of this.trendUnnamed) { const m = this.meta.get(k); if (!this.trend.has(k) || (m && !m.unknown)) this.trendUnnamed.delete(k); }
     const seen = new Set([...this.trend.keys(), ...this.tracked, ...(this.tracking?.keys() || []), ...Object.keys(KNOWN)]);   // in-flight loads keep their names
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
@@ -480,7 +484,14 @@ export class ChartsLive {
   makeRoom() {
     const now = this.now(), watched = () => new Set([...this.sockets.values()].flatMap(sub => [...sub.pools]));
     const seeds = new Set([JAZZ_POOL, WETH_POOL, ...Object.values(PARTNERS).map(a => this.tokenPool.get(a)?.pool).filter(Boolean)]);
-    const freeNow = (p, w) => this.tracked.has(p) && !seeds.has(p) && !w.has(p) && !this.evicting.has(p) && now - (this.loadedAt.get(p) || 0) >= LOAD_GRACE;
+    // The grace is capped across all clients: of the unwatched pools, all but the oldest-loaded one may be graced, so there
+    // is always one an ask can take (and new loads are rate limited, so this can't churn).
+    const gracedSet = w => {
+      const un = [...this.tracked].filter(p => !seeds.has(p) && !w.has(p) && now - (this.loadedAt.get(p) || 0) < LOAD_GRACE).sort((a, b) => (this.loadedAt.get(b) || 0) - (this.loadedAt.get(a) || 0));
+      const unwatched = [...this.tracked].filter(p => !seeds.has(p) && !w.has(p)).length;
+      return new Set(un.slice(0, Math.max(0, unwatched - 1)));
+    };
+    const freeNow = (p, w, g = gracedSet(w)) => this.tracked.has(p) && !seeds.has(p) && !w.has(p) && !this.evicting.has(p) && !g.has(p);
     const w = watched();
     const free = [...this.tracked].filter(p => freeNow(p, w)).sort((a, b) => (this.dirty.has(a) - this.dirty.has(b)) || (this.used.get(a) || 0) - (this.used.get(b) || 0));
     if (!free.length) return false;
@@ -489,7 +500,7 @@ export class ChartsLive {
     this.evicting.add(p);   // no other ask picks the same pool while it saves
     return this.persist(true).then(() => {
       this.evicting.delete(p);
-      if (this.dirty.has(p) || !freeNow(p, watched())) return false;   // watched or asked-for meanwhile: it stays
+      if (this.dirty.has(p) || !freeNow(p, watched())) return false;   // watched (or newly graced) meanwhile: it stays; an ask alone doesn't keep it
       this.drop(p); return true;
     }, () => { this.evicting.delete(p); return false; });
   }
@@ -597,20 +608,29 @@ export class ChartsLive {
   }
 
   count(pool, t, usd, price) {
-    if (!this.trend.has(pool)) {
-      // Bounded in memory: anyone can emit swap-shaped logs, so unnamed pools (which trending never shows) get a small
-      // share; named pools (real pairs the index lists) get the rest. A pool past its share waits.
-      const m = this.meta.get(pool), unnamed = !m || m.unknown;
-      if (this.trend.size >= TREND_TOTAL || (unnamed && this.trendUnnamed.size >= UNNAMED_MAX)) return;   // counted at entry: naming a pool later never grows the map
+    const m = this.meta.get(pool), unnamed = !m || m.unknown;
+    let b = this.trend.get(pool);
+    if (!b) {
+      // A new pool always gets in: the least recently active pool makes room (anyone can emit swap-shaped logs, so unnamed
+      // pools, which trending never shows, have a share of their own).
+      if (unnamed && this.trendUnnamed.size >= UNNAMED_MAX) { const out = [...this.trendUnnamed][0]; if (out) this.trendDrop(out); }
+      b = new Map();
       if (unnamed) this.trendUnnamed.add(pool);
     }
-    const b = this.trend.get(pool) || new Map(), k = Math.floor(t / TREND_BUCKET) * TREND_BUCKET;
-    const c = b.get(k) || [0, 0, null, null];
+    const k = Math.floor(t / TREND_BUCKET) * TREND_BUCKET;
+    let c = b.get(k);
+    if (!c) { c = [0, 0, null, null]; b.set(k, c); this.trendBuckets++; }
     c[0]++; c[1] += usd; if (price != null) { if (c[2] == null) c[2] = price; c[3] = price; }
-    b.set(k, c);
-    for (const key of b.keys()) { if (key < k - TREND_BUCKET * TREND_KEEP) b.delete(key); else break; }
-    this.trend.set(pool, b);
+    for (const key of b.keys()) { if (key < k - TREND_BUCKET * TREND_KEEP) { b.delete(key); this.trendBuckets--; } else break; }
+    this.trend.delete(pool); this.trend.set(pool, b);   // most recently active last
+    if (this.trendUnnamed.has(pool)) { this.trendUnnamed.delete(pool); if (unnamed) this.trendUnnamed.add(pool); }
+    while ((this.trend.size > TREND_TOTAL || this.trendBuckets > BUCKET_MAX) && this.trend.size > 1) {
+      const out = this.trend.keys().next().value;   // least recently active
+      if (out === pool) break;
+      this.trendDrop(out);
+    }
   }
+  trendDrop(k) { const b = this.trend.get(k); if (b) this.trendBuckets -= b.size; this.trend.delete(k); this.trendUnnamed.delete(k); }
 
   // Name the busiest unnamed pools through DexScreener's public pairs API (30 a call), decimals from chain.
   async resolve(limit = 30, only = null) {
@@ -704,6 +724,7 @@ export class ChartsLive {
         if (room === false) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
         if (room !== true) return room.then(ok => (ok || !retried ? this.track(pool, ip, true) : Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}))));   // one more try if another ask took that slot
       }
+      if (ip && !this.loadOk(ip)) return Promise.reject(Object.assign(Error('loading too many coins right now; try again in a minute'), {status: 429}));
       this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));   // the slot is held while it loads, freed if it fails
     }
     return this.tracking.get(pool);
@@ -762,6 +783,15 @@ export class ChartsLive {
     if (pool === WETH_POOL && !this.ethUsd) this.ethUsd = into.candles['1m']?.at(-1)?.[4] ?? null;
   }
 
+  // New loads a minute: IP_LOADS per client and ALL_LOADS in all (the object's own loads, with no client, are not counted).
+  loadOk(ip) {
+    const now = this.now(), cut = now - 60_000, c = clientOf(ip), live = k => (this.loads.get(k) || []).filter(t => t > cut);
+    const mine = live(c), all = live('*');
+    if (mine.length >= IP_LOADS || all.length >= ALL_LOADS) return false;
+    this.loads.set(c, [...mine, now]); this.loads.set('*', [...all, now]);
+    if (this.loads.size > 5000) for (const [k, a] of this.loads) if (!a.some(t => t > cut)) this.loads.delete(k);
+    return true;
+  }
   // A coin or pool the object already knows costs nothing to ask about. As a coin: $JAZZ, WETH (answered from memory) or a
   // cached pool (a cached "no pool" is not known). As a pool: named or tracked. A pool address asked as ?token= is a coin ask.
   knownToken(x) { const hit = this.tokenPool.get(x); return !!x && (x === JAZZ || x === WETH || !!(hit?.pool && hit.at > this.now() - 3600_000)); }
@@ -783,7 +813,7 @@ export class ChartsLive {
     const hit = this.kinds?.get(pool);
     if (hit && hit.at > this.now() - 3600_000) return hit.kind;   // asked again within the hour: no new chain reads
     const kind = await this.kindOfRead(pool);
-    if (this.kinds) { this.kinds.set(pool, {kind, at: this.now()}); if (this.kinds.size > 2000) this.kinds.delete(this.kinds.keys().next().value); }
+    if (this.kinds && kind) { this.kinds.set(pool, {kind, at: this.now()}); if (this.kinds.size > 2000) this.kinds.delete(this.kinds.keys().next().value); }   // only a positive answer is kept: 'not a pool' is asked again
     return kind;
   }
   async kindOfRead(pool) {

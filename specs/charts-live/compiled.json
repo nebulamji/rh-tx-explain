@@ -46,8 +46,8 @@
       "Fakes are flagged: the City blocklist and look-alike tickers and names (fake-tokens.mjs), on both sides of a pool; $JAZZCAT never trends.",
       "Prices only from what was known at each swap's time; unknown cost basis stays unknown.",
       "A pool's saved mark moves only with the candles that make it true: a repair whose pool was dropped (or dropped and loaded again) during its read changes nothing.",
-      "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 40 coins watched live in all, 3 messages waiting per socket. Trending holds at most 800 pools in all (200 unnamed), counted at entry.",
-      "A tracked pool is protected from displacement only for its first 10 minutes after loading; asks never extend it, so reloads are bounded and no client can hold a slot by asking again; the least recently asked unwatched pool goes first, saved first if it has unsaved candles, and kept if it got watched meanwhile."
+      "Public input is bounded per client (an IPv4 address or an IPv6 /64): 4 live connections, 20 coins watched across them, 10 new-coin lookups a minute (60 in all; known coins, $JAZZ and WETH cost nothing; asks are charged only when valid), at most 40 coins watched live in all, 3 messages waiting per socket. Trending keeps the most recently active pools: a new pool always gets in and the least recently active makes room, at most 4,000 pools (600 unnamed) and 250,000 five-minute buckets.",
+      "A tracked pool is protected for its first 10 minutes after loading, capped across all clients so at least one unwatched pool is always free to drop; asks never extend it; new loads are rate limited (4 a minute per client, 12 in all), so displacement can't churn."
     ],
     "predicates": [
       {
@@ -108,6 +108,14 @@
           "charts-live.test.mjs review delta at d167397 case and the updated slot, client and trend checks"
         ],
         "observable_consequence": "Slots and reloads are bounded for any mix of clients; trending memory has a hard total; one bad token never breaks a Cat's wallet read."
+      },
+      {
+        "id": "review-b612214",
+        "statement": "The 3 important findings and 1 nit of the delta review at b612214 are fixed: trending no longer freezes on real traffic (about 685 active pools every 5 minutes), grace is capped across clients with load rate limits, only known EVM faults count as a call's own error and 'not a pool' is never cached.",
+        "evidence_required": [
+          "charts-live.test.mjs updated trend, grace and kind-cache checks"
+        ],
+        "observable_consequence": "New coins appear in trending within minutes; no client or group of clients can hold every slot."
       }
     ]
   },
@@ -407,6 +415,6 @@
     "M3: Merge + deploy + live read-back of every /charts route"
   ],
   "buildable_shape": "One read-only Durable Object streaming Robinhood Chain swaps and Cat Calls as live charts, plus the box backfill.",
-  "spec_id": "fsp_a39409419e39cb9e1efe",
-  "content_hash": "a39409419e39cb9e1efeccd1d857a0cabef4581c3049063c9ae057daca7fc27b"
+  "spec_id": "fsp_0a48e7929384316962af",
+  "content_hash": "0a48e7929384316962af14a9f83a1697f76e2867c422e2fa45776293bcd694c0"
 }
