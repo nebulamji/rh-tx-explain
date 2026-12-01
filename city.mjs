@@ -26,6 +26,11 @@ const GUARDS = {
   '1': {guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', resolver: '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1'},
   '2': {guard: '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', resolver: '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28'},
 };
+// CityBridge v3's guard (V1-BOARD; guard v2 code redeployed with Bull v5: EIP-712 version "2", resolver v1.2 B). Its address
+// is set ONLY from the deploy receipt, after the v3 verify() read-back and Sourcify (never a dry run: the deployer key is a
+// known-exposed one). Deployed 12-01 10:19 AM ET, tx 0x48a0a8ecc8a1894098ebf3187cd118068c25f7b9dfaefb4d9cee6bd8305d55d0;
+// verify() passed, Sourcify exact. A grant tagged with any other version-2 guard stays unreadable (fail closed).
+export const GUARD_V3 = {guard: '0x961c29b9157ad0c32fc7bc7adc2a88ee819fe3c4', resolver: GUARDS['2'].resolver};
 function grantJson(c) {
   try {
     const grant = JSON.parse(c.grant_json);
@@ -38,9 +43,10 @@ function enrollmentGuard(grant) {
   if (!taggedGuard(grant)) return GUARDS['1']; // Existing v1 rows predate deployment metadata.
   const version = grant.guardVersion;
   if (version !== '1' && version !== '2') return null;
-  const named = GUARDS[version];
-  return typeof grant.guard === 'string' && typeof grant.resolver === 'string' &&
-    grant.guard.toLowerCase() === named.guard && grant.resolver.toLowerCase() === named.resolver ? named : null;
+  // version "2" is guard v2's code: the v2 pair, or CityBridge v3's once its guard is set; the row names which by address
+  const named = version === '2' && typeof GUARD_V3.guard === 'string' ? [GUARDS['2'], GUARD_V3] : [GUARDS[version]];
+  if (typeof grant.guard !== 'string' || typeof grant.resolver !== 'string') return null;
+  return named.find(n => grant.guard.toLowerCase() === n.guard.toLowerCase() && grant.resolver.toLowerCase() === n.resolver) ?? null;
 }
 const RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392';
 // QHooks pay-when-done escrow: getAgreement(id) word 5 is the pay still held; TrancheReleased(id, tranche, payee).
@@ -216,7 +222,7 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
       (report.skipped ??= []).push({cat: c.cat, why: 'grant metadata unreadable'});
       continue;
     }
-    const requiresLive = deployment === GUARDS['2'];
+    const requiresLive = deployment === GUARDS['2'] || deployment === GUARD_V3; // guard v2 code: live reads every round
     if (!requiresLive && c.checked && t0 - c.checked < RECHECK_MS) { live.push(c); continue; }
     if (checks >= MAX_CHECKS) {
       (report.skipped ??= []).push({cat: c.cat, why: 'grant check deferred to next round'});

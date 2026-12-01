@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {cityRound, DELIVERABLE_WHERE} from './city.mjs';
+import {cityRound, DELIVERABLE_WHERE, GUARD_V3} from './city.mjs';
 import {FEE_CLAIM_SQL, FEE_PENDING_STALE_MS} from './worker.mjs';
 
 const NOW = Date.now();
@@ -143,4 +143,44 @@ test('a stale legacy grant sits out when v2 has used the check budget', async t 
     {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)});
   assert.equal(report.enrolled, 40);
   assert.deepEqual(report.skipped, [{cat: 41, why: 'grant check deferred to next round'}]);
+});
+
+test('CityBridge v3: a v3-tagged grant is unreadable until GUARD_V3 is set, then reads control and revoked() on the v3 guard', async t => {
+  const v3 = '0x' + 'a3'.repeat(20), v2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', resolver = '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28';
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const word = n => n.toString(16).padStart(64, '0');
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + word(0) + word(1);
+  const row = g => ({cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: NOW, grant_json: JSON.stringify(g)});
+  const grant = {type: 'guard', hash, guard: v3, guardVersion: '2', resolver};
+  const deps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)};
+  assert.equal(GUARD_V3.guard, '0x961c29b9157ad0c32fc7bc7adc2a88ee819fe3c4', 'the v3 guard as deployed 12-01 (from the receipt)');
+  const real = GUARD_V3.guard; GUARD_V3.guard = null; // the unset case first
+  let reads = [], revoked = word(0);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const {id, params} = JSON.parse(init.body);
+    reads.push(params[0].to.toLowerCase());
+    return Response.json({jsonrpc: '2.0', id, result: params[0].to.toLowerCase() === resolver ? control : '0x' + revoked});
+  });
+  const round = g => cityRound({QDB: fakeDb([row(g)]), CITY_RPC: 'https://fixture.example'}, deps);
+  let r = await round(grant);
+  assert.equal(r.enrolled, 0);
+  assert.ok(r.skipped?.some(s => s.why === 'grant metadata unreadable'), 'unset: a v3 grant is unreadable, nothing read');
+  assert.deepEqual(reads, []);
+  GUARD_V3.guard = v3;
+  try {
+    r = await round(grant);
+    assert.equal(r.enrolled, 1, 'set: the v3 grant participates');
+    assert.deepEqual(reads, [resolver, v3], 'control on v1.2 B, revoked() on the v3 guard (live every round, checked or not)');
+    reads = []; revoked = word(1);
+    r = await round(grant);
+    assert.deepEqual(r.dropped.map(x => x.why), ['revoked'], 'revoked on the v3 guard ends it');
+    assert.deepEqual(reads, [resolver, v3]);
+    reads = []; revoked = word(0);
+    r = await round({...grant, guard: v2});
+    assert.deepEqual(reads, [resolver, v2], 'a v2 grant still reads the v2 guard');
+    reads = [];
+    r = await round({...grant, guard: '0x' + 'a4'.repeat(20)});
+    assert.equal(r.enrolled, 0, 'any other version-2 guard stays unreadable');
+    assert.deepEqual(reads, []);
+  } finally { GUARD_V3.guard = real; }
 });
