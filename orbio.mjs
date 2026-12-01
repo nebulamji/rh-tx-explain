@@ -46,10 +46,17 @@ export const QUOTE_CATS = Object.freeze([1]);
 export const HOUSE_URL_POST_CAP = 300_000;
 export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
 // JazzCat #1's own big-idea posts (KB 11-28 via laptop: "jazzcat#1 should post super high level shit too... theses, painting
-// pictures... every few hours"): a PLAIN own post, text only, with no link, no @mention and no media, at most PLAIN_PACE.perDay in
-// any 24 hours and PLAIN_PACE.gapS apart (on top of the shared QUOTE_PACE). Its caller (jc-jobs cat1/tg-market/thesis.mjs) does
-// the research and the checks first: numbers read live, no buy/sell calls, no $JAZZ talk, no partner names.
+// pictures... every few hours"): an OWN post, at most PLAIN_PACE.perDay in any 24 hours and PLAIN_PACE.gapS apart (on top of the
+// shared QUOTE_PACE). Its caller (jc-jobs cat1/tg-market/thesis.mjs) does the research and the checks first.
+// KB 7:2x PM ET 11-30 (binding: "on X he is an on-chain agent; his one content rule is theses, never financial advice"; keep only
+// money and safety limits): his posts are long (the account is Premium: up to CAT1_TEXT_MAX), may @mention and carry media, and
+// may carry links: in his own post every link goes in the FIRST COMMENT under it (Orbio's thread, one follow-up post replying to
+// it, sent with allow_links at X's link rate, capped at HOUSE_URL_POST_CAP); in a reply or a quote the link stays in the text.
+// That first comment is KB's explicit exception to "no reply-for-show on our own posts". Still refused: @JAZZCATSOL (not ours
+// any more), a bare domain in his own post's words (write it in full, https://…, so it goes in the comment), and every pace.
+// The other house Cats keep the reply-only, 280-character, no-link rules.
 export const PLAIN_PACE = Object.freeze({perDay: 6, gapS: 7200});
+export const CAT1_TEXT_MAX = 25_000; // X Premium's post length (a free account allows 280)
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -109,23 +116,29 @@ function housePost(input, cat) {
   if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat posts on X only.', 400);
   if (kind === 'quote') { if (typeof input.quote !== 'string' || !POST_ID.test(input.quote)) throw fail('quote is the id or status URL of the X post being quoted.', 400); }
   else if (kind === 'reply' && (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to))) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
-  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
+  const max = one ? CAT1_TEXT_MAX : 280;
+  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > max) throw fail(`text is 1-${max.toLocaleString('en-US')} characters.`, 400);
+  if (/@JAZZCATSOL\b/i.test(input.text)) throw fail('@JAZZCATSOL is not ours any more: never tag it. JazzCat #1 is @JAZZCAT1_NFA.', 400);
   let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
   if (kind === 'own') {
     // Mentions are read from the text outside the link, never from inside it (Codex, #223).
     const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.replace(STATUS_URL, ' ').match(/@[A-Za-z0-9_]{1,15}/g) || [];
-    if (!urls.length && !handles.length && !LINKISH.test(input.text)) { // a plain own post (PLAIN_PACE)
-      if (input.media != null) throw fail('JazzCat #1\'s plain own post is text only.', 400);
-      return {kind: 'plain', target: 'plain:' + random(8)};
-    }
-    if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
-    if (urls.length !== 1) throw fail('JazzCat #1\'s own post is a URL post: exactly one x.com/<handle>/status/<id> link of the post it answers, and an @mention of that handle.', 400);
-    const author = urls[0][1];
-    if (handles.length !== 1 || handles[0].slice(1).toLowerCase() !== author.toLowerCase())
-      throw fail(`A URL post @mentions the linked post's author (@${author}) and no one else.`, 400);
-    if (input.media != null) throw fail('A URL post carries no media: X shows the linked post.', 400);
-    return {kind: 'url', target: urls[0][2]};
-  } else if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
+    // The cold-touch URL post, unchanged (QUOTE_PACE, never twice for one post): exactly one x.com post link, an @mention of
+    // its author and no one else, no other link and no media. X shows the linked post as a card, so its link stays in the text.
+    if (urls.length === 1 && !LINKISH.test(input.text.replace(STATUS_URL, ' ')) && handles.length === 1
+      && handles[0].slice(1).toLowerCase() === urls[0][1].toLowerCase() && input.media == null) return {kind: 'url', target: urls[0][2]};
+    // Any other own post (PLAIN_PACE): words, @mentions and media in the post; its links, written in full at the end of the
+    // text, go in the first comment. The words are posted exactly as written.
+    let words = input.text.trimEnd(); const links = [];
+    for (let m; (m = words.match(/(?:^|\s)(https?:\/\/[^\s<>"]+?)[.,;:!?)\]'"]*$/));) { links.unshift(m[1]); words = words.slice(0, m.index).trimEnd(); }
+    if (links.length) words = words.replace(/[\s:→]+$/u, '').trim();
+    if (/https?:\/\//i.test(words) || LINKISH.test(words)) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
+    if (!words) throw fail('JazzCat #1\'s own post needs words besides its link.', 400);
+    result = {kind: 'plain', target: 'plain:' + random(8), ...(links.length ? {send: {text: words, thread: [links.join('\n')]}, links: true} : {})};
+  } else if (LINKISH.test(input.text)) {
+    if (!one) throw fail('A house Cat never posts a link.', 400);
+    result.links = true; // JazzCat #1's reply or quote keeps its link in the text, at X's link rate
+  }
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
     && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
   if (input.media != null && !video && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
@@ -721,7 +734,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     if (g && !hasSocial(g.scope)) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Its holder connects again with connectWithSocial from GET /cat/${cat}/orbio.`, 409);
     if (name === 'social.post') { if (house) touch = housePost(input, cat); else holderPost(input); }
   }
-  const cap = touch?.kind === 'url' ? HOUSE_URL_POST_CAP : social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
+  const cap = touch?.kind === 'url' || touch?.links ? HOUSE_URL_POST_CAP : social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
@@ -736,7 +749,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
       // Each attempt is judged on its own answer (review 2026-11-28 §6): a 401 then a lost or 5xx retry is uncertain.
       sent = true; refused = false; published = false;
       const r = await orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
-        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.kind === 'url' ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
+        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.send || {}), ...(touch?.kind === 'url' || touch?.links ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
       if (r?.status >= 200 && r.status < 300) published = true; else if (r?.status >= 400 && r.status < 500) refused = true;
       // (a 401 here is retried once by withToken; the retry's own answer decides)
       return r; },
