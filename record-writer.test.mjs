@@ -131,9 +131,12 @@ test('shell 12-01 (review-2 P3-1): a Bull transfer into the Cat wallet is pay on
     assert.deepEqual(decodeAction(A, toOther).received, [], 'a Released to another payee proves nothing for this wallet');
     const two = {status: '0x1', to: STRANGER, blockNumber: '0x82', logs: [transfer(USDG, bull, A, 2_000_000), released(bull, 9, A, 2_000_000), transfer(USDG, bull, A, 5_000_000)]};
     assert.equal(decodeAction(A, two).received.length, 1, 'one release in the tx counts one transfer, not a refund riding along');
-    const claimed = {status: '0x1', to: bull, blockNumber: '0x83', logs: [transfer(USDG, bull, A, 1_000_000), {address: bull, topics: [CLAIMED, pad(A), pad(USDG)], data: '0x' + word(1_000_000)}]};
-    assert.equal(decodeAction(A, claimed).received.length, 1, 'an owed payout claimed later is pay');
-    const forgedClaim = {status: '0x1', to: ATTACKER, blockNumber: '0x84', logs: [transfer(USDG, bull, A, 1_000_000), {address: ATTACKER, topics: [CLAIMED, pad(A), pad(USDG)], data: '0x' + word(1_000_000)}]};
+    // Claimed(address indexed asset, address indexed to, uint256 amount), Bull v5's ABI
+    const claimed = {status: '0x1', to: bull, blockNumber: '0x83', logs: [transfer(USDG, bull, A, 1_000_000), {address: bull, topics: [CLAIMED, pad(USDG), pad(A)], data: '0x' + word(1_000_000)}]};
+    assert.equal(decodeAction(A, claimed).received.length, 1, 'an owed payout claimed by this wallet is pay');
+    const claimedByOther = {status: '0x1', to: STRANGER, blockNumber: '0x86', logs: [transfer(USDG, bull, A, 1_000_000), {address: bull, topics: [CLAIMED, pad(USDG), pad(B)], data: '0x' + word(1_000_000)}]};
+    assert.deepEqual(decodeAction(A, claimedByOther).received, [], 'another wallet\'s claim in the same tx does not make a refund count (shell P3)');
+    const forgedClaim = {status: '0x1', to: ATTACKER, blockNumber: '0x84', logs: [transfer(USDG, bull, A, 1_000_000), {address: ATTACKER, topics: [CLAIMED, pad(USDG), pad(A)], data: '0x' + word(1_000_000)}]};
     assert.deepEqual(decodeAction(A, forgedClaim).received, [], 'a Claimed from anyone but Bull proves nothing');
   }
   // the QHooks escrow keeps its own rule (unchanged): its transfer alone is the payout
