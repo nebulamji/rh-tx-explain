@@ -110,7 +110,9 @@ export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs 
   // The router, the value, the pair, the amount, the minimum output and the deadline, checked (trade-guard.mjs).
   const check = checkQhooksPlan(plan, {chain: '4663', token: JAZZ, side: 'buy', amountIn: wei.toString(), trader, slippageBps: slip});
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'qhooks', graduated: true, inputCurrency: 'ETH (native)', amountInWei: wei.toString(), ...(fromUsdg ? {fromUsdg} : {}),
-    slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, router: check.router, cityCheck: check,
+    // review-2 12-01 (c6/plan-jazzbuy P1): QHooks' quote goes out with the plan, as qhooks_trade's does, so a signer (the
+    // plan card) can check the minimum output against it. checkQhooksPlan above refused any plan without a positive one.
+    slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, quote: plan.quote, router: check.router, cityCheck: check,
     transactions: plan.transactions.map(t => ({...t, chainId: 4663, from: trader})), referrer: referrer || null,
     note: '$JAZZ graduated off its launch curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
     execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
