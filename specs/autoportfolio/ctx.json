@@ -1,0 +1,34 @@
+{
+ "run_id": "njc-autoportfolio-paper-desk-20261130",
+ "objective": "Lane 4, paper mode (CAT-PLAN.md; KB 2:44 PM ET 'SO BUILD'): a JazzCat runs its holder's strategy (one coin day-trade, or a basket) inside its CatWalletGuard v2 grant, every trade a paper trade priced from live qHooks quotes, refused per A2+/A4 before any fill, recorded on the Cat's record and as City events. No keys, no sends.",
+ "target_product": "New Jazz City · autoportfolio runner (paper)",
+ "runtime": "box job jc-jobs/autoportfolio (Node), every 5 minutes under flock; records to the worker KV",
+ "source_prefix": {
+  "through_stage": "F4",
+  "last_terminal_turn": "laptop relay of KB 3:58 PM ET (Lane D queue), Mon Nov 30",
+  "sources": [
+   {
+    "ordinal": 1,
+    "stage": "F0",
+    "session_id": "kb-ideas-ledger-20261130",
+    "content_hash": "99ecb653917655341b2bcb2c6018ea27db18a7b66a2f649368b1fb856b0fe974",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 2,
+    "stage": "F3",
+    "session_id": "njc-cat-plan-20261130",
+    "content_hash": "349233212a7cb147e9cb2bdae6f36a0999c08cd51953828e40e275a917e9ab6b",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 3,
+    "stage": "F4",
+    "session_id": "njc-cat-security-model-20261130",
+    "content_hash": "80fe9c8ebf894d413f7b74e68aa2e26d803aa7a9e6bc423b0183c2a55de48365",
+    "closure_state": "complete"
+   }
+  ]
+ },
+ "last_terminal_turn": "laptop relay of KB 3:58 PM ET (Lane D queue), Mon Nov 30"
+}

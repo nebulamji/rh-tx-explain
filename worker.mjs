@@ -106,6 +106,7 @@ import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
 import {chartsRoute} from './charts-live.mjs';
+import {paperRecord, guardControlOf} from './autoportfolio-read.mjs';
 export {ChartsLive} from './charts-live.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
 import {bandAction, bandsRead, paperRead, datasetJsonl} from './callout-bands.mjs';
@@ -3395,9 +3396,9 @@ async function routeRequest(req, env, ctx) {
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record$/);
       if (c && req.method === 'GET' && Number(c[1]) <= 5678) {
         count(env, ctx, 'cat-record');
-        const [r, named, growth] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1]), growthRecord(env, Number(c[1]))]);
+        const [r, named, growth, paper] = await Promise.all([recordOrLastGood(c[1], env), officialNameOf(c[1]), growthRecord(env, Number(c[1])), paperRecord(env, Number(c[1]), {controlOf: n => guardControlOf(n, calls => rpcBatch(calls, OFFICIAL))})]);   // shown only while the live holder and era match
         const {scoredReceiptShares = [], ...credits} = growth;
-        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named)}, r.status || 200);
+        return json(r.status ? stableUnits(r.body) : {...stableUnits(r.body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
       }
     }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }

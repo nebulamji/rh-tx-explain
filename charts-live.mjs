@@ -8,6 +8,7 @@
 // Chart data, not copy: no price or returns talk belongs in captions built on it.
 import {fakeToken} from './fake-tokens.mjs';
 import {skeleton} from './lookalike.mjs';
+import {paperEvents} from './autoportfolio-read.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
 export const PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const TOPIC = {
@@ -346,6 +347,7 @@ export class ChartsLive {
   async alarm() {
     await this.ready;
     try { await this.tick(); } catch (e) { this.lastError = String(e.message).slice(0, 200); }
+    this.pushPaper();
     // History work (seed loads, repairs) runs in the background: the next live tick is scheduled at once, whatever it costs.
     this.history ??= this.historyRound().catch(e => { this.lastError = `history: ${String(e.message).slice(0, 120)}`; }).finally(() => { this.history = null; });
     try { await this.persist(); } catch (e) { this.lastError = `persist: ${String(e.message).slice(0, 120)}`; }
@@ -871,12 +873,40 @@ export class ChartsLive {
     for (const [ws, sub] of this.sockets) if (sub.pools.has(pool)) { try { ws.send(s); } catch { this.sockets.delete(ws); } }
   }
 
+  // New paper fills go out once each, oldest first. The high-water mark (the newest fill already seen) is kept in storage, so
+  // a restarted or evicted object never replays old fills as new: its first read only records where the feed is (an empty
+  // feed is a mark too), and a fill more than 10 minutes old is never pushed as live (a quiet spell with no viewers).
+  async paperPush(env) {
+    const {items} = await paperEvents(env, 200);   // newest first
+    if (this.paperHw === undefined) this.paperHw = (await this.ctx.storage.get('paper:hw')) ?? null;
+    const hw = this.paperHw, top = items.length ? {at: items[0].at, hash: items[0].hash} : {at: '', hash: null};
+    const mark = async () => { await this.ctx.storage.put('paper:hw', top); this.paperHw = top; };   // in memory only once stored
+    if (!hw) return mark();
+    if (!items.length || items[0].hash === hw.hash) return;
+    const i = hw.hash ? items.findIndex(x => x.hash === hw.hash) : -1;
+    const newer = (i >= 0 ? items.slice(0, i) : items.filter(x => x.at && x.at > hw.at)).reverse();
+    if (!newer.length || (hw.at && top.at < hw.at)) return;   // the mark never moves backwards (a stale or older read is not news)
+    await mark();
+    const fresh = newer.filter(x => this.now() - Date.parse(x.at) <= 10 * 60_000);
+    for (const x of fresh) { const msg = JSON.stringify({type: 'paper', ...x}); for (const [ws, sub] of this.sockets) if (sub.paper) { try { ws.send(msg); } catch { this.sockets.delete(ws); } } }
+  }
+
+  // New paper fills to viewers who asked: at most once a minute, from every alarm (not only ticks that saw a new block, so a
+  // stalled chain read never holds them back past the 10-minute window).
+  pushPaper() {
+    const t = this.now();
+    if (this.paperBusy || ![...this.sockets.values()].some(sub => sub.paper) || t - (this.lastPaper || 0) < 60_000) return;
+    this.lastPaper = t; this.paperBusy = true;
+    this.paperPush(this.env).catch(() => {}).finally(() => { this.paperBusy = false; });
+  }
+
   async pushPeriodic() {
     const t = this.now();
     if (t - (this.lastTrend || 0) < 15_000) return;
     this.lastTrend = t;
     const want = [...this.sockets].filter(([, s]) => s.trending);
     if (want.length) { const s = JSON.stringify({type: 'trending', window: '1h', coins: this.trending(3600, 25)}); for (const [ws] of want) { try { ws.send(s); } catch { this.sockets.delete(ws); } } }
+    this.pushPaper();   // paper fills (the box writes them to KV): to viewers who asked, once a minute at most
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
       // 50 a round, rotating through every Cat someone is watching, so no viewer waits on another's disconnect.
@@ -1002,6 +1032,7 @@ export class ChartsLive {
         return json({seq: this.feedSeq, next, liveSince: this.since, items,
           note: 'New sealed rounds, reveals and settlements on Call Book v3, every Cat and every agent (house rounds marked). Outcomes only: a call\'s asset and direction are its Cat\'s strategy and are never listed. Paper results. Not financial advice.'});
       }
+      if (path === '/charts/paper') return json(await paperEvents(this.env, q.get('limit')));   // the City's paper autoportfolio fills
       if (path === '/charts/calls/rank') {
         const r = this.env.USAGE ? await this.env.USAGE.get('calls:ranking', 'json').catch(() => null) : null;
         return r ? json(r) : json({error: 'the ranking is not published yet'}, 503);
@@ -1092,7 +1123,7 @@ export class ChartsLive {
     if ([...this.sockets.values()].filter(x => x.ip === ip).length >= IP_SOCKETS) return json({error: `at most ${IP_SOCKETS} live connections from one viewer`}, 429);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    const sub = {ip, ws: server, pools: new Set(), cats: new Set(), trending: false, calls: false};
+    const sub = {ip, ws: server, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
     const say = o => { try { server.send(JSON.stringify(o)); } catch { this.sockets.delete(server); } };   // a closed socket is dropped, never thrown
@@ -1112,7 +1143,8 @@ export class ChartsLive {
       for (const n of (Array.isArray(m.cats) ? m.cats : []).slice(0, 5)) if (Number.isInteger(n) && n >= 1 && n <= 5678 && sub.cats.size < 5) sub.cats.add(n);   // 5 Cats a viewer
       if (typeof m.trending === 'boolean') sub.trending = m.trending;
       if (typeof m.calls === 'boolean') sub.calls = m.calls;
-      say({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls});
+      if (typeof m.paper === 'boolean') sub.paper = m.paper;
+      say({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls, paper: sub.paper});
     };
     const drop = () => this.sockets.delete(server);
     server.addEventListener('close', drop); server.addEventListener('error', drop);
