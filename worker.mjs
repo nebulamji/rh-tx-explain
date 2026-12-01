@@ -345,7 +345,7 @@ const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', CAT1_WALLET = '0x1479
 const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = null; // set per request from env.PRIORS_KEY
 // New Jazz City's wallet (env CITY_WALLET). When set, sales by house-held Cats (Cat #1 and any Cat the house or the
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
-const PROP_DESK_CACHE = 'https://prop-desk.cache/v1';
+const PROP_DESK_CACHE = 'https://prop-desk.cache/v1'; let PROP_DESK_MEMO = null; // GET /city/prop-desk: {at, v}, 10 s per isolate
 let CITY_WALLET = null, CERT_KEY = null, PROP_DESK_ON = false; // PROP_DESK_ON: the prop desk tool is listed only once the desk is on
 const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 const houseHolder = h => HOUSE.has(String(h || '').toLowerCase());
@@ -3415,19 +3415,22 @@ async function routeRequest(req, env, ctx) {
       return last ? new Response(last, {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300'}}) : json({error: 'No sweep yet.'}, 404);
     }
     // The prop desk (prop-desk.mjs): the claims for the trading desk; the box payer's queue; a payment, checked on chain.
-    // GET /city/prop-desk is read by every /city viewer every 20 s: a 10 s edge cache keeps D1 and the usage counter off the hot path.
+    // GET /city/prop-desk is read by every /city viewer every 20 s: a 10 s answer per isolate (the Cache API does nothing on
+    // workers.dev) and the edge cache when routed keep D1 and the usage counter off the hot path.
     if (url.pathname === '/city/prop-desk' && req.method === 'GET') {
+      const deskOut = v => { const r = json(v); r.headers.set('cache-control', 'public, max-age=10'); return r; };
+      if (PROP_DESK_MEMO && Date.now() - PROP_DESK_MEMO.at < 10_000) return deskOut(PROP_DESK_MEMO.v);
       const cache = globalThis.caches?.default, key = new Request(PROP_DESK_CACHE), hit = cache ? await cache.match(key).catch(() => null) : null;
       if (hit) return hit;
       count(env, ctx, 'prop-desk');
-      try { const v = await propDeskView(env.QDB), r = json(v); r.headers.set('cache-control', 'public, max-age=10');
-        if (cache && !v.unavailable) ctx?.waitUntil?.(cache.put(key, r.clone()).catch(() => {}));
+      try { const v = await propDeskView(env.QDB), r = deskOut(v);
+        if (!v.unavailable) { PROP_DESK_MEMO = {at: Date.now(), v}; if (cache) ctx?.waitUntil?.(cache.put(key, r.clone()).catch(() => {})); }
         return r; } catch (e) { return json({error: e.message, execution: false}, 503); } }
     if (url.pathname === '/city/prop-desk/pending' && req.method === 'GET') {
       try { return json({pending: await pendingPropDesk(env.QDB), execution: false}); } catch (e) { return json({error: e.message, execution: false}, 503); } }
     if (url.pathname === '/city/prop-desk/paid' && req.method === 'POST') {
       try { const b = await req.json().catch(() => ({})), r = await recordPropDeskPaid(b, {db: env.QDB, rpc: calls => rpcBatch(calls, OFFICIAL)});
-        await globalThis.caches?.default?.delete(new Request(PROP_DESK_CACHE)).catch(() => {}); return json(r); } // the desk shows the payment at once
+        PROP_DESK_MEMO = null; await globalThis.caches?.default?.delete(new Request(PROP_DESK_CACHE)).catch(() => {}); return json(r); } // the desk shows the payment at once
       catch (e) { return json({error: e.message, execution: false}, e.status || 503); } }
     // What Cat activity earns the City (cat-revenue.mjs, plan P3): GET is public; recording a settlement is the house runtime's.
     if (url.pathname === '/city/cat-revenue' && req.method === 'GET') {
@@ -4111,7 +4114,7 @@ async function routeRequest(req, env, ctx) {
     return json({jsonrpc: '2.0', id: m.id, error: {code: -32601, message: 'Method not found'}});
 }
 let TELE_OPTS = null;
-const teleOpts = () => (TELE_OPTS ??= {known: new Set([...mcpTools(), ...everydayTools(), FIND_TOOL, RUN_TOOL].map(t => t.name)), aliases: CAT_CALLS_ALIASES});
+const teleOpts = () => (TELE_OPTS ??= {known: new Set([...mcpToolsAll(), ...everydayTools(), FIND_TOOL, RUN_TOOL].map(t => t.name)), aliases: CAT_CALLS_ALIASES}); // every tool, listed or dark
 // Fair use (slime's review, P0-2f): MCP calls are limited per caller IP through the Workers rate-limiting binding (MCP_LIMIT,
 // wrangler.toml). Every MCP answer carries RateLimit-Policy; over the limit it's a JSON-RPC error with HTTP 429 and
 // Retry-After. Without the binding nothing is limited and no limit is advertised.

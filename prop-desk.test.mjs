@@ -62,8 +62,8 @@ test('worker: the dark gate, the actions gate, and the desk feed cache', async t
   assert((await names(on, '?full=1&actions=on')).includes('prop_desk_claim'), 'on: listed with actions on');
   assert(!(await names(on, '?full=1')).includes('prop_desk_claim'), 'on: an action, so not listed without actions');
   assert(JSON.stringify(await mapTools(on)).includes('prop_desk_claim'), 'on: at the trading desk on the map');
-  const noActions = await mcp(on, '', 'tools/call', {name: 'prop_desk_claim', arguments: {cat: 1}});
-  assert.match(JSON.stringify(noActions), /actions=on/, 'on: refused without actions');
+  const noActions = await mcp({...on, MCP_ACTIONS: 'enforce'}, '', 'tools/call', {name: 'prop_desk_claim', arguments: {cat: 1}});
+  assert.equal(noActions.result.isError, true); assert.match(noActions.result.content[0].text, /Nothing was prepared/, 'on + enforce: refused without actions');
   // the feed: CORS for /city/, a 10 s edge cache, one D1 read per cache life
   const db = d1(new DatabaseSync(':memory:')); let reads = 0; const QDB = {prepare: s => { reads++; return db.prepare(s); }};
   const get = () => worker.fetch(new Request('https://fixture.example/city/prop-desk'), {QDB}, ctx);
@@ -71,6 +71,10 @@ test('worker: the dark gate, the actions gate, and the desk feed cache', async t
   assert.equal(r1.status, 200); assert.equal(r1.headers.get('access-control-allow-origin'), '*'); assert.equal(r1.headers.get('cache-control'), 'public, max-age=10');
   assert.equal((await r1.json()).schema, 'njc-prop-desk/v1');
   const before = reads, r2 = await get(); assert.equal(r2.headers.get('access-control-allow-origin'), '*'); assert.equal(reads, before, 'a cache hit reads no D1');
+  delete globalThis.caches; // workers.dev: the Cache API does nothing there, so the isolate's own 10 s answer must hold
+  const r3 = await get(); assert.equal(r3.headers.get('access-control-allow-origin'), '*'); assert.equal(r3.headers.get('cache-control'), 'public, max-age=10');
+  assert.equal(reads, before, 'no Cache API: the isolate answer reads no D1 either'); assert.equal((await r3.json()).schema, 'njc-prop-desk/v1');
+  globalThis.caches = {default: {match: async k => store.get(k.url)?.clone() ?? null, put: async (k, v) => { store.set(k.url, v); }, delete: async k => store.delete(k.url)}};
   // a payment recorded (or refused) through the Worker: a refused one leaves the cache; nothing here is a real payment
   const bad = await worker.fetch(new Request('https://fixture.example/city/prop-desk/paid', {method: 'POST', body: JSON.stringify({cat: 1, tx: H})}), {QDB}, ctx);
   assert.equal(bad.status, 404, 'no claim, no payment');
