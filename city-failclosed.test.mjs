@@ -153,7 +153,8 @@ test('CityBridge v3: a v3-tagged grant is unreadable until GUARD_V3 is set, then
   const row = g => ({cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: NOW, grant_json: JSON.stringify(g)});
   const grant = {type: 'guard', hash, guard: v3, guardVersion: '2', resolver};
   const deps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)};
-  assert.equal(GUARD_V3.guard, null, 'v3 ships unset');
+  assert.equal(GUARD_V3.guard, '0x961c29b9157ad0c32fc7bc7adc2a88ee819fe3c4', 'the v3 guard as deployed 12-01 (from the receipt)');
+  const real = GUARD_V3.guard; GUARD_V3.guard = null; // the unset case first
   let reads = [], revoked = word(0);
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const {id, params} = JSON.parse(init.body);
@@ -181,5 +182,5 @@ test('CityBridge v3: a v3-tagged grant is unreadable until GUARD_V3 is set, then
     r = await round({...grant, guard: '0x' + 'a4'.repeat(20)});
     assert.equal(r.enrolled, 0, 'any other version-2 guard stays unreadable');
     assert.deepEqual(reads, []);
-  } finally { GUARD_V3.guard = null; }
+  } finally { GUARD_V3.guard = real; }
 });

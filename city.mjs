@@ -28,8 +28,9 @@ const GUARDS = {
 };
 // CityBridge v3's guard (V1-BOARD; guard v2 code redeployed with Bull v5: EIP-712 version "2", resolver v1.2 B). Its address
 // is set ONLY from the deploy receipt, after the v3 verify() read-back and Sourcify (never a dry run: the deployer key is a
-// known-exposed one). Until then null, and a grant tagged with any other version-2 guard stays unreadable (fail closed).
-export const GUARD_V3 = {guard: null, resolver: GUARDS['2'].resolver};
+// known-exposed one). Deployed 12-01 10:19 AM ET, tx 0x48a0a8ecc8a1894098ebf3187cd118068c25f7b9dfaefb4d9cee6bd8305d55d0;
+// verify() passed, Sourcify exact. A grant tagged with any other version-2 guard stays unreadable (fail closed).
+export const GUARD_V3 = {guard: '0x961c29b9157ad0c32fc7bc7adc2a88ee819fe3c4', resolver: GUARDS['2'].resolver};
 function grantJson(c) {
   try {
     const grant = JSON.parse(c.grant_json);
