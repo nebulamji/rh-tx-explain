@@ -133,11 +133,13 @@ export async function bridgePlan(d, {fetch: f = globalThis.fetch} = {}) {
   const how = {quote: {method: 'POST', url: BULL_API + '/bridge/quote', body: {fromChain: d.payerChain, toChain: 'robinhood', amount: null, user: low(d.payer)}, mcp: 'bull_bridge_quote'},
     status: BULL_API + '/bridge/status?id=<quote id>', note: `Bull's bridge (the third-party Relay) pays only the payer's own address. Send its steps from ${low(d.payer)} on ${d.payerChain}, wait for status confirmed, then send this deal's steps from the same address on Robinhood Chain.`};
   const plan = await f(BULL_API + '/bridge/plan', {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-bull-lane/1'},
-    body: JSON.stringify({buyer: low(d.payer), settlementChain: 'robinhood', amount: d.amount, seller: low(d.payee)}), signal: AbortSignal.timeout(15000)}).then(r => r.json()).catch(() => null);
+    body: JSON.stringify({buyer: low(d.payer), settlementChain: 'robinhood', originChain: d.payerChain, amount: d.amount, seller: low(d.payee)}), signal: AbortSignal.timeout(15000)}).then(r => r.json()).catch(() => null);
   if (!plan || typeof plan !== 'object') return {from: d.payerChain, unavailable: "Bull's bridge plan didn't answer; ask again, or call bull_bridge_plan at Bull.", ...how};
   if (plan.settlementChain !== 'robinhood') throw new Error(`Bull's bridge plan settles on ${plan.settlementChain}, not Robinhood Chain; nothing to sign.`);
+  // review-2 P2: Bull's planner defaults the origin to Base; the plan must be for the payer's own chain
+  if (plan.originChain && plan.originChain !== d.payerChain) throw new Error(`Bull's bridge plan bridges from ${plan.originChain}, but the payer's money is on ${d.payerChain}; nothing to sign.`);
   const amount = /^\d+(\.\d{1,6})?$/.test(String(plan.bridgeAmount ?? '')) ? String(plan.bridgeAmount) : null;
-  return {from: plan.originChain || d.payerChain, needed: !!plan.bridgeNeeded, feasible: !!plan.feasible, amount, asset: plan.assetMode === 'usdc_usdg' ? 'USDC on ' + (plan.originChain || d.payerChain) + ' arrives as USDG' : (plan.asset || null),
+  return {from: d.payerChain, needed: !!plan.bridgeNeeded, feasible: !!plan.feasible, amount, asset: plan.assetMode === 'usdc_usdg' ? 'USDC on ' + d.payerChain + ' arrives as USDG' : (plan.asset || null),
     reason: typeof plan.reason === 'string' ? plan.reason.slice(0, 300) : null, missing: Array.isArray(plan.missing) ? plan.missing.map(m => String(m?.message || '').slice(0, 300)).filter(Boolean) : [],
     ...how, quote: {...how.quote, body: {...how.quote.body, amount}}};
 }

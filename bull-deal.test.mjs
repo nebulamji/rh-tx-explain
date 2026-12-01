@@ -184,7 +184,7 @@ test('cross-chain: a Base payer pays a Cat on Robinhood Chain; Bull\'s bridge pl
   let b = bullX(), r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'Read my vault', payerChain: 'base'}, {fetch: b.f});
   assert.equal(r.chain, 'Robinhood Chain'); assert.equal(r.payerChain, 'base'); assert.equal(r.payee, CAT_WALLET);
   const planCall = b.calls.find(c => c.url.endsWith('/bridge/plan'));
-  assert.deepEqual(planCall.body, {buyer: PAYER, settlementChain: 'robinhood', amount: '5', seller: CAT_WALLET}, 'read-only plan, settlement pinned to Robinhood Chain');
+  assert.deepEqual(planCall.body, {buyer: PAYER, settlementChain: 'robinhood', originChain: 'base', amount: '5', seller: CAT_WALLET}, 'read-only plan, settlement pinned to Robinhood Chain, origin = the payer\'s chain');
   assert.equal(r.bridge.from, 'base'); assert.equal(r.bridge.needed, true); assert.equal(r.bridge.amount, '5.25');
   assert.deepEqual(r.bridge.quote.body, {fromChain: 'base', toChain: 'robinhood', amount: '5.25', user: PAYER}, 'the bridge pays the payer\'s own address');
   assert.match(r.bridge.missing[0], /ETH to the buyer on Robinhood Chain/); assert.match(r.next, /First bridge from base/);
@@ -193,6 +193,12 @@ test('cross-chain: a Base payer pays a Cat on Robinhood Chain; Bull\'s bridge pl
   // Bull's plan settling anywhere but Robinhood Chain is refused
   b = bullX({...PLAN, settlementChain: 'base'});
   await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f}), /settles on base, not Robinhood Chain/);
+  // review-2 P2: an Arc payer gets an Arc plan; a plan from another origin is refused
+  b = bullX({...PLAN, originChain: 'arc'});
+  r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'arc'}, {fetch: b.f});
+  assert.equal(b.calls.find(c => c.url.endsWith('/bridge/plan')).body.originChain, 'arc'); assert.equal(r.bridge.from, 'arc'); assert.equal(r.bridge.quote.body.fromChain, 'arc');
+  b = bullX({...PLAN, originChain: 'base'});
+  await assert.rejects(bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'elysium'}, {fetch: b.f}), /bridges from base, but the payer's money is on elysium/);
   // no bridge needed: the deal goes straight on Robinhood Chain
   b = bullX({...PLAN, bridgeNeeded: false, feasible: true, missing: []});
   r = await bullDealPlan({payer: PAYER, payee: CAT_WALLET, amountUsdg: '5', terms: 'x', payerChain: 'base'}, {fetch: b.f});
