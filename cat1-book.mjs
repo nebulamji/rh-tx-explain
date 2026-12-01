@@ -3,9 +3,17 @@
 // quote, the rules, the live gate, and the decisions journal byte for byte. This serves it three ways:
 //   /cat/1/book                    the page
 //   /cat/1/book.json               the same as JSON, with the chain re-verified here on every read
-//   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256
+//   /cat/1/book/decisions.jsonl    the journal exactly as written, so anyone can recompute every sha256: HELD BACK for now
+//                                  (laptop 7:08 PM ET 11-30, until KB lifts the hold on a source name in early lines). The
+//                                  log stays on the box unchanged and is still verified here on every read; the worker var
+//                                  CAT1_RAW_PUBLIC = "1" serves it again, and every past hash still verifies.
 // Read only. The shadow book was never traded or sent. JazzCat #1's LIVE desk account is a separate book (laptop 6:16 PM ET
 // 11-30): its own journal and chain (snapshot field `live`), its own table, served raw at /cat/1/book/live.jsonl.
+export const rawPublic = env => env?.CAT1_RAW_PUBLIC === '1';   // off unless the var says so
+// The worker's own guard on the text it serves from the snapshot (rows, actions): the source name never goes out, whatever
+// copy of the publisher wrote it.
+export const neutral = v => String(v ?? '').replace(/\(HEY (\d{4}-\d{2}-\d{2})\)/g, '(verified update, $1)').replace(/\(HEY\)/g, '(verified updates)').replace(/HEY-verified/gi, 'verified').replace(/heyresearch(\.xyz)?/gi, 'a verified source').replace(/\bHEY Research\b/gi, 'a verified source').replace(/\$?\bHEY\b/g, 'a verified source');
+export const HELD_LINE = 'Raw decision log held back for now; its hashes stay fixed, so it can be checked byte for byte when it\'s published.';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ADDR = /^0x[0-9a-f]{40}$/i, HEX64 = /^[0-9a-f]{64}$/;
 const cors = {'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60'};
@@ -57,7 +65,8 @@ export function matchRows(s) {
 }
 
 export async function bookSnapshot(env) {
-  const s = env?.USAGE ? await env.USAGE.get('cat1:book', 'json').catch(() => null) : null;
+  const s0 = env?.USAGE ? await env.USAGE.get('cat1:book', 'json').catch(() => null) : null;
+  const s = s0 ? {...s0, open: (s0.open || []).map(p => ({...p, why: neutral(p.why)})), closed: (s0.closed || []).map(p => ({...p, why: neutral(p.why)})), lastActions: (s0.lastActions || []).map(neutral)} : s0;
   if (!s || s.cat !== 1 || s.mode !== 'shadow' || typeof s.decisionsJsonl !== 'string') return null;
   const m = matchRows(s);
   return {...s, open: m.open, closed: m.closed, chain: {...(s.chain || {}), verifiedHere: await verifyChain(s.decisionsJsonl), rowsMatched: m.rowsMatched}, liveView: await liveAccount(s)};
@@ -88,7 +97,7 @@ export async function liveAccount(s) {
   return {...rest, chain: {formula: chain?.formula, verifiedHere}, trades: rows.filter(r => r.side !== 'close'), closes: rows.filter(r => r.side === 'close')};
 }
 
-function page(s, origin) {
+function page(s, origin, RAW_PUBLIC = false) {
   const dec = s.decimals || {}, ch = s.chain.verifiedHere;
   const tok = a => (ADDR.test(a) ? `<code>${esc(a)}</code>` : '');
   const hash = h => (HEX64.test(String(h)) ? `<code title="${esc(h)}">${esc(String(h).slice(0, 12))}…</code>` : '');
@@ -116,13 +125,13 @@ th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align
 <p><b>Live gate</b> (${esc(g.rule)}): ${g.met ? '<span class="ok">met</span>' : `<span class="bad">not yet</span>: ${esc(g.closed)} closed, net ${usd(g.netUsdg)} USDG`}. Until it is met, the book stays shadow.</p>
 <p><b>Decisions chain:</b> ${ch.ok ? `<span class="ok">verified here</span>: ${esc(ch.decisions)} decisions, head <code>${esc(ch.head)}</code>` : `<span class="bad">does not verify</span> (${esc(ch.why)} at decision ${esc(ch.at + 1)})`}.
 <b>Positions against their decisions:</b> ${s.chain.rowsMatched ? '<span class="ok">every row matches its entry (and exit) decision</span>' : '<span class="bad">a row does not match its decision (marked ✗ below)</span>'}.
-<a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · <a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
+${RAW_PUBLIC ? `<a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · ` : ''}<a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
 <h2>Open (${(s.open || []).length})</h2><table><thead><tr><th>Coin</th><th>Entered</th><th>Cost (USDG)</th><th>Quoted out</th><th>Latest mark (USDG)</th><th>Decision</th><th>Why</th></tr></thead><tbody>${open}</tbody></table>
 <h2>Closed (${(s.closed || []).length})</h2><table><thead><tr><th>Coin</th><th>In / out</th><th>Cost (USDG)</th><th>Quoted out</th><th>Exit quote (USDG)</th><th>Net (USDG)</th><th>Decisions</th><th>Why it closed</th></tr></thead><tbody>${closed}</tbody></table>
 <h2>Live desk account (${live.length})</h2>${lv ? `<p>${esc(lv.note)}</p><p><b>Live chain:</b> ${lv.chain.verifiedHere.ok ? `<span class="ok">verified here</span>: ${esc(lv.chain.verifiedHere.decisions)} lines` : `<span class="bad">does not verify</span> (${esc(lv.chain.verifiedHere.why)}); its rows are withheld until it is repaired`} · <a href="${esc(origin)}/cat/1/book/live.jsonl">live.jsonl</a> · each transaction on <a href="${esc(origin)}/cat/1/record">JazzCat #1's record</a></p>
 ${live.length ? `<table><thead><tr><th>Coin</th><th>When</th><th>Side</th><th>In</th><th>Received</th><th>Transactions</th><th>On the record</th><th>Why</th></tr></thead><tbody>${liveTable}</tbody></table>` : lv.chain.verifiedHere.ok ? '<p>No live trades yet.</p>' : ''}${closeList ? `<p>Closed without a trade (the wallet held none of the coin):</p><ul>${closeList}</ul>` : ''}` : '<p>No live desk account yet.</p>'}
 <h2>Rules</h2><pre>${esc(JSON.stringify(s.rules, null, 1))}</pre><p>Never in the book:</p><pre>${esc(JSON.stringify(s.exclude, null, 1))}</pre>
-<h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
+${RAW_PUBLIC ? `<h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
 <pre>// save as verify.mjs, then run: node verify.mjs   (Node 18 or later)
 import {createHash} from 'node:crypto';
 const lines = (await (await fetch('${esc(origin)}/cat/1/book/decisions.jsonl')).text()).trim().split('\\n');
@@ -133,7 +142,7 @@ for (const l of lines) {
   if (p !== prev || h !== hash) throw Error('break at ' + d.at);
   prev = hash;
 }
-console.log('ok', lines.length, 'decisions, head', prev);</pre>
+console.log('ok', lines.length, 'decisions, head', prev);</pre>` : `<h2>Check it yourself</h2><p>${esc(HELD_LINE)} Chain head: ${ch.head ? `<code>${esc(ch.head)}</code>` : 'not verified right now'}. Every entry and exit above names its decision hash.</p>`}
 <p><small>Shadow quotes are QHooks' own (qhooks.com quote): a buy is booked at the quoted output less 1%, a mark is the quoted sell of exactly what the position holds, net of the router fee. Paper results. Not financial advice.</small></p>
 </main></body></html>`;
 }
@@ -143,12 +152,16 @@ export async function cat1BookRoute(url, env) {
   if (p !== '/cat/1/book' && p !== '/cat/1/book.json' && p !== '/cat/1/book/decisions.jsonl' && p !== '/cat/1/book/live.jsonl') return null;
   const s = await bookSnapshot(env);
   if (!s) return Response.json({error: 'the shadow book is not published yet'}, {status: 503, headers: {...cors, 'cache-control': 'no-store'}});
-  if (p.endsWith('/live.jsonl')) return new Response(s.live?.liveJsonl ?? '', {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
-  if (p.endsWith('.jsonl')) return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
+  if (p.endsWith('/live.jsonl')) return new Response(s.live?.liveJsonl ?? '', {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});   // before the held-back raw route
+  if (p.endsWith('.jsonl')) {
+    if (!rawPublic(env)) return Response.json({error: HELD_LINE, head: s.chain.verifiedHere.head ?? null}, {status: 404, headers: {...cors, 'cache-control': 'no-store'}});
+    return new Response(s.decisionsJsonl, {headers: {...cors, 'content-type': 'application/x-ndjson; charset=utf-8'}});
+  }
   if (p.endsWith('.json')) {
     const {decisionsJsonl, live: _raw, liveView, ...rest} = s;
     const lines = parsedLines(decisionsJsonl);   // a torn line is reported, never a crash
-    return Response.json({...rest, decisions: lines.filter(Boolean), unparsedLines: lines.filter(x => !x).length, live: liveView, raw: url.origin + '/cat/1/book/decisions.jsonl'}, {headers: cors});
+    const raw = rawPublic(env) ? {decisions: lines.filter(Boolean), raw: url.origin + '/cat/1/book/decisions.jsonl'} : {rawLog: HELD_LINE};   // held back: rows, actions and the chain head stay
+    return Response.json({...rest, ...raw, unparsedLines: lines.filter(x => !x).length, live: liveView}, {headers: cors});
   }
-  return new Response(page(s, url.origin), {headers: {...cors, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"}});
+  return new Response(page(s, url.origin, rawPublic(env)), {headers: {...cors, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"}});
 }

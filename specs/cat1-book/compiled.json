@@ -2,7 +2,7 @@
   "schema": "frontier-build-spec/1.25",
   "run_id": "njc-cat1-shadow-book-desk-20261130",
   "status": "compiled",
-  "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW. CITY OPENING (laptop 6:16 PM ET 11-30, two books): JazzCat #1's LIVE desk account is a separate book: its own journal and chain (snapshot field live, served raw at /cat/1/book/live.jsonl), its own table with a plain line shown before the first trade, each trade with its transactions in full and marked on the record only when it is; the shadow book and its gate stay as published.",
+  "objective": "KB 5:40 PM ET: JazzCat #1's shadow book must be publicly checkable before it's posted: a public page + JSON with the open and closed positions, each entry and exit with its qHooks quote, the rules, the live gate and the full decisions hash chain anyone can recompute. Read only, labelled SHADOW. CITY OPENING (laptop 6:16 PM ET 11-30, two books): JazzCat #1's LIVE desk account is a separate book: its own journal and chain (snapshot field live, served raw at /cat/1/book/live.jsonl), its own table with a plain line shown before the first trade, each trade with its transactions in full and marked on the record only when it is; the shadow book and its gate stay as published, and its raw log stays held back.",
   "target": {
     "product": "New Jazz City · JazzCat #1 shadow book (/cat/1/book)",
     "delivery_class": "other",
@@ -31,19 +31,22 @@
   "object_contract": {
     "object_type": "JazzCat #1's shadow autoportfolio book",
     "current_state": "The book and its decisions journal exist only on the box (cat1/autoportfolio/state).",
-    "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read.",
-    "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash.",
+    "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
+    "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
     "invariants": [
-      "Read only. The shadow book is labelled SHADOW BOOK: nothing in it was bought, sold or sent; the live desk account is a separate book labelled LIVE.",
-      "The journal is served byte for byte; the page never recomputes from a summary.",
+      "Read only and labelled SHADOW: nothing was bought, sold or sent.",
+      "The journal is served byte for byte; the page never recomputes from a summary. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "The publisher refuses to publish a chain that doesn't verify.",
+      "Until KB lifts the hold on a source name in early lines (laptop 7:08 PM ET 11-30), the raw decision log is not served (no decisions array in book.json, its route answers 404 with the held-back line); it stays on the box unchanged and is verified here on every read; the page shows the rows, actions and chain head with one plain line. the worker var CAT1_RAW_PUBLIC = \"1\" publishes it again and every past hash still verifies.",
+      "The worker rewrites any source name in rows and actions itself (defence in depth against an older publisher copy).",
       "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes.",
-      "A live journal the publisher cannot verify is published with its verdict and no rows; the page says it does not verify and withholds the rows, never an empty verified book. Closes (no transaction) are listed apart from trades."
+      "A live journal the publisher cannot verify is published with its verdict and no rows; the page says it does not verify and withholds the rows, never an empty verified book. Closes (no transaction) are listed apart from trades.",
+      "The live journal's route is served before the held-back raw route and is never held back; book.json carries `live` while the raw decisions stay out."
     ],
     "predicates": [
       {
         "id": "B1",
-        "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label.",
+        "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
         "evidence_required": [
           "cat1-book.test.mjs"
         ],
@@ -59,12 +62,20 @@
         "observable_consequence": "book.json chain.verifiedHere.ok = true."
       },
       {
+        "id": "raw-held",
+        "statement": "No public route carries the raw log while it is held back; the chain head stays public.",
+        "evidence_required": [
+          "cat1-book.test.mjs held back case"
+        ],
+        "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later."
+      },
+      {
         "id": "live-apart",
-        "statement": "The live desk account renders from its own journal: its plain line before any trade, each trade with transactions in full, 'on the record' only when record_action succeeded, its chain re-verified here; book.json carries it as `live` for the opening answer.",
+        "statement": "The live desk account renders from its own journal: its plain line before any trade, each trade with transactions in full, 'on the record' only when record_action succeeded (or a later recorded line), its chain re-verified here; book.json carries it as `live` for the opening answer.",
         "evidence_required": [
           "cat1-book.test.mjs City Opening case"
         ],
-        "observable_consequence": "Anyone can tell shadow from live, open each live transaction and recompute both chains."
+        "observable_consequence": "Anyone can tell shadow from live, open each live transaction and recompute the live chain."
       }
     ]
   },
@@ -72,12 +83,13 @@
     "Public shadow book page",
     "Book JSON with re-verified chain",
     "Raw decisions journal",
-    "Live trades section (CITY OPENING)"
+    "Live desk account (CITY OPENING)"
   ],
   "surfaces": [
     "/cat/1/book",
     "/cat/1/book.json",
-    "/cat/1/book/decisions.jsonl"
+    "/cat/1/book/decisions.jsonl (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
+    "/cat/1/book/live.jsonl"
   ],
   "repositories": [
     {
@@ -130,7 +142,7 @@
     {
       "id": "book",
       "method": "GET",
-      "path": "/cat/1/book(.json|/decisions.jsonl)",
+      "path": "/cat/1/book(.json|/decisions.jsonl) (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "purpose": "the shadow book",
       "auth": "none (public, read only)"
     }
@@ -249,7 +261,7 @@
     {
       "id": "E3",
       "type": "other",
-      "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain",
+      "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "pass_condition": "same head as the box",
       "required": true
     }
@@ -287,12 +299,13 @@
     "Public shadow book page",
     "Book JSON with re-verified chain",
     "Raw decisions journal",
-    "Live trades section (CITY OPENING)"
+    "Live desk account (CITY OPENING)"
   ],
   "surfaces_legacy": [
     "/cat/1/book",
     "/cat/1/book.json",
-    "/cat/1/book/decisions.jsonl"
+    "/cat/1/book/decisions.jsonl (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
+    "/cat/1/book/live.jsonl"
   ],
   "milestones": [
     "M1: Route + tests (quant/cat1-book)",
@@ -300,6 +313,6 @@
     "M3: Deploy and read back"
   ],
   "buildable_shape": "A read-only public page and JSON for JazzCat #1's shadow book with a recomputable decisions chain.",
-  "spec_id": "fsp_21f30c5ae957284d85da",
-  "content_hash": "21f30c5ae957284d85da2e154f34bea3b7ede02a2cf0fb784bb70a9dc249c326"
+  "spec_id": "fsp_2991156cd11660b60d8c",
+  "content_hash": "2991156cd11660b60d8ca9cca81a5dea4bba468a50c3e49baf6c0418b1b64ec4"
 }

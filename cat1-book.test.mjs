@@ -26,8 +26,11 @@ test('page, JSON and raw journal are served; the page escapes everything and say
   const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(raw))).text();
   assert.match(html, /SHADOW/); assert.ok(!html.includes('<b>X</b>'), 'symbols are escaped'); assert.match(html, /verified here<\/span>: 2 decisions/);
   const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
-  assert.equal(j.decisions.length, 2); assert.equal(j.chain.verifiedHere.ok, true); assert.ok(!('decisionsJsonl' in j));
-  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), env(raw))).text(), raw);
+  assert.equal(j.chain.verifiedHere.ok, true); assert.ok(!('decisionsJsonl' in j));
+  // the raw log is held back for now (laptop 7:08 PM ET): not in book.json, not on its route; still verified here
+  assert.ok(!('decisions' in j)); assert.match(j.rawLog, /held back for now/);
+  const held = await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), env(raw));
+  assert.equal(held.status, 404); assert.match((await held.json()).error, /held back/);
   assert.equal(await cat1BookRoute(new URL('https://x.test/cat/1/bookx'), env(raw)), null);
   assert.equal((await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}})).status, 503);
 });
@@ -50,7 +53,7 @@ test('review fixes: rows are matched to their decisions; a torn line never crash
   assert.equal(j.unparsedLines, 1); assert.equal(j.chain.verifiedHere.ok, false);
   const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E)).text();
   assert.match(html, /<td>100<\/td>/, '0 decimals: the integer');
-  assert.match(html, /import \{createHash\} from 'node:crypto'/, 'the verifier is a runnable .mjs');
+  assert.match(html, /Raw decision log held back for now/); assert.ok(!html.includes('decisions.jsonl'), 'no link to the held-back log');
   const r = await cat1BookRoute(new URL('https://x.test/cat/1/book'), {USAGE: {get: async () => null}});
   assert.equal(r.headers.get('cache-control'), 'no-store');
 });
@@ -69,7 +72,8 @@ test('City Opening: the LIVE desk account is its own book: its own journal and c
   assert.equal(j.chain.verifiedHere.decisions, 2, 'the shadow chain is untouched');
   assert.equal(j.live.account, 'City trading desk'); assert.equal(j.live.chain.verifiedHere.ok, true); assert.ok(!('liveJsonl' in j.live));
   assert.equal(j.live.trades.length, 1); assert.deepEqual(j.live.trades[0].txs, [TX], 'only full transaction hashes');
-  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/live.jsonl'), E(L))).text(), liveJsonl, 'served byte for byte');
+  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/live.jsonl'), E(L))).text(), liveJsonl, 'served byte for byte, never caught by the held-back raw route');
+  assert.ok(!('decisions' in j), 'the raw shadow log stays held back while the live book is shown');
   const html = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E(L))).text();
   assert.match(html, /<h2>Live desk account \(1\)<\/h2>/); assert.ok(html.includes(TX)); assert.ok(html.includes('each trade worth 1 to 3 USDG'));
   assert.match(html, /0\.0012 ETH/); assert.match(html, /<td>2000 <small>\(min 1900\)/);
@@ -92,4 +96,25 @@ test('City Opening: the LIVE desk account is its own book: its own journal and c
   assert.equal(tampered.live.chain.verifiedHere.ok, false);
   const none = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(journal(2)))).text();
   assert.match(none, /No live desk account yet/);
+});
+
+test('held back: a raw journal naming a source never reaches the page, book.json or any route; its head and row checks still hold', async () => {
+  let prev = '0'.repeat(64); const ls = [];
+  for (const why of ['entry: shipping (HEY 2026-11-27), 6 h 5%', 'entry: shipping (verified update, 2026-12-01), 6 h 4%']) {
+    const body = {at: '2026-12-01T00:00:00.000Z', mode: 'shadow', action: 'buy', token: '0x' + 'ab'.repeat(20), why};
+    const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); ls.push(JSON.stringify({...body, prev, hash})); prev = hash;
+  }
+  const raw = ls.join('\n') + '\n';
+  // a publisher copy that predates the neutral wording: rows and actions naming the source are rewritten by the worker itself
+  const stale = {USAGE: {get: async () => ({...snap(raw), open: [{...snap(raw).open[0], why: 'entry: shipping (HEY 2026-11-29), 6 h 5%'}], lastActions: ['universe: 144 HEY-verified tokens', 'BUY X: shipping (HEY 2026-11-30)', 'source: heyresearch.xyz, Hey Research']})}};
+  for (const path of ['/cat/1/book', '/cat/1/book.json', '/cat/1/book/decisions.jsonl']) {
+    for (const e of [env(raw), stale, {...stale, CAT1_RAW_PUBLIC: '1'}]) if (!(e.CAT1_RAW_PUBLIC && path.endsWith('.jsonl'))) assert.ok(!/HEY|heyresearch|Hey Research/i.test((await (await cat1BookRoute(new URL('https://x.test' + path), e)).text()).replace(/"decisions":\[[\s\S]*?\],"raw"/, '')), path);
+  }
+  // the switch on (when KB lifts the hold): the untouched log byte for byte, the decisions array and the verifier are back
+  const on = {...env(raw), CAT1_RAW_PUBLIC: '1'};
+  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), on)).text(), raw);
+  assert.equal((await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), on)).json()).decisions.length, 2);
+  assert.match(await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), on)).text(), /import \{createHash\} from 'node:crypto'/);
+  const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
+  assert.equal(j.chain.verifiedHere.ok, true); assert.equal(j.chain.verifiedHere.head, prev, 'the head is public, so the log can be checked when it is published');
 });
