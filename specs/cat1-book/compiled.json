@@ -34,7 +34,7 @@
     "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read.",
     "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash.",
     "invariants": [
-      "Read only and labelled SHADOW: nothing was bought, sold or sent.",
+      "Read only. The shadow book is labelled SHADOW BOOK: nothing in it was bought, sold or sent; the live desk account is a separate book labelled LIVE.",
       "The journal is served byte for byte; the page never recomputes from a summary.",
       "The publisher refuses to publish a chain that doesn't verify.",
       "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes."
@@ -299,6 +299,6 @@
     "M3: Deploy and read back"
   ],
   "buildable_shape": "A read-only public page and JSON for JazzCat #1's shadow book with a recomputable decisions chain.",
-  "spec_id": "fsp_190ff16dea6347c667a2",
-  "content_hash": "190ff16dea6347c667a2e8a394cfaafd8b5a51dc32bb1566ee5f1b54c9292a09"
+  "spec_id": "fsp_aed2b65740c447a50249",
+  "content_hash": "aed2b65740c447a50249ac92c468f3cb6041a8b9e5443f7599a3292324640702"
 }

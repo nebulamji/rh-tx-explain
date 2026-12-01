@@ -64,13 +64,19 @@ export async function bookSnapshot(env) {
 }
 
 // The LIVE desk account's trades, from its own journal (never the shadow one), each with its transactions in full.
+// A 'recorded' line puts earlier trades on the record (a retried record_action); a 'close' line closes a position whose coin
+// the wallet no longer holds (no transaction).
 export function liveRows(s) {
-  return parsedLines(s.live?.liveJsonl).filter(d => d && d.mode === 'live' && (d.action === 'buy' || d.action === 'sell')).map(d => ({
+  const lines = parsedLines(s.live?.liveJsonl).filter(d => d && d.mode === 'live');
+  const recorded = new Set(lines.filter(d => d.action === 'recorded').flatMap(d => (Array.isArray(d.txs) ? d.txs : [])));
+  return lines.filter(d => d.action === 'buy' || d.action === 'sell' || d.action === 'close').map(d => ({
     at: d.at, side: d.action, token: ADDR.test(String(d.token)) ? String(d.token).toLowerCase() : null, symbol: d.symbol,
     amountIn: d.amountIn, received: d.received, receivedCurrency: d.receivedCurrency, minOut: d.minOut, belowMin: d.belowMin === true,
-    usdg: Number.isFinite(Number(d.usdg)) ? Number(d.usdg) : null, onRecord: d.onRecord === true, why: d.why, hash: d.hash,
-    txs: (Array.isArray(d.txs) ? d.txs : []).filter(h => /^0x[0-9a-f]{64}$/i.test(String(h)))}));
+    usdg: d.usdg != null && Number.isFinite(Number(d.usdg)) ? Number(d.usdg) : null, why: d.why, hash: d.hash,
+    onRecord: d.action === 'close' ? null : d.onRecord === true || (hashes(d).length > 0 && hashes(d).every(h => recorded.has(h))),
+    txs: hashes(d)}));
 }
+const hashes = d => (Array.isArray(d.txs) ? d.txs : []).filter(h => /^0x[0-9a-f]{64}$/i.test(String(h)));
 // The live account as book.json shows it (tg-4d's opening answer reads this field): what it is, its caps, its chain, its trades.
 export async function liveAccount(s) {
   if (!s.live || typeof s.live.liveJsonl !== 'string') return null;
@@ -90,7 +96,7 @@ function page(s, origin) {
     <td>${hash(p.entryHash)}<br>${hash(p.exitHash)} ${mark(p)}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
   const g = s.gate || {}, lv = s.liveView, live = lv?.trades || [];
   const unit = (v, cur) => (v === 'unmeasured' || v == null ? 'not measured' : cur === 'ETH' ? `${esc(amount(v, 18))} ETH` : esc(amount(v, dec[cur])));
-  const liveTable = live.map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}${p.usdg != null ? `<br><small>${usd(p.usdg)} USDG</small>` : ''}</td>
+  const liveTable = live.map(p => p.side === 'close' ? `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>closed</td><td></td><td></td><td></td><td></td><td><small>${esc(p.why)}</small></td></tr>` : `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}${p.usdg != null ? `<br><small>${usd(p.usdg)} USDG</small>` : ''}</td>
     <td>${p.side === 'buy' ? unit(p.amountIn, 'ETH') : unit(p.amountIn, p.token)}</td>
     <td>${unit(p.received, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)} <small>(min ${unit(p.minOut, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)})</small>${p.belowMin ? ' <span class="bad">under its minimum</span>' : ''}</td>
     <td>${p.txs.map(h => `<code>${esc(h)}</code>`).join('<br>')}</td><td>${p.onRecord ? '<span class="ok">✓</span>' : '<span class="bad">not yet</span>'}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');

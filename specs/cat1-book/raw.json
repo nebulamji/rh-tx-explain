@@ -11,7 +11,7 @@
   "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read.",
   "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash.",
   "invariants": [
-   "Read only and labelled SHADOW: nothing was bought, sold or sent.",
+   "Read only. The shadow book is labelled SHADOW BOOK: nothing in it was bought, sold or sent; the live desk account is a separate book labelled LIVE.",
    "The journal is served byte for byte; the page never recomputes from a summary.",
    "The publisher refuses to publish a chain that doesn't verify.",
    "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes."

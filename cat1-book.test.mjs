@@ -78,6 +78,12 @@ test('City Opening: the LIVE desk account is its own book: its own journal and c
   assert.match(html, /Until it is met, the book stays shadow\./, 'the shadow gate line is as published'); assert.ok(!/qHooks|KB/.test(html));
   const empty = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E({...L, liveJsonl: ''}))).text();
   assert.ok(empty.includes('each trade worth 1 to 3 USDG') && /No live trades yet/.test(empty), 'the plain line shows before the first live trade');
+  const l2 = line(l1.hash, {at: '2026-12-01T01:00:00.000Z', mode: 'live', account: 'city-desk', action: 'recorded', token: T, txs: [TX]});
+  const l3 = line(l2.hash, {at: '2026-12-01T02:00:00.000Z', mode: 'live', account: 'city-desk', action: 'close', token: T, symbol: 'P', txs: [], why: 'closed: the wallet holds none of it'});
+  const L2 = {...L, liveJsonl: [l1, l2, l3].map(x => JSON.stringify(x)).join('\n') + '\n'};
+  const j2 = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E(L2))).json();
+  assert.equal(j2.live.chain.verifiedHere.ok, true); assert.equal(j2.live.trades[0].onRecord, true, 'a later recorded line puts it on the record');
+  assert.equal(j2.live.trades.length, 2); assert.equal(j2.live.trades[1].side, 'close');
   const tampered = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E({...L, liveJsonl: liveJsonl.replace('"buy"', '"sell"')}))).json();
   assert.equal(tampered.live.chain.verifiedHere.ok, false);
   const none = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(journal(2)))).text();
