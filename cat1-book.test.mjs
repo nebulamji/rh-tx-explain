@@ -117,4 +117,9 @@ test('held back: a raw journal naming a source never reaches the page, book.json
   assert.match(await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), on)).text(), /import \{createHash\} from 'node:crypto'/);
   const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
   assert.equal(j.chain.verifiedHere.ok, true); assert.equal(j.chain.verifiedHere.head, prev, 'the head is public, so the log can be checked when it is published');
+  // the live rows and note get the same rewrite on the page and in book.json
+  const lb = {at: '2026-12-01T00:05:00.000Z', mode: 'live', action: 'buy', token: '0x' + 'ab'.repeat(20), symbol: 'X', txs: [], why: 'entry: shipped (HEY 2026-11-29)'};
+  const lh = crypto.createHash('sha256').update('0'.repeat(64) + JSON.stringify(lb)).digest('hex');
+  const withLive = {USAGE: {get: async () => ({...snap(raw), live: {account: 'City trading desk', note: 'LIVE: Hey Research said so', chain: {formula: 'same'}, liveJsonl: JSON.stringify({...lb, prev: '0'.repeat(64), hash: lh}) + '\n'}})}};
+  for (const path of ['/cat/1/book', '/cat/1/book.json']) assert.ok(!/HEY|heyresearch|Hey Research/i.test(await (await cat1BookRoute(new URL('https://x.test' + path), withLive)).text()), 'live ' + path);
 });

@@ -10,8 +10,8 @@
 // Read only. The shadow book was never traded or sent. JazzCat #1's LIVE desk account is a separate book (laptop 6:16 PM ET
 // 11-30): its own journal and chain (snapshot field `live`), its own table, served raw at /cat/1/book/live.jsonl.
 export const rawPublic = env => env?.CAT1_RAW_PUBLIC === '1';   // off unless the var says so
-// The worker's own guard on the text it serves from the snapshot (rows, actions): the source name never goes out, whatever
-// copy of the publisher wrote it.
+// The worker's own guard on the text it serves from the snapshot (shadow rows and actions, live rows and note) on the page and
+// in book.json. The raw journals are served byte for byte (their hashes depend on it); their writers emit neutral text.
 export const neutral = v => String(v ?? '').replace(/\(HEY (\d{4}-\d{2}-\d{2})\)/g, '(verified update, $1)').replace(/\(HEY\)/g, '(verified updates)').replace(/HEY-verified/gi, 'verified').replace(/heyresearch(\.xyz)?/gi, 'a verified source').replace(/\bHEY Research\b/gi, 'a verified source').replace(/\$?\bHEY\b/g, 'a verified source');
 export const HELD_LINE = 'Raw decision log held back for now; its hashes stay fixed, so it can be checked byte for byte when it\'s published.';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -79,9 +79,9 @@ export function liveRows(s) {
   const lines = parsedLines(s.live?.liveJsonl).filter(d => d && d.mode === 'live');
   const recorded = new Set(lines.filter(d => d.action === 'recorded').flatMap(d => (Array.isArray(d.txs) ? d.txs : [])));
   return lines.filter(d => d.action === 'buy' || d.action === 'sell' || d.action === 'close').map(d => ({
-    at: d.at, side: d.action, token: ADDR.test(String(d.token)) ? String(d.token).toLowerCase() : null, symbol: d.symbol,
+    at: d.at, side: d.action, token: ADDR.test(String(d.token)) ? String(d.token).toLowerCase() : null, symbol: neutral(d.symbol),
     amountIn: d.amountIn, received: d.received, receivedCurrency: d.receivedCurrency, minOut: d.minOut, belowMin: d.belowMin === true,
-    usdg: d.usdg != null && Number.isFinite(Number(d.usdg)) ? Number(d.usdg) : null, why: d.why, hash: d.hash,
+    usdg: d.usdg != null && Number.isFinite(Number(d.usdg)) ? Number(d.usdg) : null, why: neutral(d.why), hash: d.hash,
     onRecord: d.action === 'close' ? null : d.onRecord === true || (hashes(d).length > 0 && hashes(d).every(h => recorded.has(h))),
     txs: hashes(d)}));
 }
@@ -94,7 +94,7 @@ export async function liveAccount(s) {
   // never shown as an empty, verified book.
   const verifiedHere = chain?.ok === false ? {ok: false, why: `withheld by the publisher: ${String(chain.why || 'it does not verify')}`, at: chain.at} : await verifyChain(liveJsonl);
   const rows = verifiedHere.ok ? liveRows(s) : [];
-  return {...rest, chain: {formula: chain?.formula, verifiedHere}, trades: rows.filter(r => r.side !== 'close'), closes: rows.filter(r => r.side === 'close')};
+  return {...rest, note: neutral(rest.note), chain: {formula: chain?.formula, verifiedHere}, trades: rows.filter(r => r.side !== 'close'), closes: rows.filter(r => r.side === 'close')};
 }
 
 function page(s, origin, RAW_PUBLIC = false) {
