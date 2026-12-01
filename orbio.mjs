@@ -52,18 +52,31 @@ export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
 // money and safety limits): his posts are long (the account is Premium: up to CAT1_TEXT_MAX), may @mention and carry media, and
 // may carry links: in his own post every link goes in the FIRST COMMENT under it (Orbio's thread, one follow-up post replying to
 // it, sent with allow_links at X's link rate, capped at HOUSE_URL_POST_CAP; that comment counts against REPLY_PACE). A reply or a
-// quote answers other people, so its links stay in the text and may only be New Jazz City's own (REPLY_LINK): a stranger's tag must
-// never make him post someone else's link (review cat1-post-rules P0-1).
+// quote answers other people, so its links stay in the text and may only be New Jazz City's own pages (strayLink): a stranger's tag
+// must never make him post someone else's link (review cat1-post-rules P0-1, round 2).
 // That first comment is KB's explicit exception to "no reply-for-show on our own posts". Still refused: @JAZZCATSOL (not ours
 // any more), a bare domain in his own post's words (write it in full, https://…, so it goes in the comment), and every pace.
 // The other house Cats keep the reply-only, 280-character, no-link rules.
 export const PLAIN_PACE = Object.freeze({perDay: 6, gapS: 7200});
 export const CAT1_TEXT_MAX = 25_000; // X Premium's post length (a free account allows 280)
-const REPLY_LINK = /^https:\/\/(?:newjazzcity\.pages\.dev|njc-tx-explain\.departmentofjazz\.workers\.dev|(?:x|twitter)\.com\/(?:JAZZCAT1_NFA|JAZZWORLDPEACE))(?:[\/?#][^\s<>"]*)?$/i;
-// what X would read: invisible characters gone and look-alike forms folded (a fullwidth ＠ is an @)
+// what X would read for @-tags and look-alike forms (a fullwidth ＠ is an @)
 const visible = t => String(t).replace(/[\p{Cf}\u00AD]/gu, '').normalize('NFKC');
-// every link-like word in a reply or quote is a full link to New Jazz City's own pages (split at <, > too: X ends a link there)
-const foreignLink = t => visible(t).split(/[\s<>]+/).map(w => w.replace(/^[(\["'«]+/, '').replace(/[.,;:!?)\]'"»]+$/, '')).find(w => LINKISH.test(w) && !REPLY_LINK.test(w));
+// Invisible characters can end a link or hide a tag on X: none, except the joiners inside an emoji (a ZWJ family, a tag flag).
+const EMOJI_SEQ = /\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)+|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
+export const hidden = t => /\p{Cf}/u.test(String(t).replace(EMOJI_SEQ, ''));
+// The only link a reply or quote from JazzCat #1 may carry: a New Jazz City page, https, plain path characters, ending cleanly
+// (at the end, a space, or ordinary punctuation then a space). Checked on the RAW text: X ends a link at characters a cleaned copy
+// hides ({, \, “, ／, a joiner…) and links whatever follows (review round 2 P0-1). No x.com links: any status id there renders
+// as a card of anyone's post (round 2 P1-1).
+const OWN_PAGE = /(^|[\s("])https:\/\/newjazzcity\.pages\.dev(?:\/[A-Za-z0-9._~\/-]*)?(?=[.,;:!?'")\]]*(?:\s|$))/g;
+const UNI_DOMAIN = /[\p{L}\p{N}-]\.\p{L}{2,}/u; // a domain in any script (airdrop.онлайн): X links those too
+export function strayLink(raw) {
+  const t = String(raw ?? '');
+  if (hidden(t)) return 'invisible characters';
+  const rest = t.replace(OWN_PAGE, '$1 '), n = rest.normalize('NFKC');
+  if (/:\/\//.test(n) || LINKISH.test(rest) || LINKISH.test(n) || UNI_DOMAIN.test(n)) return 'a link that isn\'t a New Jazz City page';
+  return null;
+}
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -125,8 +138,8 @@ function housePost(input, cat) {
   else if (kind === 'reply' && (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to))) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
   const max = one ? CAT1_TEXT_MAX : 280;
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > max) throw fail(`text is 1-${max.toLocaleString('en-US')} characters.`, 400);
-  // invisible characters (zero-width spaces, bidi controls) can end a link or hide a tag on X (an emoji's joiner stays)
-  if (/[\u00AD\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u.test(input.text)) throw fail('text carries invisible characters (zero-width or direction marks): write it plainly.', 400);
+  // invisible characters (zero-width spaces, bidi controls, tags…) can end a link or hide a tag on X (an emoji's joiners stay)
+  if (hidden(input.text)) throw fail('text carries invisible characters (zero-width or direction marks): write it plainly.', 400);
   if (/@JAZZCATSOL\b|(?:x|twitter)\.com\/JAZZCATSOL\b/i.test(visible(input.text))) throw fail('@JAZZCATSOL is not ours any more: never tag it or link it. JazzCat #1 is @JAZZCAT1_NFA.', 400);
   let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
   if (kind === 'own') {
@@ -141,14 +154,14 @@ function housePost(input, cat) {
     let words = input.text.trimEnd(); const links = [];
     for (let m; (m = words.match(/(?:^|\s)(https?:\/\/[^\s<>"]+?)[.,;:!?)\]'"]*$/));) { links.unshift(m[1]); words = words.slice(0, m.index).trimEnd(); }
     if (links.length) words = words.replace(/[\s:→]+$/u, '').trim();
-    if (/https?:\/\//i.test(visible(words)) || LINKISH.test(visible(words))) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
+    if (/:\/\//.test(visible(words)) || LINKISH.test(words) || LINKISH.test(visible(words)) || UNI_DOMAIN.test(visible(words))) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
     if (!words) throw fail('JazzCat #1\'s own post needs words besides its link.', 400);
     result = links.length ? {kind: 'plain', target: 'plain:link:' + random(8), send: {text: words, thread: [links.join('\n')]}, links: true} : {kind: 'plain', target: 'plain:' + random(8)};
-  } else if (LINKISH.test(visible(input.text))) {
-    if (!one) throw fail('A house Cat never posts a link.', 400);
-    const bad = foreignLink(input.text);
-    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): not ${bad.slice(0, 80)}.`, 400);
-    result.links = true; // JazzCat #1's reply or quote keeps its link in the text, at X's link rate
+  } else if (!one) { if (LINKISH.test(visible(input.text)) || UNI_DOMAIN.test(visible(input.text))) throw fail('A house Cat never posts a link.', 400); }
+  else {
+    const bad = strayLink(input.text);
+    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): ${bad}.`, 400);
+    if (/https:\/\//.test(input.text)) result.links = true; // its own page link stays in the text, at X's link rate
   }
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
     && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
