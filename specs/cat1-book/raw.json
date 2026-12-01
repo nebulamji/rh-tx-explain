@@ -14,7 +14,8 @@
    "Read only. The shadow book is labelled SHADOW BOOK: nothing in it was bought, sold or sent; the live desk account is a separate book labelled LIVE.",
    "The journal is served byte for byte; the page never recomputes from a summary.",
    "The publisher refuses to publish a chain that doesn't verify.",
-   "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes."
+   "Two books never mix: the shadow tables, chain and gate come only from the shadow journal; the live desk account only from its own journal (verified here on every read), each live row listing only full 0x transaction hashes.",
+   "A live journal the publisher cannot verify is published with its verdict and no rows; the page says it does not verify and withholds the rows, never an empty verified book. Closes (no transaction) are listed apart from trades."
   ],
   "predicates": [
    {

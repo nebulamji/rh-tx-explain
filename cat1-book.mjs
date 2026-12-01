@@ -81,7 +81,11 @@ const hashes = d => (Array.isArray(d.txs) ? d.txs : []).filter(h => /^0x[0-9a-f]
 export async function liveAccount(s) {
   if (!s.live || typeof s.live.liveJsonl !== 'string') return null;
   const {liveJsonl, chain, ...rest} = s.live;
-  return {...rest, chain: {formula: chain?.formula, verifiedHere: await verifyChain(liveJsonl)}, trades: liveRows(s)};
+  // The publisher's own verdict counts: a journal it could not verify comes with its rows withheld, and is said so here,
+  // never shown as an empty, verified book.
+  const verifiedHere = chain?.ok === false ? {ok: false, why: `withheld by the publisher: ${String(chain.why || 'it does not verify')}`, at: chain.at} : await verifyChain(liveJsonl);
+  const rows = verifiedHere.ok ? liveRows(s) : [];
+  return {...rest, chain: {formula: chain?.formula, verifiedHere}, trades: rows.filter(r => r.side !== 'close'), closes: rows.filter(r => r.side === 'close')};
 }
 
 function page(s, origin) {
@@ -94,9 +98,10 @@ function page(s, origin) {
   const closed = (s.closed || []).map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}<br>${esc(et(p.closedAt))}</td><td>${usd(p.costUsdg)}</td>
     <td>${esc(amount(p.tokens, dec[p.token]))}</td><td>${usd(p.exitUsdg)}</td><td>${usd(p.netUsdg)} <small>(${Number.isFinite(p.net) ? (p.net * 100).toFixed(1) + '%' : ''})</small></td>
     <td>${hash(p.entryHash)}<br>${hash(p.exitHash)} ${mark(p)}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
-  const g = s.gate || {}, lv = s.liveView, live = lv?.trades || [];
+  const g = s.gate || {}, lv = s.liveView, live = lv?.trades || [], closes = lv?.closes || [];
   const unit = (v, cur) => (v === 'unmeasured' || v == null ? 'not measured' : cur === 'ETH' ? `${esc(amount(v, 18))} ETH` : esc(amount(v, dec[cur])));
-  const liveTable = live.map(p => p.side === 'close' ? `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>closed</td><td></td><td></td><td></td><td></td><td><small>${esc(p.why)}</small></td></tr>` : `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}${p.usdg != null ? `<br><small>${usd(p.usdg)} USDG</small>` : ''}</td>
+  const closeList = closes.map(p => `<li><b>${esc(p.symbol)}</b> ${tok(p.token)} · ${esc(et(p.at))} · <small>${esc(p.why)}</small></li>`).join('');
+  const liveTable = live.map(p => `<tr><td><b>${esc(p.symbol)}</b><br>${tok(p.token)}</td><td>${esc(et(p.at))}</td><td>${esc(p.side)}${p.usdg != null ? `<br><small>${usd(p.usdg)} USDG</small>` : ''}</td>
     <td>${p.side === 'buy' ? unit(p.amountIn, 'ETH') : unit(p.amountIn, p.token)}</td>
     <td>${unit(p.received, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)} <small>(min ${unit(p.minOut, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)})</small>${p.belowMin ? ' <span class="bad">under its minimum</span>' : ''}</td>
     <td>${p.txs.map(h => `<code>${esc(h)}</code>`).join('<br>')}</td><td>${p.onRecord ? '<span class="ok">✓</span>' : '<span class="bad">not yet</span>'}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
@@ -114,8 +119,8 @@ th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align
 <a href="${esc(origin)}/cat/1/book/decisions.jsonl">decisions.jsonl</a> · <a href="${esc(origin)}/cat/1/book.json">book.json</a></p>
 <h2>Open (${(s.open || []).length})</h2><table><thead><tr><th>Coin</th><th>Entered</th><th>Cost (USDG)</th><th>Quoted out</th><th>Latest mark (USDG)</th><th>Decision</th><th>Why</th></tr></thead><tbody>${open}</tbody></table>
 <h2>Closed (${(s.closed || []).length})</h2><table><thead><tr><th>Coin</th><th>In / out</th><th>Cost (USDG)</th><th>Quoted out</th><th>Exit quote (USDG)</th><th>Net (USDG)</th><th>Decisions</th><th>Why it closed</th></tr></thead><tbody>${closed}</tbody></table>
-<h2>Live desk account (${live.length})</h2>${lv ? `<p>${esc(lv.note)}</p><p><b>Live chain:</b> ${lv.chain.verifiedHere.ok ? `<span class="ok">verified here</span>: ${esc(lv.chain.verifiedHere.decisions)} lines` : `<span class="bad">does not verify</span> (${esc(lv.chain.verifiedHere.why)})`} · <a href="${esc(origin)}/cat/1/book/live.jsonl">live.jsonl</a> · each transaction on <a href="${esc(origin)}/cat/1/record">JazzCat #1's record</a></p>
-${live.length ? `<table><thead><tr><th>Coin</th><th>When</th><th>Side</th><th>In</th><th>Received</th><th>Transactions</th><th>On the record</th><th>Why</th></tr></thead><tbody>${liveTable}</tbody></table>` : '<p>No live trades yet.</p>'}` : '<p>No live desk account yet.</p>'}
+<h2>Live desk account (${live.length})</h2>${lv ? `<p>${esc(lv.note)}</p><p><b>Live chain:</b> ${lv.chain.verifiedHere.ok ? `<span class="ok">verified here</span>: ${esc(lv.chain.verifiedHere.decisions)} lines` : `<span class="bad">does not verify</span> (${esc(lv.chain.verifiedHere.why)}); its rows are withheld until it is repaired`} · <a href="${esc(origin)}/cat/1/book/live.jsonl">live.jsonl</a> · each transaction on <a href="${esc(origin)}/cat/1/record">JazzCat #1's record</a></p>
+${live.length ? `<table><thead><tr><th>Coin</th><th>When</th><th>Side</th><th>In</th><th>Received</th><th>Transactions</th><th>On the record</th><th>Why</th></tr></thead><tbody>${liveTable}</tbody></table>` : lv.chain.verifiedHere.ok ? '<p>No live trades yet.</p>' : ''}${closeList ? `<p>Closed without a trade (the wallet held none of the coin):</p><ul>${closeList}</ul>` : ''}` : '<p>No live desk account yet.</p>'}
 <h2>Rules</h2><pre>${esc(JSON.stringify(s.rules, null, 1))}</pre><p>Never in the book:</p><pre>${esc(JSON.stringify(s.exclude, null, 1))}</pre>
 <h2>Check it yourself</h2><p>${esc(s.chain.formula)}. Every entry and exit above names its decision hash.</p>
 <pre>// save as verify.mjs, then run: node verify.mjs   (Node 18 or later)

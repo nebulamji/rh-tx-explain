@@ -83,7 +83,11 @@ test('City Opening: the LIVE desk account is its own book: its own journal and c
   const L2 = {...L, liveJsonl: [l1, l2, l3].map(x => JSON.stringify(x)).join('\n') + '\n'};
   const j2 = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E(L2))).json();
   assert.equal(j2.live.chain.verifiedHere.ok, true); assert.equal(j2.live.trades[0].onRecord, true, 'a later recorded line puts it on the record');
-  assert.equal(j2.live.trades.length, 2); assert.equal(j2.live.trades[1].side, 'close');
+  assert.equal(j2.live.trades.length, 1, 'a close is not a trade'); assert.equal(j2.live.closes.length, 1);
+  const withheld = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E({...L, liveJsonl: '', chain: {formula: 'same', ok: false, why: 'prev does not match the hash before it', at: 3}}))).json();
+  assert.equal(withheld.live.chain.verifiedHere.ok, false, 'the publisher\'s verdict is kept, never an empty verified book'); assert.match(withheld.live.chain.verifiedHere.why, /withheld by the publisher/);
+  const wpage = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), E({...L, liveJsonl: '', chain: {formula: 'same', ok: false, why: 'x'}}))).text();
+  assert.match(wpage, /does not verify/); assert.ok(!/No live trades yet/.test(wpage));
   const tampered = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), E({...L, liveJsonl: liveJsonl.replace('"buy"', '"sell"')}))).json();
   assert.equal(tampered.live.chain.verifiedHere.ok, false);
   const none = await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), env(journal(2)))).text();
