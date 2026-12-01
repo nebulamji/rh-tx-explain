@@ -9,7 +9,10 @@ const word = n => BigInt(n).toString(16).padStart(64, '0'), pad = a => '0x' + a.
 const ACCT = '0x' + '4c'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', BULL = '0x7ab58faae65efcf0037635382caa546eac233da6';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const H = k => '0x' + k.repeat(64).slice(0, 64);
-const receipts = {[H('1')]: {status: '0x1', to: BULL, blockNumber: '0x99', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(5_000_000)}]},
+// Bull's payout Transfer + its own Released(id, payee), as real releases carry (a bare Transfer from Bull may be a refund)
+const bullLogs = v => [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(v)}, {address: BULL, topics: ['0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392', '0x' + word(1), pad(ACCT)], data: '0x' + word(v)}];
+const receipts = {[H('1')]: {status: '0x1', to: BULL, blockNumber: '0x99', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(5_000_000)},
+  {address: BULL, topics: ['0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392', '0x' + word(12), pad(ACCT)], data: '0x' + word(5_000_000)}]}, // Bull's payout Transfer + its own Released(id, payee), as real releases carry
   [H('2')]: {status: '0x1', to: '0x' + '77'.repeat(20), blockNumber: '0x9a', logs: [{address: USDG, topics: [TRANSFER, pad('0x' + '77'.repeat(20)), pad(ACCT)], data: '0x' + word(1)}]}};
 globalThis.fetch = async (input, init) => {
   if (!String(init?.body || '').includes('jsonrpc')) return new Response('offline', {status: 404});
@@ -47,7 +50,7 @@ test('POST writes a Bull release into Cat #42\'s wallet once; a stranger\'s dust
 });
 test('Codex #235: 61 concurrent writes for one Cat: 60 are written and one gets 429 (the slot is reserved before any await)', async () => {
   const hx = i => '0x' + i.toString(16).padStart(64, '0');
-  for (let i = 1; i <= 61; i++) receipts[hx(0xb000 + i)] = {status: '0x1', to: BULL, blockNumber: '0xa0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i)}]};
+  for (let i = 1; i <= 61; i++) receipts[hx(0xb000 + i)] = {status: '0x1', to: BULL, blockNumber: '0xa0', logs: bullLogs(i)};
   const rs = await Promise.all(Array.from({length: 61}, (_, i) => post(43, {tx: hx(0xb001 + i)})));
   const codes = rs.map(r => r.status);
   assert.equal(codes.filter(c => c === 200).length, 60); assert.equal(codes.filter(c => c === 429).length, 1);
@@ -55,16 +58,16 @@ test('Codex #235: 61 concurrent writes for one Cat: 60 are written and one gets 
 });
 test('Codex #235: 20 concurrent writes of the same new tx: one row, one recorded, 19 already; the slots come back', async () => {
   const hx = '0x' + 'e7'.repeat(32);
-  receipts[hx] = {status: '0x1', to: BULL, blockNumber: '0xb0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(7)}]};
+  receipts[hx] = {status: '0x1', to: BULL, blockNumber: '0xb0', logs: bullLogs(7)};
   const js = await Promise.all(Array.from({length: 20}, () => post(44, {tx: hx}).then(r => r.json())));
   assert.equal(js.filter(j => j.recorded === true).length, 1); assert.equal(js.filter(j => j.already === true).length, 19);
-  for (let i = 0; i < 59; i++) receipts['0x' + (0xd000 + i).toString(16).padStart(64, '0')] = {status: '0x1', to: BULL, blockNumber: '0xb1', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i + 1)}]};
+  for (let i = 0; i < 59; i++) receipts['0x' + (0xd000 + i).toString(16).padStart(64, '0')] = {status: '0x1', to: BULL, blockNumber: '0xb1', logs: bullLogs(i + 1)};
   const more = await Promise.all(Array.from({length: 59}, (_, i) => post(44, {tx: '0x' + (0xd000 + i).toString(16).padStart(64, '0')}).then(r => r.status)));
   assert.equal(more.filter(c => c === 200).length, 59, 'the 19 duplicates did not use up the hour (1 + 59 = 60 writes)');
 });
 test('Codex #235 r3: a flood of bad Cat numbers never resets a full Cat\'s hour', async () => {
   const hx = i => '0x' + (0xf000 + i).toString(16).padStart(64, '0');
-  for (let i = 0; i < 61; i++) receipts[hx(i)] = {status: '0x1', to: BULL, blockNumber: '0xc0', logs: [{address: USDG, topics: [TRANSFER, pad(BULL), pad(ACCT)], data: '0x' + word(i + 1)}]};
+  for (let i = 0; i < 61; i++) receipts[hx(i)] = {status: '0x1', to: BULL, blockNumber: '0xc0', logs: bullLogs(i + 1)};
   const first = await Promise.all(Array.from({length: 60}, (_, i) => post(46, {tx: hx(i)}).then(r => r.status)));
   assert.equal(first.filter(c => c === 200).length, 60);
   for (const bad of [0, 5679, 99999, -1, 'x']) for (let k = 0; k < 450; k++) await mcp({method: 'tools/call', params: {name: 'record_action', arguments: {cat: bad, tx: hx(k % 60)}}});

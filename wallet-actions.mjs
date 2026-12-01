@@ -41,6 +41,7 @@ export const BULL_RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d
 // Bull v5 pays the payee on release (fork test 11-30: USDG Transfer to the payee + Released, owed 0); when that send fails it
 // emits Owed(address,address,uint256) and the payee claims later. A Released next to an Owed is a credit, not pay: not counted.
 export const BULL_OWED = '0x7db67ca0eaf1eb1df6356349ae960f6d765d6ac9107e8ba57035a12bab0d5290';
+export const BULL_CLAIMED = '0xf7a40077ff7a04c7e61f6f26fb13774259ddf1b6bce9ecf26a8276cdd3992683'; // Claimed(address,address,uint256): an owed payout claimed later
 const BULL_AGREEMENTS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed']); // v4, v5
 export const QHOOKS_ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd';
 export const TOPICS = {
@@ -78,6 +79,15 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
     if (String(l.address).toLowerCase() === GUARD && t[0] === TOPICS.acted && t.length >= 3 && grants?.has(t[1])) { const d = String(l.data || '0x').slice(2);
       (out.acted ||= []).push({grant: t[1], target: addr(t[2]), targetIs: addr(t[2]) === JOB_BOARD ? 'City job board' : (LABELS[addr(t[2])] || null), selector: '0x' + d.slice(0, 8), value: d.length >= 128 ? BigInt('0x' + d.slice(64, 128)).toString() : '0'}); } }
   const owedBy = new Set((rc.logs || []).filter(l => String(l.topics?.[0] || '').toLowerCase() === BULL_OWED).map(l => String(l.address).toLowerCase()));
+  // A token sent by a Bull agreements contract is pay only when the same contract says so in the same tx: a Released(id,
+  // payee = this wallet) (not next to an Owed), or a Claimed (an owed payout claimed). One counted transfer per such event.
+  // A refund of the Cat's own expired deal carries neither, so it is never counted as pay (shell's condition, 12-01).
+  const bullPays = new Map(), bump = a => bullPays.set(a, (bullPays.get(a) || 0) + 1);
+  for (const l of rc.logs || []) { const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
+    if (!BULL_AGREEMENTS.has(a)) continue;
+    if (t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !owedBy.has(a)) bump(a);
+    else if (t[0] === BULL_CLAIMED) bump(a); }
+  const bullPay = from => { if (!BULL_AGREEMENTS.has(from)) return true; const n = bullPays.get(from) || 0; if (!n) return false; bullPays.set(from, n - 1); return true; };
   const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo) || !!senders?.has(sentTo) || !!out.acted?.length;
   for (const l of rc.logs || []) {
     const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
@@ -87,7 +97,7 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
       out.referrals.push({referrer: addr(t[1]), referrerIs: LABELS[addr(t[1])] || null, credit: amt(v, c)}); }
     else if (viaWallet && t[0] === TOPICS.approval && addr(t[1]) === w) out.approvals.push({token: a, spender: addr(t[2]), spenderIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
     else if (viaWallet && t[0] === TOPICS.transfer && t.length === 3 && addr(t[1]) === w) out.payments.push({token: a, to: addr(t[2]), toIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])]) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
+    else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])] && bullPay(addr(t[1]))) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
     else if (BULL_AGREEMENTS.has(a) && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !owedBy.has(a) && !out.received.some(r => r.from === a)) out.received.push({from: a, fromIs: ESCROWS[a], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
   }
   // a swap's own token legs (the wallet paying the router inside the trade) are the trade, not a separate payment
