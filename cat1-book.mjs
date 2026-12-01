@@ -11,7 +11,7 @@
 export const rawPublic = env => env?.CAT1_RAW_PUBLIC === '1';   // off unless the var says so
 // The worker's own guard on the text it serves from the snapshot (rows, actions): the source name never goes out, whatever
 // copy of the publisher wrote it.
-export const neutral = v => String(v ?? '').replace(/\(HEY (\d{4}-\d{2}-\d{2})\)/g, '(verified update, $1)').replace(/\(HEY\)/g, '(verified updates)').replace(/HEY-verified/g, 'verified').replace(/\bHEY\b/g, 'a verified source');
+export const neutral = v => String(v ?? '').replace(/\(HEY (\d{4}-\d{2}-\d{2})\)/g, '(verified update, $1)').replace(/\(HEY\)/g, '(verified updates)').replace(/HEY-verified/gi, 'verified').replace(/heyresearch(\.xyz)?/gi, 'a verified source').replace(/\bHEY Research\b/gi, 'a verified source').replace(/\$?\bHEY\b/g, 'a verified source');
 export const HELD_LINE = 'Raw decision log held back for now; its hashes stay fixed, so it can be checked byte for byte when it\'s published.';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ADDR = /^0x[0-9a-f]{40}$/i, HEX64 = /^[0-9a-f]{64}$/;
@@ -65,7 +65,7 @@ export function matchRows(s) {
 
 export async function bookSnapshot(env) {
   const s0 = env?.USAGE ? await env.USAGE.get('cat1:book', 'json').catch(() => null) : null;
-  const s = s0 && !rawPublic(env) ? {...s0, open: (s0.open || []).map(p => ({...p, why: neutral(p.why)})), closed: (s0.closed || []).map(p => ({...p, why: neutral(p.why)})), lastActions: (s0.lastActions || []).map(neutral)} : s0;
+  const s = s0 ? {...s0, open: (s0.open || []).map(p => ({...p, why: neutral(p.why)})), closed: (s0.closed || []).map(p => ({...p, why: neutral(p.why)})), lastActions: (s0.lastActions || []).map(neutral)} : s0;
   if (!s || s.cat !== 1 || s.mode !== 'shadow' || typeof s.decisionsJsonl !== 'string') return null;
   const m = matchRows(s);
   return {...s, open: m.open, closed: m.closed, chain: {...(s.chain || {}), verifiedHere: await verifyChain(s.decisionsJsonl), rowsMatched: m.rowsMatched}};

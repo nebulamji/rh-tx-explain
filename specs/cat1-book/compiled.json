@@ -31,11 +31,11 @@
   "object_contract": {
     "object_type": "JazzCat #1's shadow autoportfolio book",
     "current_state": "The book and its decisions journal exist only on the box (cat1/autoportfolio/state).",
-    "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
-    "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+    "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
+    "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
     "invariants": [
       "Read only and labelled SHADOW: nothing was bought, sold or sent.",
-      "The journal is served byte for byte; the page never recomputes from a summary. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+      "The journal is served byte for byte; the page never recomputes from a summary. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "The publisher refuses to publish a chain that doesn't verify.",
       "Until KB lifts the hold on a source name in early lines (laptop 7:08 PM ET 11-30), the raw decision log is not served (no decisions array in book.json, its route answers 404 with the held-back line); it stays on the box unchanged and is verified here on every read; the page shows the rows, actions and chain head with one plain line. the worker var CAT1_RAW_PUBLIC = \"1\" publishes it again and every past hash still verifies.",
       "The worker rewrites any source name in rows and actions itself (defence in depth against an older publisher copy)."
@@ -43,7 +43,7 @@
     "predicates": [
       {
         "id": "B1",
-        "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+        "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label. (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
         "evidence_required": [
           "cat1-book.test.mjs"
         ],
@@ -64,7 +64,7 @@
         "evidence_required": [
           "cat1-book.test.mjs held back case"
         ],
-        "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
+        "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later."
       }
     ]
   },
@@ -76,7 +76,7 @@
   "surfaces": [
     "/cat/1/book",
     "/cat/1/book.json",
-    "/cat/1/book/decisions.jsonl (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
+    "/cat/1/book/decisions.jsonl (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)"
   ],
   "repositories": [
     {
@@ -118,7 +118,7 @@
       "responsibility": "verify the chain, publish the snapshot",
       "inputs": [
         "state/book.json",
-        "state/decisions.jsonl (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
+        "state/decisions.jsonl"
       ],
       "outputs": [
         "KV cat1:book"
@@ -129,7 +129,7 @@
     {
       "id": "book",
       "method": "GET",
-      "path": "/cat/1/book(.json|/decisions.jsonl) (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+      "path": "/cat/1/book(.json|/decisions.jsonl) (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "purpose": "the shadow book",
       "auth": "none (public, read only)"
     }
@@ -248,7 +248,7 @@
     {
       "id": "E3",
       "type": "other",
-      "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+      "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)",
       "pass_condition": "same head as the box",
       "required": true
     }
@@ -290,7 +290,7 @@
   "surfaces_legacy": [
     "/cat/1/book",
     "/cat/1/book.json",
-    "/cat/1/book/decisions.jsonl (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
+    "/cat/1/book/decisions.jsonl (the raw route and array only when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold; the head is always in book.json chain.verifiedHere.head)"
   ],
   "milestones": [
     "M1: Route + tests (quant/cat1-book)",
@@ -298,6 +298,6 @@
     "M3: Deploy and read back"
   ],
   "buildable_shape": "A read-only public page and JSON for JazzCat #1's shadow book with a recomputable decisions chain.",
-  "spec_id": "fsp_0b13f46c75b4171ee3bc",
-  "content_hash": "0b13f46c75b4171ee3bc6c56c6cde8ec94c05a90fbc33fb5c4d3f0b8b3127d4a"
+  "spec_id": "fsp_47922dbc4a6029761ef1",
+  "content_hash": "47922dbc4a6029761ef1281c582bf29e93eaf1c6fddcb88c5f74c08787b47b15"
 }

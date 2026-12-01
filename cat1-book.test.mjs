@@ -66,9 +66,9 @@ test('held back: a raw journal naming a source never reaches the page, book.json
   }
   const raw = ls.join('\n') + '\n';
   // a publisher copy that predates the neutral wording: rows and actions naming the source are rewritten by the worker itself
-  const stale = {USAGE: {get: async () => ({...snap(raw), open: [{...snap(raw).open[0], why: 'entry: shipping (HEY 2026-11-29), 6 h 5%'}], lastActions: ['universe: 144 HEY-verified tokens', 'BUY X: shipping (HEY 2026-11-30)']})}};
+  const stale = {USAGE: {get: async () => ({...snap(raw), open: [{...snap(raw).open[0], why: 'entry: shipping (HEY 2026-11-29), 6 h 5%'}], lastActions: ['universe: 144 HEY-verified tokens', 'BUY X: shipping (HEY 2026-11-30)', 'source: heyresearch.xyz, Hey Research']})}};
   for (const path of ['/cat/1/book', '/cat/1/book.json', '/cat/1/book/decisions.jsonl']) {
-    for (const e of [env(raw), stale]) assert.ok(!(await (await cat1BookRoute(new URL('https://x.test' + path), e)).text()).includes('HEY'), path);
+    for (const e of [env(raw), stale, {...stale, CAT1_RAW_PUBLIC: '1'}]) if (!(e.CAT1_RAW_PUBLIC && path.endsWith('.jsonl'))) assert.ok(!/HEY|heyresearch|Hey Research/i.test((await (await cat1BookRoute(new URL('https://x.test' + path), e)).text()).replace(/"decisions":\[[\s\S]*?\],"raw"/, '')), path);
   }
   // the switch on (when KB lifts the hold): the untouched log byte for byte, the decisions array and the verifier are back
   const on = {...env(raw), CAT1_RAW_PUBLIC: '1'};
