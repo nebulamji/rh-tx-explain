@@ -8,7 +8,9 @@ import {placeFor, checkPlace} from './places.mjs';
 export const ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS njc_cat_actions (tx TEXT NOT NULL, cat INTEGER NOT NULL, kind TEXT NOT NULL, note TEXT, at INTEGER NOT NULL, place TEXT, block INTEGER, facts TEXT, via TEXT NOT NULL DEFAULT 'house', PRIMARY KEY (tx, cat))";
 // Escrows whose payouts into a Cat's wallet count as the Cat being paid (pinned, Robinhood Chain): anything else sent to a
 // wallet proves nothing about the Cat (anyone can send dust), so it is never recorded.
+// Bull moved Robinhood Chain to v5 on 11-30 (GET bull.family/api/v1/trust): agreements 0x68EA…78Ed and escrow 0xb051…f5F9 join v4's.
 export const ESCROWS = {'0x7ab58faae65efcf0037635382caa546eac233da6': 'Bull agreements (escrow release)', '0xd961ca37e339e14e0d3478383a252e218fe7aa4a': 'Bull escrow',
+  '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed': 'Bull agreements (escrow release)', '0xb051549b70da74216468bde2dbcbd0d7d2d5f5f9': 'Bull escrow',
   '0x9b6e579dd876c364bf232d2958d7cc45937809bf': 'qHooks agreements escrow (City Jobs paid in $JAZZ)'};
 // Codex #235 (P1): an event is only evidence when the right contract emitted it in a transaction the right party sent. Any
 // contract can emit a Transfer or Approval naming a Cat's wallet, so:
@@ -36,7 +38,10 @@ export async function grantsOf(db, cat, wallet) {
 }
 export const PAY_TOKENS = new Set(['0x5fc5360d0400a0fd4f2af552add042d716f1d168', '0x1f243c6638a6becd787f326b240227687a3835bc']); // USDG, $JAZZ
 export const BULL_RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392'; // Released(uint256 id, address payee) on Bull agreements
-const BULL_AGREEMENTS = '0x7ab58faae65efcf0037635382caa546eac233da6';
+// Bull v5 pays the payee on release (fork test 11-30: USDG Transfer to the payee + Released, owed 0); when that send fails it
+// emits Owed(address,address,uint256) and the payee claims later. A Released next to an Owed is a credit, not pay: not counted.
+export const BULL_OWED = '0x7db67ca0eaf1eb1df6356349ae960f6d765d6ac9107e8ba57035a12bab0d5290';
+const BULL_AGREEMENTS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed']); // v4, v5
 export const QHOOKS_ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd';
 export const TOPICS = {
   acted: '0x5104d996573e1eabe5f982b036468f6c0d481195080bd24fb8c20291f9284fe1', // CatWalletGuard Acted(bytes32 indexed grantHash, address indexed target, bytes4 selector, uint256 value)
@@ -72,6 +77,7 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
   for (const l of rc.logs || []) { const t = (l.topics || []).map(x => String(x).toLowerCase());
     if (String(l.address).toLowerCase() === GUARD && t[0] === TOPICS.acted && t.length >= 3 && grants?.has(t[1])) { const d = String(l.data || '0x').slice(2);
       (out.acted ||= []).push({grant: t[1], target: addr(t[2]), targetIs: addr(t[2]) === JOB_BOARD ? 'City job board' : (LABELS[addr(t[2])] || null), selector: '0x' + d.slice(0, 8), value: d.length >= 128 ? BigInt('0x' + d.slice(64, 128)).toString() : '0'}); } }
+  const owedBy = new Set((rc.logs || []).filter(l => String(l.topics?.[0] || '').toLowerCase() === BULL_OWED).map(l => String(l.address).toLowerCase()));
   const sentTo = String(rc.to || '').toLowerCase(), viaWallet = sentTo === w || EXECUTORS.has(sentTo) || !!senders?.has(sentTo) || !!out.acted?.length;
   for (const l of rc.logs || []) {
     const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
@@ -82,7 +88,7 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
     else if (viaWallet && t[0] === TOPICS.approval && addr(t[1]) === w) out.approvals.push({token: a, spender: addr(t[2]), spenderIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
     else if (viaWallet && t[0] === TOPICS.transfer && t.length === 3 && addr(t[1]) === w) out.payments.push({token: a, to: addr(t[2]), toIs: LABELS[addr(t[2])] || null, ...amt(words(l.data)[0] ?? 0n, a)});
     else if (t[0] === TOPICS.transfer && t.length === 3 && addr(t[2]) === w && PAY_TOKENS.has(a) && ESCROWS[addr(t[1])]) out.received.push({token: a, from: addr(t[1]), fromIs: ESCROWS[addr(t[1])], ...amt(words(l.data)[0] ?? 0n, a)});
-    else if (a === BULL_AGREEMENTS && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !out.received.some(r => r.from === BULL_AGREEMENTS)) out.received.push({from: BULL_AGREEMENTS, fromIs: ESCROWS[BULL_AGREEMENTS], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
+    else if (BULL_AGREEMENTS.has(a) && t[0] === BULL_RELEASED && t.length >= 3 && addr(t[2]) === w && !owedBy.has(a) && !out.received.some(r => r.from === a)) out.received.push({from: a, fromIs: ESCROWS[a], bullAgreement: words(t[1])[0]?.toString() ?? null, amountRaw: (words(l.data)[0] ?? 0n).toString()});
   }
   // a swap's own token legs (the wallet paying the router inside the trade) are the trade, not a separate payment
   if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER);

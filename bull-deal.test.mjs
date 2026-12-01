@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import worker from './worker.mjs';
 import {bullDealPlan, bullRef, checkDealArgs, encodeCreateAgreement, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
 
 const PAYER = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', PAYEE = '0x505ab3fc875aae304da9468349ffcc8e066c6a30', ARBITER = '0x2222222222222222222222222222222222222222';
-const AGREEMENTS = '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6', USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
+const AGREEMENTS = '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed', V4 = '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6', USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 const hash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
 // Bull's answer, shaped like a live POST /api/v1/agreements (11-26), with real calldata (a live createAgreement's layout).
 const FEE = 29610678795201n, w = n => BigInt(n).toString(16).padStart(64, '0'), aw = a => a.toLowerCase().slice(2).padStart(64, '0');
@@ -153,4 +154,20 @@ test('Codex #256 (round 2): truncated calldata (no signature, or a condition cut
   assert.throws(() => decodeCreateAgreement(cut(4 + 3)), /short|bad offset/, 'cut right after quoteExpiry');
   const noSig = encodeCreateAgreement({payee: PAYEE, asset: USDG, amount: 5_000_000n, expiry: 1800000000, termsHash: hash('x'), conditions: [], fee: FEE, quoteExpiry: 1, sig: '0x'});
   assert.throws(() => decodeCreateAgreement(noSig), /no quote signature/);
+});
+
+// 11-30: Bull moved Robinhood Chain to its v5 agreements contract. A real v5 answer passes the pinned checks; an answer
+// on the old v4 contract is now refused like any other contract.
+test('bull_deal accepts a live Bull v5 plan and refuses the retired v4 contract', async () => {
+  const {checkBullSteps} = await import('./bull-deal.mjs');
+  const live = JSON.parse(readFileSync(new URL('./fixtures/bull-v5-plan-2026-11-30.json', import.meta.url), 'utf8'));
+  const want = {payer: '0x1111111111111111111111111111111111111111', payee: '0x2222222222222222222222222222222222222222', amount: '20', terms: 'test plan only', hours: 72};
+  const now = (live.expiresAt - 72 * 3600) * 1000;
+  assert.equal(checkBullSteps(live, want, now), live);
+  assert.equal(live.agreement.toLowerCase(), AGREEMENTS.toLowerCase());
+  const args = {payer: PAYER, payee: PAYEE, amountUsdg: '5', terms: 'deliver a report'};
+  const onV4 = async (url, init) => { const body = JSON.parse(init.body); const s = steps(body);
+    s[0].transaction.data = '0x095ea7b3' + aw(V4) + w(unitsOf(body.amount)); s[1].transaction.to = V4;
+    return new Response(JSON.stringify({chainId: 4663, agreement: V4, termsHash: hash(body.terms), steps: s}), {headers: {'content-type': 'application/json'}}); };
+  await assert.rejects(bullDealPlan(args, {fetch: onV4}), /does not create the agreement on its agreements contract/);
 });

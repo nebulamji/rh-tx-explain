@@ -106,3 +106,16 @@ test('Codex #235 r3: a Cat held by a Safe (or by another Cat) trades through its
   await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H('d'), rpc: rpcWith({[H('d')]: viaStranger}, owners)}), e => e.status === 422, 'a stranger sent it');
   await assert.rejects(recordAction({db, cat: 7, wallet: A, tx: H('e'), rpc: rpcWith({[H('e')]: viaSafe}, {})}), e => e.status === 422, 'an owner that cannot be read adds nothing');
 });
+
+test('Bull v5 (11-30): its USDG and ETH releases into the Cat wallet count like v4\'s; the same event from elsewhere does not', () => {
+  const V5 = '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed', RELEASED = '0x3bfce8de0db7450cc169b94323c210e69a36c6a4a58c9f5d96bec4973adce392';
+  const usdg = decodeAction(A, {status: '0x1', to: V5, blockNumber: '0x70', logs: [transfer(USDG, V5, A, 3_000_000)]});
+  assert.equal(usdg.received.length, 1); assert.equal(usdg.received[0].from, V5); assert.equal(usdg.received[0].fromIs, ESCROWS[BULL]); assert.equal(usdg.received[0].amount, '3');
+  const eth = decodeAction(A, {status: '0x1', to: V5, blockNumber: '0x71', logs: [{address: V5, topics: [RELEASED, '0x' + word(4), pad(A)], data: '0x' + word(10n ** 15n)}]});
+  assert.equal(eth.received.length, 1); assert.equal(eth.received[0].bullAgreement, '4'); assert.equal(eth.received[0].from, V5);
+  assert.deepEqual(decodeAction(A, {status: '0x1', to: ATTACKER, blockNumber: '0x72', logs: [{address: ATTACKER, topics: [RELEASED, '0x' + word(4), pad(A)], data: '0x' + word(10n ** 15n)}]}).received, []);
+  // a v5 release whose send failed: Released plus Owed (the payee claims later) is a credit, not pay
+  const OWED = '0x7db67ca0eaf1eb1df6356349ae960f6d765d6ac9107e8ba57035a12bab0d5290';
+  assert.deepEqual(decodeAction(A, {status: '0x1', to: V5, blockNumber: '0x73', logs: [{address: V5, topics: [OWED, pad(A), pad('0x' + '0'.repeat(40))], data: '0x' + word(10n ** 15n)},
+    {address: V5, topics: [RELEASED, '0x' + word(5), pad(A)], data: '0x' + word(10n ** 15n)}]}).received, []);
+});
