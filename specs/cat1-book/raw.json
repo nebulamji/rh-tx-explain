@@ -8,18 +8,19 @@
  "object_contract": {
   "object_type": "JazzCat #1's shadow autoportfolio book",
   "current_state": "The book and its decisions journal exist only on the box (cat1/autoportfolio/state).",
-  "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read.",
-  "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash.",
+  "target_state": "Anyone can open /cat/1/book, see every position with its quote and reason, the rules and the live gate, download decisions.jsonl and recompute every sha256; the worker re-verifies the chain on every read. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
+  "object_side_act": "A reader opens the page from KB's post, checks each entry and exit against its decision hash, downloads the journal, runs the five-line verifier and gets the same head hash. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
   "invariants": [
    "Read only and labelled SHADOW: nothing was bought, sold or sent.",
-   "The journal is served byte for byte; the page never recomputes from a summary.",
+   "The journal is served byte for byte; the page never recomputes from a summary. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
    "The publisher refuses to publish a chain that doesn't verify.",
-   "Until KB lifts the hold on a source name in early lines (laptop 7:08 PM ET 11-30), the raw decision log is not served (no decisions array in book.json, its route answers 404 with the held-back line); it stays on the box unchanged and is verified here on every read; the page shows the rows, actions and chain head with one plain line. RAW_PUBLIC = true publishes it again and every past hash still verifies."
+   "Until KB lifts the hold on a source name in early lines (laptop 7:08 PM ET 11-30), the raw decision log is not served (no decisions array in book.json, its route answers 404 with the held-back line); it stays on the box unchanged and is verified here on every read; the page shows the rows, actions and chain head with one plain line. the worker var CAT1_RAW_PUBLIC = \"1\" publishes it again and every past hash still verifies.",
+   "The worker rewrites any source name in rows and actions itself (defence in depth against an older publisher copy)."
   ],
   "predicates": [
    {
     "id": "B1",
-    "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label.",
+    "statement": "Page, JSON and raw journal served; everything escaped; SHADOW label. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
     "evidence_required": [
      "cat1-book.test.mjs"
     ],
@@ -40,7 +41,7 @@
     "evidence_required": [
      "cat1-book.test.mjs held back case"
     ],
-    "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later."
+    "observable_consequence": "The source name in early lines never reaches the public; the log can still be checked byte for byte later. (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
    }
   ]
  },
@@ -52,7 +53,7 @@
  "surfaces": [
   "/cat/1/book",
   "/cat/1/book.json",
-  "/cat/1/book/decisions.jsonl"
+  "/cat/1/book/decisions.jsonl (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
  ],
  "repositories": [
   {
@@ -94,7 +95,7 @@
    "responsibility": "verify the chain, publish the snapshot",
    "inputs": [
     "state/book.json",
-    "state/decisions.jsonl"
+    "state/decisions.jsonl (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)"
    ],
    "outputs": [
     "KV cat1:book"
@@ -105,7 +106,7 @@
   {
    "id": "book",
    "method": "GET",
-   "path": "/cat/1/book(.json|/decisions.jsonl)",
+   "path": "/cat/1/book(.json|/decisions.jsonl) (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
    "purpose": "the shadow book",
    "auth": "none (public, read only)"
   }
@@ -221,7 +222,7 @@
   {
    "id": "E3",
    "type": "live",
-   "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain",
+   "command": "read back /cat/1/book, .json and decisions.jsonl after deploy; recompute the chain (when CAT1_RAW_PUBLIC = \"1\"; held back until KB lifts the hold)",
    "pass_condition": "same head as the box",
    "required": true
   }

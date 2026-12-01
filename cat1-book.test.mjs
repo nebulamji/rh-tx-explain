@@ -65,10 +65,16 @@ test('held back: a raw journal naming a source never reaches the page, book.json
     const hash = crypto.createHash('sha256').update(prev + JSON.stringify(body)).digest('hex'); ls.push(JSON.stringify({...body, prev, hash})); prev = hash;
   }
   const raw = ls.join('\n') + '\n';
+  // a publisher copy that predates the neutral wording: rows and actions naming the source are rewritten by the worker itself
+  const stale = {USAGE: {get: async () => ({...snap(raw), open: [{...snap(raw).open[0], why: 'entry: shipping (HEY 2026-11-29), 6 h 5%'}], lastActions: ['universe: 144 HEY-verified tokens', 'BUY X: shipping (HEY 2026-11-30)']})}};
   for (const path of ['/cat/1/book', '/cat/1/book.json', '/cat/1/book/decisions.jsonl']) {
-    const t = await (await cat1BookRoute(new URL('https://x.test' + path), env(raw))).text();
-    assert.ok(!t.includes('HEY'), path);
+    for (const e of [env(raw), stale]) assert.ok(!(await (await cat1BookRoute(new URL('https://x.test' + path), e)).text()).includes('HEY'), path);
   }
+  // the switch on (when KB lifts the hold): the untouched log byte for byte, the decisions array and the verifier are back
+  const on = {...env(raw), CAT1_RAW_PUBLIC: '1'};
+  assert.equal(await (await cat1BookRoute(new URL('https://x.test/cat/1/book/decisions.jsonl'), on)).text(), raw);
+  assert.equal((await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), on)).json()).decisions.length, 2);
+  assert.match(await (await cat1BookRoute(new URL('https://x.test/cat/1/book'), on)).text(), /import \{createHash\} from 'node:crypto'/);
   const j = await (await cat1BookRoute(new URL('https://x.test/cat/1/book.json'), env(raw))).json();
   assert.equal(j.chain.verifiedHere.ok, true); assert.equal(j.chain.verifiedHere.head, prev, 'the head is public, so the log can be checked when it is published');
 });
