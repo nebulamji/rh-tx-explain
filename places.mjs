@@ -53,7 +53,7 @@ const AT = {
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],
   'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
-  'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'riff'],
+  'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'riff', 'prop_desk_claim'],
   'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check', 'morpho_markets', 'cat_morpho', 'morpho_plan'],
   'holders-hall': ['holder_pass', 'jazz_holders', 'burn_leaders', 'meow_board'],
   'treasury': ['city_economics', 'jazz_fees', 'jazz_flywheel'],
@@ -83,10 +83,10 @@ export function withPlace(result, tool) {
 }
 
 // city_map: every place a tool acts at, what is done there, its tools, and whether the live map draws it yet.
-export function cityMap({place} = {}) {
+export function cityMap({place} = {}, {hidden = new Set()} = {}) {
   const ids = [...new Set([...MAP_PLACES.map(p => p.id), ...TOOL_PLACE.values()])];
   const list = ids.map(id => { const p = MAP_PLACES.find(x => x.id === id);
-    return {id, name: PLACES.get(id), does: p?.does || DESKS.find(d => d.id === id)?.what || '', map: mapIdOf(id), onMap: mapIdOf(id) != null, tools: AT[id] || []}; });
+    return {id, name: PLACES.get(id), does: p?.does || DESKS.find(d => d.id === id)?.what || '', map: mapIdOf(id), onMap: mapIdOf(id) != null, tools: (AT[id] || []).filter(t => !hidden.has(t))}; });
   if (place != null) {
     const q = String(place).trim().toLowerCase().replace(/^the /, '');
     const hit = list.find(p => p.id === q || p.map === q || p.name.toLowerCase().replace(/^the /, '') === q) || list.find(p => q && p.name.toLowerCase().includes(q));
