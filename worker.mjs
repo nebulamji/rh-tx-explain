@@ -2108,6 +2108,13 @@ export function catSelfMcpView(answer) {
 export const legsCacheKey = (n, live) => live?.owner && live.epoch != null ? `https://cat-legs.cache/v2/${n}/${String(live.owner).toLowerCase()}/${live.epoch}` : null;
 // Legs are stored only when they were computed under the same hands as the live read that keyed them.
 export const legsCacheable = (v, live) => !!(v && !v.error && live && String(v.holder || '').toLowerCase() === String(live.owner).toLowerCase() && String(v.ownershipEpoch) === String(live.epoch));
+// The Genesis owner and ownership epoch arrive together. Keep a verified pair available
+// even when the separate cross-chain payout lookup is still pending.
+export function catSelfOwnership(legs, live) {
+  if (!legs?.error && legs?.holder && legs.ownershipEpoch != null)
+    return {holder: legs.holder, ownershipEpoch: legs.ownershipEpoch, houseHeld: legs.houseHeld ?? null};
+  return {holder: live?.owner ?? null, ownershipEpoch: live?.epoch ?? null, houseHeld: null};
+}
 async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
   const n = String(cat ?? '');
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw new Error('cat must be a JazzCat number, 1-5678.');
@@ -2140,7 +2147,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     })().catch(() => {}));
   }
   return {schema: 'njc-cat-self/v1', cat: Number(n),
-    identity: {collection: GENESIS, officialName: named?.name ?? null, displayName: displayName(n, named?.name), wallet: catWalletOf, agent, earlierAgents: EARLIER_AGENTS[n] || [], holder: legs.holder ?? null, ownershipEpoch: legs.ownershipEpoch ?? null, houseHeld: legs.houseHeld ?? null},
+    identity: {collection: GENESIS, officialName: named?.name ?? null, displayName: displayName(n, named?.name), wallet: catWalletOf, agent, earlierAgents: EARLIER_AGENTS[n] || [], ...catSelfOwnership(legs,live)},
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
