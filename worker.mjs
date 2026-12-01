@@ -818,7 +818,7 @@ async function publicLegSnapshot(n, env, ctx) {
   const snapshot = await readSnapshot({key: `cat-legs/${n}/${legScopeKey(scope)}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
     freshFor: 15_000, cachedFor: 120_000, retainIncompleteFor: 20_000,
     validate: value => value?.cat === Number(n) && legsCacheable(value, live) && Array.isArray(value.legs),
-    complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' ||
+    complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' || leg.kind === 'raeto-account' ||
       (leg.catWalletHere != null && leg.catWalletHere !== 'unread' && leg.refusal !== 'Account could not be read on this chain.')),
     read: () => checkedLegRead(n, env, scope, true),
   });
@@ -2151,7 +2151,8 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
   }
   return {schema: 'njc-cat-self/v1', cat: Number(n),
     identity: {collection: GENESIS, officialName: named?.name ?? null, displayName: displayName(n, named?.name), wallet: catWalletOf, agent, earlierAgents: EARLIER_AGENTS[n] || [], ...catSelfOwnership(legs,live)},
-    payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null})),
+    payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null,
+      ...(l.kind === 'raeto-account' ? {kind: l.kind, raetoAccount: l.raeto?.account ?? null, via: 'Raeto Pay only', refusal: l.refusal} : {})})),
     paidIn: RAILS(),
     record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedInUsdg: false})),

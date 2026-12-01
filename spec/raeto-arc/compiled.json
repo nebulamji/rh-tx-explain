@@ -1,0 +1,367 @@
+{
+  "schema": "frontier-build-spec/1.25",
+  "run_id": "njc-raeto-arc-20261201",
+  "status": "compiled",
+  "objective": "Give every JazzCat its Raeto account on Arc the safe way: shown as the Cat's Arc entry in cat_legs and on its record as a Raeto account paid only through Raeto Pay, never as an on-chain Arc address, because a Cat's wallet has no owner on Arc.",
+  "target": {
+    "product": "New Jazz City · Raeto on Arc, slice 2a (the Cat's Arc entry), owner journey, a delta on Explorer fsp_72addf3518c0a0fd4155",
+    "delivery_class": "feature",
+    "runtime": "rh-tx-explain worker (njc-tx-explain): legs.mjs catLegs/bindLeg + worker cat_self/cat_legs snapshot; no new storage, no keys, no chain reads"
+  },
+  "source_prefix": {
+    "through_stage": "F4",
+    "last_terminal_turn": "laptop 7:00 PM ET: owner RAETO ON ARC (KB 7:0x 'HUGE, ship immediately'), Mon Nov 30",
+    "sources": [
+      {
+        "ordinal": 1,
+        "stage": "F5",
+        "session_id": "njc-cat-home-explorer-desk-20261130",
+        "content_hash": "72addf3518c0a0fd4155bcd9bc220174c26af9236cb8e84640b37854614abb3a",
+        "closure_state": "complete"
+      },
+      {
+        "ordinal": 2,
+        "stage": "F0",
+        "session_id": "raeto-on-arc-slice1-20261201",
+        "content_hash": "9f9f369e7f850d48580f33eab2c8fdd7b9ec2178ca72eac9dead83693592fb5b",
+        "closure_state": "complete"
+      },
+      {
+        "ordinal": 3,
+        "stage": "F0",
+        "session_id": "cat-security-model-20261201",
+        "content_hash": "80fe9c8ebf894d413f7b74e68aa2e26d803aa7a9e6bc423b0183c2a55de48365",
+        "closure_state": "complete"
+      }
+    ]
+  },
+  "object_contract": {
+    "object_type": "The Cat's Arc entry in cat_legs: a Raeto account, not a chain leg",
+    "current_state": "The worker knows no Arc at all. Raeto went live on Arc (one account per address, credits in USD, records on Arc), and a holder or partner could assume a Cat's Robinhood Chain wallet address also receives USDC on Arc: it has no code there and no owner, so funds sent there could never be moved.",
+    "target_state": "cat_legs (and cat_self's payTo) list an Arc entry for every Cat: kind raeto-account, chain eip155:5042, account null, payee null, a refusal that names why nothing is sent on chain there, and a raeto block (account = the Cat's wallet address in Raeto's ledger, Raeto Pay only, how it is opened, how it is funded, what its Arc record needs). Arc stays out of EVM / CHAIN_KEYS / LEG_CHAINS, and cat_bind_leg refuses arc.",
+    "object_side_act": "An outside agent reads cat_legs for JazzCat #1 to pay it on Arc: it sees no Arc payee, the reason, and that it pays the Cat's Raeto account through Raeto Pay instead; nobody sends USDC to 0x1479be07e26976fd712db34f7bc1b8ac523f806e on Arc.",
+    "invariants": [
+      "no Arc payee is ever quoted: payee null on Arc in every read, live or cached",
+      "the Cat's address is never presented as an Arc account (account null; the Raeto account sits under raeto)",
+      "Arc is not an EVM leg: not in EVM, CHAIN_KEYS or LEG_CHAINS, so binds and every EVM-iterating tool skip it",
+      "the entry needs no chain or Raeto read: it answers the same when every RPC is down",
+      "Robinhood Chain and other legs are unchanged"
+    ],
+    "predicates": [
+      {
+        "id": "P1",
+        "statement": "No Arc payee and no Arc account is ever quoted for a Cat.",
+        "evidence_required": [
+          "legs.test.mjs: Arc: a Raeto account entry, never an on-chain payee or account"
+        ],
+        "observable_consequence": "cat_legs' Arc entry has payee null and account null."
+      },
+      {
+        "id": "P2",
+        "statement": "Arc is outside the EVM chains and can't be bound.",
+        "evidence_required": [
+          "legs.test.mjs: EVM.arc undefined, CHAIN_KEYS/LEG_CHAINS exclude arc",
+          "legs.test.mjs: Arc cannot be bound as a leg"
+        ],
+        "observable_consequence": "cat_bind_leg {chain:'arc'} is refused with the reason."
+      },
+      {
+        "id": "P3",
+        "statement": "The entry is static: no chain or Raeto read, so it can't fail or mislead when reads fail.",
+        "evidence_required": [
+          "legs.test.mjs: the entry needs no chain read"
+        ],
+        "observable_consequence": "With every RPC down the Arc entry reads the same and the Robinhood Chain leg is unchanged."
+      }
+    ]
+  },
+  "features": [
+    "Every Cat shows its Raeto account on Arc in its payout list, as a Raeto Pay account",
+    "Nobody is ever told to send USDC on Arc to a Cat's wallet address, where it could never be moved",
+    "Binding a payout account on Arc is refused with the reason, so no Cat gets an Arc leg it could never spend from"
+  ],
+  "surfaces": [
+    "MCP cat_legs",
+    "MCP cat_self payTo",
+    "GET /cat/N/legs"
+  ],
+  "repositories": [
+    {
+      "name": "rh-tx-explain",
+      "baseline_commit": "285cea9",
+      "owned_paths": [
+        "legs.mjs",
+        "legs.test.mjs",
+        "worker.mjs (cat_self payTo map, legs snapshot completeness)",
+        "spec/raeto-arc/"
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": "arc-raeto-leg",
+      "kind": "library",
+      "responsibility": "arcRaetoLeg(facts): the static Arc entry; catLegs appends it after the chain-ordered legs; bindLeg refuses arc",
+      "inputs": [
+        "facts.rhWallet"
+      ],
+      "outputs": [
+        "the Arc entry"
+      ]
+    },
+    {
+      "id": "cat-self-payto",
+      "kind": "api",
+      "responsibility": "cat_self payTo carries kind, raetoAccount, via and refusal for the Arc entry",
+      "inputs": [
+        "catLegs output"
+      ],
+      "outputs": [
+        "payTo rows"
+      ]
+    }
+  ],
+  "apis": [
+    {
+      "id": "cat-legs",
+      "method": "MCP",
+      "path": "cat_legs {cat}",
+      "purpose": "A Cat's legs, now with its Arc Raeto entry",
+      "auth": "public read"
+    },
+    {
+      "id": "cat-bind-leg",
+      "method": "MCP",
+      "path": "cat_bind_leg {chain:'arc'}",
+      "purpose": "refused: Arc is not a bindable leg",
+      "auth": "holder signature"
+    }
+  ],
+  "events": [
+    {
+      "name": "none",
+      "producer": "arc-raeto-leg",
+      "consumers": [
+        "none"
+      ],
+      "payload_fields": [
+        "none: a read-only entry"
+      ]
+    }
+  ],
+  "schemas": [
+    {
+      "name": "ArcRaetoEntry",
+      "kind": "object",
+      "fields": [
+        "network",
+        "chain",
+        "kind",
+        "source",
+        "account",
+        "payee",
+        "refusal",
+        "raeto.account",
+        "raeto.rail",
+        "raeto.payVia",
+        "raeto.opens",
+        "raeto.funding",
+        "raeto.record"
+      ]
+    }
+  ],
+  "migrations": [
+    "none"
+  ],
+  "work_graph": [
+    {
+      "id": "W1",
+      "title": "Slice 2a: the Arc Raeto entry in cat_legs and cat_self (this PR)",
+      "depends_on": [],
+      "owned_paths": [
+        "legs.mjs",
+        "legs.test.mjs",
+        "worker.mjs",
+        "spec/raeto-arc/"
+      ],
+      "acceptance": [
+        "legs 12/12, worker suite 1115/1115",
+        "independent review CLEAN",
+        "shell CLEAN"
+      ]
+    },
+    {
+      "id": "W2",
+      "title": "Slice 2b: a Cat opens its Raeto account (holder signs as the Cat; the City holds the key bound to the control fingerprint)",
+      "depends_on": [
+        "W1"
+      ],
+      "owned_paths": [
+        "design only until Raeto answers Q3 and shell reviews key custody"
+      ],
+      "acceptance": [
+        "Raeto's answer on key revocation after a sale",
+        "shell CLEAN on the custody design",
+        "njc_self signing-safety names the new signature",
+        "claude-1 on compute drawing on it"
+      ]
+    },
+    {
+      "id": "W3",
+      "title": "Slice 3: Raeto pay-on-delivery as a third City Jobs escrow; trust_check in send_check",
+      "depends_on": [
+        "W2"
+      ],
+      "owned_paths": [
+        "plans only until Raeto answers Q5 (USDC settlement on Arc, partner ref for the City's fee)"
+      ],
+      "acceptance": [
+        "Raeto's answer on settlement and the City's ref",
+        "shell CLEAN",
+        "KB's go before any funding"
+      ]
+    }
+  ],
+  "agent_graph": [
+    {
+      "id": "journey",
+      "role": "Raeto on Arc owner",
+      "mandate": "Build W1; design W2/W3 against Raeto's answers",
+      "work_units": [
+        "W1"
+      ],
+      "tools": [
+        "rh-tx-explain",
+        "Raeto public API, read-only"
+      ],
+      "forbidden": [
+        "moving money",
+        "signing for holders",
+        "provider names to holders",
+        "an Arc payee at a Cat's address"
+      ]
+    },
+    {
+      "id": "shell",
+      "role": "Security review",
+      "mandate": "the Arc entry can never become a payee; key custody design for W2",
+      "work_units": [
+        "W1"
+      ],
+      "tools": [
+        "review"
+      ],
+      "forbidden": [
+        "approving on KB's behalf"
+      ]
+    },
+    {
+      "id": "laptop",
+      "role": "Operator",
+      "mandate": "the partner DM to Raeto (six questions); money steps",
+      "work_units": [
+        "W2"
+      ],
+      "tools": [
+        "outbound messages"
+      ],
+      "forbidden": [
+        "none beyond the house rules"
+      ]
+    }
+  ],
+  "evaluation_graph": [
+    {
+      "id": "E0",
+      "type": "build",
+      "command": "node --check legs.mjs worker.mjs",
+      "pass_condition": "no errors",
+      "required": true
+    },
+    {
+      "id": "E1",
+      "type": "typecheck",
+      "command": "node --check on every changed .mjs",
+      "pass_condition": "no errors",
+      "required": true
+    },
+    {
+      "id": "E2",
+      "type": "unit",
+      "command": "node --test legs.test.mjs",
+      "pass_condition": "12/12",
+      "required": true
+    },
+    {
+      "id": "E3",
+      "type": "integration",
+      "command": "npm test (worker suite)",
+      "pass_condition": "1115/1115",
+      "required": true
+    },
+    {
+      "id": "E4",
+      "type": "review",
+      "command": "independent Claude /code-review at the exact head (Codex quota out)",
+      "pass_condition": "CLEAN",
+      "required": true
+    },
+    {
+      "id": "E5",
+      "type": "security",
+      "command": "shell review at the exact head",
+      "pass_condition": "CLEAN",
+      "required": true
+    }
+  ],
+  "deployment": {
+    "environment": "njc-tx-explain worker, through pushq and demand",
+    "auth_required": true,
+    "canary": "cat_legs for JazzCat #1 read back live: the Arc entry with payee null",
+    "rollback": "the previous worker version (wrangler rollback)",
+    "held_gates": [
+      "F12 is KB's holds only: posts, money and logins",
+      "shell CLEAN at the merged head"
+    ]
+  },
+  "receipts": [
+    {
+      "event": "live read-back",
+      "evidence": [
+        "cat_legs 1: the Arc entry, payee null",
+        "cat_self 1 payTo: kind raeto-account, via Raeto Pay only",
+        "cat_bind_leg chain arc refused"
+      ]
+    }
+  ],
+  "conveyance": {
+    "inputs": [
+      "Explorer fsp_72addf3518c0a0fd4155",
+      "RAETO-ON-ARC.md",
+      "CAT-SECURITY-MODEL.md"
+    ],
+    "outputs": [
+      "the Arc Raeto entry in cat_legs and cat_self"
+    ],
+    "proof_boundary": "The compiler proves this card; the worker tests prove the entry; the live read-back proves it deployed.",
+    "next_authority": "F6 Greenfield"
+  },
+  "features_legacy": [
+    "Every Cat shows its Raeto account on Arc in its payout list, as a Raeto Pay account",
+    "Nobody is ever told to send USDC on Arc to a Cat's wallet address, where it could never be moved",
+    "Binding a payout account on Arc is refused with the reason, so no Cat gets an Arc leg it could never spend from"
+  ],
+  "surfaces_legacy": [
+    "MCP cat_legs",
+    "MCP cat_self payTo",
+    "GET /cat/N/legs"
+  ],
+  "milestones": [
+    "M1: Slice 2a: the Arc Raeto entry in cat_legs and cat_self (this PR)",
+    "M2: Slice 2b: a Cat opens its Raeto account (holder signs as the Cat; the City holds the key bound to the control fingerprint)",
+    "M3: Slice 3: Raeto pay-on-delivery as a third City Jobs escrow; trust_check in send_check"
+  ],
+  "buildable_shape": "One static entry per Cat in cat_legs: its Raeto account on Arc, paid through Raeto Pay, never an on-chain payee.",
+  "spec_id": "fsp_03f3a035a01bb73e0350",
+  "content_hash": "03f3a035a01bb73e03502c306faeb0eff317ff59033b24952e7852ca7715eb33"
+}
