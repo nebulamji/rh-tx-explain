@@ -524,8 +524,7 @@ test('round 11: quota errors fail over; partial batches are refused; wallet fake
   await partial.ready;
   const FAKE = '0x48309609749d73113a37fbd1da74805b84fe4e26';   // a blocklisted look-alike address
   partial.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 1, cost: 1, symbol: 'USDG'}}})};
-  const pr = await partial.catNow(3);   // the batch is refused; each call is then read on its own, its own answer, never a zero
-  assert.equal(pr.positions.find(x => x.token === 'ETH')?.amount, 1e-18);
+  await assert.rejects(partial.catNow(3), /missing a result/, 'a partial batch is refused, never read as zero (only a revert reads one by one)');
   const h = harness({rpc: (m, p) => (m === 'eth_blockNumber' ? '0x10' : m === 'eth_getBalance' ? '0x0' : m === 'eth_getLogs' ? [] : m === 'eth_call' && p[0].data.startsWith('0x313ce567') ? '0x' + w(6n) : m === 'eth_call' && p[0].to === FAKE ? '0x' + w(5n * 10n ** 6n) : m === 'eth_call' ? '0xzz' : null), dex: () => ({pairs: []})});
   await h.doo.ready;
   h.doo.env.USAGE = {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {[FAKE]: {amount: 5, cost: 1, symbol: 'USDG'}}})};
@@ -616,9 +615,52 @@ test('review at da3d8ba: a repair never moves a dropped pool\'s mark; per-viewer
   h.doo.fetch_ = async () => new Response('{"error":"rate"}', {status: 429});
   await h.doo.resolve();
   assert.equal(h.doo.wanted.get('0x' + '6b'.repeat(20)).retryAt, undefined); assert.ok(h.doo.resolveWait > 0);
-  // trending names at most 5,000 pools; a named pool takes an unnamed one's place, an unnamed one waits
-  h.doo.trend.clear();
-  for (let i = 0; i < 5000; i++) h.doo.trend.set('junk' + i, new Map([[0, [1, 0, null, null]]]));
-  h.doo.count('junk-new', 600, 0, null); assert.ok(!h.doo.trend.has('junk-new'));
-  h.doo.count(P, 600, 5, 1); assert.ok(h.doo.trend.has(P)); assert.equal(h.doo.trend.size, 5000);
+  // trending is bounded in memory: at most 300 unnamed pools (anyone can emit swap-shaped logs), 1,500 named
+  h.doo.trend.clear(); h.doo.trendUnnamed.clear();
+  for (let i = 0; i < 300; i++) h.doo.count('junk' + i, 600, 0, null);
+  h.doo.count('junk-new', 600, 0, null); assert.ok(!h.doo.trend.has('junk-new') && h.doo.trend.size === 300);
+  h.doo.count(P, 600, 5, 1); assert.ok(h.doo.trend.has(P), 'a named pool still counts');
+});
+
+test('review delta at 45e1705: known coins cost nothing, asks are charged only when valid, cached misses and kinds cost no new reads, slots can\'t be held by refreshing, the socket queue is bounded, rate limits never fan out', async () => {
+  const reads = [];
+  const h = harness({rpc: (m, p) => { reads.push(m); return m === 'eth_blockNumber' ? '0x10' : m === 'eth_getLogs' ? [] : m === 'eth_call' ? '0x' : null; }, dex: () => ({pairs: []})});
+  await h.doo.ready;
+  assert.equal(h.doo.known(JAZZ), true); assert.equal(h.doo.known(WETH), true, '$JAZZ and WETH never spend the budget');
+  const MISS = '0x' + '9c'.repeat(20);
+  h.doo.tokenPool.set(MISS, {pool: null, at: Date.UTC(2026, 11, 1, 15)});
+  assert.equal(h.doo.known(MISS), false, 'a cached "no pool" is not known');
+  // an HTTP ask with nothing to look up is refused before it is charged
+  const r = await h.doo.fetch(new Request('https://x.test/charts/candles', {headers: {'cf-connecting-ip': '7.7.7.7'}}));
+  assert.equal(r.status, 400); assert.equal(h.doo.lookups.has('7.7.7.7'), false);
+  // garbage on the socket is refused without a charge
+  const say = [], sub = {ip: '8.8.8.8', pools: new Set(), cats: new Set()};
+  await h.doo.subscribe(sub, ['not-an-address', 'x'.repeat(500)], o => say.push(o));
+  assert.equal(h.doo.lookups.has('8.8.8.8'), false); assert.equal(say.length, 2);
+  // kindOf answers from its cache within the hour
+  const A = '0x' + '3e'.repeat(20);
+  await h.doo.kindOf(A); const n = reads.length; await h.doo.kindOf(A);
+  assert.equal(reads.length, n, 'no new chain reads for the same address');
+  // an IPv6 client is its /64
+  const {clientOf} = await import('./charts-live.mjs').then(m => ({clientOf: m.clientOf ?? null}));
+  if (clientOf) assert.equal(clientOf('2001:db8:1:2:aaaa::1'), clientOf('2001:db8:1:2:bbbb::9'));
+  // slots: one client keeping more than 10 pools protected loses the grace; a pool with unsaved candles is saved, then dropped
+  h.doo.tracked.clear(); h.doo.used.clear(); h.doo.keeper.clear(); h.doo.dirty.clear();
+  for (let i = 0; i < 12; i++) { const p = '0x' + (0x40 + i).toString(16).repeat(20); h.doo.tracked.add(p); h.doo.used.set(p, Date.UTC(2026, 11, 1, 15)); h.doo.keeper.set(p, '1.1.1.1'); }
+  assert.equal(h.doo.makeRoom(), true, 'a client keeping 12 pools does not get to keep them all');
+  h.doo.tracked.clear(); h.doo.keeper.clear();
+  const D = '0x' + '5d'.repeat(20); h.doo.tracked.add(D); h.doo.used.set(D, 0); h.doo.markDirty(D); h.doo.candles.set(D, {});
+  const room = h.doo.makeRoom();
+  assert.ok(room instanceof Promise); assert.equal(await room, true); assert.ok(!h.doo.tracked.has(D) && h.store.has('u:' + D), 'saved first, then dropped');
+  // a rate-limited balance batch is not fanned out into one read per coin
+  let calls = 0;
+  const rl = new ChartsLive({storage: {get: async k => (Array.isArray(k) ? new Map() : undefined), put: async () => {}, getAlarm: async () => 1, setAlarm: async () => {}}, blockConcurrencyWhile: f => f()},
+    {USAGE: {get: async () => ({wallet: '0x' + '12'.repeat(20), asOfBlock: 1, positions: {}})}}, {fetchImpl: async (u, init) => { calls++; const b = JSON.parse(init.body); return Response.json(b.map(c => (c.method === 'eth_blockNumber' ? {jsonrpc: '2.0', id: c.id, result: '0x10'} : {jsonrpc: '2.0', id: c.id, error: {message: 'rate limit exceeded'}}))); }});
+  await rl.ready;
+  await assert.rejects(rl.catNow(3));
+  assert.ok(calls < 12, `a rate limit waits instead of fanning out (${calls} requests)`);
+  // a DexScreener that never answers makes resolve() wait, so live ticks don't stall on it
+  h.doo.wanted.set('0x' + '6c'.repeat(20), {kind: 'v2', n: 1}); h.doo.resolveWait = 0;
+  h.doo.fetch_ = async () => { throw Error('The operation was aborted due to timeout'); };
+  await h.doo.resolve(); assert.ok(h.doo.resolveWait > 0);
 });

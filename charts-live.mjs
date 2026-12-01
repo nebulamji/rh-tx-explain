@@ -70,7 +70,9 @@ const TRADES = 200, TICK = 3000, IDLE = 10 * 60_000, WINDOW = 3000, SELF_BACKFIL
 const MAX_SOCKETS = 500, MAX_TRACKED = 60, PERSIST = 30_000;
 // Per client (by connecting IP): sockets, coins watched across them, and new-coin lookups a minute; and watched coins in all,
 // so live viewers can never hold every slot an HTTP ask needs. Trending names at most TREND_MAX pools.
-const IP_SOCKETS = 4, IP_WATCH = 20, WATCH_MAX = 40, IP_LOOKUPS = 10, ALL_LOOKUPS = 60, TREND_MAX = 5000;
+const IP_SOCKETS = 4, IP_WATCH = 20, WATCH_MAX = 40, IP_LOOKUPS = 10, ALL_LOOKUPS = 60, IP_KEEP = 10, TREND_MAX = 1500, UNNAMED_MAX = 300;
+// A client is its IPv4 address, or its IPv6 /64 (one machine can rotate inside it).
+export const clientOf = ip => { const s = String(ip || 'unknown'); if (!s.includes(':')) return s; const h = s.split('::')[0].split(':'); return h.slice(0, 4).join(':') + '::/64'; };
 const isAddr = s => /^0x[0-9a-f]{40}$/.test(s), isPool = s => isAddr(s) || /^0x[0-9a-f]{64}$/.test(s);
 const hex = n => '0x' + n.toString(16);
 const s256 = w => { const v = BigInt('0x' + w); return v >= 1n << 255n ? v - (1n << 256n) : v; };
@@ -242,7 +244,7 @@ export class ChartsLive {
 
   async load() {
     const st = this.ctx.storage;
-    this.upTo = new Map(); this.lag = new Set(); this.saved = new Set(); this.seedNext = new Map(); this.gen = new Map(); this.lookups = new Map();
+    this.upTo = new Map(); this.lag = new Set(); this.saved = new Set(); this.seedNext = new Map(); this.gen = new Map(); this.lookups = new Map(); this.keeper = new Map(); this.kinds = new Map(); this.trendUnnamed = new Set();
     this.used = new Map(Object.entries((await st.get('used')) || {}));   // when each pool was last asked for: the 6 h keep survives a restart
     this.firstBlock = new Map(Object.entries((await st.get('firstBlock')) || {}));   // where each pool's history starts
     this.tracked = new Set((await st.get('tracked')) || []);   // the first alarm seeds $JAZZ, WETH and the partner coins with history
@@ -319,6 +321,7 @@ export class ChartsLive {
     if (this.wanted.size > 2000) [...this.wanted].sort((a, b) => a[1].n - b[1].n).slice(0, this.wanted.size - 2000).forEach(([k]) => this.wanted.delete(k));
     const oldest = Math.floor(now / 1000) - TREND_BUCKET * TREND_KEEP;
     for (const [k, b] of this.trend) { for (const t of b.keys()) { if (t < oldest) b.delete(t); else break; } if (!b.size) this.trend.delete(k); }
+    for (const k of this.trendUnnamed) { const m = this.meta.get(k); if (!this.trend.has(k) || (m && !m.unknown)) this.trendUnnamed.delete(k); }
     const seen = new Set([...this.trend.keys(), ...this.tracked, ...(this.tracking?.keys() || []), ...Object.keys(KNOWN)]);   // in-flight loads keep their names
     for (const k of this.meta.keys()) if (!seen.has(k)) this.meta.delete(k);
   }
@@ -465,19 +468,25 @@ export class ChartsLive {
   // Full: the least recently asked-for pool that nobody is watching, isn't a seed, has nothing unsaved and has had at least
   // 10 minutes, gives up its slot (its history stays on disk). Watched pools stay, but viewers can watch at most WATCH_MAX
   // coins in all (IP_WATCH per client), so there is always room an ask can displace.
+  // Returns true (a slot is free now), false (none can be freed), or a promise: a pool with unsaved candles is saved first,
+  // then dropped. The 10-minute grace protects at most IP_KEEP pools per client, so refreshing asks can't hold every slot.
   makeRoom() {
     const now = this.now(), watched = new Set([...this.sockets.values()].flatMap(sub => [...sub.pools]));
     const seeds = new Set([JAZZ_POOL, WETH_POOL, ...Object.values(PARTNERS).map(a => this.tokenPool.get(a)?.pool).filter(Boolean)]);
-    const free = [...this.tracked].filter(p => !seeds.has(p) && !watched.has(p) && !this.dirty.has(p) && now - (this.used.get(p) || 0) >= 600_000)
-      .sort((a, b) => (this.used.get(a) || 0) - (this.used.get(b) || 0));
+    const keeps = new Map();
+    for (const p of this.tracked) { const k = this.keeper.get(p); if (k) keeps.set(k, (keeps.get(k) || 0) + 1); }
+    const graced = p => now - (this.used.get(p) || 0) < 600_000 && (keeps.get(this.keeper.get(p)) || 0) <= IP_KEEP;
+    const free = [...this.tracked].filter(p => !seeds.has(p) && !watched.has(p) && !graced(p)).sort((a, b) => (this.dirty.has(a) - this.dirty.has(b)) || (this.used.get(a) || 0) - (this.used.get(b) || 0));
     if (!free.length) return false;
-    this.drop(free[0]);
-    return true;
+    const p = free[0];
+    if (!this.dirty.has(p)) { this.drop(p); return true; }
+    return this.persist(true).then(() => { if (this.dirty.has(p) || !this.tracked.has(p)) return false; this.drop(p); return true; }, () => false);
   }
   // A pool stops being read live: its saved history stays on disk (with its own mark) and comes back on the next ask.
   drop(p) {
     this.tracked.delete(p); this.candles.delete(p); this.trades.delete(p); this.lag.delete(p); this.used.delete(p); this.upTo.delete(p);
     this.gen.set(p, (this.gen.get(p) || 0) + 1);   // a repair in flight for it no longer moves its mark
+    this.keeper.delete(p);
   }
 
   // Pools nobody has asked for in 6 hours stop being read live (their saved history stays and resumes on the next ask).
@@ -577,13 +586,12 @@ export class ChartsLive {
   }
 
   count(pool, t, usd, price) {
-    if (!this.trend.has(pool) && this.trend.size >= TREND_MAX) {
-      // Full: a named pool takes the place of the oldest unnamed one (anyone can emit swap-shaped logs); an unnamed one waits.
-      const m = this.meta.get(pool);
-      if (!m || m.unknown) return;
-      const out = [...this.trend.keys()].find(k => !this.meta.get(k) || this.meta.get(k).unknown);
-      if (!out) return;
-      this.trend.delete(out);
+    if (!this.trend.has(pool)) {
+      // Bounded in memory: anyone can emit swap-shaped logs, so unnamed pools (which trending never shows) get a small
+      // share; named pools (real pairs the index lists) get the rest. A pool past its share waits.
+      const m = this.meta.get(pool), unnamed = !m || m.unknown;
+      if (unnamed ? this.trendUnnamed.size >= UNNAMED_MAX : this.trend.size - this.trendUnnamed.size >= TREND_MAX) return;
+      if (unnamed) this.trendUnnamed.add(pool);
     }
     const b = this.trend.get(pool) || new Map(), k = Math.floor(t / TREND_BUCKET) * TREND_BUCKET;
     const c = b.get(k) || [0, 0, null, null];
@@ -606,7 +614,7 @@ export class ChartsLive {
       const body = r.ok ? await r.json().catch(() => null) : null;
       if (!body || (body.pairs != null && !Array.isArray(body.pairs))) { this.resolveWait = now + 60_000; return; }
       pairs = body.pairs || [];
-    } catch { return; }
+    } catch { this.resolveWait = now + 60_000; return; }   // no answer (a timeout, a reset): wait too, so live ticks never stall on it
     const byId = new Map(pairs.map(p => [String(p.pairAddress).toLowerCase(), p]));
     const need = new Set();
     for (const [p] of todo) { const d = byId.get(p); if (d) { need.add(String(d.baseToken.address).toLowerCase()); need.add(String(d.quoteToken.address).toLowerCase()); } }
@@ -676,11 +684,16 @@ export class ChartsLive {
   // Start building a pool's candles: the box backfill from KV, else the pool's own last 24 h of swaps. The history is
   // built off to the side, caught up to the live cursor, and switched on in one synchronous step, so no live trade is lost
   // or counted twice while it loads.
-  track(pool) {
+  track(pool, ip = null) {
+    if (ip) this.keeper.set(pool, clientOf(ip));   // who keeps it asked for (each client keeps at most IP_KEEP pools protected)
     if (this.tracked.has(pool)) { this.used.set(pool, this.now()); return Promise.resolve(); }
     this.tracking ??= new Map();
     if (!this.tracking.has(pool)) {
-      if (this.tracked.size + this.tracking.size >= MAX_TRACKED && !this.makeRoom()) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
+      if (this.tracked.size + this.tracking.size >= MAX_TRACKED) {
+        const room = this.makeRoom();
+        if (room === false) return Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}));
+        if (room !== true) return room.then(ok => (ok ? this.track(pool, ip) : Promise.reject(Object.assign(Error('too many coins tracked right now; try again shortly'), {status: 503}))));
+      }
       this.tracking.set(pool, this.load1(pool).finally(() => this.tracking.delete(pool)));   // the slot is held while it loads, freed if it fails
     }
     return this.tracking.get(pool);
@@ -740,13 +753,18 @@ export class ChartsLive {
   }
 
   // A coin or pool the object already knows (named, tracked or cached) costs nothing to ask about.
-  known(x) { return !!x && (this.meta.has(x) || this.tracked.has(x) || (this.tokenPool.get(x)?.at > this.now() - 3600_000)); }
+  known(x) {
+    if (!x) return false;
+    if (x === JAZZ || x === WETH || this.meta.has(x) || this.tracked.has(x)) return true;   // poolFor answers $JAZZ and WETH from memory
+    const hit = this.tokenPool.get(x);
+    return !!(hit?.pool && hit.at > this.now() - 3600_000);   // a cached "no pool" is not known: asking again costs a lookup
+  }
   // New-coin lookups reach DexScreener and the chain: at most IP_LOOKUPS a minute per client and ALL_LOOKUPS in all.
   lookup(ip) {
-    const now = this.now(), cut = now - 60_000, take = k => { const a = (this.lookups.get(k) || []).filter(t => t > cut); this.lookups.set(k, a); return a; };
-    const mine = take(ip), all = take('*');
-    if (mine.length >= IP_LOOKUPS || all.length >= ALL_LOOKUPS) return false;
-    mine.push(now); all.push(now);
+    const now = this.now(), cut = now - 60_000, c = clientOf(ip), live = k => (this.lookups.get(k) || []).filter(t => t > cut);
+    const mine = live(c), all = live('*');
+    if (mine.length >= IP_LOOKUPS || all.length >= ALL_LOOKUPS) return false;   // refused: nothing stored for it
+    this.lookups.set(c, [...mine, now]); this.lookups.set('*', [...all, now]);
     if (this.lookups.size > 5000) for (const [k, a] of this.lookups) if (!a.some(t => t > cut)) this.lookups.delete(k);
     return true;
   }
@@ -754,6 +772,13 @@ export class ChartsLive {
   // A pool's Uniswap version, read from chain: a 32-byte id is a v4 pool; a v3 pool answers fee(), a v2 pair getReserves().
   async kindOf(pool) {
     if (/^0x[0-9a-f]{64}$/.test(pool)) return 'v4';
+    const hit = this.kinds?.get(pool);
+    if (hit && hit.at > this.now() - 3600_000) return hit.kind;   // asked again within the hour: no new chain reads
+    const kind = await this.kindOfRead(pool);
+    if (this.kinds) { this.kinds.set(pool, {kind, at: this.now()}); if (this.kinds.size > 2000) this.kinds.delete(this.kinds.keys().next().value); }
+    return kind;
+  }
+  async kindOfRead(pool) {
     // Each probe on its own: the selector a pool doesn't have reverts, and that must not hide the one it does.
     const probe = data => rpcBatch([['eth_call', [{to: pool, data}, 'latest']]], this.fetch_).then(r => r[0], () => null);
     const [fee, res] = await Promise.all([probe('0xddca3f43'), probe('0x0902f1ac')]);
@@ -856,7 +881,7 @@ export class ChartsLive {
       const at = head ? hex(head) : 'latest';
       // One batch; if any call in it fails (a token whose balanceOf reverts), each is read on its own and a failure is that coin unread.
       const calls = [['eth_getBalance', [wallet, at]], ...toks.map(a => ['eth_call', [{to: a, data: '0x70a08231' + padData}, at]])];
-      const res = await rpcBatch(calls, this.fetch_).catch(() => Promise.all(calls.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))));
+      const res = await rpcBatch(calls, this.fetch_).catch(e => (e.final ? Promise.all(calls.map(c => rpcBatch([c], this.fetch_).then(r => r[0], () => null))) : Promise.reject(e)));   // only a revert reads one by one
       if (res[0] == null) throw Object.assign(Error('the wallet could not be read right now'), {status: 503});
       const known = this.decimals || new Map();
       const dec = {[JAZZ]: 18, [USDG]: 6, [WETH]: 18, ...Object.fromEntries([...known]), ...(back.decimals || {})};
@@ -981,11 +1006,12 @@ export class ChartsLive {
       if (token === USDG) return json({error: 'USDG is the unit these charts are priced in'}, 400);
       const tf = q.get('tf') || '5m';
       if (path === '/charts/candles' && !TF[tf]) return json({error: `tf is one of ${Object.keys(TF).join(', ')}`}, 400);
-      const ip = req.headers.get('cf-connecting-ip') || 'unknown';
+      if (!token && !poolQ) return json({error: 'token or pool is needed'}, 400);
+      const ip = req.headers.get('cf-connecting-ip') || 'unknown';   // charged only after the ask is valid, and only for a coin not known yet
       if (!this.known(poolQ || token) && !this.lookup(ip)) return json({error: 'too many new coins looked up; try again in a minute'}, 429);
       const pool = poolQ || (token && await this.poolFor(token));
       if (!pool) return json({error: 'no Robinhood Chain pool against USDG or WETH found for this coin'}, 404);
-      await this.track(pool);
+      await this.track(pool, ip);
       const m = this.meta.get(pool), sd = m && sides(m);
       if (m && !sd) {   // neither side is the real USDG, WETH or ETH: refuse, and say if a side impersonates one
         const fakes = [[m.token0, m.sym0, m.name0], [m.token1, m.sym1, m.name1]].filter(([a, sy, nm]) => lookalike(sy, a, nm)).map(([a, sy]) => ({token: a, symbol: sy}));
@@ -1014,8 +1040,10 @@ export class ChartsLive {
     const watchedBy = who => new Set([...this.sockets.values()].filter(x => who == null || x.ip === who).flatMap(x => [...x.pools]));
     const full = () => (sub.pools.size >= 20 ? 'at most 20 coins a viewer' : watchedBy(sub.ip).size >= IP_WATCH ? `at most ${IP_WATCH} coins watched from one viewer` : null);
     for (const a of list.slice(0, 20)) {
-      const x = String(a).toLowerCase();
+      const x = String(a).toLowerCase().slice(0, 80);
+      if (sub.ws && !this.sockets.has(sub.ws)) return;   // closed while it waited: nothing more for it
       if (full()) { say({type: 'error', subscribe: x, error: full()}); break; }
+      if (!isAddr(x) && !isPool(x)) { say({type: 'error', subscribe: x, error: 'a coin address, a pool address or a v4 pool id'}); continue; }   // never charged
       try {
         if (!this.known(x) && !this.lookup(sub.ip || 'unknown')) { say({type: 'error', subscribe: x, error: 'too many new coins looked up; try again in a minute'}); break; }
         // a coin address, a v2/v3 pool address, or a v4 pool id
@@ -1024,7 +1052,7 @@ export class ChartsLive {
         if (!pool) { say({type: 'error', subscribe: x, error: 'no Robinhood Chain pool against USDG or WETH found for this'}); continue; }
         const all = watchedBy(null);
         if (!all.has(pool) && all.size >= WATCH_MAX) { say({type: 'error', subscribe: x, error: 'too many coins watched live right now; the chart still loads over HTTP'}); continue; }
-        await this.track(pool);
+        await this.track(pool, sub.ip);
         if (full() || (!watchedBy(null).has(pool) && watchedBy(null).size >= WATCH_MAX)) { say({type: 'error', subscribe: x, error: full() || 'too many coins watched live right now'}); break; }
         sub.pools.add(pool);
       } catch (e) { say({type: 'error', subscribe: x, error: String(e.message).slice(0, 120)}); }
@@ -1034,20 +1062,26 @@ export class ChartsLive {
   socket(req) {
     if (req.headers.get('upgrade') !== 'websocket') return json({error: 'this is a WebSocket: connect with Upgrade: websocket'}, 426);
     if (this.sockets.size >= MAX_SOCKETS) return json({error: 'too many viewers right now; try again shortly'}, 503);
-    const ip = req.headers.get('cf-connecting-ip') || 'unknown';
+    const ip = clientOf(req.headers.get('cf-connecting-ip') || 'unknown');
     if ([...this.sockets.values()].filter(x => x.ip === ip).length >= IP_SOCKETS) return json({error: `at most ${IP_SOCKETS} live connections from one viewer`}, 429);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    const sub = {ip, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
+    const sub = {ip, ws: server, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
     const say = o => { try { server.send(JSON.stringify(o)); } catch { this.sockets.delete(server); } };   // a closed socket is dropped, never thrown
-    // One message at a time per socket, so a burst can't pass the limits while earlier ones are still awaiting.
-    sub.queue = Promise.resolve();
-    server.addEventListener('message', ev => { sub.queue = sub.queue.then(() => onMessage(ev)).catch(() => {}); });
-    const onMessage = async ev => {
+    // One message at a time per socket, so a burst can't pass the limits while earlier ones are still awaiting. Each message
+    // is parsed (4,000 characters at most) before it waits, and at most 3 wait: more is refused, never held.
+    sub.queue = Promise.resolve(); sub.waiting = 0;
+    server.addEventListener('message', ev => {
       let m;
       try { m = JSON.parse(String(ev.data).slice(0, 4000)); } catch { return; }
+      if (sub.waiting >= 3) { say({type: 'error', error: 'one message at a time: wait for "subscribed"'}); return; }
+      sub.waiting++;
+      sub.queue = sub.queue.then(() => (this.sockets.has(server) ? onMessage(m) : null)).catch(() => {}).finally(() => { sub.waiting--; });
+    });
+    const onMessage = async m => {
+      if (!m || typeof m !== 'object') return;
       await this.subscribe(sub, Array.isArray(m.subscribe) ? m.subscribe : [], say);
       for (const n of (Array.isArray(m.cats) ? m.cats : []).slice(0, 5)) if (Number.isInteger(n) && n >= 1 && n <= 5678 && sub.cats.size < 5) sub.cats.add(n);   // 5 Cats a viewer
       if (typeof m.trending === 'boolean') sub.trending = m.trending;
