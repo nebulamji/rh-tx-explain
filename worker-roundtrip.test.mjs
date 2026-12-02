@@ -80,3 +80,13 @@ test('StakeKit new setups and stakes stay closed even when a caller passes open=
   params:{name:'stake_kit_tx',arguments:{action:'stake',from:'0x'+'2'.repeat(40),vault:'0x'+'3'.repeat(40),amount:'1000',open:true}}})}),{CITY_WALLET:CITY},{});
  assert.match(JSON.stringify(await m.json()),/not preparing new setups or new stakes/);
 });
+test('$JAZZ stakes stay closed unless the worker env says JAZZ_STAKE_DEPOSITS=on: a caller passing jazzOpen or open is ignored (query or MCP argument)',async()=>{
+ const V='0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d',F='0x'+'2'.repeat(40);
+ for(const env of [{CITY_WALLET:CITY},{CITY_WALLET:CITY,JAZZ_STAKE_DEPOSITS:'true'},{CITY_WALLET:CITY,JAZZ_STAKE_DEPOSITS:'ON'}]){
+  const m=await worker.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:8,method:'tools/call',
+   params:{name:'stake_kit_tx',arguments:{action:'stake',from:F,vault:V,amount:'1000',jazzOpen:true,open:true}}})}),env,{});
+  assert.match(JSON.stringify(await m.json()),/do not prepare new \$JAZZ stakes/);
+  const q=await worker.fetch(new Request(origin+'/stakekit/tx?action=stake&from='+F+'&vault='+V+'&amount=1000&jazzOpen=true&open=true'),env,{});
+  assert.match((await q.json()).error,/do not prepare new \$JAZZ stakes/);
+ }
+});
