@@ -195,3 +195,47 @@ test(`review-2 P2-1: ${N} each of the on-chain data that must NOT block`, () => 
   }
   function q2() { return pick(['"', "'"]); }
 });
+
+// The hash-word skip is scoped to the literal's own statement (advisor on a65f54c): a hash word elsewhere on the line no
+// longer switches the code rule off. And no lookback runs from the line start, so a long minified line stays linear.
+test(`code rule: ${N} each: a key with an unrelated hash word elsewhere on the line still blocks`, () => {
+  for (let i = 0; i < N; i++) {
+    const k = evmKey();
+    hits('script/Deploy.s.sol', `vm.createSelectFork(rpc, blockNumber); vm.startBroadcast(0x${k});`, 'evm-key');
+    hits('main.go', `key, _ := crypto.HexToECDSA("${k}") // block signer`, 'evm-key');
+    hits('bot.ts', `const chainId = 4663; const txOpts = {}; const signer = new Wallet("0x${k}");`, 'evm-key');
+    hits('deploy.config.json', `{"tx": "0x${randomBytes(32).toString('hex')}", "deployer": "0x${k}"}`, 'evm-key');
+  }
+});
+
+test('timing: 1 MB single-line inputs of every shape scan in well under a second', () => {
+  const h = () => randomBytes(32).toString('hex');
+  const shapes = {
+    'logs.min.json': '[' + Array.from({length: 7000}, () => `{"transactionHash":"0x${h()}","owner":"0x${randomBytes(20).toString('hex')}"}`).join(',') + ']',
+    'dump.ts': Array.from({length: 7000}, () => `f(a, "0x${h()}")`).join(' x '),
+    'big.csv': 'tx,payer\n' + Array.from({length: 7000}, () => `0x${h()},0x${randomBytes(20).toString('hex')}`).join('\n'),
+    'one-line.csv': 'tx,payer\n' + Array.from({length: 7000}, () => `0x${h()};0x${randomBytes(20).toString('hex')}`).join(';'),
+    'flags.sh': ' -' + 'a'.repeat(1_000_000) + ' 0x' + h(),
+    'arr.md': 'privateKey: [' + '1, '.repeat(300_000) + '1]',
+  };
+  for (const [path, text] of Object.entries(shapes)) {
+    const t0 = performance.now(); scanFiles([{path, text}]); const ms = performance.now() - t0;
+    assert.ok(ms < 1500, `${path}: ${Math.round(ms)} ms`);
+  }
+});
+
+// Differential vs e6885fe (its own vocabulary): these shapes stayed blocked through the P2-1 narrowing.
+test(`kept from e6885fe: ${N} each: seed/private stems, key-ish CSV headers, seed labels, wallet roles in prose`, () => {
+  for (let i = 0; i < N; i++) {
+    const k = evmKey();
+    hits(pick(['seed.txt', 'my-seed.md', 'seed_backup.txt', 'seed2.json', 'private.txt', 'my-private.md', 'private_backup.txt', 'keys2.json', 'wallets3.txt', 'secrets2.json']), pick([k, '0x' + k]), 'evm-key');
+    hits('out.csv', `${pick(['name', 'note', 'address'])},${pick(['key', 'Key', 'private', 'wallet_key', 'key_hex', 'signing key', 'api_key'])}\nx,0x${k}`, 'evm-key');
+    hits(pick(['notes.md', 'a.txt']), `${pick(['seed', 'Seed', 'SEED', 'seed_hex', 'wallet seed'])}${pick([': ', ' = ', ' ', ':'])}0x${k}`, 'evm-key');
+    hits(pick(['notes.md', 'a.txt', 'README.md', 'NOTES']), `${pick(['wallet', 'owner', 'account', 'operator', 'admin', 'minter', 'relayer', 'keeper'])}${pick([': ', ' = ', ':'])}0x${k}`, 'evm-key');
+  }
+  // and the data around them stays clean
+  clean('notes.md', `seed round tx: 0x${randomBytes(32).toString('hex')}`);
+  clean('notes.md', `owner: 0x${'0'.repeat(24)}${randomBytes(20).toString('hex')}`);
+  clean('pools.csv', 'pool_key,public_key\n' + `0x${randomBytes(32).toString('hex')},0x${randomBytes(32).toString('hex')}`);
+  clean('storage.csv', 'slot,key,value\n' + `0x${randomBytes(32).toString('hex')},0x${randomBytes(32).toString('hex')},1`);
+});
