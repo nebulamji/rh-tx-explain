@@ -246,6 +246,8 @@ test('P1-1: the reservation bounds the prompt at its UTF-8 bytes and the output 
   assert.equal(f.raw.prepare('SELECT over FROM njc_compute_ledger').get().over, 1);
   const i = f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'));
   assert.ok(f.state.calls.slice(i).some(c => c.url.endsWith('/models')), 'the price list is read again right after the over-cap charge (review 58bea1e P3-2)');
+  { const n = f.state.calls.filter(c => c.url.endsWith('/models')).length; await mothPrice('claude-haiku-5.5', f.deps);
+    assert.equal(f.state.calls.filter(c => c.url.endsWith('/models')).length, n, 'the fresh list is cached: the next read uses it (review f3e57e7 P3-2)'); }
   const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
   await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /cost more than the City reserved for it today/);
   f.tick(86400);
@@ -563,6 +565,8 @@ test('a price read in flight when the list is dropped is used but never put back
   const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
   await mothPrice('claude-haiku-5.5', deps);
   assert.equal(models(), before + 1, 'not cached: the next read goes to Moth');
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'a read started after the drop is cached (review f3e57e7 P3-2)');
 });
 
 test('the no-reply over-cap path near the deadline drops the cached price too', async t => {
