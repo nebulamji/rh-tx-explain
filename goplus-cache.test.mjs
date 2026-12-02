@@ -1,0 +1,116 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash, createHmac} from 'node:crypto';
+import {goplusRoute, goplusKv, trimRow, FRESH_MS, MAX_ROWS} from './goplus-cache.mjs';
+import {goplusGate} from './goplus-gate.mjs';
+
+const KEY = 'k'.repeat(40);
+const QHOOKS = '0x20429af7ca3b0ce4d99edbaa0693f26c5df05195';
+const kv = () => {
+  const m = new Map();
+  return {m,
+    get: async (k, o) => { const v = m.get(k) ?? null; return v != null && o?.type === 'json' ? JSON.parse(v) : v; },
+    put: async (k, v, o) => { m.set(k, v); if (o) m.set('__ttl:' + k, o.expirationTtl); },
+    delete: async k => { m.delete(k); },
+    list: async ({prefix, limit}) => ({keys: [...m.keys()].filter(k => k.startsWith(prefix)).slice(0, limit).map(name => ({name}))})};
+};
+const sign = (name, body, ts, key = KEY) => createHmac('sha256', key).update(`${ts}|${name}|${createHash('sha256').update(body).digest('hex')}`).digest('hex');
+const now = () => Date.now();
+const push = (env, obj, {ts = Math.floor(now() / 1000), sig, name = 'goplus-push'} = {}) => {
+  const body = JSON.stringify(obj);
+  return goplusRoute(new Request('https://w/goplus/push', {method: 'POST', body, headers: {'x-index-ts': String(ts), 'x-index-sig': sig ?? sign(name, body, ts)}}), env);
+};
+const wanted = (env, {ts = Math.floor(now() / 1000), sig} = {}) =>
+  goplusRoute(new Request('https://w/goplus/wanted', {headers: {'x-index-ts': String(ts), 'x-index-sig': sig ?? sign('goplus-wanted', '', ts)}}), env);
+// GoPlus' real answer shape (cut): $QHOOKS on Robinhood Chain, read from the box 12-02
+const GOOD = {token_symbol: 'QHOOKS', is_honeypot: '0', buy_tax: '0', sell_tax: '0', transfer_tax: '0', is_open_source: '1', cannot_sell_all: '0',
+  holders: [{address: '0x1111111111111111111111111111111111111111', is_contract: 0, is_locked: 0, tag: 'x', percent: '0.1'}], owner_address: '0xabc', lp_holders: [{a: 1}]};
+const rowOf = (row, checkedAt = new Date().toISOString(), token = QHOOKS, chainId = 4663) => ({chainId, token, checkedAt, row});
+
+test('dark without INDEX_PUSH_KEY: 404 everywhere, nothing stored', async () => {
+  const USAGE = kv();
+  for (const env of [{USAGE}, {USAGE, INDEX_PUSH_KEY: 'short'}]) {
+    assert.equal((await push(env, {v: 1, kind: 'njc-goplus', at: new Date().toISOString(), rows: [rowOf(GOOD)]})).status, 404);
+    assert.equal((await wanted(env)).status, 404);
+  }
+  assert.equal(USAGE.m.size, 0);
+});
+
+test('a signed push stores the trimmed row; a forged or other-name signature is refused', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
+  const p = {v: 1, kind: 'njc-goplus', at: new Date().toISOString(), rows: [rowOf(GOOD)]};
+  assert.equal((await push(env, p, {sig: 'ab'.repeat(32)})).status, 403);
+  assert.equal((await push(env, p, {name: 'goplus-wanted'})).status, 403, "a signature for another route doesn't cross");
+  assert.equal((await push(env, p, {ts: Math.floor(now() / 1000) - 600})).status, 403, 'outside the 5-minute window');
+  const r = await push(env, p);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).stored, 1);
+  const v = JSON.parse(env.USAGE.m.get(`goplus:4663:${QHOOKS}`));
+  assert.equal(v.row.is_honeypot, '0');
+  assert.equal(v.row.owner_address, undefined, 'only the fields the gate reads');
+  assert.equal(v.row.lp_holders, undefined);
+  assert.deepEqual(v.row.holders, [{address: '0x1111111111111111111111111111111111111111', is_contract: 0, is_locked: 0}]);
+  assert.equal(env.USAGE.m.get(`__ttl:goplus:4663:${QHOOKS}`), 86400);
+});
+
+test('rows: older over newer, stale, future, unknown chain, bad token are skipped; too many rows refused', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date().toISOString();
+  const t0 = new Date(now() - 60e3).toISOString(), t1 = new Date(now() - 30e3).toISOString();
+  await push(env, {v: 1, kind: 'njc-goplus', at, rows: [rowOf(GOOD, t1)]});
+  const r = await (await push(env, {v: 1, kind: 'njc-goplus', at, rows: [
+    rowOf({...GOOD, is_honeypot: '1'}, t0), // older than the stored one: a replay can't flip it
+    rowOf(GOOD, new Date(now() - FRESH_MS - 1000).toISOString(), '0x' + '2'.repeat(40)),
+    rowOf(GOOD, new Date(now() + 3600e3).toISOString(), '0x' + '3'.repeat(40)),
+    rowOf(GOOD, at, '0x' + '4'.repeat(40), 999),
+    rowOf(GOOD, at, 'not-a-token'),
+  ]})).json();
+  assert.equal(r.stored, 0);
+  assert.equal(r.skipped.length, 5);
+  assert.equal(JSON.parse(env.USAGE.m.get(`goplus:4663:${QHOOKS}`)).row.is_honeypot, '0');
+  const many = {v: 1, kind: 'njc-goplus', at, rows: Array.from({length: MAX_ROWS + 1}, () => rowOf(GOOD))};
+  assert.equal((await push(env, many)).status, 400);
+  assert.equal((await push(env, {v: 2, kind: 'njc-goplus', at, rows: []})).status, 400);
+});
+
+test('wanted: a gate miss is listed for the box (signed read only), and a push clears it', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
+  const cache = goplusKv(env.USAGE);
+  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache, fetcher: async () => new Response('busy', {status: 429})});
+  assert.equal(g.gate, 'refuse');
+  assert.match(g.goplus.why, /being checked now/);
+  assert.equal(g.goplus.direct, '429', "the worker's own call is on the record");
+  assert.equal((await wanted(env, {sig: 'cd'.repeat(32)})).status, 403);
+  assert.deepEqual((await (await wanted(env)).json()).wanted, [{chainId: 4663, token: QHOOKS}]);
+  assert.equal(env.USAGE.m.get(`__ttl:goplus-want:4663:${QHOOKS}`), 900);
+  await push(env, {v: 1, kind: 'njc-goplus', at: new Date().toISOString(), rows: [rowOf(GOOD)]});
+  assert.deepEqual((await (await wanted(env)).json()).wanted, []);
+});
+
+test('the gate: a fresh cached row passes without calling GoPlus; a stale one is not used', async () => {
+  const USAGE = kv();
+  let calls = 0;
+  const fetcher = async () => { calls++; return new Response('no', {status: 403}); };
+  USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date(now() - 60e3).toISOString(), row: trimRow(GOOD)}));
+  const g = await goplusGate({chainId: 4663, token: QHOOKS.toUpperCase().replace('0X', '0x'), side: 'buy'}, {cache: goplusKv(USAGE), fetcher});
+  assert.equal(g.gate, 'pass');
+  assert.equal(calls, 0, 'no vendor call from the worker');
+  assert.equal(g.goplus.donors.length, 1, "the round trip's donors come from the cached holders");
+  USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date(now() - FRESH_MS - 60e3).toISOString(), row: trimRow(GOOD)}));
+  const s = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE), fetcher});
+  assert.equal(s.gate, 'refuse', 'a 30+ minute old answer is not used');
+  assert.equal(calls, 1);
+});
+
+test('the gate: a cached honeypot is still a refusal; a direct answer is cached; sells never read it', async () => {
+  const USAGE = kv();
+  USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date().toISOString(), row: trimRow({...GOOD, is_honeypot: '1'})}));
+  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE)})).gate, 'refuse');
+  const U2 = kv();
+  const answer = {code: 1, message: 'OK', result: {[QHOOKS]: GOOD}};
+  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(U2), fetcher: async () => new Response(JSON.stringify(answer), {status: 200})});
+  assert.equal(g.gate, 'pass');
+  assert.equal(JSON.parse(U2.m.get(`goplus:4663:${QHOOKS}`)).row.is_honeypot, '0', 'what the worker read is cached for the next buy');
+  let calls = 0;
+  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'sell'}, {cache: goplusKv(kv()), fetcher: async () => { calls++; }})).gate, 'pass');
+  assert.equal(calls, 0);
+});

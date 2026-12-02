@@ -39,21 +39,40 @@ export function goplusVerdict(t) {
 }
 
 // {gate: 'pass' | 'refuse', goplus} for a buy; sells always pass.
-export async function goplusGate({chainId, token, side}, {fetcher = globalThis.fetch, now = Date.now} = {}) {
+// `cache` (goplus-cache.mjs goplusKv): the box reads GoPlus and pushes rows here, because the worker's own call often gets
+// no answer from Cloudflare's egress (4:47 AM ET 12-02). A fresh cached row (<= 30 min) is used first; else the worker
+// tries GoPlus itself (and caches what it gets); else the token is marked wanted, the box checks it within minutes, and
+// the buy is refused for now (still fail closed).
+export async function goplusGate({chainId, token, side}, {fetcher = globalThis.fetch, now = Date.now, cache = null} = {}) {
   const t = String(token || '').toLowerCase(), id = Number(chainId);
   if (String(side || '').toLowerCase() !== 'buy') return {gate: 'pass', goplus: null};
   if (QPROOF_EXEMPT.has(`${id}:${t}`)) return {gate: 'pass', goplus: null};
   const source = 'GoPlus token security (a live read, not a guarantee)';
   if (!GOPLUS_CHAINS.has(id)) return {gate: 'refuse', goplus: {source, why: 'GoPlus does not cover this chain, so a Cat\'s buy is not prepared here'}};
   if (!/^0x[0-9a-f]{40}$/.test(t)) return {gate: 'refuse', goplus: {source, why: 'not a token address'}};
-  let j = null;
-  try { const r = await fetcher(`${GOPLUS}${id}?contract_addresses=${t}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(10_000)}); j = r.ok ? await r.json() : null; } catch { j = null; }
-  const row = j?.code === 1 ? j.result?.[t] : null;
-  if (!row || typeof row !== 'object') return {gate: 'refuse', goplus: {source, why: 'GoPlus did not answer for this token just now (a hard gate: no answer, no buy). Try again in a minute'}};
+  const hit = cache ? await cache.get(id, t).catch(() => null) : null;
+  let row = hit?.row ?? null, checkedAt = hit?.checkedAt ?? null, direct = null; // direct: what the worker's own call got (for the record)
+  if (!row) {
+    let j = null;
+    try {
+      const r = await fetcher(`${GOPLUS}${id}?contract_addresses=${t}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(10_000)});
+      direct = String(r.status);
+      j = r.ok ? await r.json() : null;
+      if (j && j.code !== 1) direct += ` code ${String(j.code).slice(0, 8)}`;
+    } catch (e) { direct = e?.name === 'TimeoutError' ? 'timeout' : 'error'; j = null; }
+    row = j?.code === 1 ? j.result?.[t] : null;
+    if (row && typeof row === 'object') { checkedAt = new Date(now()).toISOString(); if (cache) await cache.put(id, t, row, checkedAt).catch(() => {}); }
+  }
+  if (!row || typeof row !== 'object') {
+    if (cache) await cache.want(id, t).catch(() => {});
+    return {gate: 'refuse', goplus: {source, why: cache
+      ? 'GoPlus has no fresh answer for this token yet; it is being checked now (a hard gate: no answer, no buy). Try again in two minutes'
+      : 'GoPlus did not answer for this token just now (a hard gate: no answer, no buy). Try again in a minute', direct}};
+  }
   const v = goplusVerdict(row);
   // real holders (not contracts, not locked) for the round-trip simulation's test sell (roundtrip.mjs)
   const donors = (Array.isArray(row.holders) ? row.holders : []).filter(h => h && h.is_contract === 0 && !h.is_locked && /^0x[0-9a-fA-F]{40}$/.test(h.address || '')).slice(0, 5).map(h => ({address: h.address.toLowerCase()}));
-  const goplus = {source, checkedAt: new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v, donors};
+  const goplus = {source, checkedAt: checkedAt || new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v, donors};
   return {gate: v.hard.length ? 'refuse' : 'pass', goplus};
 }
 
