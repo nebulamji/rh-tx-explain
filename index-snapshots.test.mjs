@@ -76,3 +76,17 @@ test('a future-dated snapshot is refused (it would wedge the name); headers are 
   assert.equal((await indexRoute(req, env)).status, 403);
   assert.equal(read, false, 'the body was never read');
 });
+
+test('charts backfill: signed, only listed pools, stored at ChartsLive\'s own key, only forward', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, pool = '0xfa8639235a1e5e83447a1debb8f334e6132be1f6fa3b32602fc15ea47e9366a3';
+  const v = (upTo, extra = {}) => ({v: 1, kind: 'njc-charts-backfill', at: new Date().toISOString(), pool, candles: {'1m': [[1, 1, 1, 1, 1, 1, 1]]}, trades: [], upToBlock: upTo, firstBlock: 122806638, ...extra});
+  assert.equal((await push(env, 'charts-backfill/' + pool, v(127_000_000))).status, 200);
+  assert.equal(JSON.parse(env.USAGE.m.get('charts:backfill:' + pool)).upToBlock, 127_000_000);
+  assert.equal((await push(env, 'charts-backfill/' + pool, v(126_000_000))).status, 409, 'never backwards');
+  assert.equal((await push(env, 'charts-backfill/0x' + '11'.repeat(32), {...v(127_000_001), pool: '0x' + '11'.repeat(32)})).status, 404, 'unlisted pool');
+  assert.equal((await push(env, 'charts-backfill/' + pool, v(127_000_002, {pool: '0x' + '22'.repeat(32)}))).status, 400, 'body names another pool');
+  assert.equal((await push(env, 'charts-backfill/' + pool, v(127_000_003, {at: '2099-01-01T00:00:00Z'}))).status, 400);
+  const body = JSON.stringify(v(127_000_004)), ts = Math.floor(Date.now() / 1000);
+  assert.equal((await indexRoute(new Request('https://w/index/charts-backfill/' + pool, {method: 'POST', body, headers: {'x-index-ts': String(ts), 'x-index-sig': sign('census', body, ts)}}), env)).status, 403, 'a signature for another name');
+  assert.equal((await get(env, 'charts-backfill/' + pool)).status, 404, 'never served here');
+});
