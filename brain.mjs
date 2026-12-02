@@ -110,13 +110,67 @@ export async function brainStatus(cat, q, deps) {
 }
 
 /**
- * One turn for a Cat on its brain. args: {messages, maxTokens?, purpose?, ref?}. Slice 1 runs the moth pool here; any other
- * pool returns {pool, handled: false} so the caller keeps its own path.
+ * One turn for a Cat on its brain. args: {messages, maxTokens?, purpose?, ref?}. The moth pool runs here; any other pool
+ * returns {pool, handled: false} so the caller keeps its own path.
  */
 export async function think(cat, args, deps) {
   const b = await brainFor(cat, deps);
   if (b.pool !== 'moth') return {pool: b.pool, model: b.model, handled: false};
   return {...(await mothChat(cat, {...args, model: b.model}, deps)), handled: true};
+}
+
+// POST /cat/N/brain/think: the City's own Talk asks for one turn on the Cat's brain (shell 12:19 AM ET, ruling (c), floor (b)).
+//   - Auth, two parts: the City runtime bearer, and the holder's own live Talk sign-in when the worker can read the session
+//     store (PAIR bound): the site forwards the holder's raw bearer server to server, the worker hashes it itself, and the
+//     session must be a live wallet sign-in whose holder holds this Cat now. Without PAIR, the floor: only a narrow
+//     BRAIN_RUNTIME_SECRET (never the Orbio runtime secret) opens it, and with neither the route is closed.
+//   - Only for the holder and fingerprint the brain row was signed under (brainFor + Rule G), and only the moth pool.
+//   - One Moth call per (holder, Talk id), ever: a repeat returns the stored answer, or 409 while the first still runs.
+// No holder memory or profile reaches Moth (PROFILE_GUIDANCE): the caller sends the record facts only.
+export const THINK_SQL = `CREATE TABLE IF NOT EXISTS njc_brain_think(holder TEXT NOT NULL, id TEXT NOT NULL, cat INTEGER NOT NULL, at INTEGER NOT NULL,
+ state TEXT NOT NULL, body TEXT, PRIMARY KEY(holder, id))`;
+export const THINK_KEEP_S = 2 * 86400;
+const sha256hex = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(x => x.toString(16).padStart(2, '0')).join('');
+export async function liveSignIn(kv, bearer, cat, deps) {
+  const m = /^Bearer\s+(jc_[0-9a-f]{64})\s*$/.exec(String(bearer || ''));
+  if (!m || typeof kv?.get !== 'function') return null;
+  let s = null; try { s = JSON.parse(await kv.get(`sess:${await sha256hex(m[1])}`) || 'null'); } catch { s = null; }
+  if (!s || s.via !== 'sign-in' || !(Date.now() < Number(s.expiresAt)) || !s.cats?.[String(Number(cat))]) return null;
+  const ctl = await controlNow(cat, deps);
+  if (lower(s.holder) !== ctl.owner || lower(s.cats[String(Number(cat))]) !== ctl.fingerprint) return null;
+  return {holder: ctl.owner, fingerprint: ctl.fingerprint};
+}
+export async function brainThink(cat, body, deps, {runtime = false, session = undefined} = {}) {
+  if (!runtime) throw fail('Not available.', 404);
+  const id = String(body?.id ?? '');
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw fail('id is the Talk message id.', 400);
+  await ensure(deps.db);
+  // session: the holder's live sign-in ({holder, fingerprint}), or null when one was required and isn't live; undefined when the
+  // route runs on the floor secret alone (no session store bound).
+  if (session === null) throw fail('Sign in again with the wallet that holds this Cat.', 401);
+  const row = await loadBrain(deps.db, cat), ctl = await controlNow(cat, deps);
+  if (!row || row.pool !== 'moth' || lower(row.holder) !== ctl.owner || lower(row.fingerprint) !== ctl.fingerprint) return {handled: false, pool: row?.pool || 'city'};
+  if (session && (session.holder !== ctl.owner || session.fingerprint !== ctl.fingerprint)) throw fail('Sign in again with the wallet that holds this Cat.', 401);
+  const holder = ctl.owner, now = sec(deps.clock());
+  await deps.db.prepare(THINK_SQL).run();
+  await deps.db.prepare('DELETE FROM njc_brain_think WHERE at<?').bind(now - THINK_KEEP_S).run();
+  const claim = await deps.db.prepare("INSERT OR IGNORE INTO njc_brain_think(holder,id,cat,at,state) VALUES (?,?,?,?,'running')").bind(holder, id, Number(cat), now).run();
+  if (claim?.meta?.changes !== 1) {
+    const old = await deps.db.prepare('SELECT state, body, cat FROM njc_brain_think WHERE holder=? AND id=?').bind(holder, id).first();
+    if (old?.state === 'done' && Number(old.cat) === Number(cat)) return {...JSON.parse(old.body), duplicate: true};
+    throw fail('That message is already being answered.', 409);
+  }
+  let out;
+  try { out = await think(cat, {messages: body?.messages, maxTokens: body?.maxTokens, purpose: 'talk', ref: `talk:${holder}:${id}`}, deps); }
+  catch (e) {
+    // Nothing ran (a refusal before Moth, or one Moth said ran nothing): the id may be used again. Anything that may have run
+    // keeps its claim, so a retry can never make a second Moth call.
+    if (e?.nothingRan || [400, 401, 402, 403, 409, 503].includes(e?.status) && !/If it ran/.test(String(e?.message))) await deps.db.prepare("DELETE FROM njc_brain_think WHERE holder=? AND id=? AND state='running'").bind(holder, id).run();
+    throw e;
+  }
+  const keep = {handled: out.handled, pool: out.pool, model: out.model ?? null, text: out.text ?? null, cost: out.cost ?? null, reserved: out.reserved ?? null, ...(out.overCap ? {overCap: true} : {})};
+  await deps.db.prepare("UPDATE njc_brain_think SET state='done', body=? WHERE holder=? AND id=?").bind(JSON.stringify(keep), holder, id).run();
+  return keep;
 }
 
 /** The Cat's compute receipts for today (UTC) under its current holder and control: one row per turn, every pool. A previous
