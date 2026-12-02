@@ -1,6 +1,6 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED, JAZZ_FEE_NOTE} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -173,4 +173,39 @@ test('one unreadable splitter is reported, never breaks the status of the others
   const r = await stakeKitStatus({rpc});
   assert.equal(r.splitters, 1);
   assert.deepEqual(r.unreadable, [BAD]);
+});
+
+test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true opens it, only for the StakeKit vault; exact approve, then stake, with the fee said', async () => {
+  const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', AMT = 5_000n * 10n ** 18n;
+  const live = ({allowance = 0n, balance = 10n ** 24n, token = JAZZ} = {}) => async calls => calls.map(([, p]) => {
+    const {to, data} = p[0];
+    if (to === STAKE_ROUTER) return '0x' + u(1);                              // isVault: the V3 router registered it
+    if (data.startsWith('0xfc0c546a')) return '0x' + a(token);                // token()
+    if (data.startsWith('0x98807d84') || data.startsWith('0x008cc262')) return '0x' + u(0) + u(0);
+    if (to === JAZZ && data.startsWith('0xdd62ed3e')) return '0x' + u(allowance);
+    if (to === JAZZ && data.startsWith('0x70a08231')) return '0x' + u(balance);
+    return '0x' + u(0);
+  });
+  const noRpc = async () => { throw Error('no read should happen'); };
+  // dark by default, and nothing but a strict true opens it
+  for (const jazzOpen of [undefined, false, 'true', 1, 'on'])
+    await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen}), e => e.message === JAZZ_STAKING_CLOSED);
+  // the retired timed vault stays shut even when open
+  await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: OTHER, vault: JAZZ_TIMED_VAULT, amount: String(AMT), jazzOpen: true}), e => e.message === JAZZ_STAKING_CLOSED);
+  // it opens no other coin's stakes
+  await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000', jazzOpen: true}), e => e.message === STAKEKIT_NEW_CLOSED);
+  // open: approve exactly the amount on $JAZZ to the vault, then stake; even with a large earlier approval (it is replaced)
+  for (const allowance of [0n, 10n ** 30n, AMT]) {
+    const r = await stakeKitTx({rpc: live({allowance}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true});
+    assert.equal(r.transactions.length, 2);
+    assert.deepEqual(r.transactions.map(t => [t.to, t.data, t.value]), [[JAZZ, '0x095ea7b3' + a(JAZZ_DIRECT_VAULT) + u(AMT), '0x0'], [JAZZ_DIRECT_VAULT, '0xa694fc3a' + u(AMT), '0x0']]);
+    assert.ok(r.transactions[1].purpose.includes(JAZZ_FEE_NOTE) && r.fee === JAZZ_FEE_NOTE);
+    assert.equal(r.buy, undefined, 'no buy suggestion next to a $JAZZ stake');
+    for (const t of r.transactions) assert.ok(!/\b(earn\w*|yield\w*|apr|apy|returns?|passive|rebate\w*|profit\w*|interest)\b/i.test(t.purpose), t.purpose);
+  }
+  assert.match(JAZZ_FEE_NOTE, /10%/); assert.match(JAZZ_FEE_NOTE, /9 of those 10 points go to New Jazz City/);
+  // refusals: not enough $JAZZ, a vault that doesn't answer $JAZZ, a zero amount
+  await assert.rejects(stakeKitTx({rpc: live({balance: 1n}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /does not hold that much \$JAZZ/);
+  await assert.rejects(stakeKitTx({rpc: live({token: COIN}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /did not answer with \$JAZZ/);
+  await assert.rejects(stakeKitTx({rpc: live(), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: '0', jazzOpen: true}), /amount/);
 });

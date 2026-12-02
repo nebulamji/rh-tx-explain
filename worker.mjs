@@ -2096,7 +2096,8 @@ const STAKE_KIT_TOOLS = [
       vault: {type: 'string'}, splitter: {type: 'string'}, amount: {type: 'string', description: 'raw units'}}, required: ['action', 'from']}}];
 const stakeKitRpc = calls => rpcBatch(calls, OFFICIAL);
 // `open` is a code-level switch (stakekit.mjs NEW_STAKING_OPEN), never a caller's argument.
-const stakeKitRun = (name, {open, ...a} = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a});
+// open and jazzOpen never come from a caller: $JAZZ stake plans open only with the worker env JAZZ_STAKE_DEPOSITS=on (KB-held, dark).
+const stakeKitRun = (name, {open, jazzOpen, ...a} = {}, env = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a, jazzOpen: env?.JAZZ_STAKE_DEPOSITS === 'on'});
 
 // Meow board: posts about $JAZZ / New Jazz City (meows) scored on reach, each account's share of the week's fee-funded pot,
 // paid to the wallet the account linked; a linked $JAZZ holder gets a higher daily meow limit by tier.
@@ -3336,7 +3337,7 @@ async function routeRequest(req, env, ctx) {
         payment: {network: row.network, tx: row.pay_tx, payer: row.payer}}); } }
     if (url.pathname.startsWith('/stakekit/') && req.method === 'GET') {
       const name = {'/stakekit/setup': 'stake_kit_setup', '/stakekit/status': 'stake_kit_status', '/stakekit/tx': 'stake_kit_tx'}[url.pathname];
-      if (name) { count(env, ctx, name); try { const a = Object.fromEntries(url.searchParams); if (a.holderBps) a.holderBps = Number(a.holderBps); return json(await stakeKitRun(name, a)); } catch (e) { return json({error: e.message, execution: false}, /could not|right now/.test(e.message) ? 503 : 400); } }
+      if (name) { count(env, ctx, name); try { const a = Object.fromEntries(url.searchParams); if (a.holderBps) a.holderBps = Number(a.holderBps); return json(await stakeKitRun(name, a, env)); } catch (e) { return json({error: e.message, execution: false}, /could not|right now/.test(e.message) ? 503 : 400); } }
     }
     if ((url.pathname === '/meows' || url.pathname === '/yaps') && req.method === 'GET') { count(env, ctx, 'meows'); const b = await meowBoard(env, ctx), h = (url.searchParams.get('handle') || '').replace(/^@/, '').toLowerCase(); return json(h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b); }
     if (url.pathname === '/holder-pass' && req.method === 'GET') { count(env, ctx, 'holder-pass'); try { return json(await holderPassFor(env, ctx, url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
@@ -3919,7 +3920,7 @@ async function routeRequest(req, env, ctx) {
       } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
     }
     if (m.method === 'tools/call' && STAKE_KIT_TOOLS.some(t => t.name === m.params?.name)) {
-      try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
+      try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}, env); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); }
     }
     if (m.method === 'tools/call' && m.params?.name === BANDSTAND_TOOL.name) {

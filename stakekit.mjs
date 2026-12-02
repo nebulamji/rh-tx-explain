@@ -181,6 +181,13 @@ const COOLDOWN_S = 7 * 86400;
 // TimedStakeVault v1 is retired (11-24): it had 0 positions, its epoch roll can pay a base unit more than it queued, and it
 // has no owner or pause, so these tools never build a deposit into it.
 export const JAZZ_STAKING_CLOSED = "New Jazz City's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
+// KB-held (11-24): these tools prepare no new $JAZZ stake. A dark path (journey 12-02) opens only when the caller passes
+// jazzOpen, which the worker sets from its env JAZZ_STAKE_DEPOSITS === 'on' and never from a tool argument. It is flipped on KB's
+// word, the same day the public disclosure ("Our tools do not facilitate staking deposits") changes. It serves only the
+// StakeKit vault (never the retired timed vault), approves exactly the amount (an earlier approval to the vault is replaced,
+// never reused), then stakes, and says the vault's fee in the step text.
+const JAZZ_TOKEN = '0x1f243c6638a6becd787f326b240227687a3835bc';
+export const JAZZ_FEE_NOTE = 'The vault keeps 10% of what reaches stakers as its fee before anything streams: 9 of those 10 points go to New Jazz City, 1 is held for the vault\'s developer.';
 const isoS = s => s ? new Date(Number(s) * 1000).toISOString() : null;
 const uintArray = r => { const w = words(r); if (!w || w.length < 2) return null; const n = Number(w[1]); return w.length >= 2 + n ? w.slice(2, 2 + n) : null; };
 
@@ -216,10 +223,11 @@ async function timedTx({rpc, action, from, position}) {
   return {schema: 'njc-stakekit-tx/v1', action, coin, vault: V, positions, transactions, execution: false};
 }
 
-export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId, open = NEW_STAKING_OPEN}) {
+export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId, open = NEW_STAKING_OPEN, jazzOpen = false}) {
   if (!isAddr(from)) throw Error('from must be the 0x wallet that will sign.');
-  if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake') throw Error(JAZZ_STAKING_CLOSED);
-  if (action === 'stake' && !open) throw Error(STAKEKIT_NEW_CLOSED);
+  const jazzStake = action === 'stake' && isAddr(vault) && low(vault) === JAZZ_DIRECT_VAULT && jazzOpen === true;
+  if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake' && !jazzStake) throw Error(JAZZ_STAKING_CLOSED);
+  if (action === 'stake' && !open && !jazzStake) throw Error(STAKEKIT_NEW_CLOSED);
   if (isAddr(vault) && low(vault) === JAZZ_TIMED_VAULT) return timedTx({rpc, action, from, position: positionId});
   if (action === 'harvest') {
     if (!isAddr(splitter)) throw Error('harvest needs splitter.');
@@ -244,12 +252,19 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
     if (!/^[0-9]+$/.test(String(amount || '')) || BigInt(amount) === 0n) throw Error('amount is raw units of the coin.');
     if (action === 'stake') {
       const [al, bal] = await rpc([call(coin, S.allowance + aw(from) + aw(vault)), call(coin, S.balanceOf + aw(from))]);
+      if (jazzStake) {
+        if (coin !== JAZZ_TOKEN) throw Error('The $JAZZ staking vault did not answer with $JAZZ. Nothing was prepared.');
+        if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much $JAZZ.');
+        transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount of $JAZZ to the staking vault (an earlier approval to it is replaced)'));
+        transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake $JAZZ. No lockup: unstake any time. What reaches stakers streams over a day. ' + JAZZ_FEE_NOTE));
+      } else {
       if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much of the coin. Buy it through qhooks_trade first.');
       if ((words(al)?.[0] ?? 0n) < BigInt(amount)) transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount to the staking vault'));
       transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake. No lockup: unstake any time. Payouts stream over a day.'));
+      }
     } else transactions.push(tx(from, vault, S.unstake + uw(amount), 'Unstake; rewards earned so far stay claimable'));
   } else if (action === 'claim') transactions.push(tx(from, vault, S.claim, 'Claim what you have earned, in the coin and its pair'));
   else if (action === 'exit') transactions.push(tx(from, vault, S.exit, 'Unstake everything and claim'));
   else throw Error('action is one of harvest, stake, unstake, claim, exit, claim_builder.');
-  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: low(vault), position, transactions, ...(action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
+  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: low(vault), position, transactions, ...(jazzStake ? {fee: JAZZ_FEE_NOTE} : action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
 }
