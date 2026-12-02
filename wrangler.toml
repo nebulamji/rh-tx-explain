@@ -62,3 +62,12 @@ class_name = "ChartsLive"
 [[migrations]]
 tag = "charts-live-v1"
 new_sqlite_classes = ["ChartsLive"]
+
+# Live Hyperliquid perps (perps-live.mjs): one upstream WebSocket, fanned out to viewers. Read only; dark until PERPS_LIVE = on.
+[[durable_objects.bindings]]
+name = "PERPS_HUB"
+class_name = "PerpsLive"
+
+[[migrations]]
+tag = "perps-live-v1"
+new_sqlite_classes = ["PerpsLive"]

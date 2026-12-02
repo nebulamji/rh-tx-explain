@@ -113,6 +113,7 @@ export {CityLive} from './city-live.mjs';
 import {chartsRoute} from './charts-live.mjs';
 import {paperRecord, guardControlOf} from './autoportfolio-read.mjs';
 export {ChartsLive} from './charts-live.mjs';
+export {PerpsLive} from './perps-live.mjs';
 import {postCallout, grantCallouts, feed as calloutFeed, board as calloutBoard, scorePending as scoreCallouts, CALLOUTS_SQL} from './callout-book.mjs';
 import {bandAction, bandsRead, paperRead, datasetJsonl} from './callout-bands.mjs';
 import {gatherWork} from './work-sources.mjs';
@@ -3057,6 +3058,12 @@ async function routeRequest(req, env, ctx) {
     }
     const url = new URL(req.url);
     if (url.pathname.startsWith('/_city-live/')) return cityLiveSwitch(req, env);
+    // Live Hyperliquid perps (perps-live.mjs, Programmable Wallets S1): one upstream WebSocket in one Durable Object, fanned
+    // out to viewers; candle history. Dark until PERPS_LIVE = on.
+    if (url.pathname === '/perps/live' || url.pathname === '/perps/candles') {
+      if (env.PERPS_LIVE !== 'on' || !env.PERPS_HUB) return json({error: 'Live perps are not open yet.'}, 404);
+      return env.PERPS_HUB.get(env.PERPS_HUB.idFromName('hl')).fetch(req);
+    }
     // Live charts (KB 1:37–1:44 PM ET 11-30): candles, trades, trending and Cat wallets, read live from Robinhood Chain (charts-live.mjs).
     if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
     if (url.pathname.startsWith('/growth/')) {
