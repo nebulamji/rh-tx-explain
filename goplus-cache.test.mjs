@@ -75,7 +75,7 @@ test('rows: older over newer, stale, future, unknown chain, bad token are skippe
 
 test('wanted: a gate miss is listed for the box (signed read only), and a push clears it', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
-  const cache = goplusKv(env.USAGE);
+  const cache = goplusKv(env.USAGE, {secret: KEY});
   const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache, fetcher: async () => new Response('busy', {status: 429})});
   assert.equal(g.gate, 'refuse');
   assert.match(g.goplus.why, /being checked now/);
@@ -85,7 +85,7 @@ test('wanted: a gate miss is listed for the box (signed read only), and a push c
   assert.equal(env.USAGE.m.get(`__ttl:goplus-want:4663:${QHOOKS}`), WANT_TTL, 'a waiting want is kept an hour');
   let puts = 0;
   const counted = {...env.USAGE, put: async (k, v, o) => { puts++; return env.USAGE.put(k, v, o); }};
-  await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(counted), fetcher: async () => new Response('busy', {status: 429})});
+  await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(counted, {secret: KEY}), fetcher: async () => new Response('busy', {status: 429})});
   assert.equal(puts, 0, 'a token already wanted is not written again (shell P3-1)');
   await push(env, {v: 1, kind: 'njc-goplus', at: new Date().toISOString(), rows: [rowOf(GOOD)]});
   assert.deepEqual((await (await wanted(env)).json()).wanted, []);
@@ -96,12 +96,12 @@ test('the gate: a fresh cached row passes without calling GoPlus; a stale one is
   let calls = 0;
   const fetcher = async () => { calls++; return new Response('no', {status: 403}); };
   USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date(now() - 60e3).toISOString(), row: trimRow(GOOD)}));
-  const g = await goplusGate({chainId: 4663, token: QHOOKS.toUpperCase().replace('0X', '0x'), side: 'buy'}, {cache: goplusKv(USAGE), fetcher});
+  const g = await goplusGate({chainId: 4663, token: QHOOKS.toUpperCase().replace('0X', '0x'), side: 'buy'}, {cache: goplusKv(USAGE, {secret: KEY}), fetcher});
   assert.equal(g.gate, 'pass');
   assert.equal(calls, 0, 'no vendor call from the worker');
   assert.equal(g.goplus.donors.length, 1, "the round trip's donors come from the cached holders");
   USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date(now() - FRESH_MS - 60e3).toISOString(), row: trimRow(GOOD)}));
-  const s = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE), fetcher});
+  const s = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE, {secret: KEY}), fetcher});
   assert.equal(s.gate, 'refuse', 'a 30+ minute old answer is not used');
   assert.equal(calls, 1);
 });
@@ -109,21 +109,21 @@ test('the gate: a fresh cached row passes without calling GoPlus; a stale one is
 test('the gate: a cached honeypot is still a refusal; a direct answer is cached; sells never read it', async () => {
   const USAGE = kv();
   USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date().toISOString(), row: trimRow({...GOOD, is_honeypot: '1'})}));
-  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE)})).gate, 'refuse');
+  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE, {secret: KEY})})).gate, 'refuse');
   const U2 = kv();
   const answer = {code: 1, message: 'OK', result: {[QHOOKS]: GOOD}};
-  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(U2), fetcher: async () => new Response(JSON.stringify(answer), {status: 200})});
+  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(U2, {secret: KEY}), fetcher: async () => new Response(JSON.stringify(answer), {status: 200})});
   assert.equal(g.gate, 'pass');
   assert.equal(JSON.parse(U2.m.get(`goplus:4663:${QHOOKS}`)).row.is_honeypot, '0', 'what the worker read is cached for the next buy');
   let calls = 0;
-  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'sell'}, {cache: goplusKv(kv()), fetcher: async () => { calls++; }})).gate, 'pass');
+  assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'sell'}, {cache: goplusKv(kv(), {secret: KEY}), fetcher: async () => { calls++; }})).gate, 'pass');
   assert.equal(calls, 0);
 });
 
 test('review-2 P2: wants are listed oldest first, a none push clears them, and the gate then answers unknown without re-wanting', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
   let t = 1_000_000_000_000;
-  const cache = goplusKv(env.USAGE, {now: () => t});
+  const cache = goplusKv(env.USAGE, {now: () => t, secret: KEY});
   const fail = async () => new Response('busy', {status: 429});
   await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache, fetcher: fail}); // the real want, first
   const junk = Array.from({length: 30}, (_, i) => '0x' + (i + 1).toString(16).padStart(40, '0'));
@@ -145,7 +145,7 @@ test('review-2 P2: wants are listed oldest first, a none push clears them, and t
 
 test('review-2 P2: at most MAX_NEW_WANTS new wants per 15 minutes in all', async () => {
   const {MAX_NEW_WANTS} = await import('./goplus-cache.mjs');
-  const USAGE = kv(), cache = goplusKv(USAGE, {now: () => 5e12});
+  const USAGE = kv(), cache = goplusKv(USAGE, {now: () => 5e12, secret: KEY});
   for (let i = 0; i < MAX_NEW_WANTS + 25; i++) await cache.want(1, '0x' + (i + 1).toString(16).padStart(40, '0'));
   assert.equal([...USAGE.m.keys()].filter(k => k.startsWith('goplus-want:')).length, MAX_NEW_WANTS);
 });
@@ -157,7 +157,7 @@ test('review-2 P3-1: boolean flags are kept (as "1"), so a cached row refuses li
     assert.equal(r[f], '1', f);
     const USAGE = kv();
     USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date().toISOString(), row: r}));
-    assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE)})).gate, 'refuse', f);
+    assert.equal((await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE, {secret: KEY})})).gate, 'refuse', f);
   }
   assert.equal(trimRow({...GOOD, is_honeypot: false}).is_honeypot, '0');
   assert.equal(trimRow({...GOOD, fake_token: {value: 1}}).fake_token.value, '1');
@@ -166,17 +166,30 @@ test('review-2 P3-1: boolean flags are kept (as "1"), so a cached row refuses li
 test('review-2 P3-3: a cached answer says its age in the safety line', async () => {
   const USAGE = kv();
   USAGE.m.set(`goplus:4663:${QHOOKS}`, JSON.stringify({checkedAt: new Date().toISOString(), row: trimRow(GOOD)}));
-  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE)});
+  const g = await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(USAGE, {secret: KEY})});
   assert.match(g.goplus.source, /checked by GoPlus in the last 30 minutes/);
 });
 
 test('review-2 5:28 P2: each caller has its own want budget; the caller is stored only as a hash', async () => {
   const USAGE = kv();
-  const a = goplusKv(USAGE, {now: () => 6e12, caller: '203.0.113.7'}), b = goplusKv(USAGE, {now: () => 6e12, caller: '198.51.100.9'});
+  const a = goplusKv(USAGE, {now: () => 6e12, caller: '203.0.113.7', secret: KEY}), b = goplusKv(USAGE, {now: () => 6e12, caller: '198.51.100.9', secret: KEY});
   for (let i = 0; i < 50; i++) await a.want(4663, '0x' + (i + 1).toString(16).padStart(40, '0'));
   await b.want(4663, QHOOKS);
   const wants = [...USAGE.m.keys()].filter(k => k.startsWith('goplus-want:'));
   assert.equal(wants.length, PER_CALLER_WANTS + 1, 'caller A got its 10; caller B still got its want in');
   assert.ok(wants.includes(`goplus-want:4663:${QHOOKS}`));
   assert.ok(![...USAGE.m.keys(), ...USAGE.m.values()].some(x => String(x).includes('203.0.113.7')), 'no raw address stored');
+});
+
+test('no push secret, no wants: the cache is dark, and the caller key is an HMAC (not a reversible hash)', async () => {
+  const USAGE = kv();
+  await goplusKv(USAGE).want(4663, QHOOKS);
+  await goplusKv(USAGE, {secret: 'short'}).want(4663, QHOOKS);
+  assert.equal(USAGE.m.size, 0);
+  const U2 = kv();
+  await goplusKv(U2, {caller: '203.0.113.7', secret: KEY}).want(4663, QHOOKS);
+  const ck = [...U2.m.keys()].find(k => k.startsWith('goplus-want-c:')).split(':')[1];
+  const plain = createHash('sha256').update('goplus-caller:203.0.113.7').digest('hex').slice(0, 24);
+  assert.notEqual(ck, plain);
+  assert.equal(ck, createHmac('sha256', KEY).update('goplus-caller|203.0.113.7').digest('hex').slice(0, 24));
 });

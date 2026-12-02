@@ -48,10 +48,15 @@ export function trimRow(row) {
 
 /// The cache as the gate uses it: get() a fresh row (or null), unknown() = the box found no GoPlus row for it in the last
 /// 15 minutes, want() a token for the box's next pass, put() a row the worker itself read (when its own call did answer).
-const callerKey = async c => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('goplus-caller:' + String(c))))]
-  .slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+// The caller's budget key: an HMAC under the worker's push secret, never a plain hash (an IPv4 hash is reversible by brute
+// force; review-2's R10 lesson, 5:41 AM ET).
+async function callerKey(secret, c) {
+  const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(secret), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  return [...new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode('goplus-caller|' + String(c))))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
-export function goplusKv(kv, {now = Date.now, caller = null} = {}) {
+/// secret: the worker's INDEX_PUSH_KEY. Without it (32+ characters) the box can't push, so no want is recorded at all.
+export function goplusKv(kv, {now = Date.now, caller = null, secret = null} = {}) {
   if (!kv?.get) return null;
   return {
     async get(id, t) {
@@ -64,10 +69,11 @@ export function goplusKv(kv, {now = Date.now, caller = null} = {}) {
     // One write per token while it waits (shell P3-1), none for a token the box just found unknown, PER_CALLER_WANTS new
     // wants per caller per 15 minutes, MAX_NEW_WANTS in all. The want time rides as metadata: the box serves oldest first.
     async want(id, t) {
+      if (typeof secret !== 'string' || secret.length < 32) return;
       if (await kv.get(wantKey(id, t)).catch(() => null) || await kv.get(noneKey(id, t)).catch(() => null)) return;
       const win = Math.floor(now() / 900e3);
       if (caller != null) {
-        const ck = `goplus-want-c:${await callerKey(caller)}:${win}`, c = Number(await kv.get(ck).catch(() => null)) || 0;
+        const ck = `goplus-want-c:${await callerKey(secret, caller)}:${win}`, c = Number(await kv.get(ck).catch(() => null)) || 0;
         if (c >= PER_CALLER_WANTS) return;
         await kv.put(ck, String(c + 1), {expirationTtl: 1800}).catch(() => {});
       }

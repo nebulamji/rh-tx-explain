@@ -2587,7 +2587,7 @@ async function qhooksTrade(a, referrer, ctx = {}) {
   if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
     'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
   // R1 (KB 12-02): GoPlus as a hard gate on every buy (RugCheck on Solana); fail closed. Sells are never gated.
-  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller})});
+  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller, secret: HOLDER_ENV?.INDEX_PUSH_KEY})});
   const safety = g.goplus ?? g.rugcheck ?? null;
   if (g.gate === 'refuse') return onboardingError(chain === 'solana' ? `RugCheck: ${safety?.hard?.length ? safety.hard.join('; ') : safety?.why}. No buy plan was prepared.` : goplusRefusalText(safety),
     'Check the token and choose a different token for the buy.', {refused: chain === 'solana' ? 'rugcheck' : 'goplus', [chain === 'solana' ? 'rugcheck' : 'goplus']: scrubDeep(safety)});
