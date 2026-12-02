@@ -52,7 +52,7 @@ function rhFetch({catWallet = false} = {}) {
     })), {status: 200});
   };
 }
-const base = {name: 'Jazz Cat', symbol: 'JAZZCAT', logo: 'https://w.example/coins/jazzcat.jpg', twitter: 'https://x.com/JAZZCAT1_NFA'};
+const base = {name: 'Downbeat', symbol: 'MEOW', logo: 'https://w.example/coins/jazzcat.jpg', twitter: 'https://x.com/JAZZCAT1_NFA'};   // not JAZZCAT: the copycat guard refuses it (shell 1:10 AM ET 12-02)
 
 test('pons_launch: plain wallet sends launchToken with the fee; a Cat wallet is the deployer through execute(); $JAZZ refused until approved', async () => {
   const eoa = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
