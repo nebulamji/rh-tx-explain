@@ -150,3 +150,13 @@ test('usdg: one wallet\'s rows; an unlisted wallet answers listed false; the who
   for (const rows of [[{...r0, dir: 'sideways'}], [{...r0, amount: '1e6'}], [{...r0, amount: '0.0000001'}], [{...r0, to: UP}], [{...r0, block: 102}], [{...r0, txFrom: 'nope'}]])
     assert.equal((await push(env, 'usdg', usdgSnap(t(0.5), 101, rows))).status, 400, JSON.stringify(rows[0]).slice(0, 80));
 });
+
+test('season lanesOn: carried to the public read; only known lanes, no repeats', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
+  assert.equal((await push(env, 'season', season(t(9), 300, {lanesOn: ['paid_job', 'bribe']}))).status, 400);
+  assert.equal((await push(env, 'season', season(t(8), 300, {lanesOn: ['paid_job', 'paid_job']}))).status, 400);
+  assert.equal((await push(env, 'season', season(t(7), 300, {lanesOn: ['paid_job', 'cat_call', 'first_act']}))).status, 200);
+  assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, ['paid_job', 'cat_call', 'first_act']);
+  assert.equal((await push(env, 'season', season(t(6), 301))).status, 200, 'an older box without lanesOn still pushes');
+  assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, []);
+});

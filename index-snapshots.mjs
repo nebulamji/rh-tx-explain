@@ -33,6 +33,7 @@ export function seasonOk(v) {
   if (!Number.isSafeInteger(v?.asOfBlock) || v.asOfBlock <= 0 || !v.season || typeof v.season.name !== 'string') return false;
   if (!Array.isArray(v.board) || v.board.length > 10 || !v.holders || typeof v.holders !== 'object' || Array.isArray(v.holders)) return false;
   if (/"(why_zero|cluster)"\s*:/.test(JSON.stringify(v))) return false;
+  if (v.lanesOn != null && !(Array.isArray(v.lanesOn) && v.lanesOn.every(l => SEASON_LANES.includes(l)) && new Set(v.lanesOn).size === v.lanesOn.length)) return false;
   const lanesOk = l => l && SEASON_LANES.every(k => pts(l[k]));
   if (!v.board.every(p => /^0x[0-9a-f]{40}$/.test(p.holder) && pts(p.capped_total) && lanesOk(p.lanes) && (p.cat == null || (Number.isSafeInteger(p.cat) && p.cat >= 0 && p.cat <= 5678)))) return false;
   for (let i = 1; i < v.board.length; i++) if (v.board[i - 1].capped_total < v.board[i].capped_total) return false;
@@ -90,7 +91,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if ((rest === 'season' || sh) && req.method === 'GET') {
     const v = await read(env, 'season', now());
     if (!v) return out({error: 'not published yet'}, 404);
-    const head = {v: 1, kind: 'njc-season', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock, season: v.season};
+    const head = {v: 1, kind: 'njc-season', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock, season: v.season, lanesOn: v.lanesOn ?? []};
     if (sh) {
       const h = sh[1].toLowerCase(), x = v.holders[h];
       return out({...head, holder: h, total: x?.total ?? 0, capped_total: x?.capped_total ?? 0, lanes: x?.lanes ?? ZERO_LANES, acts: x?.acts ?? []}, 200, {'cache-control': 'public, max-age=30'});
