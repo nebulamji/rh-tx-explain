@@ -243,7 +243,7 @@ test('P1-1: the reservation bounds the prompt at its UTF-8 bytes and the output 
   f.state.chat.charged = '9000000';
   const r = await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps);
   assert.equal(r.overCap, true);
-  assert.equal(f.raw.prepare('SELECT over FROM njc_compute_log').get().over, 1);
+  assert.equal(f.raw.prepare('SELECT over FROM njc_compute_ledger').get().over, 1);
   const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
   await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /cost more than the City reserved for it today/);
   f.tick(86400);
@@ -323,4 +323,15 @@ test('review c1c8b84: a disconnect between a connect\'s claim and its save never
   const again = await mothDisconnect(12, {at: t3, signature: f.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: t3}))}, f.deps);
   assert.equal(again.deleted, false); assert.match(again.next, /^The City held no key for this Cat\./);
   await assert.rejects(setBrain(12, {pool: 'orbio', model: 'acme~x/model', at: f.at(), signature: 'x'}, f.deps), /needs a model id/, 'no ~ in a signed text');
+});
+
+test('review fa731d9 P3-T1: a connect and a disconnect signed at the same second never both win', async t => {
+  const f = fixture(t);
+  await f.connect(KEY); f.tick(5);
+  const t1 = f.at(), digest = await keyDigest(KEY2);
+  const conn = {key: KEY2, at: t1, signature: f.sign(HOLDER, connectMessage({cat: 12, fingerprint: FP1, holder: HOLDER, at: t1, digest}))};
+  const disc = {at: t1, signature: f.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: t1}))};
+  assert.equal((await mothDisconnect(12, disc, f.deps)).deleted, true);
+  await assert.rejects(mothConnect(12, conn, f.deps), /newer Moth/);
+  assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM njc_moth_keys').get().n, 0, 'no key held after the disconnect');
 });

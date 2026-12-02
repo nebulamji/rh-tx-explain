@@ -13,10 +13,11 @@
 //   - Moth's account read is the whole account's: only balance_usd is kept, and only for the signer.
 // Spending: every call is reserved first against the holder's own signed daily cap for the Cat (spend-ledger.mjs, kind
 // "compute"; no signed cap, no Moth call at all), on a strict upper bound of its tokens: the prompt at one token per UTF-8
-// byte plus 8 a message (no tokenizer makes more tokens than bytes; review c1c8b84 P2-R1), and the output at the largest of
+// byte plus 8 a message (review c1c8b84 P2-R1; a tokenizer that NFKC-expands rare characters could pass it, and the over-cap
+// pause below covers that), and the output at the largest of
 // max_tokens, the model's published min_output_tokens and 8,192, at Moth's listed price read within the last 5 minutes, plus 10%. It settles at what Moth
 // says it charged (moth-charged-micros). Moth has no max_cost, so the reservation bounds each call as far as the price list
-// holds: a charge above it is recorded as an over-cap event (njc_compute_log.over = 1), the price list is read again, and the
+// holds: a charge above it is recorded as an over-cap event (njc_compute_ledger.over = 1), the price list is read again, and the
 // Cat's next Moth turn is refused until the holder's day turns over. The holder's own cap on the key in Moth Console stays
 // the last backstop.
 import {siweText, NEVER} from './siwe-text.mjs';
@@ -32,10 +33,10 @@ export const KEYS_SQL = `CREATE TABLE IF NOT EXISTS njc_moth_keys(cat INTEGER PR
  epoch TEXT NOT NULL, kid TEXT NOT NULL, sealed TEXT NOT NULL, last4 TEXT NOT NULL, at INTEGER NOT NULL)`;
 export const META_SQL = 'CREATE TABLE IF NOT EXISTS njc_moth_meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)';
 // One row per turn, every pool (brain.mjs writes the others): a receipt, never a budget (the budget is spend-ledger.mjs).
-export const LOG_SQL = `CREATE TABLE IF NOT EXISTS njc_compute_log(seq INTEGER PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
+export const LOG_SQL = `CREATE TABLE IF NOT EXISTS njc_compute_ledger(seq INTEGER PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
  fingerprint TEXT NOT NULL, at INTEGER NOT NULL, pool TEXT NOT NULL, model TEXT NOT NULL, purpose TEXT NOT NULL, ref TEXT NOT NULL,
  prompt_tokens INTEGER, completion_tokens INTEGER, reserved INTEGER NOT NULL, cost INTEGER, spend_seq INTEGER, ok INTEGER, request TEXT, over INTEGER)`;
-export const LOG_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_compute_log_cat ON njc_compute_log(cat, at)';
+export const LOG_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_compute_ledger_cat ON njc_compute_ledger(cat, at)';
 const ROLES = new Set(['system', 'user', 'assistant']);
 // A Moth model id (claude-sonnet-5.5): no slash. brain.mjs validates the moth pool with this same pattern.
 export const MODEL_ID = /^[a-z0-9][a-z0-9._:-]{1,80}$/i;
@@ -92,7 +93,7 @@ const ready = new WeakSet(); // the tables, once per isolate and database (revie
 async function ensure(db) {
   if (ready.has(db)) return;
   await db.prepare(KEYS_SQL).run(); await db.prepare(META_SQL).run(); await db.prepare(LOG_SQL).run(); await db.prepare(LOG_INDEX_SQL).run();
-  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); }
+  try { await db.prepare('ALTER TABLE njc_compute_ledger ADD COLUMN over INTEGER').run(); }
   catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; } // already there; anything else retries next call
   ready.add(db);
 }
@@ -160,14 +161,16 @@ export async function mothConnect(cat, body, deps) {
   if (!check.ok || check.balance == null) throw fail('Moth could not check the key just now. Nothing was saved; try again shortly.', 503);
   const sealed = await sealKey(key, {cat, fingerprint: ctl.fingerprint}, cfg);
   // The time claim and the save in one batch (review c1c8b84 P3-R2): the key is written only if this signature is the newest
-  // connect or disconnect for the Cat, so a disconnect that lands between them can never leave this key in place.
+  // connect or disconnect for the Cat, so a disconnect that lands between them can never leave this key in place. changes() = 1:
+  // only if this connect's own claim moved the mark, so a connect and a disconnect signed at the same second never both win
+  // (review fa731d9 P3-T1).
   let saved;
   try {
     [, saved] = await deps.db.batch([
       deps.db.prepare(`INSERT INTO njc_moth_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(excluded.v AS INTEGER) > CAST(njc_moth_meta.v AS INTEGER)`)
         .bind(`at:${Number(cat)}`, String(t)),
       deps.db.prepare(`INSERT INTO njc_moth_keys(cat,holder,fingerprint,epoch,kid,sealed,last4,at)
-        SELECT ?,?,?,?,?,?,?,? WHERE (SELECT v FROM njc_moth_meta WHERE k=?) = ?
+        SELECT ?,?,?,?,?,?,?,? WHERE changes() = 1 AND (SELECT v FROM njc_moth_meta WHERE k=?) = ?
         ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder, fingerprint=excluded.fingerprint, epoch=excluded.epoch, kid=excluded.kid,
         sealed=excluded.sealed, last4=excluded.last4, at=excluded.at WHERE excluded.at > njc_moth_keys.at`)
         .bind(Number(cat), ctl.owner, ctl.fingerprint, ctl.epoch, cfg.kid, sealed, key.slice(-4), t, `at:${Number(cat)}`, String(t))]);
@@ -275,7 +278,7 @@ export async function mothChat(cat, args, deps) {
   const live = await liveMoth(cat, deps);
   if (!live.row) throw fail(live.ended || `JazzCat #${cat} has no Moth key connected. Its holder connects one in Explorer's Brain panel.`, live.ended ? 401 : 409);
   const day = now - (now % 86400);
-  const over = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_log WHERE cat=? AND holder=? AND fingerprint=? AND at>=? AND over=1')
+  const over = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_ledger WHERE cat=? AND holder=? AND fingerprint=? AND at>=? AND over=1')
     .bind(Number(cat), lower(live.row.holder), lower(live.row.fingerprint), day).first();
   if (Number(over?.n) > 0) throw fail(`A Moth turn for JazzCat #${cat} cost more than the City reserved for it today, so its Moth turns pause until the City's day turns over at 7 PM ET (8 PM during daylight time); nothing was spent.`, 402);
   const price = await mothPrice(model, deps);
@@ -283,11 +286,11 @@ export async function mothChat(cat, args, deps) {
   const reserved = reserveFor(price, messages, maxTokens), ctl = {holder: live.row.holder, fingerprint: live.row.fingerprint};
   const hold = await reserveSpend(deps.db, {cat, ctl, kind: 'compute', ref, micro: reserved, now});
   if (hold.refused) throw fail(hold.refused + ' Nothing was spent.', 402);
-  const log = await deps.db.prepare('INSERT INTO njc_compute_log(cat,holder,fingerprint,at,pool,model,purpose,ref,reserved,spend_seq) VALUES (?,?,?,?,?,?,?,?,?,?)')
+  const log = await deps.db.prepare('INSERT INTO njc_compute_ledger(cat,holder,fingerprint,at,pool,model,purpose,ref,reserved,spend_seq) VALUES (?,?,?,?,?,?,?,?,?,?)')
     .bind(Number(cat), lower(live.row.holder), lower(live.row.fingerprint), now, 'moth', model, purpose, ref, reserved, hold.seq).run();
   const logSeq = Number(log?.meta?.last_row_id);
   const done = (ok, cost, extra = {}) => Promise.all([settleSpend(deps.db, hold.seq, {ok, micro: cost}),
-    deps.db.prepare('UPDATE njc_compute_log SET ok=?, cost=?, prompt_tokens=?, completion_tokens=?, request=?, over=? WHERE seq=?')
+    deps.db.prepare('UPDATE njc_compute_ledger SET ok=?, cost=?, prompt_tokens=?, completion_tokens=?, request=?, over=? WHERE seq=?')
       .bind(ok ? 1 : 0, ok ? (cost ?? reserved) : 0, extra.pt ?? null, extra.ct ?? null, extra.req ?? null, ok && cost != null && cost > reserved ? 1 : 0, logSeq).run()]);
   let key;
   try { key = await openKey(live.row.sealed, live.row, cfg); } catch (e) { await done(false, 0); throw e; }

@@ -5,7 +5,7 @@
 //   - The setting is the holder's signed choice of pool and model, bound to the Cat's control fingerprint, ownership epoch and
 //     holder (Standard No. 1, Rule G): a sale or buy-back drops it, and the Cat goes back to the City pool.
 //   - One budget: every pool's spend reserves against the holder's own signed daily cap for the Cat (spend-ledger.mjs). One
-//     receipt log: njc_compute_log, a row per turn (pool, model, tokens, cost).
+//     receipt log: njc_compute_ledger, a row per turn (pool, model, tokens, cost).
 // Slice 1 (dark, behind env CAT_BRAIN=on): the setting, the status, and think() for the moth pool. The other pools keep their
 // own callers until the next slice moves them here.
 import {siweText, NEVER} from './siwe-text.mjs';
@@ -34,7 +34,7 @@ async function ensure(db) {
   if (!db?.prepare) throw fail('The Cat Brain is not available right now.', 503); // review 3558216 P3-3
   if (ready.has(db)) return;
   await db.prepare(BRAIN_SQL).run(); await db.prepare(LOG_SQL).run(); await db.prepare(LOG_INDEX_SQL).run();
-  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); }
+  try { await db.prepare('ALTER TABLE njc_compute_ledger ADD COLUMN over INTEGER').run(); }
   catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; } // already there
   ready.add(db);
 }
@@ -125,7 +125,7 @@ export async function computeLog(cat, deps, {limit = 50} = {}) {
   await ensure(deps.db);
   const ctl = await controlNow(cat, deps);
   const day = sec(deps.clock()); const since = day - (day % 86400);
-  const {results} = await deps.db.prepare('SELECT at,pool,model,purpose,prompt_tokens,completion_tokens,reserved,cost,ok,over FROM njc_compute_log WHERE cat=? AND holder=? AND fingerprint=? AND at>=? ORDER BY seq DESC LIMIT ?')
+  const {results} = await deps.db.prepare('SELECT at,pool,model,purpose,prompt_tokens,completion_tokens,reserved,cost,ok,over FROM njc_compute_ledger WHERE cat=? AND holder=? AND fingerprint=? AND at>=? ORDER BY seq DESC LIMIT ?')
     .bind(Number(cat), ctl.owner, ctl.fingerprint, since, Math.min(200, Math.max(1, limit))).all();
   return results || [];
 }
