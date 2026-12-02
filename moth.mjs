@@ -216,11 +216,13 @@ export async function mothRead(cat, body, deps) {
   return {schema: 'njc-cat-moth/v1', cat: Number(cat), connected: true, keyEndsWith: live.row.last4, balanceUsd: b.balance == null ? null : usd(b.balance)};
 }
 
-// Moth's price list (public GET /v1/models), kept PRICE_TTL_S (5 minutes) per fetcher. Only chat models that are available.
-const prices = new WeakMap();
+// Moth's price list (public GET /v1/models), kept PRICE_TTL_S (5 minutes) per fetcher (in the worker: one per isolate). Only
+// chat models that are available. drops: a list read before a drop is never put back into the cache (review 58bea1e P3-1c).
+const prices = new WeakMap(), drops = new WeakMap();
+export const dropPrices = fetcher => { prices.delete(fetcher); drops.set(fetcher, (drops.get(fetcher) || 0) + 1); };
 export async function mothPrice(model, deps, {fresh = false} = {}) {
   if (typeof model !== 'string' || !MODEL_ID.test(model)) return null;
-  const now = sec(deps.clock()), hit = prices.get(deps.fetcher);
+  const now = sec(deps.clock()), hit = prices.get(deps.fetcher), gen = drops.get(deps.fetcher) || 0;
   let list = hit && !fresh && now - hit.at < PRICE_TTL_S ? hit.list : null;
   if (!list) {
     const r = await mothCall(deps, '/models', {}, CHECK_MS);
@@ -231,7 +233,7 @@ export async function mothPrice(model, deps, {fresh = false} = {}) {
       const minOut = Number.isSafeInteger(m?.min_output_tokens) && m.min_output_tokens > 0 ? m.min_output_tokens : null;
       if (m?.modality === 'chat' && m?.status === 'available' && typeof m.id === 'string' && Number.isFinite(i) && Number.isFinite(o) && i >= 0 && o >= 0) list.set(m.id, {inUsd: i, outUsd: o, minOut});
     }
-    prices.set(deps.fetcher, {at: now, list});
+    if ((drops.get(deps.fetcher) || 0) === gen) prices.set(deps.fetcher, {at: now, list}); // dropped meanwhile: used, not cached
   }
   return list.get(model) ?? null;
 }
@@ -270,11 +272,13 @@ function refusal(cat, status) {
  * model, cost (micro-USD or null), usage}. Every call is reserved against the Cat's signed daily cap first; it settles at what
  * Moth charged (or stays at the reservation when Moth didn't say). The key never appears in what this returns or throws.
  */
-// After an over-cap answer the price list is read again: now, when the caller's deadline leaves room for it (review 0512a92
-// P3-1), or else the cached list is dropped, so the next turn (any Cat's) reads Moth's prices fresh instead of reserving
-// against the old ones for up to 5 minutes (review 9cd83d2 P3-2). The over-cap pause is recorded either way.
+// After an over-cap answer the cached price list is dropped first, then read again when the caller's deadline leaves room
+// (review 0512a92 P3-1). So the next turn on this isolate reads Moth's prices fresh, even when that read fails or is skipped,
+// instead of reserving against the old ones for up to 5 minutes (reviews 9cd83d2 P3-2, 58bea1e P3-1b). Other isolates keep
+// their own lists until their 5 minutes run out (each Cat overshoots at most once a day: its over-cap pause). The over-cap
+// pause is recorded either way.
 const room = deps => !deps.deadline || deps.deadline - deps.clock() > CHECK_MS + 1_000;
-const refreshPrice = async (model, deps) => { if (room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); else prices.delete(deps.fetcher); };
+const refreshPrice = async (model, deps) => { dropPrices(deps.fetcher); if (room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); };
 export async function mothChat(cat, args, deps) {
   const cfg = configured(deps), now = sec(deps.clock());
   const messages = messagesOf(args?.messages), model = String(args?.model || '');

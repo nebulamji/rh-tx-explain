@@ -244,6 +244,8 @@ test('P1-1: the reservation bounds the prompt at its UTF-8 bytes and the output 
   const r = await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps);
   assert.equal(r.overCap, true);
   assert.equal(f.raw.prepare('SELECT over FROM njc_compute_ledger').get().over, 1);
+  const i = f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'));
+  assert.ok(f.state.calls.slice(i).some(c => c.url.endsWith('/models')), 'the price list is read again right after the over-cap charge (review 58bea1e P3-2)');
   const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
   await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /cost more than the City reserved for it today/);
   f.tick(86400);
@@ -530,4 +532,49 @@ test('w8 + P3-2: an over-cap answer near the deadline skips the fresh price read
   const before = models();
   await mothPrice('claude-haiku-5.5', deps);
   assert.equal(models(), before + 1, 'the cached price was dropped: the next read goes to Moth');
+});
+
+// Review 58bea1e P3-1b/c and P3-2: drop first (a failed fresh read keeps nothing), a read in flight during a drop is not cached,
+// and the no-reply over-cap path drops too.
+import {dropPrices} from './moth.mjs';
+test('a failed fresh read after an over-cap answer keeps no stale list: the next read goes to Moth', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999';
+  const fetcher = async (url, init) => { const r = await f.deps.fetcher(url, init); if (String(url).endsWith('/chat/completions')) f.state.models = false; return r; };
+  const deps = {...f.deps, fetcher};
+  await brainThink(12, {id: 'msg-8000-abcd', messages: ask}, deps, {runtime: true});
+  f.state.models = true;
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'the failed refresh left no cached list behind');
+});
+
+test('a price read in flight when the list is dropped is used but never put back into the cache', async t => {
+  const f = fixture(t);
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const fetcher = async (url, init) => { if (String(url).endsWith('/models')) await gate; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  const inFlight = mothPrice('claude-haiku-5.5', deps);
+  dropPrices(fetcher);
+  release();
+  assert.ok((await inFlight)?.outUsd > 0, 'the caller still gets its price');
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'not cached: the next read goes to Moth');
+});
+
+test('the no-reply over-cap path near the deadline drops the cached price too', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999'; f.state.chat.text = null; // Moth billed far above the reservation and sent no reply
+  const fetcher = async (url, init) => { if (String(url).endsWith('/chat/completions')) f.state.clock += 15_000; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  await assert.rejects(brainThink(12, {id: 'msg-8100-abcd', messages: ask, budgetMs: 20_000}, deps, {runtime: true}), /If it ran/);
+  const afterChat = f.state.calls.slice(f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'))).filter(c => c.url.endsWith('/models')).length;
+  assert.equal(afterChat, 0, 'about 5 s left: no fresh read inside the turn');
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'dropped: the next read goes to Moth');
 });
