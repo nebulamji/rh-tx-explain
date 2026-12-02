@@ -8,14 +8,23 @@
 //   reconnects with backoff and subscribes again, and closes the upstream 30 s after the last viewer leaves.
 // - Out to viewers: {type: "perps", feed, coin, data}. Trades carry only price, size, side and time (Hyperliquid's trade
 //   messages name both wallets; we pass on no addresses). The book is cut to 20 levels a side.
-// - GET /perps/candles?coin&interval&limit: history for the chart (Hyperliquid's candleSnapshot), cached 10 s per key.
+// - GET /perps/candles?coin&interval&limit: history for the chart (Hyperliquid's candleSnapshot). One read per (coin,
+//   interval) every 10 s at most, shared by every viewer and sliced to `limit` (review-2 12:28 P2: a key with limit in it
+//   let anyone turn each request into a Hyperliquid call). Upstream reads are budgeted per address (IPv6 per /64) and in
+//   all, with a reserve for the default coins; over budget, the last copy is served marked stale, or a 503.
+// - Availability (shell 12:29): an address opens at most 8 new upstream subscriptions a minute, and 12 of the 60 upstream
+//   subscriptions are kept for the default coins, so a few addresses can't take the charts from everyone else.
 // Read only: public market data. Holds no keys, moves nothing, signs nothing. Chart data, not copy: no price or returns talk.
+
+import {clientOf} from './charts-live.mjs';   // one address per IPv4, one per IPv6 /64
 
 export const HL_WS = 'wss://api.hyperliquid.xyz/ws', HL_INFO = 'https://api.hyperliquid.xyz/info';
 export const INTERVALS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const IV_MS = {'1m': 60e3, '5m': 300e3, '15m': 900e3, '1h': 3600e3, '4h': 14400e3, '1d': 86400e3};
-export const LIMITS = {sockets: 500, perIp: 4, coins: 4, feeds: 8, upstream: 60, book: 20, candles: 500, msgChars: 2000};
-const PING_MS = 50_000, IDLE_CLOSE_MS = 30_000, META_TTL = 600_000, CANDLE_TTL = 10_000;
+export const LIMITS = {sockets: 500, perIp: 4, coins: 4, feeds: 8, upstream: 60, upstreamReserved: 12, newKeysPerIp: 8, book: 20, candles: 500, msgChars: 2000,
+  candleReadsPerIp: 8, candleReads: 30, candleReadsReserved: 10};
+export const DEFAULT_COINS = new Set(['BTC', 'ETH', 'HYPE']);
+const PING_MS = 50_000, IDLE_CLOSE_MS = 30_000, META_TTL = 600_000, CANDLE_TTL = 10_000, MINUTE = 60_000, READ_MS = 8_000;
 const json = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store'}});
 
 // A viewer's feed name -> Hyperliquid's subscription for a coin (pure, tested).
@@ -27,6 +36,13 @@ export function upstreamOf(feed, coin) {
   return null;
 }
 export const keyOf = (feed, coin) => `${feed}|${coin}`;
+const coinOf = key => key.slice(key.indexOf('|') + 1);
+// Calls in the last minute, per name: take() counts one if under the cap.
+class PerMinute {
+  constructor(now) { this.now = now; this.m = new Map(); }
+  count(k) { const cut = this.now() - MINUTE, l = (this.m.get(k) || []).filter(t => t > cut); if (l.length) this.m.set(k, l); else this.m.delete(k); return l.length; }
+  take(k, cap) { if (this.count(k) >= cap) return false; (this.m.get(k) || this.m.set(k, []).get(k)).push(this.now()); if (this.m.size > 5000) this.m.delete(this.m.keys().next().value); return true; }
+}
 
 // An upstream message -> [key, data to send] (pure, tested). Unknown channels and malformed data give null.
 export function route(msg) {
@@ -48,53 +64,74 @@ export class PerpsLive {
     this.viewers = new Map();   // socket -> {ip, keys: Set}
     this.wanted = new Map();    // key -> Set(socket)
     this.up = null; this.upOpen = false; this.upTries = 0; this.pingT = null; this.idleT = null; this.retryT = null;
-    this.meta = null; this.metaAt = 0; this.candleCache = new Map();
+    this.meta = null; this.metaAt = 0; this.candleCache = new Map(); this.candleInflight = new Map();
+    this.reads = new PerMinute(now); this.newKeys = new PerMinute(now);
+  }
+
+  info(body) {
+    return this.fetchImpl(HL_INFO, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(READ_MS)});
   }
 
   async fetch(req) {
     const url = new URL(req.url);
-    if (url.pathname.endsWith('/candles')) return this.candles(url);
+    if (url.pathname.endsWith('/candles')) return this.candles(url, clientOf(req.headers.get('cf-connecting-ip') || 'unknown'));
     return this.socket(req);
   }
 
   // Hyperliquid's live perps (not delisted), refreshed every 10 minutes.
   async coins() {
     if (this.meta && this.now() - this.metaAt < META_TTL) return this.meta;
-    const r = await this.fetchImpl(HL_INFO, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({type: 'meta'})});
-    const j = await r.json();
+    const j = await (await this.info({type: 'meta'})).json();
     const list = (j?.universe || []).filter(u => u?.name && !u.isDelisted).map(u => u.name);
     if (!list.length) throw Error('Hyperliquid listed no perps');
     this.meta = new Set(list); this.metaAt = this.now();
     return this.meta;
   }
 
-  async candles(url) {
+  async candles(url, ip = 'unknown') {
     const coin = String(url.searchParams.get('coin') || ''), interval = String(url.searchParams.get('interval') || '1h');
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 200, 1), LIMITS.candles);
     if (!INTERVALS.includes(interval)) return json({error: `interval is one of ${INTERVALS.join(', ')}`}, 400);
     let list; try { list = await this.coins(); } catch { return json({error: 'Hyperliquid did not answer; try again'}, 503); }
     if (!list.has(coin)) return json({error: 'coin is a live Hyperliquid perp, e.g. BTC, ETH, HYPE'}, 400);
-    const k = `${coin}|${interval}|${limit}`, hit = this.candleCache.get(k);
-    if (hit && this.now() - hit.at < CANDLE_TTL) return json(hit.body);
-    const end = this.now(), start = end - IV_MS[interval] * limit;
-    try {
-      const r = await this.fetchImpl(HL_INFO, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({type: 'candleSnapshot', req: {coin, interval, startTime: start, endTime: end}})});
-      const rows = await r.json(); if (!Array.isArray(rows)) throw Error('not a list');
-      const body = {schema: 'njc-perps-candles/v1', venue: 'Hyperliquid', coin, interval, candles: rows.slice(-limit).map(d => ({t: d.t, o: d.o, h: d.h, l: d.l, c: d.c, v: d.v}))};
-      this.candleCache.set(k, {at: this.now(), body}); if (this.candleCache.size > 200) this.candleCache.delete(this.candleCache.keys().next().value);
-      return json(body);
-    } catch { return json({error: 'Hyperliquid did not answer; try again'}, 503); }
+    const k = `${coin}|${interval}`, hit = this.candleCache.get(k);
+    const out = (h, extra = {}) => json({schema: 'njc-perps-candles/v1', venue: 'Hyperliquid', coin, interval, candles: h.rows.slice(-limit), ageMs: this.now() - h.at, ...extra});
+    if (hit && this.now() - hit.at < CANDLE_TTL) return out(hit);
+    if (!this.candleInflight.has(k)) {
+      // one upstream read per key at a time; the asker's address and the total pay for it, the defaults keep a reserve
+      const cap = DEFAULT_COINS.has(coin) ? LIMITS.candleReads : LIMITS.candleReads - LIMITS.candleReadsReserved;
+      if (this.reads.count('*') >= cap || !this.reads.take(ip, LIMITS.candleReadsPerIp)) {
+        return hit ? out(hit, {stale: true}) : json({error: 'charts are busy; try again in a minute'}, 503);
+      }
+      this.reads.take('*', Infinity);
+      const end = this.now(), start = end - IV_MS[interval] * LIMITS.candles;
+      this.candleInflight.set(k, (async () => {
+        const rows = await (await this.info({type: 'candleSnapshot', req: {coin, interval, startTime: start, endTime: end}})).json();
+        if (!Array.isArray(rows)) throw Error('not a list');
+        const h = {at: this.now(), rows: rows.slice(-LIMITS.candles).map(d => ({t: d.t, o: d.o, h: d.h, l: d.l, c: d.c, v: d.v}))};
+        this.candleCache.set(k, h); if (this.candleCache.size > 200) this.candleCache.delete(this.candleCache.keys().next().value);
+        return h;
+      })().finally(() => this.candleInflight.delete(k)));
+    }
+    try { return out(await this.candleInflight.get(k)); }
+    catch { return hit ? out(hit, {stale: true}) : json({error: 'Hyperliquid did not answer; try again'}, 503); }
   }
 
   socket(req) {
     if (req.headers.get('upgrade') !== 'websocket') return json({error: 'this is a WebSocket: connect with Upgrade: websocket'}, 426);
-    if (this.viewers.size >= LIMITS.sockets) return json({error: 'too many viewers right now; try again shortly'}, 503);
-    const ip = req.headers.get('cf-connecting-ip') || 'unknown';
-    if ([...this.viewers.values()].filter(v => v.ip === ip).length >= LIMITS.perIp) return json({error: `at most ${LIMITS.perIp} live connections from one viewer`}, 429);
+    const ip = clientOf(req.headers.get('cf-connecting-ip') || 'unknown'), no = this.admit(ip);
+    if (no) return no;
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     this.attach(server, ip);
     return new Response(null, {status: 101, webSocket: client});
+  }
+
+  // Room for one more viewer from this address (one per IPv4, one per IPv6 /64): null, or the refusal.
+  admit(ip) {
+    if (this.viewers.size >= LIMITS.sockets) return json({error: 'too many viewers right now; try again shortly'}, 503);
+    if ([...this.viewers.values()].filter(v => v.ip === ip).length >= LIMITS.perIp) return json({error: `at most ${LIMITS.perIp} live connections from one viewer`}, 429);
+    return null;
   }
 
   // A viewer's socket (a real one, or a test double): its messages, its subscriptions, its end.
@@ -140,7 +177,10 @@ export class PerpsLive {
     const v = this.viewers.get(ws); if (!v) return false;
     let set = this.wanted.get(key);
     if (!set) {
-      if (this.wanted.size >= LIMITS.upstream) return false;   // the upstream budget is full: refused, never queued
+      // the upstream budget, refused and never queued: the last 12 are for the default coins, and one address opens at
+      // most 8 new upstream subscriptions a minute (shell 12:29)
+      if (this.wanted.size >= (DEFAULT_COINS.has(coinOf(key)) ? LIMITS.upstream : LIMITS.upstream - LIMITS.upstreamReserved)) return false;
+      if (!this.newKeys.take(v.ip, LIMITS.newKeysPerIp)) return false;
       set = new Set(); this.wanted.set(key, set);
       this.upSend('subscribe', key);
     }
