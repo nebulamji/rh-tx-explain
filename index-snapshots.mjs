@@ -11,9 +11,10 @@
 //   GET  /index/usdg/<0x…>      one Cat or Cat-agent wallet's USDG in and out, the last 60 days (quant's income read)
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg']);
+// airport-prices: group-lab's box feeder (jc-jobs airport/prices.mjs), served shaped at GET /feeds/prices (feeds.mjs).
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices']);
 const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
-  season: 'njc-season', usdg: 'njc-usdg'};
+  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices'};
 const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
@@ -59,7 +60,7 @@ const memo = new Map(); // per isolate: name -> {at, value} (KV on workers.dev h
 
 export const open = env => !!(env.USAGE && typeof env.INDEX_PUSH_KEY === 'string' && env.INDEX_PUSH_KEY.length >= 32);
 
-async function read(env, name, now) {
+export async function read(env, name, now) {
   const m = memo.get(name);
   if (m && now - m.at < MEMO_MS) return m.value;
   const raw = await env.USAGE.get('index:' + name);

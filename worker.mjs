@@ -1,3 +1,4 @@
+import {feedsRoute} from './feeds.mjs';
 import {READ_PROXY, PROXY_BUDGET, proxyTake, proxyBusy, proxyOk} from './read-proxy.mjs';
 import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
 import {swapDestinations} from './network-send-check.mjs';
@@ -3240,6 +3241,8 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
     // The City indexer's snapshots (index lane, 12-02): signed pushes from the box, served from KV with their age. Dark until INDEX_PUSH_KEY.
     if (url.pathname.startsWith('/index/')) return indexRoute(req, env);
+    // The airport's prices from the box (feeds.mjs; group-lab 12-02): served from the index snapshot, with each row's age. Dark with index.
+    if (url.pathname.startsWith('/feeds/')) return feedsRoute(req, env);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
         isHouse: houseHolder,
