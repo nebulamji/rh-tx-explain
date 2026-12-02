@@ -7,6 +7,9 @@
 //   - the stop loss and take profit lines are never in the public feed (shell 12:24 AM ET 12-02: a thin pool's stop level
 //     tells anyone where to push the price); they are for the Cat's holder;
 //   - trade sizes appear only on a buy or a sell (a trade on chain is public anyway), never on a hold or a skip;
+//   - a live buy or sell goes out only once its trade has landed (receipt.tradeTx): before that, at its mark, it would tell
+//     anyone the Cat is about to trade a thin pool (shell 12:35 AM ET 12-02). quant's runner writes it only then; this
+//     holds it back too, in case another writer ever fills the key. Paper rows have no trade to front-run;
 //   - text is the Cat's plain words: control, format and invisible characters are removed and lengths are capped, and a
 //     page shows it as text, never as HTML.
 // Read only: holds no keys, moves nothing, signs nothing.
@@ -44,6 +47,7 @@ export function decisionRow(x, cat, {now = Date.now()} = {}) {
   const pool = typeof m.pool === 'string' && (ADDR.test(m.pool) || HASH.test(m.pool)) ? m.pool.toLowerCase() : null;
   const traded = x.action === 'buy' || x.action === 'sell';
   const r = traded && x.receipt && typeof x.receipt === 'object' ? {markTx: tx(x.receipt.markTx), tradeTx: tx(x.receipt.tradeTx)} : null;
+  if (traded && x.paper !== true && !r?.tradeTx) return null;   // held back until the trade lands
   const amount = v => (typeof v === 'string' && AMT.test(v) ? v : null);
   const lv = x.levels && typeof x.levels === 'object' ? x.levels : {};
   const ma = (Array.isArray(lv.ma) ? lv.ma : []).slice(0, 5)

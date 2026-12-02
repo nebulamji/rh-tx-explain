@@ -20,12 +20,23 @@ test('a well-formed row is rebuilt from its known fields; stop and target never 
 });
 
 test('sizes only on a buy or a sell; receipts only on a buy or a sell, and only real tx hashes', () => {
-  const buy = decisionRow(ev({action: 'buy', seq: 2, amountIn: '0.002 WETH', minOut: '19,400 QHOOKS', receipt: {markTx: MARK.toUpperCase().replace('0X', '0x'), tradeTx: TX}}), 4, opts);
+  const buy = decisionRow(ev({action: 'buy', seq: 2, paper: false, amountIn: '0.002 WETH', minOut: '19,400 QHOOKS', receipt: {markTx: MARK.toUpperCase().replace('0X', '0x'), tradeTx: TX}}), 4, opts);
   assert.equal(buy.amountIn, '0.002 WETH'); assert.equal(buy.minOut, '19,400 QHOOKS'); assert.deepEqual(buy.receipt, {markTx: MARK, tradeTx: TX});
   const hold = decisionRow(ev({action: 'hold', amountIn: '0.002 WETH', receipt: {tradeTx: TX}}), 4, opts);
   assert.equal('amountIn' in hold, false); assert.equal(hold.receipt, null);
   const junk = decisionRow(ev({action: 'sell', amountIn: '<b>1</b> WETH', minOut: '1 WETH; DROP', receipt: {markTx: '0x' + '1'.repeat(63), tradeTx: 'javascript:alert(1)'}}), 4, opts);
   assert.equal(junk.amountIn, null); assert.equal(junk.minOut, null); assert.equal(junk.receipt, null);
+});
+
+test('a live buy or sell waits for its trade: at its mark (or with no receipt) it is held back; paper rows pass', () => {
+  for (const receipt of [{markTx: MARK}, null, {tradeTx: 'not a hash'}])
+    for (const action of ['buy', 'sell']) assert.equal(decisionRow(ev({action, paper: false, receipt}), 4, opts), null, `${action} ${JSON.stringify(receipt)}`);
+  assert.equal(decisionRow(ev({action: 'buy', paper: false, receipt: {markTx: MARK, tradeTx: TX}}), 4, opts).receipt.tradeTx, TX);
+  assert.equal(decisionRow(ev({action: 'buy', paper: true, receipt: null}), 4, opts).action, 'buy', 'a paper buy has no trade to front-run');
+  assert.equal(decisionRow(ev({action: 'hold', paper: false, receipt: null}), 4, opts).action, 'hold');
+  // the same seq stored twice, first at the mark and then filled: the filled one is the row
+  const log = decisionLog({events: [ev({seq: 7, action: 'buy', paper: false, receipt: {markTx: MARK}}), ev({seq: 7, action: 'buy', paper: false, receipt: {markTx: MARK, tradeTx: TX}})]}, 4, opts);
+  assert.deepEqual(log.map(r => [r.seq, r.receipt.tradeTx]), [[7, TX]]);
 });
 
 test('rows that are not this Cat\'s well-formed decision are dropped', () => {

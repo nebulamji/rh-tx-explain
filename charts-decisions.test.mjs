@@ -73,6 +73,18 @@ test('the socket: no reads while dark or while nobody asked; a cold object start
   assert.deepEqual(w.sent.map(m => m.seq), [3]);
 });
 
+test('shell 12:35: a live buy at its mark is not pushed; it is pushed once its trade lands', async () => {
+  const h = make(); h.kv.set('cat:decisions:4', {events: [ev(1)]});
+  const w = h.viewer({cats: new Set([4]), decisions: true});
+  await h.doo.decisionSnapshots(h.doo.sockets.get(w), () => {});
+  const buy = r => ev(2, {action: 'buy', paper: false, amountIn: '0.002 WETH', receipt: r});
+  h.kv.set('cat:decisions:4', {events: [ev(1), buy({markTx: '0x' + 'ef'.repeat(32)})]}); h.doo.pushDecisions(); await h.doo.decLoop;
+  assert.deepEqual(w.sent, [], 'marked, not traded: held back');
+  assert.deepEqual((await (await h.doo.fetch(new Request('https://x.test/charts/cat/4/decisions'))).json()).items.map(x => x.seq), [1], 'nor served');
+  h.kv.set('cat:decisions:4', {events: [ev(1), buy({markTx: '0x' + 'ef'.repeat(32), tradeTx: '0x' + 'cd'.repeat(32)})]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
+  assert.deepEqual(w.sent.map(m => [m.seq, m.action, m.receipt.tradeTx.slice(0, 6)]), [[2, 'buy', '0xcdcd']]);
+});
+
 test('at most 20 Cats a round, rotating, so every watched Cat is read', async () => {
   const h = make();
   for (let i = 0; i < 5; i++) h.viewer({cats: new Set([1, 2, 3, 4, 5].map(c => c + i * 5)), decisions: true});   // 25 Cats
