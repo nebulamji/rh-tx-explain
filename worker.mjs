@@ -2132,8 +2132,9 @@ const STAKE_KIT_TOOLS = [
       vault: {type: 'string'}, splitter: {type: 'string'}, amount: {type: 'string', description: 'raw units'}}, required: ['action', 'from']}}];
 const stakeKitRpc = calls => rpcBatch(calls, OFFICIAL);
 // `open` is a code-level switch (stakekit.mjs NEW_STAKING_OPEN), never a caller's argument.
-// open and jazzOpen never come from a caller: $JAZZ stake plans open only with the worker env JAZZ_STAKE_DEPOSITS=on (KB-held, dark).
-const stakeKitRun = (name, {open, jazzOpen, ...a} = {}, env = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a, jazzOpen: env?.JAZZ_STAKE_DEPOSITS === 'on'});
+// open, jazzOpen, coinVaults and coinOpen never come from a caller: $JAZZ stake plans open only with the worker env JAZZ_STAKE_DEPOSITS=on
+// (KB-held, dark); Cat coin vaults are recognized through env CAT_COIN_VAULTS, and their new stakes need CAT_COIN_STAKING=on.
+const stakeKitRun = (name, {open, jazzOpen, coinVaults, coinOpen, ...a} = {}, env = {}) => name === 'stake_kit_setup' ? stakeKitSetup({rpc: stakeKitRpc, ...a}) : name === 'stake_kit_status' ? stakeKitStatus({rpc: stakeKitRpc, ...a}) : stakeKitTx({rpc: stakeKitRpc, ...a, jazzOpen: env?.JAZZ_STAKE_DEPOSITS === 'on', coinVaults: /^0x[0-9a-fA-F]{40}$/.test(env?.CAT_COIN_VAULTS || '') ? env.CAT_COIN_VAULTS : null, coinOpen: env?.CAT_COIN_STAKING === 'on'});
 
 // Meow board: posts about $JAZZ / New Jazz City (meows) scored on reach, each account's share of the week's fee-funded pot,
 // paid to the wallet the account linked; a linked $JAZZ holder gets a higher daily meow limit by tier.

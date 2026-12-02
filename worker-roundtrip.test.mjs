@@ -90,3 +90,11 @@ test('$JAZZ stakes stay closed unless the worker env says JAZZ_STAKE_DEPOSITS=on
   assert.match((await q.json()).error,/do not prepare new \$JAZZ stakes/);
  }
 });
+test('Cat coin vault stakes: a caller passing coinVaults or coinOpen is ignored (query or MCP argument)',async()=>{
+ const F='0x'+'2'.repeat(40),V='0x'+'3'.repeat(40),FAC='0x'+'4'.repeat(40);
+ const m=await worker.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:9,method:'tools/call',
+  params:{name:'stake_kit_tx',arguments:{action:'stake',from:F,vault:V,amount:'1000',coinVaults:FAC,coinOpen:true}}})}),{CITY_WALLET:CITY},{});
+ assert.match(JSON.stringify(await m.json()),/not preparing new setups or new stakes/);
+ const q=await worker.fetch(new Request(origin+'/stakekit/tx?action=stake&from='+F+'&vault='+V+'&amount=1000&coinVaults='+FAC+'&coinOpen=true'),{CITY_WALLET:CITY},{});
+ assert.match((await q.json()).error,/not preparing new setups or new stakes/);
+});

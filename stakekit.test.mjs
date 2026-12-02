@@ -1,6 +1,6 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED, JAZZ_FEE_NOTE} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED, JAZZ_FEE_NOTE, COIN_VAULT_NOTE} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -208,4 +208,49 @@ test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true o
   await assert.rejects(stakeKitTx({rpc: live({balance: 1n}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /does not hold that much \$JAZZ/);
   await assert.rejects(stakeKitTx({rpc: live({token: COIN}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /did not answer with \$JAZZ/);
   await assert.rejects(stakeKitTx({rpc: live(), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: '0', jazzOpen: true}), /amount/);
+});
+
+test('a Cat coin\'s stakers\' vault (S6): recognized only through the City\'s CatCoinVaults; claim/exit always, new stakes only with coinOpen', async () => {
+  const FACTORY = '0x' + '7c'.repeat(20), CVAULT = '0x' + '5a'.repeat(20), CCOIN = '0x' + 'c0'.repeat(20), AMT = 4_000n * 10n ** 18n;
+  const reads = [];
+  const live = ({isVault = true, token = CCOIN, allowance = 0n, balance = 10n ** 24n} = {}) => async calls => calls.map(([, p]) => {
+    const {to, data} = p[0]; reads.push([to, data.slice(0, 10)]);
+    if (to === FACTORY && data.startsWith('0x44556bce')) return '0x' + u(isVault && data === '0x44556bce' + a(CVAULT) + a(token) + a(USDG) ? 1 : 0);
+    if (to === STAKE_ROUTER) return '0x' + u(0);                              // not in the StakeKit V3 router
+    if (to === CVAULT && data.startsWith('0xfc0c546a')) return '0x' + a(token); // token()
+    if (to === CVAULT && data.startsWith('0x999b93af')) return '0x' + a(USDG);  // quote()
+    if (to === CVAULT && (data.startsWith('0x98807d84') || data.startsWith('0x008cc262'))) return '0x' + u(0) + u(0);
+    if (to === token && data.startsWith('0xdd62ed3e')) return '0x' + u(allowance);
+    if (to === token && data.startsWith('0x70a08231')) return '0x' + u(balance);
+    if (to === STAKEKIT || to === STAKEKIT_V2) return '0x' + u(0);              // no V1/V2 splitters
+    return '0x' + u(0);
+  });
+  // without the factory named, it is not a StakeKit vault at all
+  await assert.rejects(stakeKitTx({rpc: live(), action: 'claim', from: OTHER, vault: CVAULT}), /not a StakeKit vault/);
+  // named: claim, exit and unstake are prepared, one call each, to the vault
+  for (const [action, sel] of [['claim', '0x4e71d92d'], ['exit', '0xe9fad8ee']]) {
+    const r = await stakeKitTx({rpc: live(), action, from: OTHER, vault: CVAULT, coinVaults: FACTORY});
+    assert.equal(r.catCoinVault, true); assert.equal(r.transactions.length, 1); assert.deepEqual([r.transactions[0].to, r.transactions[0].data], [CVAULT, sel]);
+  }
+  // new stakes: closed without coinOpen (before or after the read), even with the factory named
+  const noRpc = async () => { throw Error('no read should happen'); };
+  await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: OTHER, vault: CVAULT, amount: String(AMT), coinVaults: FACTORY}), e => e.message === STAKEKIT_NEW_CLOSED);
+  for (const coinOpen of [undefined, false, 'true', 1, 'on'])
+    await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: OTHER, vault: CVAULT, amount: String(AMT), coinVaults: FACTORY, coinOpen}), e => e.message === STAKEKIT_NEW_CLOSED);
+  // open: exact approve of the coin to its vault (always), then stake; the note says the vault keeps no fee; no buy suggestion
+  for (const allowance of [0n, 10n ** 30n]) {
+    const r = await stakeKitTx({rpc: live({allowance}), action: 'stake', from: OTHER, vault: CVAULT, amount: String(AMT), coinVaults: FACTORY, coinOpen: true});
+    assert.deepEqual(r.transactions.map(t => [t.to, t.data]), [[CCOIN, '0x095ea7b3' + a(CVAULT) + u(AMT)], [CVAULT, '0xa694fc3a' + u(AMT)]]);
+    assert.equal(r.fee, COIN_VAULT_NOTE); assert.equal(r.buy, undefined); assert.ok(r.transactions[1].purpose.includes('keeps no fee'));
+    for (const t of r.transactions) assert.ok(!/\b(earn\w*|yield\w*|apr|apy|returns?|passive|rebate\w*|profit\w*|interest)\b/i.test(t.purpose), t.purpose);
+  }
+  // a vault the factory doesn't vouch for is refused, even with coinOpen; its stake answer is the closed one
+  await assert.rejects(stakeKitTx({rpc: live({isVault: false}), action: 'stake', from: OTHER, vault: CVAULT, amount: String(AMT), coinVaults: FACTORY, coinOpen: true}), e => e.message === STAKEKIT_NEW_CLOSED);
+  await assert.rejects(stakeKitTx({rpc: live({isVault: false}), action: 'claim', from: OTHER, vault: CVAULT, coinVaults: FACTORY}), /not a StakeKit vault/);
+  await assert.rejects(stakeKitTx({rpc: live({balance: 1n}), action: 'stake', from: OTHER, vault: CVAULT, amount: String(AMT), coinVaults: FACTORY, coinOpen: true}), /does not hold that much of the coin/);
+  // $JAZZ's vaults never count as coin vaults: coinOpen opens nothing there
+  for (const vault of [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT])
+    await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: OTHER, vault, amount: String(AMT), coinVaults: FACTORY, coinOpen: true}), e => e.message === JAZZ_STAKING_CLOSED);
+  // other StakeKit coins stay closed with coinOpen (only the factory's vaults open)
+  await assert.rejects(stakeKitTx({rpc: chain(), action: 'stake', from: CREATOR, vault: VAULT, amount: '1000', coinVaults: FACTORY, coinOpen: true}), e => e.message === STAKEKIT_NEW_CLOSED);
 });
