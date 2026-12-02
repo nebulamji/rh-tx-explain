@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHmac, createHash} from 'node:crypto';
-import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf, walletsOf} from './r10-queue.mjs';
+import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf, walletsOf, take, holderAllowed, LIMITS, setVault} from './r10-queue.mjs';
 
 function d1(db) {
   return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
@@ -68,7 +68,7 @@ test('a request is its holder\'s alone, expires, runs once; a dropped claim fail
 
 test('the routes: dark by default; the holder gate; the box signature', async t => {
   const {db} = fresh(t);
-  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db};
+  const env = {R10: 'on', R10_BOX_KEY: KEY, R10_HOLDERS: '*', QDB: db};
   const deps = who => ({holderOf: async () => who, controlOf: async cat => ({root: cat === 586 ? A : B}), now: () => NOW * 1000});
   const call = (e, path, {method = 'GET', body, who = A, headers = {}} = {}) => r10Route(new Request('https://w.example' + path, {method, headers, ...(body === undefined ? {} : {body: typeof body === 'string' ? body : JSON.stringify(body)})}), e, new URL('https://w.example' + path), deps(who));
   for (const e of [{}, {R10: 'on', QDB: db}, {R10: 'on', R10_BOX_KEY: 'short', QDB: db}, {R10: 'off', R10_BOX_KEY: KEY, QDB: db}])
@@ -142,7 +142,7 @@ test('shell P3-1: the owner signature is not kept after the claim; rows are purg
 
 test('CORS: only the site\'s own origin, only on the holder routes; never on the box routes', async t => {
   const {db} = fresh(t);
-  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db}, deps = {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000};
+  const env = {R10: 'on', R10_BOX_KEY: KEY, R10_HOLDERS: '*', QDB: db}, deps = {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000};
   const call = (path, {method = 'GET', origin} = {}) => r10Route(new Request('https://w.example' + path, {method, headers: origin ? {origin} : {}}), env, new URL('https://w.example' + path), deps);
   const pre = await call('/r10/salt', {method: 'OPTIONS', origin: 'https://newjazzcity.pages.dev'});
   assert.equal(pre.status, 204); assert.equal(pre.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev'); assert.match(pre.headers.get('access-control-allow-headers'), /x-jazz-holder/);
@@ -161,8 +161,8 @@ test('the holder reads their Cat Solana wallets again after the request is purge
   await finish(db, id, {ok: true, result: {...IDS, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}}}, NOW + 2);
   await claim(db, NOW + KEEP_S + 10); // purges the request row
   assert.equal(await getRequest(db, A, id, NOW + KEEP_S + 10), null, 'the request itself is gone');
-  assert.deepEqual(await walletsOf(db, A, 586), {cat: 586, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}, runnerPolicy: {id: 'policyaaaa01'}, created: NOW + 2});
-  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db};
+  assert.deepEqual(await walletsOf(db, A, 586), {cat: 586, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}, runnerPolicy: {id: 'policyaaaa01'}, vaultMultisig: null, created: NOW + 2});
+  const env = {R10: 'on', R10_BOX_KEY: KEY, R10_HOLDERS: '*', QDB: db};
   const get = (path, holder, root) => r10Route(new Request('https://w.example' + path, {headers: {origin: 'https://newjazzcity.pages.dev'}}), env, new URL('https://w.example' + path), {holderOf: async () => holder, controlOf: async () => (root ? {root} : null), now: () => (NOW + KEEP_S + 20) * 1000});
   const ok = await get('/r10/wallets?cat=586', A, A);
   assert.equal(ok.status, 200); assert.equal((await ok.json()).vaultKey.address, VKA); assert.equal(ok.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev');
@@ -176,4 +176,72 @@ test('the holder reads their Cat Solana wallets again after the request is purge
   const r2 = await putRequest(db2, A, 587, 'register-owner', {publicSpki: SPKI}, NOW); await claim(db2, NOW);
   await finish(db2, r2.id, {ok: true, result: {...IDS, vaultKey: {id: 'vaultkeyaa01', address: '<img src=x>'}}}, NOW + 1);
   assert.equal((await walletsOf(db2, A, 587)).vaultKey.address, null);
+});
+
+test('canary: only the holders in R10_HOLDERS (unset = nobody, "*" = every holder); box routes unaffected', async t => {
+  const {db} = fresh(t);
+  assert.equal(holderAllowed({}, A), false, 'unset: fail closed'); assert.equal(holderAllowed({R10_HOLDERS: ' '}, A), false);
+  assert.equal(holderAllowed({R10_HOLDERS: '*'}, B), true);
+  assert.equal(holderAllowed({R10_HOLDERS: ` ${A.toUpperCase().replace('0X', '0x')} , 0x${'cc'.repeat(20)}`}, A), true, 'listed, any case');
+  assert.equal(holderAllowed({R10_HOLDERS: A}, B), false);
+  const deps = {holderOf: async req => req.headers.get('x-who'), controlOf: async () => ({root: B}), now: () => NOW * 1000};
+  const call = (env, who) => r10Route(new Request('https://w.example/r10/salt', {headers: {'x-who': who}}), env, new URL('https://w.example/r10/salt'), deps);
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db, R10_HOLDERS: A};
+  assert.equal((await call(env, A)).status, 200); assert.equal((await call(env, B)).status, 403);
+  assert.match((await (await call(env, B)).json()).error, /not open for your wallet yet/);
+  assert.equal((await call({...env, R10_HOLDERS: undefined}, A)).status, 403, 'no list, nobody');
+  const body = '{"limit":1}', box = await r10Route(new Request('https://w.example/r10/box/claim', {method: 'POST', body, headers: {'x-r10-ts': String(NOW), 'x-r10-sig': createHmac('sha256', KEY).update(`${NOW}|/r10/box/claim|${createHash('sha256').update(body).digest('hex')}`).digest('hex')}}), {...env, R10_HOLDERS: undefined}, new URL('https://w.example/r10/box/claim'), deps);
+  assert.equal(box.status, 200, 'the box still claims');
+});
+
+test('limits on POST /r10/request (KB rule 2): per holder a day, per Cat a day, per IP an hour; atomic; no raw IP stored; purged', async t => {
+  const {raw, db} = fresh(t);
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db, R10_HOLDERS: '*'};
+  let who = A, root = A, ip = '203.0.113.7', clock = NOW;
+  const deps = {holderOf: async () => who, controlOf: async () => ({root}), now: () => clock * 1000};
+  const put = (cat = 586) => r10Route(new Request('https://w.example/r10/request', {method: 'POST', headers: {'cf-connecting-ip': ip}, body: JSON.stringify({cat, kind: 'register-owner', payload: {publicSpki: SPKI}})}), env, new URL('https://w.example/r10/request'), deps);
+  // per holder: 30 a day across their Cats (each answer is 200 or a 400 from putRequest; the 31st is 429 before it)
+  let last; for (let i = 0; i < LIMITS.holderDay; i++) { ip = '203.0.113.' + (i % 50); last = await put(586 + (i % 3)); assert.notEqual(last.status, 429, 'within the limit ' + i); }
+  assert.equal((await put(590)).status, 429, 'the holder\'s 31st today');
+  clock += 86400; assert.notEqual((await put(590)).status, 429, 'a new day');
+  // per Cat: another holder on the same Cat shares the Cat's 30
+  const {db: db2} = fresh(t); env.QDB = db2; clock = NOW;
+  for (let i = 0; i < LIMITS.catDay; i++) { who = '0x' + (i + 10).toString(16).padStart(40, '0'); root = who; ip = '198.51.100.' + i; assert.notEqual((await put(700)).status, 429); }
+  who = B; root = B; assert.equal((await put(700)).status, 429, 'the Cat\'s 31st today');
+  // per IP: 60 an hour from one IP across holders and Cats
+  const {raw: raw3, db: db3} = fresh(t); env.QDB = db3; ip = '192.0.2.1';
+  for (let i = 0; i < LIMITS.ipHour; i++) { who = '0x' + (i + 100).toString(16).padStart(40, '0'); root = who; assert.notEqual((await put(800 + i)).status, 429); }
+  who = B; root = B; assert.equal((await put(900)).status, 429, 'the IP\'s 61st this hour');
+  assert.ok(!raw3.prepare('SELECT k FROM njc_r10_rate').all().some(r => r.k.includes('192.0.2.1')), 'no raw IP in the table');
+  assert.ok(raw3.prepare('SELECT k FROM njc_r10_rate').all().some(r => /^ip:[0-9a-f]{32}$/.test(r.k)));
+  const {createHash: ch, createHmac: hm} = await import('node:crypto');
+  const ipRows = raw3.prepare("SELECT k FROM njc_r10_rate WHERE k LIKE 'ip:%'").all().map(r => r.k);
+  assert.ok(!ipRows.includes('ip:' + ch('sha256').update('192.0.2.1').digest('hex').slice(0, 32)), 'not a plain hash of the IP (shell P3: brute-forced in minutes)');
+  assert.ok(ipRows.includes('ip:' + hm('sha256', 'r10-ip|' + KEY).update('192.0.2.1').digest('hex').slice(0, 32)), 'an HMAC keyed by the worker secret');
+  // atomic: two racing takes for the last place, one wins
+  const {db: db4} = fresh(t); await claim(db4, NOW);
+  for (let i = 0; i < 29; i++) await take(db4, 'h:x', 1, 30);
+  assert.deepEqual((await Promise.all([take(db4, 'h:x', 1, 30), take(db4, 'h:x', 1, 30)])).sort(), [false, true]);
+  // purged: day windows older than 2 days, hour windows older than 48 hours
+  await claim(db3, NOW + 3 * 86400);
+  assert.equal(raw3.prepare('SELECT COUNT(*) AS n FROM njc_r10_rate').get().n, 0);
+  void raw;
+});
+
+test('the vault pointer (part 2): the holder\'s own, a Solana address, after their wallets exist; the current holder only; never trusted by the page', async t => {
+  const {db} = fresh(t);
+  const MS = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+  await assert.rejects(setVault(db, A, 586, MS), /Make your Cat Solana wallet first/);
+  await registered(db, A, 586);
+  await assert.rejects(setVault(db, A, 586, '<img src=x>'), /not a Solana address/);
+  assert.deepEqual(await setVault(db, A, 586, MS), {cat: 586, vaultMultisig: MS});
+  assert.equal((await walletsOf(db, A, 586)).vaultMultisig, MS);
+  await assert.rejects(setVault(db, B, 586, MS), /Make your Cat Solana wallet first/, 'another holder has no row to point');
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db, R10_HOLDERS: '*'};
+  const post = (who, root, body) => r10Route(new Request('https://w.example/r10/vault', {method: 'POST', body: JSON.stringify(body)}), env, new URL('https://w.example/r10/vault'), {holderOf: async () => who, controlOf: async () => ({root}), now: () => NOW * 1000});
+  assert.equal((await post(A, A, {cat: 586, multisig: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'})).status, 200, 'replaced by the current holder');
+  assert.equal((await walletsOf(db, A, 586)).vaultMultisig, '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM');
+  assert.equal((await post(A, B, {cat: 586, multisig: MS})).status, 403, 'sold: not theirs to point any more');
+  assert.equal((await post(A, A, {cat: 586, multisig: 'x'})).status, 400);
+  assert.equal((await post(null, A, {cat: 586, multisig: MS})).status, 401);
 });

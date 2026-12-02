@@ -22,11 +22,14 @@ export const R10_SQL = [
   // At most one registration in flight per holder and Cat, enforced by the table itself (two racing puts can't both land).
   "CREATE UNIQUE INDEX IF NOT EXISTS njc_r10_one_register ON njc_r10_requests(holder, cat) WHERE kind='register-owner' AND status IN ('queued','claimed')",
   'CREATE TABLE IF NOT EXISTS njc_r10_salts(holder TEXT PRIMARY KEY, salt TEXT NOT NULL, created INTEGER NOT NULL)',
+  // Request limits (KB 2:47 rule 2: every public route that triggers a vendor call is limited per IP, per holder and per Cat).
+  // k = 'h:<holder>' | 'c:<cat>' | 'ip:<sha256 of the IP, 32 hex>' (no raw IP is stored); win = the day or hour number.
+  'CREATE TABLE IF NOT EXISTS njc_r10_rate(k TEXT NOT NULL, win INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(k, win))',
   // A holder's own vendor resources, recorded from the box's answer to their register-owner (one row per holder and Cat), with
   // the two public Solana addresses so the page can show them again after the request itself is purged (KEEP_S). R10 has never
   // been on, so these columns are in the first CREATE (no table exists yet to alter).
   `CREATE TABLE IF NOT EXISTS njc_r10_holders(holder TEXT NOT NULL, cat INTEGER NOT NULL, quorum_id TEXT NOT NULL, vault_key_id TEXT NOT NULL,
-    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, vault_key_address TEXT, trading_address TEXT, PRIMARY KEY(holder, cat))`,
+    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, vault_key_address TEXT, trading_address TEXT, vault_multisig TEXT, PRIMARY KEY(holder, cat))`,
 ];
 export const TTL_S = 900, LEASE_S = 300, SKEW_S = 300, MAX_BODY = 256 * 1024, MAX_CLAIM = 10, KEEP_S = 86400; // 256 KB: a holder-signed policy with its IDLs (~100 KB)
 export const LAPSED = 'Unknown: the box took this request and did not answer in time, so it may have happened. Check your wallet before you ask again.';
@@ -36,6 +39,26 @@ const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 const low = s => String(s ?? '').toLowerCase();
 
+// Per window: a holder 30 requests a day, a Cat 30 a day, an IP 60 an hour (each request is one owner-signed action).
+export const LIMITS = Object.freeze({holderDay: 30, catDay: 30, ipHour: 60});
+/// One more request in this window, if there is room: one atomic upsert, so two racing requests can't both take the last place.
+export async function take(db, k, win, limit) {
+  const w = await db.prepare('INSERT INTO njc_r10_rate(k, win, n) VALUES (?,?,1) ON CONFLICT(k, win) DO UPDATE SET n = n + 1 WHERE n < ?').bind(k, win, limit).run();
+  return Number(w?.meta?.changes) === 1;
+}
+// The IP is kept only as an HMAC keyed by the worker's R10 secret (shell's P3 on c7f4d70: an unsalted hash of an IPv4 address
+// is brute-forced back in minutes). The key never sits in D1, so the table alone can't be turned back into addresses.
+const ipKey = async (env, ip) => {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('r10-ip|' + env.R10_BOX_KEY), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  return 'ip:' + hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(String(ip || 'none')))).slice(0, 32);
+};
+/// The canary (shell's order #6): only the holders in env R10_HOLDERS (comma-separated addresses, or "*" for every holder)
+/// may use the holder routes. Unset means nobody: fail closed.
+export function holderAllowed(env, holder) {
+  const list = String(env?.R10_HOLDERS ?? '').trim();
+  if (list === '*') return true;
+  return !!list && list.toLowerCase().split(',').map(x => x.trim()).includes(low(holder));
+}
 export const open = env => env?.R10 === 'on' && typeof env.R10_BOX_KEY === 'string' && env.R10_BOX_KEY.length >= 32 && !!env.QDB;
 export async function ensure(db) { for (const sql of R10_SQL) await db.prepare(sql).run(); }
 
@@ -92,8 +115,19 @@ const SOL_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /// The holder's Cat Solana wallets, for the page (public addresses and the ids their signed requests name). Null if none yet.
 export async function walletsOf(db, holder, cat) {
   await ensure(db);
-  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id, vault_key_address, trading_address, created FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
-  return t ? {cat: Number(cat), vaultKey: {id: t.vault_key_id, address: t.vault_key_address}, tradingWallet: {id: t.trading_id, address: t.trading_address}, runnerPolicy: {id: t.policy_id}, created: t.created} : null;
+  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id, vault_key_address, trading_address, vault_multisig, created FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
+  return t ? {cat: Number(cat), vaultKey: {id: t.vault_key_id, address: t.vault_key_address}, tradingWallet: {id: t.trading_id, address: t.trading_address}, runnerPolicy: {id: t.policy_id},
+    vaultMultisig: t.vault_multisig ?? null, created: t.created} : null;
+}
+/// The holder's own pointer to their vault's multisig (R10 part 2): a convenience only. The page never trusts it: it reads the
+/// multisig on chain from two RPCs, requires the holder's own Solana wallet as its authority and only member, and derives the
+/// funding address itself. One per holder and Cat; the current holder may replace it (a new vault).
+export async function setVault(db, holder, cat, multisig) {
+  if (!SOL_ADDRESS.test(String(multisig))) throw Error('That is not a Solana address.');
+  await ensure(db);
+  const w = await db.prepare('UPDATE njc_r10_holders SET vault_multisig=? WHERE holder=? AND cat=?').bind(String(multisig), low(holder), Number(cat)).run();
+  if (Number(w?.meta?.changes) !== 1) throw Error('Make your Cat Solana wallet first.');
+  return {cat: Number(cat), vaultMultisig: String(multisig)};
 }
 export async function targetsOf(db, holder, cat) {
   const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
@@ -135,6 +169,7 @@ export async function claim(db, now = Math.floor(Date.now() / 1000), limit = MAX
   // ask again blindly; a late answer still lands. Rows older than a day are purged (shell P3-1).
   await db.prepare("UPDATE njc_r10_requests SET status='lapsed', error=? WHERE status='claimed' AND claimed_at < ?").bind(LAPSED, now - LEASE_S).run();
   await db.prepare('DELETE FROM njc_r10_requests WHERE created < ?').bind(now - KEEP_S).run();
+  await db.prepare('DELETE FROM njc_r10_rate WHERE (k LIKE ? AND win < ?) OR (k NOT LIKE ? AND win < ?)').bind('ip:%', Math.floor(now / 3600) - 48, 'ip:%', Math.floor(now / 86400) - 2).run();
   const rows = (await db.prepare("SELECT id FROM njc_r10_requests WHERE status='queued' AND expires > ? ORDER BY created LIMIT ?").bind(now, Math.min(limit, MAX_CLAIM)).all()).results ?? [];
   const out = [];
   for (const {id} of rows) {
@@ -179,7 +214,7 @@ export async function r10Route(req, env, url, {holderOf, controlOf, now = () => 
   if (!isBox) {
     const cors = corsFor(req);
     if (req.method === 'OPTIONS') return new Response(null, {status: cors['access-control-allow-origin'] ? 204 : 403, headers: cors});
-    const res = await holderRoutes(req, db, path, t, {holderOf, controlOf});
+    const res = await holderRoutes(req, env, db, path, t, {holderOf, controlOf});
     for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
     return res;
   }
@@ -194,9 +229,10 @@ export async function r10Route(req, env, url, {holderOf, controlOf, now = () => 
   }
   return json({error: 'Not found.'}, 404);
 }
-async function holderRoutes(req, db, path, t, {holderOf, controlOf}) {
+async function holderRoutes(req, env, db, path, t, {holderOf, controlOf}) {
   const holder = await Promise.resolve().then(() => holderOf(req)).catch(() => null);
   if (!holder) return json({error: 'Sign in with your holder key.'}, 401);
+  if (!holderAllowed(env, holder)) return json({error: 'This is not open for your wallet yet.'}, 403);
   if (path === '/r10/salt' && req.method === 'GET') return json({holder: low(holder), salt: await saltFor(db, holder, t)});
   // The Cat's current holder only (read live), for the wallets read and for every request.
   const holds = async cat => {
@@ -212,10 +248,23 @@ async function holderRoutes(req, db, path, t, {holderOf, controlOf}) {
     const w = await walletsOf(db, holder, cat);
     return w ? json(w) : json({error: 'No Solana wallet for this Cat yet.'}, 404);
   }
+  if (path === '/r10/vault' && req.method === 'POST') {
+    let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }
+    const cat = Number(b?.cat), no = await holds(cat);
+    if (no) return no;
+    await ensure(db);
+    if (!await take(db, 'v:' + low(holder), Math.floor(t / 86400), LIMITS.holderDay)) return json({error: 'Too many requests for now. Try again later.'}, 429);
+    try { return json(await setVault(db, holder, cat, b?.multisig)); } catch (e) { return json({error: e.message}, 400); }
+  }
   if (path === '/r10/request' && req.method === 'POST') {
     let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }
     const cat = Number(b?.cat), no = await holds(cat);
     if (no) return no;
+    await ensure(db);
+    const day = Math.floor(t / 86400), hour = Math.floor(t / 3600);
+    if (!await take(db, 'h:' + low(holder), day, LIMITS.holderDay) || !await take(db, 'c:' + cat, day, LIMITS.catDay) ||
+        !await take(db, await ipKey(env, req.headers.get('cf-connecting-ip')), hour, LIMITS.ipHour))
+      return json({error: 'Too many requests for now. Try again later.'}, 429);
     try { return json(await putRequest(db, holder, cat, b.kind, b.payload, t)); } catch (e) { return json({error: e.message}, 400); }
   }
   const m = path.match(/^\/r10\/request\/([0-9a-f-]{36})$/);
