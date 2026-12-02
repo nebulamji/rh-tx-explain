@@ -1,5 +1,5 @@
 import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
-import {explorerTools,searchMarkets,strategyDraft} from './explorer-markets.mjs';
+import {explorerTools,searchMarkets,strategyDraft,paperQuote} from './explorer-markets.mjs';
 import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 import {MORPHO_TOOLS, runMorpho} from './morpho.mjs';
 import {readSnapshot, SNAPSHOT_RESPONSE_MS} from './read-snapshot.mjs';
@@ -4023,7 +4023,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && explorerTools.some(t=>t.name===m.params?.name)) {
       try {
         const args=m.params.arguments||{};
-        const data=m.params.name==='city_market_search'?await searchMarkets(args):strategyDraft(args);
+        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall):strategyDraft(args);
         count(env,ctx,'mcp-'+m.params.name);
         return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
       } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }

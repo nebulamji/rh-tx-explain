@@ -13,3 +13,11 @@ test('three-week paper draft preserves budget units, never authorizes a trade',(
   assert.deepEqual(strategyDraft(args).tokens,args.tokens);assert.equal(strategyDraft(args).status,'draft');
   assert.throws(()=>strategyDraft({...args,tokens:['OAK']}));assert.throws(()=>strategyDraft({...args,budgetUsdg:'4e2'}));
 });
+
+test('paper quote converts six-decimal USDG and uses the minimum ETH for the buy',async()=>{
+  const {paperQuote}=await import('./explorer-markets.mjs');
+  const seen=[];
+  const quote=async(_,args)=>{seen.push(args);return {structuredContent:{...args,chainId:'4663',outputToken:args.side==='sell'?'0x'+'0'.repeat(40):token.address,amountOut:'400',minOut:'395',outputDecimals:18}};};
+  const result=await paperQuote({budgetUsdg:'2.5',token:token.address},quote);assert.equal(seen[0].amountIn,'2500000');assert.equal(seen[1].amountIn,'395');assert.equal(result.status,'quote');
+  await assert.rejects(paperQuote({budgetUsdg:'1',token:token.address},async()=>({isError:true})),/No matching/);
+});
