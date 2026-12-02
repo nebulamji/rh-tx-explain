@@ -65,3 +65,14 @@ test('one Cat\'s record out of transparency-cats; a new push replaces the memo',
   await push(env, 'transparency-cats', snap('njc-transparency-cats', new Date(t0).toISOString(), {records: [{cat: 2, at: new Date(t0).toISOString()}]}));
   assert.equal((await get(env, 'transparency/2')).status, 200, 'the push cleared this isolate\'s memo');
 });
+
+test('a future-dated snapshot is refused (it would wedge the name); headers are checked before the body is read', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
+  assert.equal((await push(env, 'pulse', snap('njc-pulse', '2099-01-01T00:00:00Z'))).status, 400);
+  assert.equal((await push(env, 'pulse', snap('njc-pulse', new Date().toISOString()))).status, 200, 'an honest push still lands');
+  let read = false;
+  const req = new Request('https://w/index/pulse', {method: 'POST', body: 'x', headers: {'x-index-ts': 'nope', 'x-index-sig': 'zz'}});
+  const orig = req.text.bind(req); req.text = async () => { read = true; return orig(); };
+  assert.equal((await indexRoute(req, env)).status, 403);
+  assert.equal(read, false, 'the body was never read');
+});

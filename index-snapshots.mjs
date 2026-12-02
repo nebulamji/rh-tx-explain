@@ -55,14 +55,19 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
     return snap ? out(aged(snap, now()), 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
   }
   if (req.method !== 'POST') return out({error: 'method not allowed'}, 405);
+  // Headers first (shell P3-2): no body is read for a push that can't be ours.
+  const ts = req.headers.get('x-index-ts'), sig = req.headers.get('x-index-sig');
+  if (!/^[0-9]{9,11}$/.test(ts || '') || !/^[0-9a-f]{64}$/i.test(sig || '') || Math.abs(now() / 1000 - Number(ts)) > SKEW) return out({error: 'bad signature'}, 403);
   const len = Number(req.headers.get('content-length') || 0);
   if (len > MAX_BODY) return out({error: 'too large'}, 413);
   const body = await req.text();
   if (body.length > MAX_BODY) return out({error: 'too large'}, 413);
-  if (!await verifyPush(env, rest, req.headers.get('x-index-ts'), req.headers.get('x-index-sig'), body, now())) return out({error: 'bad signature'}, 403);
+  if (!await verifyPush(env, rest, ts, sig, body, now())) return out({error: 'bad signature'}, 403);
   let snap;
   try { snap = JSON.parse(body); } catch { return out({error: 'not JSON'}, 400); }
   if (snap?.v !== 1 || snap.kind !== KINDS[rest] || isNaN(Date.parse(snap.at))) return out({error: 'not a ' + KINDS[rest] + ' v1 snapshot'}, 400);
+  // A future-dated snapshot would wedge this name: every honest push after it would read as older (review-2/shell P3-1).
+  if (Date.parse(snap.at) > now() + SKEW * 1000) return out({error: 'at is in the future'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) { const p = JSON.parse(prev); if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409); }
   await env.USAGE.put('index:' + rest, body);
