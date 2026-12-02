@@ -177,8 +177,9 @@ test('one unreadable splitter is reported, never breaks the status of the others
 
 test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true opens it, only for the StakeKit vault; exact approve, then stake, with the fee said', async () => {
   const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', AMT = 5_000n * 10n ** 18n;
-  const live = ({allowance = 0n, balance = 10n ** 24n, token = JAZZ} = {}) => async calls => calls.map(([, p]) => {
+  const live = ({allowance = 0n, balance = 10n ** 24n, token = JAZZ, bringer = CITY_WALLET} = {}) => async calls => calls.map(([, p]) => {
     const {to, data} = p[0];
+    if (to === STAKE_ROUTER && data.startsWith('0x85bbfa4a')) { if (bringer === 'fail') throw Error('rpc'); return '0x' + a(bringer); } // bringerOf(vault)
     if (to === STAKE_ROUTER) return '0x' + u(1);                              // isVault: the V3 router registered it
     if (data.startsWith('0xfc0c546a')) return '0x' + a(token);                // token()
     if (data.startsWith('0x98807d84') || data.startsWith('0x008cc262')) return '0x' + u(0) + u(0);
@@ -203,6 +204,17 @@ test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true o
     assert.equal(r.buy, undefined, 'no buy suggestion next to a $JAZZ stake');
     for (const t of r.transactions) assert.ok(!/\b(earn\w*|yield\w*|apr|apy|returns?|passive|rebate\w*|profit\w*|interest)\b/i.test(t.purpose), t.purpose);
   }
+  // review-2's P3-1 on ac99a71: the note follows the vault's bringer, read live; a stake fails closed if it can't be read
+  const BR = '0x' + '7e'.repeat(20);
+  const other = await stakeKitTx({rpc: live({bringer: BR}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true});
+  assert.ok(!other.fee.includes('9 of those 10') && other.fee.includes('7 of those 10 points go to New Jazz City, 2 to the wallet that brought the vault (' + BR + ')'), other.fee);
+  assert.ok(other.transactions[1].purpose.includes(other.fee));
+  await assert.rejects(stakeKitTx({rpc: live({bringer: 'fail'}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /fee split could not be read/);
+  // a claim or withdraw carries the same live note, and never waits on it
+  const clm = await stakeKitTx({rpc: live(), action: 'claim', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(clm.fee, JAZZ_FEE_NOTE);
+  const ex2 = await stakeKitTx({rpc: live({bringer: 'fail'}), action: 'exit', from: OTHER, vault: JAZZ_DIRECT_VAULT});
+  assert.equal(ex2.fee, undefined); assert.equal(ex2.transactions.length, 1, 'the exit is still prepared');
   assert.match(JAZZ_FEE_NOTE, /10%/); assert.match(JAZZ_FEE_NOTE, /9 of those 10 points go to New Jazz City/);
   // refusals: not enough $JAZZ, a vault that doesn't answer $JAZZ, a zero amount
   await assert.rejects(stakeKitTx({rpc: live({balance: 1n}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /does not hold that much \$JAZZ/);
