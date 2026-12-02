@@ -15,6 +15,8 @@ import {BASE_USDC, parseUSDC} from './base-buy.mjs';
 import {checkOrder, checkImpact, IMPACT_WARN_PCT, IMPACT_REFUSE_PCT} from './relay-order.mjs';
 export {IMPACT_WARN_PCT, IMPACT_REFUSE_PCT};
 import {getProgramDerivedAddress, getAddressEncoder} from '@solana/addresses';
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
 
 export const RELAY_API = 'https://api.relay.link';
 export const RELAY = {
@@ -88,6 +90,22 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
 // mainnet.base.org both did in one call), so four independent operators keep a wallet read from failing on two refusals.
 // Probed from the box 11-30: all four answer eth_getCode in about 0.1 s. Keyed (own-quota) nodes need an account: KB's call.
 export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.drpc.org', 'https://base-mainnet.public.blastapi.io'];
+// The EVM chains Relay quotes straight into $JAZZ on Robinhood Chain in one step (Airport grid, 12-01:
+// tg/drafts/AIRPORT-GRID-20261202.md, read live). order = Relay's protocol-v2 chain name in the order. usdc: the chain's USDC,
+// only where it signs an EIP-3009 authorization (Binance-Peg USDC on BNB does not: native BNB only there, in one step).
+// depositoryCodehash: keccak of Relay's depository code on that chain, read 12-01 from two nodes each (shell's pin 1:
+// the address AND its code, re-checked at quote time against Relay's GET /chains and the chain itself).
+export const EVM_ORIGINS = {
+  base: {chainId: 8453, order: 'base', name: 'Base', native: 'eth', usdc: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', rpcs: BASE_RPCS,
+    depositoryCodehash: '0x77df38a47ee0c4453bc1bdc5f322712f0104ba1d97c4798dd49f16d4ed2e6256'},
+  ethereum: {chainId: 1, order: 'ethereum', name: 'Ethereum', native: 'eth', usdc: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'],
+    depositoryCodehash: '0x27fed69438cf2a1e69f053e52d5ee6f9637963c44da6035fb9241063240c799e'},
+  arbitrum: {chainId: 42161, order: 'arbitrum', name: 'Arbitrum', native: 'eth', usdc: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc'],
+    depositoryCodehash: '0x849d623d81c9334b401ae365455e32b0e248dc6af4e3a75b081b3d22114c24af'},
+  bnb: {chainId: 56, order: 'bnb', name: 'BNB Chain', native: 'bnb', usdc: null, rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org'],
+    depositoryCodehash: '0xd3424b0a939bfc09770ae1c33b5e2c86ae295a4dde4c8d21f2aabf2d8674aeaf'},
+};
+const ORIGIN_OF_CHAIN = new Map(Object.values(EVM_ORIGINS).map(o => [o.chainId, o]));
 
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
 const isSol = a => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a || '');
@@ -107,6 +125,11 @@ export function parseUnits(v, decimals, {min, max, name}) {
 const PAY = {
   'base:usdc': {chainId: 8453, currency: BASE_USDC, asset: 'USDC on Base', parse: v => parseUSDC(v), arg: 'usdc'},
   'base:eth': {chainId: 8453, currency: ZERO, asset: 'ETH on Base', parse: v => parseUnits(v, 18, {min: 5n * 10n ** 14n, max: 2n * 10n ** 18n, name: 'eth'}), arg: 'eth'},
+  'ethereum:usdc': {chainId: 1, currency: EVM_ORIGINS.ethereum.usdc, asset: 'USDC on Ethereum', parse: v => parseUSDC(v), arg: 'usdc'},
+  'ethereum:eth': {chainId: 1, currency: ZERO, asset: 'ETH on Ethereum', parse: v => parseUnits(v, 18, {min: 5n * 10n ** 14n, max: 2n * 10n ** 18n, name: 'eth'}), arg: 'eth'},
+  'arbitrum:usdc': {chainId: 42161, currency: EVM_ORIGINS.arbitrum.usdc, asset: 'USDC on Arbitrum', parse: v => parseUSDC(v), arg: 'usdc'},
+  'arbitrum:eth': {chainId: 42161, currency: ZERO, asset: 'ETH on Arbitrum', parse: v => parseUnits(v, 18, {min: 5n * 10n ** 14n, max: 2n * 10n ** 18n, name: 'eth'}), arg: 'eth'},
+  'bnb:bnb': {chainId: 56, currency: ZERO, asset: 'BNB on BNB Chain', parse: v => parseUnits(v, 18, {min: 2n * 10n ** 15n, max: 5n * 10n ** 18n, name: 'bnb'}), arg: 'bnb'},
   'solana:usdc': {chainId: RELAY.solChainId, currency: SOL_USDC, asset: 'USDC on Solana', parse: v => parseUSDC(v), arg: 'usdc'},
   'solana:sol': {chainId: RELAY.solChainId, currency: SOL_NATIVE, asset: 'SOL', parse: v => parseUnits(v, 9, {min: 5_000_000n, max: 30_000_000_000n, name: 'sol'}), arg: 'sol'},
 };
@@ -134,20 +157,21 @@ function checkCommon(q, {pay, amount, recipient, trader, slip, now}) {
   if (low(d.recipient) !== recipient) refuse('Relay quoted a different recipient');
   if (!/^\d+$/.test(String(cout.minimumAmount || '')) || BigInt(cout.minimumAmount) <= 0n) refuse('Relay gave no minimum output');
   const app = q.fees?.app; if (app && (String(app.amount || '0') !== '0' || Number(app.amountUsd || 0) !== 0)) refuse('the quote carries an app fee');
-  const origin = pay.chainId === RELAY.solChainId ? 'solana' : 'base';
+  const origin = pay.chainId === RELAY.solChainId ? 'solana' : ORIGIN_OF_CHAIN.get(pay.chainId)?.order;
+  if (!origin) refuse('an origin chain this route does not know');
   const {orderId, requestId, deadline} = checkOrder(q, {origin, currency: pay.currency, amount, trader, recipient, token: JAZZ, minimum: cout.minimumAmount, expected: cout.amount, slip, now});
   const imp = checkImpact(d);
   return {d, cin, cout, imp, orderId, requestId, deadline};
 }
 
 // base + usdc: one EIP-3009 ReceiveWithAuthorization for exactly the amount, to Relay's approval proxy.
-function checkPermit(step, {trader, amount, now, requestId}) {
+function checkPermit(step, {trader, amount, now, requestId, o = EVM_ORIGINS.base}) {
   if (step.kind !== 'signature' || (step.items || []).length !== 1) throw notOneStep('Relay answered this USDC route without a single signature right now');
   const it = step.items[0], sign = it.data?.sign, post = it.data?.post;
   if (sign?.signatureKind !== 'eip712') refuse('the signature is not EIP-712 typed data');
   const dom = sign.domain || {};
-  if (dom.name !== 'USD Coin' || String(dom.version) !== '2' || Number(dom.chainId) !== 8453 || low(dom.verifyingContract) !== BASE_USDC) refuse('the typed data is not for USDC on Base');
-  if (Object.keys(dom).sort().join() !== 'chainId,name,verifyingContract,version') refuse('the typed data domain has fields USDC on Base does not use');
+  if (!o.usdc || dom.name !== 'USD Coin' || String(dom.version) !== '2' || Number(dom.chainId) !== o.chainId || low(dom.verifyingContract) !== o.usdc) refuse(`the typed data is not for USDC on ${o.name}`);
+  if (Object.keys(dom).sort().join() !== 'chainId,name,verifyingContract,version') refuse(`the typed data domain has fields USDC on ${o.name} does not use`);
   // If Relay sends a domain type, it must be the standard one USDC's DOMAIN_SEPARATOR is built from.
   if (sign.types?.EIP712Domain && JSON.stringify(sign.types.EIP712Domain) !== JSON.stringify(DOMAIN_TYPE)) refuse('the typed data domain type is not the standard one');
   if (sign.primaryType !== 'ReceiveWithAuthorization') refuse('the signature is not a ReceiveWithAuthorization');
@@ -156,7 +180,7 @@ function checkPermit(step, {trader, amount, now, requestId}) {
   if (Object.keys(sign.types).some(k => k !== 'ReceiveWithAuthorization' && k !== 'EIP712Domain')) refuse('the typed data carries extra types');
   const v = sign.value || {};
   if (low(v.from) !== trader) refuse('the authorization is not from the trader');
-  if (!RELAY.baseApprovalProxies.has(low(v.to))) refuse('the authorization pays an address that is not one of Relay\'s published Base approval proxies');
+  if (!RELAY.baseApprovalProxies.has(low(v.to))) refuse(`the authorization pays an address that is not one of Relay's published approval proxies (the same on ${o.name} as on Base, GET /chains 12-01)`);
   if (String(v.value) !== amount.toString()) refuse('the authorization is not for exactly this amount');
   if (!/^0x[0-9a-fA-F]{64}$/.test(v.nonce || '')) refuse('the authorization nonce is not 32 bytes');
   const after = Number(v.validAfter), before = Number(v.validBefore), t = Math.floor(now / 1000);
@@ -164,31 +188,31 @@ function checkPermit(step, {trader, amount, now, requestId}) {
   if (post?.method !== 'POST' || post?.endpoint !== '/execute/permits' || post?.body?.kind !== 'eip3009' || !/^0x[0-9a-fA-F]{64}$/.test(post?.body?.requestId || '')) refuse('the submit step is not Relay\'s permit endpoint');
   if (low(post.body.requestId) !== requestId) refuse('the submit step is for a different request than the one quoted');
   const status = `${RELAY_API}/intents/status?requestId=${requestId}`;
-  return {kind: 'signature', chainId: 8453,
+  return {kind: 'signature', chainId: o.chainId,
     // The full eth_signTypedData_v4 payload: the standard domain type included (Relay omits it; wallets need it), and
     // the domain exactly as USDC on Base defines it (checked against its DOMAIN_SEPARATOR, 2026-11-28).
-    sign: {domain: {name: dom.name, version: String(dom.version), chainId: 8453, verifyingContract: BASE_USDC},
+    sign: {domain: {name: dom.name, version: String(dom.version), chainId: o.chainId, verifyingContract: o.usdc},
       types: {EIP712Domain: DOMAIN_TYPE, ReceiveWithAuthorization: sign.types.ReceiveWithAuthorization}, primaryType: sign.primaryType, message: v},
     submit: {method: 'POST', url: `${RELAY_API}${post.endpoint}?signature=<your 0x signature>`, body: post.body,
       how: 'Sign the typed data with the trader wallet (eth_signTypedData_v4), then POST the body to this URL with your signature as the signature query parameter. Your own agent sends it; New Jazz City does not.'},
     status, expiresAt: new Date(before * 1000).toISOString(),
-    checks: ['typed data is USDC on Base (USD Coin v2, chain 8453)', 'ReceiveWithAuthorization (only the named recipient contract can use it)', 'from the trader',
-      `pays ${low(v.to)}, one of Relay's published Base approval proxies`, 'exactly the amount', `valid until ${new Date(before * 1000).toISOString()}`, 'submit endpoint is Relay\'s /execute/permits, for the quoted request']};
+    checks: [`typed data is USDC on ${o.name} (USD Coin v2, chain ${o.chainId})`, 'ReceiveWithAuthorization (only the named recipient contract can use it)', 'from the trader',
+      `pays ${low(v.to)}, one of Relay's published approval proxies`, 'exactly the amount', `valid until ${new Date(before * 1000).toISOString()}`, 'submit endpoint is Relay\'s /execute/permits, for the quoted request']};
 }
 
 // base + eth: one deposit transaction to Relay's Base depository, from the trader, for exactly the amount.
-function checkEthDeposit(step, {trader, amount, orderId}) {
+function checkEthDeposit(step, {trader, amount, orderId, o = EVM_ORIGINS.base}) {
   if (step.kind !== 'transaction' || (step.items || []).length !== 1) refuse('the one-step quote is not a single transaction');
   const t = step.items[0].data || {};
-  if (Number(t.chainId) !== 8453 || low(t.from) !== trader) refuse('the transaction is not on Base from the trader');
-  if (low(t.to) !== RELAY.baseDepository) refuse('the deposit goes to an address that is not Relay\'s published Base depository');
+  if (Number(t.chainId) !== o.chainId || low(t.from) !== trader) refuse(`the transaction is not on ${o.name} from the trader`);
+  if (low(t.to) !== RELAY.baseDepository) refuse(`the deposit goes to an address that is not Relay's published depository on ${o.name}`);
   if (String(t.value) !== amount.toString()) refuse('the deposit is not for exactly this amount');
   const data = String(t.data || '');
   if (!data.startsWith(ETH_DEPOSIT_SELECTOR) || data.length !== 10 + 128) refuse('the deposit calldata is not Relay\'s deposit(depositor, id)');
   if (low('0x' + data.slice(34, 74)) !== trader) refuse('the deposit names a different depositor');
   if (low('0x' + data.slice(74, 138)) !== orderId) refuse('the deposit is for a different order than the one quoted');
-  return {kind: 'transaction', chainId: 8453, transaction: {chainId: 8453, from: trader, to: low(t.to), data, value: String(t.value)},
-    checks: ['on Base from the trader', 'to Relay\'s published Base depository', 'value is exactly the amount', 'calldata is deposit(trader, the quoted order id)']};
+  return {kind: 'transaction', chainId: o.chainId, transaction: {chainId: o.chainId, from: trader, to: low(t.to), data, value: String(t.value)},
+    checks: [`on ${o.name} from the trader`, `to Relay's published depository on ${o.name} (address and code checked)`, 'value is exactly the amount', 'calldata is deposit(trader, the quoted order id)']};
 }
 
 // solana: one transaction of Relay's depository program, its accounts checked by position against Relay's IDL
@@ -217,53 +241,70 @@ async function checkSolDeposit(step, {trader, amount, payKey, orderId}) {
       `deposit instruction for ${payKey === 'usdc' ? 'USDC' : 'native SOL'}`, 'amount in the instruction is exactly the amount', 'order id in the instruction is the quoted order']};
 }
 
+// shell's pin 1 (12-01): the depository is Relay's on this chain by address (Relay's own GET /chains, now) AND by code
+// (keccak of its code on that chain equals the hash pinned in EVM_ORIGINS). Either mismatch refuses; a read that fails refuses.
+export async function checkDepository(o, {fetcher = globalThis.fetch, rpc}) {
+  const r = await fetcher(RELAY_API + '/chains', {signal: AbortSignal.timeout(15000)}).catch(() => null), j = r?.ok ? await r.json().catch(() => null) : null;
+  const c = (j?.chains || []).find(x => Number(x.id) === o.chainId);
+  if (!c) refuse(`could not read Relay's published contracts for ${o.name} right now`);
+  if (low(c.protocol?.v2?.depository) !== RELAY.baseDepository) refuse(`Relay's published depository on ${o.name} is not the pinned one`);
+  const code = await rpc('eth_getCode', [RELAY.baseDepository, 'latest']).catch(() => null);
+  if (typeof code !== 'string' || code.length < 4) refuse(`could not read the depository's code on ${o.name}`);
+  const h = '0x' + bytesToHex(keccak_256(hexToBytes(code.slice(2))));
+  if (h !== o.depositoryCodehash) refuse(`the depository's code on ${o.name} is not the pinned code`);
+  return {address: RELAY.baseDepository, codehash: h};
+}
+
 // Base ETH deposit, simulated with eth_call and a balance override (nothing is sent; no wallet of ours is used).
 async function simulateEth(tx, baseRpc) {
-  if (!baseRpc) return {ran: false, why: 'no Base RPC here'};
+  if (!baseRpc) return {ran: false, why: 'no origin-chain RPC here'};
   const balance = '0x' + (BigInt(tx.value) + 10n ** 16n).toString(16);
-  try { await baseRpc('eth_call', [{from: tx.from, to: tx.to, data: tx.data, value: '0x' + BigInt(tx.value).toString(16)}, 'latest', {[tx.from]: {balance}}]); return {ran: true, ok: true, how: 'eth_call on Base with the trader\'s balance overridden'}; }
+  try { await baseRpc('eth_call', [{from: tx.from, to: tx.to, data: tx.data, value: '0x' + BigInt(tx.value).toString(16)}, 'latest', {[tx.from]: {balance}}]); return {ran: true, ok: true, how: 'eth_call on the origin chain with the trader\'s balance overridden'}; }
   catch (e) { return {ran: true, ok: false, error: String(e.message || e).slice(0, 160)}; }
 }
 
 // A Base smart wallet's address may not exist (or be controlled) on Robinhood Chain, and it may not sign EIP-3009; an
 // EIP-7702 delegated EOA (code 0xef0100…) is still an EOA. Used by the one-step and the two-step (steps 2) Base paths.
-export async function baseWalletCheck({trader, recipient, payKey = 'usdc'}, baseRpc) {
+export async function baseWalletCheck({trader, recipient, payKey = 'usdc', o = EVM_ORIGINS.base}, baseRpc) {
   const code = await baseRpc('eth_getCode', [trader, 'latest']).catch(() => null);
-  if (typeof code !== 'string' && !recipient) throw new Error('could not check your Base wallet type right now: pass recipient, your 0x wallet on Robinhood Chain, or ask again');
+  if (typeof code !== 'string' && !recipient) throw new Error(`could not check your ${o.name} wallet type right now: pass recipient, your 0x wallet on Robinhood Chain, or ask again`);
   const contract = typeof code === 'string' && code !== '0x' && !/^0xef0100[0-9a-fA-F]{40}$/.test(code);
-  if (contract && !recipient) throw new Error('your Base wallet is a contract: pass recipient, your 0x wallet on Robinhood Chain, explicitly');
-  if (contract && payKey === 'usdc') throw notOneStep('your Base wallet is a contract, which may not sign a USDC authorization: pay eth, or ask for steps 2 (approve + deposit)');
+  if (contract && !recipient) throw new Error(`your ${o.name} wallet is a contract: pass recipient, your 0x wallet on Robinhood Chain, explicitly`);
+  if (contract && payKey === 'usdc') throw notOneStep(o.chainId === 8453 ? 'your Base wallet is a contract, which may not sign a USDC authorization: pay eth, or ask for steps 2 (approve + deposit)' : `your ${o.name} wallet is a contract, which may not sign a USDC authorization: pay ${o.native} instead`);
   return {contract};
 }
 
 export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, baseRpc = null, rhRpc = null, clock = () => Date.now()} = {}) {
   const from = String(args.from || ''), payKey = String(args.pay || (args.eth != null ? 'eth' : args.sol != null ? 'sol' : 'usdc')).toLowerCase();
-  const pay = PAY[`${from}:${payKey}`]; if (!pay) throw new Error('from must be "base" (pay usdc or eth) or "solana" (pay usdc or sol)');
+  const payKey2 = args.bnb != null ? 'bnb' : payKey, pay = PAY[`${from}:${payKey2}`], o = EVM_ORIGINS[from] || null;
+  if (!pay) throw new Error(from === 'bnb' && payKey2 === 'usdc' ? 'from bnb, pay bnb: USDC on BNB Chain has no one-step authorization (it needs an approval and a second signature), so the one-step route is BNB only' : 'from must be "base", "ethereum" or "arbitrum" (pay usdc or eth), "bnb" (pay bnb) or "solana" (pay usdc or sol)');
   const traderRaw = String(args.trader || '').trim(), trader = from === 'solana' ? traderRaw : low(traderRaw);
-  if (from === 'solana' ? !isSol(trader) : !isAddr(trader)) throw new Error(from === 'solana' ? 'trader (your Solana wallet, base58) is required' : 'trader (the Base wallet that will sign) is required');
-  let recipient = low(args.recipient || (from === 'base' ? trader : ''));
+  if (from === 'solana' ? !isSol(trader) : !isAddr(trader)) throw new Error(from === 'solana' ? 'trader (your Solana wallet, base58) is required' : `trader (the ${o.name} wallet that will sign) is required`);
+  let recipient = low(args.recipient || (o ? trader : ''));
   if (!isAddr(recipient)) throw new Error(from === 'solana' ? 'recipient (your 0x wallet on Robinhood Chain, where $JAZZ arrives) is required' : 'recipient must be a 0x address');
   if (/^0x0{40}$/.test(recipient)) throw new Error('recipient cannot be the zero address: pass your own 0x wallet on Robinhood Chain');
-  const given = ['usdc', 'eth', 'sol', 'usdg'].filter(k => args[k] != null);
-  if (given.length !== 1 || given[0] !== pay.arg) throw new Error(`pass exactly one amount: ${pay.arg} (what you spend ${from === 'solana' ? 'on Solana' : 'on Base'})`);
+  const given = ['usdc', 'eth', 'sol', 'usdg', 'bnb'].filter(k => args[k] != null);
+  if (given.length !== 1 || given[0] !== pay.arg) throw new Error(`pass exactly one amount: ${pay.arg} (what you spend ${from === 'solana' ? 'on Solana' : 'on ' + o.name})`);
   const amount = pay.parse(args[pay.arg]);
-  if (from === 'base' && baseRpc) await baseWalletCheck({trader, recipient: args.recipient, payKey}, baseRpc);
+  if (o && baseRpc) await baseWalletCheck({trader, recipient: args.recipient, payKey: payKey2 === 'usdc' ? 'usdc' : 'eth', o}, baseRpc);
   const slip = args.slippageBps == null ? 200 : Number(args.slippageBps);
   if (!Number.isInteger(slip) || slip < 10 || slip > 500) throw new Error('slippageBps must be 10-500');
   const body = {user: trader, recipient, originChainId: pay.chainId, destinationChainId: 4663, originCurrency: pay.currency, destinationCurrency: JAZZ,
-    amount: amount.toString(), tradeType: 'EXACT_INPUT', slippageTolerance: String(slip), ...(from === 'base' && payKey === 'usdc' ? {usePermit: true} : {})};
+    amount: amount.toString(), tradeType: 'EXACT_INPUT', slippageTolerance: String(slip), ...(o && payKey2 === 'usdc' ? {usePermit: true} : {})};
   const r = await fetcher(RELAY_API + '/quote', {method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(15000), body: JSON.stringify(body)});
   const q = await r.json().catch(() => null);
   if (!r.ok) throw new Error('Relay did not quote this route right now: ' + String(q?.message || r.status).slice(0, 160));
   if (q?.steps?.length !== 1) throw notOneStep(`Relay returned ${q?.steps?.length ?? 0} steps for this route right now, not one`);
   const now = clock(), step = q.steps[0];
   const {d, cin, cout, imp, orderId, requestId, deadline} = checkCommon(q, {pay, amount, recipient, trader, slip, now});
-  const one = from === 'solana' ? await checkSolDeposit(step, {trader, amount, payKey, orderId}) : payKey === 'eth' ? checkEthDeposit(step, {trader, amount, orderId}) : checkPermit(step, {trader, amount, now, requestId});
+  const one = from === 'solana' ? await checkSolDeposit(step, {trader, amount, payKey, orderId}) : payKey2 !== 'usdc' ? checkEthDeposit(step, {trader, amount, orderId, o}) : checkPermit(step, {trader, amount, now, requestId, o});
+  // shell's pin 1: the depository a native deposit goes to is Relay's by address (GET /chains, now) and by code (pinned hash)
+  const depository = one.kind === 'transaction' && o ? await checkDepository(o, {fetcher, rpc: baseRpc}) : null;
   const simulation = one.kind === 'transaction' ? await simulateEth(one.transaction, baseRpc)
     : {ran: false, why: one.kind === 'signature' ? 'Relay submits the authorization after you sign; nothing to simulate before it' : 'Solana simulation needs a funded account and a fresh blockhash: your wallet simulates before it signs'};
   const {creatorTaxBps: tax, creatorTax: taxText} = await creatorTaxNote(rhRpc);
   const usd = k => q.fees?.[k]?.amountUsd ?? null;
-  return {schema: 'njc-jazz-anywhere-plan/v1', route: 'relay', from, pay: payKey, oneStep: true, stepCount: 1,
+  return {schema: 'njc-jazz-anywhere-plan/v1', route: 'relay', from, pay: payKey2, oneStep: true, stepCount: 1, ...(depository ? {depository} : {}),
     spend: {asset: pay.asset, chainId: pay.chainId, amount: amount.toString(), formatted: cin.amountFormatted},
     receive: {asset: '$JAZZ', chainId: 4663, token: JAZZ, recipient, expected: cout.amount, expectedFormatted: cout.amountFormatted, minimum: cout.minimumAmount},
     fees: {relayerUsd: usd('relayer'), gasUsd: usd('gas'), appUsd: usd('app') ?? '0', creatorTaxBps: tax, creatorTax: taxText},
