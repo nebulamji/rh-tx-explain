@@ -6,6 +6,7 @@ import {keccak_256} from '@noble/hashes/sha3.js';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 import {encode, sel} from './montra.mjs';
 import {listed} from './blocklist.mjs';
+import {copycatRefusal} from './ticker-guard.mjs';
 
 export const PONS_FACTORY = '0x7eD598BcEf8bd9Edd8C97A195C6d13f40801EC7e';
 export const RH_RPC = 'https://rpc.mainnet.chain.robinhood.com';
@@ -44,6 +45,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   const name = clean(args.name, 64), symbol = clean(args.symbol, 16).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-64 characters).');
   if (!/^[A-Z0-9]{1,16}$/.test(symbol)) return refuse('symbol is 1-16 letters or digits.');
+  { const c = copycatRefusal({symbol, name: args.name, description: args.description}); if (c) return refuse(c, 'copycat'); }   // shell 1:10 AM ET 12-02: never a copycat ticker
   const logo = clean(args.logo, 512);
   if (!/^(https:\/\/|ipfs:\/\/)\S+$/.test(logo)) return refuse('logo is an https:// or ipfs:// link to the picture (the launch stores the link on chain).');
   const pairName = String(args.pair || 'ETH').toUpperCase().replace(/^\$/, ''), pair = PAIRS[pairName];

@@ -18,6 +18,7 @@ import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 import {sel} from './montra.mjs';
 import {launchData, PONS_FACTORY, PAIRS} from './pons.mjs';
 import {listed} from './blocklist.mjs';
+import {copycatRefusal} from './ticker-guard.mjs';
 
 export const BURN_BPS = 2_000;   // CatFeeSplitter.BURN_BPS, fixed in its code (the deploy read-back checks it)
 export const EXECUTE_BATCH = 'executeBatch((address,uint256,bytes,uint8)[])';
@@ -56,6 +57,7 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   const name = clean(args.name, 64), symbol = clean(args.symbol, 16).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-64 characters).');
   if (!/^[A-Z0-9]{1,16}$/.test(symbol)) return refuse('symbol is 1-16 letters or digits.');
+  { const c = copycatRefusal({symbol, name: args.name, description: args.description}); if (c) return refuse(c, 'copycat'); }   // shell 1:10: never a copycat ticker
   const logo = clean(args.logo, 512);
   if (!/^(https:\/\/|ipfs:\/\/)\S+$/.test(logo)) return refuse('logo is an https:// or ipfs:// link to the picture (stored on chain at launch).');
   const pairName = String(args.pair || 'USDG').toUpperCase().replace(/^\$/, '');
