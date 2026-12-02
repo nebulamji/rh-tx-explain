@@ -2,9 +2,10 @@
 // The batch itself is proven on a fork of Robinhood Chain in stakekit test/CatCoinLaunchFork.t.sol (12-02).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catCoinLaunch, executeBatchData, BURN_BPS, stakersBpsOf} from './cat-coin.mjs';
+import {catCoinLaunch, catCoinOf, executeBatchData, BURN_BPS, stakersBpsOf} from './cat-coin.mjs';
 import {sel} from './montra.mjs';
 
+const OTHER = '0x' + '0e'.repeat(20);
 const FACTORY = '0x' + 'fa'.repeat(20), VAULTS = '0x' + 'cc'.repeat(20), SPLITTER = '0x' + '5b'.repeat(20), COIN = '0x' + 'c0'.repeat(20), VAULT = '0x' + 'ba'.repeat(20);
 const WALLET = '0xc0b60dd250e1f8baaf1011b70e1ee298b8258e06', HOLDER = '0xaac70494b8e0a5315176cef5bf996f63a38cde2c';
 const PONS = '0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -23,6 +24,8 @@ function chain(over = {}) {
     if (t === WALLET && s === sel('owner()')) return w(over.owner ?? HOLDER);
     if (t === FACTORY && s === sel('VAULT_FACTORY()')) return w(over.vf ?? VAULTS);
     if (t === FACTORY && s === sel('splitterFor(uint256,address,uint16)')) return w(SPLITTER);
+    if (t === FACTORY && s === sel('splitterOfCat(uint256)')) return 'ofCat' in over ? (over.ofCat === null ? null : w(over.ofCat)) : w(0);
+    if (t === OTHER && s === sel('coin()')) return w(over.otherCoin ?? 0);
     if (t === PONS && s === sel('launchFee()')) return w(FEE.toString(16));
     if (t === PONS && s === sel('previewLaunchEconomics(uint256,address)')) return ECON;
     if (t === PONS && s === sel('approvedPairTokens(address)')) return w(over.approved ?? 1);
@@ -86,6 +89,8 @@ test('refused: dark until both contracts are named, bad inputs, and every chain 
   const cases = [[{code: {[WALLET]: '0x'}}, 'no-wallet'], [{owner: '0x' + '11'.repeat(20)}, 'unavailable'], [{vf: '0x' + '22'.repeat(20)}, 'mismatch'],
     [{code: {[VAULTS]: '0x'}}, 'mismatch'], [{approved: 0}, 'pair-not-approved'], [{bound: COIN}, 'already-launched'], [{launch: null}, 'simulation-failed'], [{batch: null}, 'simulation-failed'],
     [{batch: 'throw'}, 'unavailable'],
+    // one coin per Cat (review-2 7:44 AM ET P3): another splitter already made for this Cat is refused before any gas
+    [{ofCat: OTHER}, 'one-coin-per-cat'], [{ofCat: OTHER, otherCoin: COIN}, 'one-coin-per-cat'], [{ofCat: null}, 'unavailable'], [{ofCat: SPLITTER, bound: COIN}, 'already-launched'],
     // the stakers' share only from the holder's own mandate under the Cat's current control (shell 12:22 readers' rule)
     [{modes: null}, 'shares-not-set'], [{modes: MODES({epoch: '0x' + '11'.repeat(32)})}, 'shares-not-set'], [{modes: MODES({holder: '0x' + '22'.repeat(20)})}, 'shares-not-set'],
     [{modes: MODES({params: JSON.stringify({work: ['reads']})})}, 'shares-not-set'], [{modes: MODES({params: JSON.stringify({shares: {coinStakersPct: 101}})})}, 'shares-not-set'],
@@ -115,4 +120,29 @@ test('worker: dark = unlisted and refused until both contracts are named; then l
   assert((await names(env)).includes('cat_coin_launch'));
   const r = (await mcp({}, 'tools/call', {name: 'cat_coin_launch', arguments: args()})).result;
   assert.equal(r.isError, true); assert.equal(r.structuredContent.code, 'not-open');
+});
+
+test('one coin per Cat: the refusal names the other splitter and its coin; the same terms made but unbound still plan', async () => {
+  const r = await catCoinLaunch(args(), chain({ofCat: OTHER, otherCoin: COIN}).deps);
+  assert.match(r.error || r.message || JSON.stringify(r), new RegExp(OTHER.slice(2, 12) + '.*' + COIN.slice(2, 12)));
+  const same = await catCoinLaunch(args(), chain({ofCat: SPLITTER}).deps);
+  assert.equal(same.status, 'ready', 'make() returns the same splitter for the same inputs');
+  assert.match(same.steps[0], /only the Cat's own wallet may, once/);
+  assert.doesNotMatch(JSON.stringify(same), /anyone may/);
+});
+
+test('catCoinOf: splitterOfCat then coin(), never "deployed by the Cat wallet"', async () => {
+  const fake = (ofCat, coin) => ({env, rpc: async cs => cs.map(([, [c]]) => {
+    const s = c.data.slice(2, 10), t = c.to.toLowerCase();
+    if (t === FACTORY && s === sel('splitterOfCat(uint256)')) return ofCat;
+    if (t === SPLITTER && s === sel('coin()')) return coin;
+    throw new Error('unexpected ' + t + ' ' + s);
+  })});
+  assert.deepEqual(await catCoinOf(589, fake(w(SPLITTER), w(COIN))), {splitter: SPLITTER, coin: COIN});
+  assert.deepEqual(await catCoinOf(589, fake(w(SPLITTER), w(0))), {splitter: SPLITTER, coin: null}, 'made, not yet bound');
+  assert.equal(await catCoinOf(589, fake(w(0), null)), null, 'no splitter: no coin');
+  await assert.rejects(catCoinOf(589, fake(null, null)), /did not answer/, 'a silent chain is never "no coin"');
+  await assert.rejects(catCoinOf(589, fake(w(SPLITTER), null)), /did not answer/);
+  assert.equal(await catCoinOf(589, {env: {}, rpc: async () => { throw new Error('no call expected'); }}), null, 'dark: no factory named');
+  assert.equal(await catCoinOf(0, fake(w(SPLITTER), w(COIN))), null);
 });

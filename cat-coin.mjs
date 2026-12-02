@@ -88,12 +88,13 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
     r = await rpc([
       ['eth_getCode', [wallet, 'latest']], call(wallet, F('owner()')),
       call(FACTORY, F('VAULT_FACTORY()')), call(FACTORY, F('splitterFor(uint256,address,uint16)') + word(cat) + addrWord(quote) + word(stakersBps)),
+      call(FACTORY, F('splitterOfCat(uint256)') + word(cat)),
       ['eth_getCode', [VAULTS, 'latest']],
       call(PONS_FACTORY, F('launchFee()')), call(PONS_FACTORY, F('previewLaunchEconomics(uint256,address)') + word(0) + addrWord(quote)),
       call(PONS_FACTORY, F('approvedPairTokens(address)') + addrWord(quote)),
     ]);
   } catch (e) { return refuse('Robinhood Chain did not answer: ' + String(e.message).slice(0, 120), 'unavailable'); }
-  const [code, ownerR, vfR, splitterR, vaultsCode, feeR, econ, approvedR] = r;
+  const [code, ownerR, vfR, splitterR, ofCatR, vaultsCode, feeR, econ, approvedR] = r;
   if (typeof code !== 'string' || code.length <= 2) return refuse(`JazzCat #${cat}'s wallet ${wallet} isn't deployed yet: activate the Cat's wallet first.`, 'no-wallet');
   if (asAddr(ownerR) !== holder) return refuse(`JazzCat #${cat}'s wallet doesn't answer to its holder right now (owner() is not ${holder}).`, 'unavailable');
   if (asAddr(vfR) !== VAULTS) return refuse('The splitter factory does not pin the City\'s vault factory: refused.', 'mismatch');
@@ -101,6 +102,15 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   const splitter = asAddr(splitterR), fee = asUint(feeR);
   if (!isAddr(splitter) || fee == null || typeof econ !== 'string' || econ.length < 66) return refuse('The launch factory or the splitter factory did not answer.', 'unavailable');
   if (asUint(approvedR) !== 1n) return refuse(`The launch factory has not approved ${pairName === 'JAZZ' ? '$JAZZ' : pairName} as a pair token yet. Pair with USDG today.`, 'pair-not-approved');
+  // One coin per Cat (stakekit f2ed6c2, review-2 7:44 AM ET P3): the factory records each Cat's one splitter. Another splitter
+  // already made for this Cat (other terms) means a second coin, which make() refuses on chain: refuse it here, before any gas.
+  const ofCat = asAddr(ofCatR);
+  if (!isAddr(ofCat)) return refuse('The splitter factory did not answer.', 'unavailable');
+  if (!zero(ofCat) && ofCat !== splitter) {
+    let had = null;
+    try { [had] = await rpc([call(ofCat, F('coin()'))]); had = asAddr(had); } catch { had = null; }
+    return refuse(`JazzCat #${cat} already has its fee splitter ${ofCat}${had && !zero(had) ? ` and its coin ${had}` : ''}: one coin per Cat.`, 'one-coin-per-cat');
+  }
 
   // Already launched with this splitter? (a bound splitter can't take a second coin)
   let bound = null;
@@ -145,13 +155,30 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   return {schema: 'njc-cat-coin-launch/v1', status: 'ready', chainId: 4663, network: 'Robinhood Chain', cat, catWallet: wallet, holder,
     coin: {name, symbol, pair: pairName, predicted: coin}, splitter, vault, factory: FACTORY, vaults: VAULTS, launchFactory: PONS_FACTORY,
     transaction: tx, launchFeeWei: fee.toString(), simulation,
-    steps: ['make the Cat\'s fee splitter (the City\'s factory; anyone may, the address is fixed)', `launch ${symbol} from the Cat's wallet, its creator fees to the splitter`, 'make the stakers\' vault for the coin (no builder cut)', 'bind the splitter to the coin and the vault (checked on chain)'],
+    steps: ['make the Cat\'s fee splitter (the City\'s factory: only the Cat\'s own wallet may, once; the address is fixed)', `launch ${symbol} from the Cat's wallet, its creator fees to the splitter`, 'make the stakers\' vault for the coin (no builder cut)', 'bind the splitter to the coin and the vault (checked on chain)'],
     fees: {burnBps: BURN_BPS, stakersBps, catBps, mandate: {coinStakersPct: pct},
       how: `Every creator fee is split by the splitter: ${pctOf(BURN_BPS)} for the $JAZZ burn (${pairName === 'JAZZ' ? 'burned directly' : 'the USDG goes to JazzFeeFlow, which sells it only for $JAZZ that is burned, once its first auction runs'}), ${pctOf(stakersBps)} to the coin's stakers (your mandate: ${pct}% of what is left after the burn), ${pctOf(catBps)} to the Cat's own wallet. Anyone can run the split. The splitter has no owner; Pons' operator can redirect a coin's creator fees only after a public 3-day notice.`},
     checks: ['the Cat\'s wallet answers to its holder', 'the stakers\' share is the holder\'s own mandate, signed under the Cat\'s current control', 'the splitter factory pins the City\'s vault factory', `${pairName} is an approved launch pair`, 'the coin address is the launch simulated from the Cat\'s wallet', 'the whole transaction simulates from the holder'],
     notes: [`Send it from the Cat's holder wallet ${holder}, with ${Number(fee) / 1e18} ETH (the launch fee). One transaction; if any step fails, nothing happens.`,
       'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'No opening buy is included.', 'New Jazz City never signs or holds funds.'],
     execution: false, custody: false};
+}
+
+// A Cat's coin, for every surface (review-2 7:44 AM ET P3): the factory's splitterOfCat(cat), then that splitter's coin().
+// Never "a coin deployed by the Cat's wallet": Pons takes any launch from any wallet, so only the bound splitter names the
+// Cat's one coin. Returns {splitter, coin} (coin null until bound), null when the Cat has none, or throws when the chain
+// doesn't answer (callers show "unavailable", never "no coin").
+export async function catCoinOf(cat, {rpc, env = {}} = {}) {
+  const FACTORY = low(env.CAT_COIN_FACTORY);
+  if (!isAddr(FACTORY) || !Number.isInteger(cat) || cat < 1 || cat > 5678) return null;
+  const [sR] = await rpc([call(FACTORY, sel('splitterOfCat(uint256)') + word(cat))]);
+  const splitter = asAddr(sR);
+  if (!isAddr(splitter)) throw new Error('the splitter factory did not answer');
+  if (zero(splitter)) return null;
+  const [cR] = await rpc([call(splitter, sel('coin()'))]);
+  const coin = asAddr(cR);
+  if (!isAddr(coin)) throw new Error('the splitter did not answer');
+  return {splitter, coin: zero(coin) ? null : coin};
 }
 
 export const CAT_COIN_TOOL = {name: 'cat_coin_launch', title: 'Launch a JazzCat\'s own coin (unsigned plan)',
