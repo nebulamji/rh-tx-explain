@@ -335,3 +335,51 @@ test('review fa731d9 P3-T1: a connect and a disconnect signed at the same second
   await assert.rejects(mothConnect(12, conn, f.deps), /newer Moth/);
   assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM njc_moth_keys').get().n, 0, 'no key held after the disconnect');
 });
+
+// POST /cat/N/brain/think (shell 12:19 AM ET: ruling (c), floor (b)).
+import {brainThink, liveSignIn} from './brain.mjs';
+test('brainThink: runtime only; the moth pool for the signed holder only; one Moth call per (holder, Talk id), ever', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const body = {id: 'msg-0001-abcd', messages: ask, maxTokens: 256};
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: false}), e => e.status === 404);
+  await assert.rejects(brainThink(12, {...body, id: 'x'}, f.deps, {runtime: true}), /Talk message id/);
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true, session: null}), e => e.status === 401, 'a session store bound but no live sign-in');
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true, session: {holder: BUYER, fingerprint: FP1}}), e => e.status === 401);
+  const chats = () => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+  const r = await brainThink(12, body, f.deps, {runtime: true, session: {holder: HOLDER, fingerprint: FP1}});
+  assert.equal(r.handled, true); assert.equal(r.text, 'Thinking on Moth.'); assert.equal(r.cost, 1800);
+  const again = await brainThink(12, body, f.deps, {runtime: true, session: {holder: HOLDER, fingerprint: FP1}});
+  assert.equal(again.duplicate, true); assert.equal(again.text, 'Thinking on Moth.'); assert.equal(chats(), 1, 'never a second Moth call');
+  // a refusal that ran nothing frees the id; one that may have run keeps it
+  f.state.chat.status = 402;
+  const b2 = {...body, id: 'msg-0002-abcd'};
+  await assert.rejects(brainThink(12, b2, f.deps, {runtime: true}), /cannot cover/);
+  f.state.chat.status = 200;
+  assert.equal((await brainThink(12, b2, f.deps, {runtime: true})).text, 'Thinking on Moth.', 'freed after a refusal that ran nothing');
+  f.state.throws = true;
+  const b3 = {...body, id: 'msg-0003-abcd'};
+  await assert.rejects(brainThink(12, b3, f.deps, {runtime: true}), /If it ran/);
+  f.state.throws = false;
+  await assert.rejects(brainThink(12, b3, f.deps, {runtime: true}), e => e.status === 409, 'a call that may have run is never made twice');
+  // not the moth pool: handed back
+  f.tick(5); await f.setPool('city');
+  assert.deepEqual(await brainThink(12, {...body, id: 'msg-0004-abcd'}, f.deps, {runtime: true}), {handled: false, pool: 'city'});
+});
+
+test('liveSignIn: the raw Talk bearer, hashed here, must be a live wallet sign-in of the Cat\'s holder now', async t => {
+  const f = fixture(t);
+  const token = 'jc_' + 'ab'.repeat(32), hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const kv = new Map(), store = {get: async k => kv.get(k) ?? null};
+  kv.set(`sess:${hash}`, JSON.stringify({holder: HOLDER, cats: {12: FP1}, via: 'sign-in', expiresAt: Date.now() + 60_000}));
+  assert.deepEqual(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), {holder: HOLDER, fingerprint: FP1});
+  assert.equal(await liveSignIn(store, `Bearer ${hash}`, 12, f.deps), null, 'a hash is never proof');
+  assert.equal(await liveSignIn(store, `Bearer ${token}`, 13, f.deps), null, 'not a Cat in this sign-in');
+  kv.set(`sess:${hash}`, JSON.stringify({holder: HOLDER, cats: {12: FP1}, via: 'pairing', expiresAt: Date.now() + 60_000}));
+  assert.equal(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), null, 'a pairing is not the holder\'s sign-in');
+  kv.set(`sess:${hash}`, JSON.stringify({holder: HOLDER, cats: {12: FP1}, via: 'sign-in', expiresAt: Date.now() - 1}));
+  assert.equal(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), null, 'expired');
+  kv.set(`sess:${hash}`, JSON.stringify({holder: HOLDER, cats: {12: FP1}, via: 'sign-in', expiresAt: Date.now() + 60_000}));
+  f.state.owner = BUYER; f.state.fingerprint = FP2;
+  assert.equal(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), null, 'sold');
+});

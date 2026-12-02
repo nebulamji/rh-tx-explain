@@ -147,7 +147,7 @@ import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlemen
 import {bodyAccepts, v2Order} from './x402-order.mjs';
 import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
-import {brainStatus, setBrain, computeLog} from './brain.mjs';
+import {brainStatus, setBrain, computeLog, brainThink, liveSignIn} from './brain.mjs';
 import {mothConnect, mothDisconnect, mothRead, mothSweep} from './moth.mjs';
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -3341,7 +3341,7 @@ async function routeRequest(req, env, ctx) {
       try { return out(await catSpend(c[1], orbioDeps(env))); } catch (e) { return out({error: e.message}, [503].includes(e.status) ? e.status : 400); } } }
     // brain.mjs / moth.mjs: a Cat's brain setting, its Moth key (POST only, from Explorer's Brain panel) and today's compute
     // receipts. Dark until CAT_BRAIN=on. Never cached; never a key in any answer.
-    { const c = url.pathname.match(/^\/cat\/(\d+)\/brain(\/moth|\/moth\/disconnect|\/moth\/read|\/log)?$/); if (c && brainOn(env)) { count(env, ctx, 'brain' + (c[2] || ''));
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/brain(\/moth|\/moth\/disconnect|\/moth\/read|\/log|\/think)?$/); if (c && brainOn(env)) { count(env, ctx, 'brain' + (c[2] || ''));
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
         const deps = brainDeps(env), body = req.method === 'POST' ? await req.json().catch(() => ({})) : null;
@@ -3351,7 +3351,16 @@ async function routeRequest(req, env, ctx) {
         if (c[2] === '/moth/disconnect' && req.method === 'POST') return out(await mothDisconnect(c[1], body, deps));
         if (c[2] === '/moth/read' && req.method === 'POST') return out(await mothRead(c[1], body, deps));
         if (c[2] === '/log' && req.method === 'GET') return out({schema: 'njc-compute-log/v1', cat: Number(c[1]), today: await computeLog(c[1], deps)});
-        return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
+        // The City's own Talk only (brain.mjs brainThink): with the session store bound, the runtime bearer AND the holder's live
+        // sign-in (x-njc-session, the raw bearer); without it, only the narrow BRAIN_RUNTIME_SECRET. Neither: closed.
+        if (c[2] === '/think' && req.method === 'POST') {
+          const auth = req.headers.get('authorization') || '', paired = typeof env?.PAIR?.get === 'function';
+          const runtime = paired ? isRuntime(req, env) || (!!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET)
+            : !!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET;
+          const session = paired && runtime ? await liveSignIn(env.PAIR, req.headers.get('x-njc-session'), c[1], deps).catch(() => null) : undefined;
+          return out(await brainThink(c[1], body, deps, {runtime, session}));
+        }
+        return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1&mothDisconnect=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
       } catch (e) { return out({error: e.message, custody: false}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
