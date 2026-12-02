@@ -68,3 +68,8 @@ test('official names under every hidden character and look-alike letter are refu
     'ENCORE', 'CODA', 'BRIDGE', 'CHORUS', 'VERSE', 'MELODY', 'HARMONY', 'RHYTHM', 'SYNCOPA', 'MEOW', 'WHISKER', 'KITTY', 'TOMCAT', 'ALLEY', 'MIDNIGHT', 'BLUENOTE', 'CAT589'];
   for (const w of WORDS) assert.equal(copycatRefusal({symbol: w, name: w[0] + w.slice(1).toLowerCase() + ' Cat'}), null, w);
 });
+
+test('precomposed and non-decomposing look-alikes are folded first (review-2 1:26 lesson)', () => {
+  for (const nm of ["Néw Jázz Cíty", "JÀZZ", "New Jãzz City", "New Jazz Cıty", "ᴊAZZ", "JᴀZZ", "QHØØKS", "Offıcial Coin", "USDɢ", "ᴜSDG"]) assert.ok(copycatRefusal({symbol: 'MEOW', name: nm}), nm);
+  for (const nm of ["Café Cat", "Señor Whiskers", "Ølstue Cat"]) assert.equal(copycatRefusal({symbol: 'MEOW', name: nm}), null, nm);
+});
