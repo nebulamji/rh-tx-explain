@@ -24,7 +24,7 @@ import {siweText, NEVER} from './siwe-text.mjs';
 import {reserveSpend, settleSpend} from './spend-ledger.mjs';
 
 export const MOTH = Object.freeze({api: 'https://api.runmoth.ai/v1'});
-export const CONNECT_WINDOW_S = 900, READ_WINDOW_S = 600, PRICE_TTL_S = 300, CALL_MS = 60_000, CHECK_MS = 10_000;
+export const CONNECT_WINDOW_S = 900, READ_WINDOW_S = 600, PRICE_TTL_S = 300, CALL_MS = 60_000, CHECK_MS = 10_000, MIN_CALL_MS = 15_000;
 export const MAX_TOKENS = 4096, MIN_TOKENS = 16, BILL_FLOOR_TOKENS = 8192, MAX_PROMPT_CHARS = 60_000, MAX_MESSAGES = 64, SWEEP_LIMIT = 25;
 export const MARGIN_BPS = 1000; // +10% on the reservation
 // A Moth key as the holder copies it from Moth Console. Anything else is refused before it is read further.
@@ -46,7 +46,7 @@ const sec = ms => Math.floor(ms / 1000);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64url = b => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
+const fail = (message, status, extra) => Object.assign(Error(message), {status, plain: true, ...extra}); // plain: the City's own sentence
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 export const keyDigest = async key => hex(await crypto.subtle.digest('SHA-256', enc.encode(String(key))));
 const usd = m => (Math.round(Number(m)) / 1e6).toFixed(Math.round(Number(m)) % 10000 ? 6 : 2);
@@ -199,7 +199,7 @@ export async function mothDisconnect(cat, body, deps) {
 /** Public: whether a key is connected. Never the key, its last 4, or the account's balance. */
 export async function mothStatus(cat, deps) {
   let live = {row: null};
-  try { live = await liveMoth(cat, deps); } catch (e) { if (e?.status !== 503) throw e; return {connected: null, note: e.message}; }
+  try { live = await liveMoth(cat, deps); } catch (e) { if (e?.status !== 503 || e?.plain !== true) throw e; return {connected: null, note: e.message}; } // only the City's own sentence (review 5ad7d01 P3-3)
   return {connected: Boolean(live.row), ...(live.ended ? {note: live.ended} : {})};
 }
 
@@ -216,11 +216,13 @@ export async function mothRead(cat, body, deps) {
   return {schema: 'njc-cat-moth/v1', cat: Number(cat), connected: true, keyEndsWith: live.row.last4, balanceUsd: b.balance == null ? null : usd(b.balance)};
 }
 
-// Moth's price list (public GET /v1/models), kept PRICE_TTL_S (5 minutes) per fetcher. Only chat models that are available.
-const prices = new WeakMap();
+// Moth's price list (public GET /v1/models), kept PRICE_TTL_S (5 minutes) per fetcher (in the worker: one per isolate). Only
+// chat models that are available. drops: a list read before a drop is never put back into the cache (review 58bea1e P3-1c).
+const prices = new WeakMap(), drops = new WeakMap();
+export const dropPrices = fetcher => { prices.delete(fetcher); drops.set(fetcher, (drops.get(fetcher) || 0) + 1); };
 export async function mothPrice(model, deps, {fresh = false} = {}) {
   if (typeof model !== 'string' || !MODEL_ID.test(model)) return null;
-  const now = sec(deps.clock()), hit = prices.get(deps.fetcher);
+  const now = sec(deps.clock()), hit = prices.get(deps.fetcher), gen = drops.get(deps.fetcher) || 0;
   let list = hit && !fresh && now - hit.at < PRICE_TTL_S ? hit.list : null;
   if (!list) {
     const r = await mothCall(deps, '/models', {}, CHECK_MS);
@@ -231,7 +233,7 @@ export async function mothPrice(model, deps, {fresh = false} = {}) {
       const minOut = Number.isSafeInteger(m?.min_output_tokens) && m.min_output_tokens > 0 ? m.min_output_tokens : null;
       if (m?.modality === 'chat' && m?.status === 'available' && typeof m.id === 'string' && Number.isFinite(i) && Number.isFinite(o) && i >= 0 && o >= 0) list.set(m.id, {inUsd: i, outUsd: o, minOut});
     }
-    prices.set(deps.fetcher, {at: now, list});
+    if ((drops.get(deps.fetcher) || 0) === gen) prices.set(deps.fetcher, {at: now, list}); // dropped meanwhile: used, not cached
   }
   return list.get(model) ?? null;
 }
@@ -270,6 +272,13 @@ function refusal(cat, status) {
  * model, cost (micro-USD or null), usage}. Every call is reserved against the Cat's signed daily cap first; it settles at what
  * Moth charged (or stays at the reservation when Moth didn't say). The key never appears in what this returns or throws.
  */
+// After an over-cap answer the cached price list is dropped first, then read again when the caller's deadline leaves room
+// (review 0512a92 P3-1). So the next turn on this isolate reads Moth's prices fresh, even when that read fails or is skipped,
+// instead of reserving against the old ones for up to 5 minutes (reviews 9cd83d2 P3-2, 58bea1e P3-1b). Other isolates keep
+// their own lists until their 5 minutes run out (each Cat overshoots at most once a day: its over-cap pause). The over-cap
+// pause is recorded either way.
+const room = deps => !deps.deadline || deps.deadline - deps.clock() > CHECK_MS + 1_000;
+const refreshPrice = async (model, deps) => { dropPrices(deps.fetcher); if (room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); };
 export async function mothChat(cat, args, deps) {
   const cfg = configured(deps), now = sec(deps.clock());
   const messages = messagesOf(args?.messages), model = String(args?.model || '');
@@ -284,6 +293,9 @@ export async function mothChat(cat, args, deps) {
   if (Number(over?.n) > 0) throw fail(`A Moth turn for JazzCat #${cat} cost more than the City reserved for it today, so its Moth turns pause until the City's day turns over at 7 PM ET (8 PM during daylight time); nothing was spent.`, 402);
   const price = await mothPrice(model, deps);
   if (!price) throw fail(`Moth's price for "${model}" could not be read, or it is not a chat model Moth lists as available; nothing was spent.`, 503);
+  // The caller's deadline (brainThink budgetMs): refused before anything is reserved or called when Moth can't answer in time.
+  const left = deps.deadline ? deps.deadline - deps.clock() : CALL_MS;
+  if (left < MIN_CALL_MS) throw fail('There wasn\'t time left for Moth to answer this turn; nothing was spent. Try again.', 503, {nothingRan: true});
   const reserved = reserveFor(price, messages, maxTokens), ctl = {holder: live.row.holder, fingerprint: live.row.fingerprint};
   const hold = await reserveSpend(deps.db, {cat, ctl, kind: 'compute', ref, micro: reserved, now});
   if (hold.refused) throw fail(hold.refused + ' Nothing was spent.', 402);
@@ -295,8 +307,12 @@ export async function mothChat(cat, args, deps) {
       .bind(ok ? 1 : 0, ok ? (cost ?? reserved) : 0, extra.pt ?? null, extra.ct ?? null, extra.req ?? null, ok && cost != null && cost > reserved ? 1 : 0, logSeq).run()]);
   let key;
   try { key = await openKey(live.row.sealed, live.row, cfg); } catch (e) { await done(false, 0); throw e; }
+  // The call's cap is what's left right before it, after the reserve and log writes (review 5ad7d01 P3-2); too little now is
+  // still nothing spent (the reservation is released).
+  const callLeft = deps.deadline ? deps.deadline - deps.clock() : CALL_MS;
+  if (callLeft < MIN_CALL_MS) { key = null; await done(false, 0); throw fail('There wasn\'t time left for Moth to answer this turn; nothing was spent. Try again.', 503, {nothingRan: true}); }
   const res = await mothCall(deps, '/chat/completions', {method: 'POST', headers: {'content-type': 'application/json', ...bearer(key)},
-    body: JSON.stringify({model, messages, max_tokens: maxTokens, stream: false})}, CALL_MS);
+    body: JSON.stringify({model, messages, max_tokens: maxTokens, stream: false})}, deps.deadline ? Math.max(1_000, Math.min(CALL_MS, callLeft - 1_000)) : CALL_MS);
   key = null;
   if (res.status === 401) {
     await done(false, 0); await dropKey(deps.db, live.row);
@@ -309,7 +325,7 @@ export async function mothChat(cat, args, deps) {
   if (!res.ok || typeof text !== 'string') {
     // It may have run: counted at what Moth said it charged, or at the reservation.
     await done(true, charged);
-    if (charged != null && charged > reserved) await mothPrice(model, deps, {fresh: true}).catch(() => null);
+    if (charged != null && charged > reserved) await refreshPrice(model, deps);
     throw fail(`Moth answered without a reply. If it ran, it cost at most $${usd(Math.max(reserved, charged ?? 0))}, and it is counted at that.`, 503);
   }
   const pt = Number.isSafeInteger(res.j?.usage?.prompt_tokens) ? res.j.usage.prompt_tokens : null, ct = Number.isSafeInteger(res.j?.usage?.completion_tokens) ? res.j.usage.completion_tokens : null;
@@ -317,7 +333,7 @@ export async function mothChat(cat, args, deps) {
   await done(true, charged, {pt, ct, req: reqId}); // what Moth charged
   // Above the reservation: an over-cap event (the log's over = 1 pauses the Cat's Moth turns for the day) and a fresh price list.
   const overCap = charged != null && charged > reserved;
-  if (overCap) await mothPrice(model, deps, {fresh: true}).catch(() => null);
+  if (overCap) await refreshPrice(model, deps); // the pause holds either way
   return {pool: 'moth', model, text, cost: charged, reserved, usage: {prompt: pt, completion: ct}, ref, request: reqId, ...(overCap ? {overCap: true} : {})};
 }
 

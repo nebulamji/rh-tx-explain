@@ -158,7 +158,7 @@ import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlemen
 import {bodyAccepts, v2Order} from './x402-order.mjs';
 import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
-import {brainStatus, setBrain, computeLog, brainThink, liveSignIn} from './brain.mjs';
+import {brainStatus, setBrain, computeLog, brainThink, liveSignIn, turnDeps, brainError} from './brain.mjs';
 import {mothConnect, mothDisconnect, mothRead, mothSweep} from './moth.mjs';
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -3572,11 +3572,18 @@ async function routeRequest(req, env, ctx) {
           const auth = req.headers.get('authorization') || '', paired = typeof env?.PAIR?.get === 'function';
           const runtime = paired ? isRuntime(req, env) || (!!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET)
             : !!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET;
-          const session = paired && runtime ? await liveSignIn(env.PAIR, req.headers.get('x-njc-session'), c[1], deps).catch(() => null) : undefined;
-          return out(await brainThink(c[1], body, deps, {runtime, session}));
+          const started = typeof deps.clock === 'function' ? deps.clock() : Date.now(); // the site's budget counts from here
+          const turn = turnDeps(deps); // control read once for the whole turn (review 48e0cca P3-1)
+          const session = paired && runtime ? await liveSignIn(env.PAIR, req.headers.get('x-njc-session'), c[1], turn).catch(() => null) : undefined;
+          return out(await brainThink(c[1], body, turn, {runtime, session, started}));
         }
         return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1&mothDisconnect=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
-      } catch (e) { return out({error: e.message, custody: false}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
+      } catch (e) {
+        // The City's own sentences only; a code or D1 error's text goes to the log, never to the caller (review 48e0cca P1-1).
+        const r = brainError(e, {think: c[2] === '/think'});
+        if (!r.plain) console.error('cat brain route', c[2] || '/', String(e?.message || e).slice(0, 300));
+        return out(r.body, r.status);
+      } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };

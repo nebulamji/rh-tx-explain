@@ -244,6 +244,8 @@ test('P1-1: the reservation bounds the prompt at its UTF-8 bytes and the output 
   const r = await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps);
   assert.equal(r.overCap, true);
   assert.equal(f.raw.prepare('SELECT over FROM njc_compute_ledger').get().over, 1);
+  const i = f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'));
+  assert.ok(f.state.calls.slice(i).some(c => c.url.endsWith('/models')), 'the price list is read again right after the over-cap charge (review 58bea1e P3-2)');
   const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
   await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /cost more than the City reserved for it today/);
   f.tick(86400);
@@ -382,4 +384,197 @@ test('liveSignIn: the raw Talk bearer, hashed here, must be a live wallet sign-i
   kv.set(`sess:${hash}`, JSON.stringify({holder: HOLDER, cats: {12: FP1}, via: 'sign-in', expiresAt: Date.now() + 60_000}));
   f.state.owner = BUYER; f.state.fingerprint = FP2;
   assert.equal(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), null, 'sold');
+});
+
+// Review 48e0cca P3-1 and P1-1 (worker side): one control read per turn, the site's deadline, whether a failed turn ran, and
+// only the City's own sentences in a route's error.
+import {turnDeps, brainError, BUDGET_MIN_MS} from './brain.mjs';
+import {MIN_CALL_MS} from './moth.mjs';
+test('one turn reads control once: brainThink, brainFor and liveMoth share it', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  let facts = 0, control = 0;
+  const base = {...f.deps, facts: async c => { facts++; return f.deps.facts(c); }, control: async c => { control++; return f.deps.control(c); }};
+  const r = await brainThink(12, {id: 'msg-1000-abcd', messages: ask, maxTokens: 256}, turnDeps(base), {runtime: true});
+  assert.equal(r.handled, true); assert.equal(facts, 1); assert.equal(control, 1);
+  facts = 0; control = 0;
+  await brainThink(12, {id: 'msg-1001-abcd', messages: ask, maxTokens: 256}, base, {runtime: true});
+  assert.ok(facts > 1, 'without turnDeps each step reads again (the old cost)');
+});
+
+test('the deadline: a turn that can\'t finish in the site\'s budget is refused before anything is reserved or called; a usual budget answers', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const chats = () => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+  assert.ok(BUDGET_MIN_MS < MIN_CALL_MS);
+  const body = {id: 'msg-2000-abcd', messages: ask, maxTokens: 256, budgetMs: 1};
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true}), e => e.status === 503 && /wasn't time left/.test(e.message) && e.ran === 'no' && e.plain === true);
+  assert.equal(chats(), 0); assert.equal((await f.deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_ledger').first()).n, 0, 'nothing reserved');
+  assert.equal((await brainThink(12, {...body, budgetMs: 85_000}, f.deps, {runtime: true})).text, 'Thinking on Moth.', 'the id was freed and a usual budget answers');
+});
+
+test('ran: a refusal before Moth says no; a failure after Moth ran says maybe and keeps the claim', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.status = 402;
+  await assert.rejects(brainThink(12, {id: 'msg-3000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.ran === 'no' && e.plain === true);
+  f.state.chat.status = 200;
+  const db = f.deps.db, broken = {...db, prepare: sql => (/SET state='done'/.test(sql) ? {bind: () => ({run: async () => { throw Error('D1_ERROR: Network connection lost.'); }})} : db.prepare(sql))};
+  await assert.rejects(brainThink(12, {id: 'msg-3001-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe' && e.status == null && e.plain !== true);
+  await assert.rejects(brainThink(12, {id: 'msg-3001-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409, 'a turn that may have run is never made twice');
+  await assert.rejects(brainThink(12, {id: 'x'}, f.deps, {runtime: true}), e => e.ran === 'no');
+});
+
+test('brainError: the City\'s own sentences as written; a code or D1 error never leaves the worker; 404 stays 404', () => {
+  const own = Object.assign(Error('That message is already being answered.'), {status: 409, plain: true, ran: 'no'});
+  assert.deepEqual(brainError(own, {think: true}), {status: 409, plain: true, body: {error: own.message, custody: false, plain: true, ran: 'no'}});
+  const d1 = Object.assign(Error('D1_ERROR: Network connection lost.'), {ran: 'maybe'});
+  const r = brainError(d1, {think: true});
+  assert.equal(r.status, 500); assert.equal(r.body.plain, false); assert.equal(r.body.ran, 'maybe'); assert.doesNotMatch(r.body.error, /D1|Network/);
+  assert.equal(brainError(Object.assign(Error('Not available.'), {status: 404, plain: true})).status, 404);
+  assert.equal(brainError(Object.assign(Error('x'), {status: 418, plain: true})).status, 400);
+  assert.equal(brainError(Object.assign(Error('boom'), {status: 503})).body.error, 'The City could not finish this just now. Try again.', 'a status without plain is not the City\'s sentence');
+  assert.equal(brainError(own).body.ran, undefined, 'ran only on /think');
+  assert.equal(brainError(Object.assign(Error('D1 said 400'), {status: 400})).status, 500, 'a status without plain is never passed on (review 5ad7d01 P3-3)');
+});
+
+// Review 5ad7d01 P3-1..P3-4.
+test('the budget counts from when the route took the request; too little left is refused before the claim', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const chats = () => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+  const body = {id: 'msg-4000-abcd', messages: ask, budgetMs: 80_000};
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true, started: f.state.clock - 70_000}), e => /wasn't time left/.test(e.message) && e.ran === 'no');
+  assert.equal(chats(), 0);
+  assert.equal(await f.deps.db.prepare('SELECT COUNT(*) AS n FROM njc_brain_think').first().then(r => r.n).catch(() => 0), 0, 'no claim was made');
+  assert.equal((await brainThink(12, body, f.deps, {runtime: true, started: f.state.clock})).text, 'Thinking on Moth.');
+});
+
+test('the call\'s cap is read right before the call: slow writes that eat the budget refuse it and release the reservation', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, slow = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT INTO njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { f.state.clock += 70_000; return b.run(); }}; }}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-5000-abcd', messages: ask, budgetMs: 80_000}, {...f.deps, db: slow}, {runtime: true}), e => /wasn't time left/.test(e.message) && e.ran === 'no');
+  assert.equal(f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length, 0);
+  const row = await db.prepare('SELECT ok, cost FROM njc_compute_ledger ORDER BY seq DESC LIMIT 1').first();
+  assert.equal(row.ok, 0); assert.equal(row.cost, 0, 'the reservation is released, nothing counted');
+});
+
+test('a statused error that isn\'t the City\'s own sentence never frees the claim (review 5ad7d01 P3-3)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, broken = {...db, prepare: sql => (/SET state='done'/.test(sql) ? {bind: () => ({run: async () => { throw Object.assign(Error('D1 says no'), {status: 400}); }})} : db.prepare(sql))};
+  await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe');
+  await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409, 'never a second Moth call');
+});
+
+// Review 9cd83d2 P3-1: tests that pin each fix (mutations w1, w3, w5, w7, w8), and P3-2 (no stale price after an over-cap turn).
+import {mothPrice} from './moth.mjs';
+const chatCount = f => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+
+test('w3: a statused error that isn\'t the City\'s own, thrown after Moth charged, keeps the claim (one Moth call, ever)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, broken = {...db, prepare: sql => { const q = db.prepare(sql); if (!/^UPDATE njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: () => ({run: async () => { throw Object.assign(Error('boom'), {status: 503}); }})}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-7000-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe' && e.plain !== true);
+  await assert.rejects(brainThink(12, {id: 'msg-7000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409);
+  assert.equal(chatCount(f), 1, 'exactly one Moth call');
+});
+
+test('w1: too little time is refused before the claim is even inserted', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  let claims = 0;
+  const db = f.deps.db, spy = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT OR IGNORE INTO njc_brain_think/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { claims++; return b.run(); }}; }}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-7100-abcd', messages: ask, budgetMs: 80_000}, {...f.deps, db: spy}, {runtime: true, started: f.state.clock - 70_000}), /wasn't time left/);
+  assert.equal(claims, 0); assert.equal(chatCount(f), 0);
+});
+
+test('w5: a key read failing with a raw (non-City) error is never shown as the Moth status note', async t => {
+  const f = fixture(t);
+  await f.connect();
+  const db = f.deps.db, broken = {...db, prepare: sql => (/FROM njc_moth_keys/.test(sql) ? {bind: () => ({first: async () => { throw Object.assign(Error('D1 raw text'), {status: 503}); }})} : db.prepare(sql))};
+  const {mothStatus} = await import('./moth.mjs');
+  await assert.rejects(mothStatus(12, {...f.deps, db: broken}), /D1 raw text/);
+  const s = await brainStatus(12, {}, {...f.deps, db: broken});
+  assert.deepEqual(s.moth, {connected: null}); assert.ok(!JSON.stringify(s).includes('D1 raw text'));
+});
+
+test('w7: the Moth call is capped at what is left after the reserve writes (deadline - now - 1 s)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const seq = [], orig = AbortSignal.timeout;
+  AbortSignal.timeout = ms => { seq.push(['timeout', ms]); return orig.call(AbortSignal, ms); };
+  t.after(() => { AbortSignal.timeout = orig; });
+  const db = f.deps.db, slow = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT INTO njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { f.state.clock += 5_000; return b.run(); }}; }}; }};
+  const fetcher = async (url, init) => { seq.push(['fetch', String(url)]); return f.deps.fetcher(url, init); };
+  const r = await brainThink(12, {id: 'msg-7200-abcd', messages: ask, budgetMs: 20_000}, {...f.deps, db: slow, fetcher}, {runtime: true});
+  assert.equal(r.text, 'Thinking on Moth.');
+  const i = seq.findIndex(([k, v]) => k === 'fetch' && v.endsWith('/chat/completions'));
+  const cap = seq.slice(0, i).filter(([k]) => k === 'timeout').at(-1)?.[1];
+  assert.equal(cap, 14_000, 'budget 20 s, 5 s spent in the writes: 15 s left, minus the 1 s margin');
+});
+
+test('w8 + P3-2: an over-cap answer near the deadline skips the fresh price read and drops the cached price', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999'; // far above any reservation: an over-cap answer
+  const fetcher = async (url, init) => { if (String(url).endsWith('/chat/completions')) f.state.clock += 15_000; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  await brainThink(12, {id: 'msg-7300-abcd', messages: ask, budgetMs: 20_000}, deps, {runtime: true});
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length;
+  const afterChat = f.state.calls.slice(f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'))).filter(c => c.url.endsWith('/models')).length;
+  assert.equal(afterChat, 0, 'about 5 s left: no fresh read inside the turn');
+  const before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'the cached price was dropped: the next read goes to Moth');
+});
+
+// Review 58bea1e P3-1b/c and P3-2: drop first (a failed fresh read keeps nothing), a read in flight during a drop is not cached,
+// and the no-reply over-cap path drops too.
+import {dropPrices} from './moth.mjs';
+test('a failed fresh read after an over-cap answer keeps no stale list: the next read goes to Moth', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999';
+  const fetcher = async (url, init) => { const r = await f.deps.fetcher(url, init); if (String(url).endsWith('/chat/completions')) f.state.models = false; return r; };
+  const deps = {...f.deps, fetcher};
+  await brainThink(12, {id: 'msg-8000-abcd', messages: ask}, deps, {runtime: true});
+  f.state.models = true;
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'the failed refresh left no cached list behind');
+});
+
+test('a price read in flight when the list is dropped is used but never put back into the cache', async t => {
+  const f = fixture(t);
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const fetcher = async (url, init) => { if (String(url).endsWith('/models')) await gate; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  const inFlight = mothPrice('claude-haiku-5.5', deps);
+  dropPrices(fetcher);
+  release();
+  assert.ok((await inFlight)?.outUsd > 0, 'the caller still gets its price');
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'not cached: the next read goes to Moth');
+});
+
+test('the no-reply over-cap path near the deadline drops the cached price too', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999'; f.state.chat.text = null; // Moth billed far above the reservation and sent no reply
+  const fetcher = async (url, init) => { if (String(url).endsWith('/chat/completions')) f.state.clock += 15_000; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  await assert.rejects(brainThink(12, {id: 'msg-8100-abcd', messages: ask, budgetMs: 20_000}, deps, {runtime: true}), /If it ran/);
+  const afterChat = f.state.calls.slice(f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'))).filter(c => c.url.endsWith('/models')).length;
+  assert.equal(afterChat, 0, 'about 5 s left: no fresh read inside the turn');
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'dropped: the next read goes to Moth');
 });
