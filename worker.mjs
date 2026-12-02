@@ -115,7 +115,7 @@ import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,par
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
-import {indexRoute, usdgOf} from './index-snapshots.mjs';
+import {indexRoute, usdgOf, bookOf} from './index-snapshots.mjs';
 import {mirrorPending} from './datanet-mirror.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
@@ -930,6 +930,8 @@ const AGENT_FLOW_TOOL = {name: 'agent_flow', title: 'Where agents trade on Robin
   description: 'Free, read-only. The summary of the daily agent-flow index: how many agent wallets (ERC-8004-bound agent wallets and JazzCat wallets) swapped on Robinhood Chain in the last 24 h, how many swaps, the top pools by pair, and COMPLETE or INCOMPLETE. The full table, the change since yesterday, one pool with its agent wallets, or one wallet\'s pools is agent_flow_full (paid; free for JazzCat holders and $JAZZ holders at Member tier).',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
 let FLOW_KV = null; // set per request from env.USAGE, for the paid run (PAID_RUN gets no env)
+let INDEX_ENV = null; // set per request: index's snapshots read in process (bookOf), for the receipt book
+export const indexEnvForTests = env => { INDEX_ENV = env; };
 const flowArgs = q => Object.fromEntries([...q].filter(([k]) => ['pool', 'wallet', 'limit'].includes(k)).map(([k, v]) => [k, k === 'limit' ? Number(v) : v]));
 const catPass = req => catFlowPass(req.headers.get('x-jazz-holder'), HOLDER_ENV, {signer: verifiedSigner, perk: guardPerk, rpc: readChain});
 const catPaid = c => ({paidWith: 'cat-holder', holder: c.address, perk: c.kind, freeFullReadsLeftToday: c.left});
@@ -1253,10 +1255,43 @@ export async function bookRows() {
   // Each caller gets its own copies (review 0ccc51a P2-2: chained() writes onto rows).
   const rows = await bookMem.inflight, out = rows.map(r => ({...r}));
   out.ignoredV1Rows = rows.ignoredV1Rows;
+  out.from = rows.from ?? 'chain'; out.upTo = rows.upTo ?? null;   // which source, and the block its receipts run through (P3-1)
   if (rows.partial) out.partial = [...rows.partial];
   return out;
 }
+// index's signed copy of the receipt book (index-snapshots.mjs bookOf, kind njc-book; quant 8:48 AM ET 12-02): current (the
+// time of its upTo block, v2.upToAt, at most BOOK_SNAPSHOT_MAX_AGE_MS ago: review ac61e74 P2-1, a fresh push of a stale book
+// must not pass) and whole, it is served with no chain read at all. A snapshot without upToAt is never used. The two official-node round trips it
+// replaces (the head, then the tail since upTo) were the record's 10-15 s rows read. Index pushes only a whole book, its upTo
+// is index's own follow cursor, and a reorged row is corrected by its next push. Anything else: the chain path below.
+export const BOOK_SNAPSHOT_MAX_AGE_MS = 5 * 60e3;
+export function bookSnapshotUsable(s) {
+  try {
+    if (!s || !Number.isFinite(s.ageMs) || s.ageMs < 0 || s.ageMs > BOOK_SNAPSHOT_MAX_AGE_MS) return false;
+    if (!Array.isArray(s.v1?.logs) || !Array.isArray(s.v2?.logs) || !Number.isSafeInteger(s.v2.upTo) || s.v2.upTo < BOOK_FROM - 1) return false;
+    const upToAt = Date.parse(s.v2.upToAt ?? ''), now = Date.now();
+    if (!Number.isFinite(upToAt) || upToAt > now + 60e3 || now - upToAt > BOOK_SNAPSHOT_MAX_AGE_MS) return false;
+    // four topics, as the row builder reads (review ac61e74 P3-3)
+    const ok = l => l && /^0x[0-9a-f]*$/i.test(l.data) && Array.isArray(l.topics) && l.topics.length === 4 && l.topics[0] === RECORDED && l.topics.every(t => /^0x[0-9a-f]{64}$/i.test(t)) && /^0x[0-9a-f]{64}$/i.test(l.transactionHash || '');
+    if (!s.v1.logs.every(ok) || !s.v2.logs.every(ok)) return false;
+    if (s.v2.logs.some(l => !(Number.parseInt(l.blockNumber, 16) <= s.v2.upTo))) return false;   // no row past its own upTo (as index's bookOk)
+    const seq = l => parseInt(l.topics[1], 16), s1 = new Set(s.v1.logs.map(seq).filter(q => q <= BOOK_V1_LAST)), q2 = [...new Set(s.v2.logs.map(seq))].sort((a, b) => a - b);
+    return s1.size === BOOK_V1_LAST && q2.every((x, i) => x === i + 1);
+  } catch { return false; }
+}
 async function bookRowsRead() {
+  if (INDEX_ENV) {
+    const snap = await bookOf(INDEX_ENV).catch(() => null);
+    // not when this isolate already holds a newer book from the chain (P3-2: a row seen on one read must not vanish on the next)
+    if (bookSnapshotUsable(snap) && !(bookMem.v2?.upTo > snap.v2.upTo)) {
+      try {
+        const v1 = snap.v1.logs, v2 = {logs: snap.v2.logs, upTo: snap.v2.upTo};
+        const rows = bookRowsOf(v1, v2, []); rows.from = 'index';
+        bookMem.v1 = v1; bookMem.v2 = v2;   // a later read past the window reads only the chain's tail since upTo
+        return rows;
+      } catch {}   // anything the builder can't read: the chain path (P3-3)
+    }
+  }
   // The node answers ≤10M blocks per log query: each range is read in 9M-block windows (BOOK_V1 passed 7.4M blocks of span
   // on 11-26; a single query would start failing about a week later and drop every row).
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), top = Number(BigInt(head));
@@ -1300,7 +1335,10 @@ async function bookRowsRead() {
   } else if (logs2) { v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1}; missing.push('receipt book v2 (a gap)'); }
   if (!logs2 && !v2) missing.push('receipt book v2');
   if (!logs2 && v2) missing.push('receipt book v2 (newest rows)');   // the tail read failed: the held rows are served, marked (shell b414c5e P3-3)
-
+  return bookRowsOf(v1, v2, missing);
+}
+function bookRowsOf(v1, v2, missing) {
+  const upTo = v2?.upTo ?? null;
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
     return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
@@ -1308,7 +1346,7 @@ async function bookRowsRead() {
   };
   const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
   const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2?.logs || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
-  rows.ignoredV1Rows = ignored;
+  rows.ignoredV1Rows = ignored; rows.upTo = upTo;
   if (missing.length) rows.partial = missing;
   return rows;
 }
@@ -3266,7 +3304,7 @@ async function catGuard(req, env) {
 // The module's settings from env. Every entry point sets them first: a cron run in an isolate that never served a request
 // used to see CITY_WALLET null, and the burns replay threw on it (11-27: the top-holders copy never refreshed on the cron).
 export function setGlobals(env) {
-  setKeyedEnv(env); FLOW_KV = env.USAGE || null; PRIORS_KEY = env.PRIORS_KEY || null; PROP_DESK_ON = env.PROP_DESK === 'on'; DEEDS_ON = !!deedsAddress(env); CAT_COIN_ON = [env.CAT_COIN_FACTORY, env.CAT_COIN_VAULTS].every(a => /^0x[0-9a-fA-F]{40}$/.test(a || '')); CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
+  setKeyedEnv(env); FLOW_KV = env.USAGE || null; INDEX_ENV = env; PRIORS_KEY = env.PRIORS_KEY || null; PROP_DESK_ON = env.PROP_DESK === 'on'; DEEDS_ON = !!deedsAddress(env); CAT_COIN_ON = [env.CAT_COIN_FACTORY, env.CAT_COIN_VAULTS].every(a => /^0x[0-9a-fA-F]{40}$/.test(a || '')); CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
 }
 
 // Every request goes through routeRequest; POST /mcp is wrapped by the privacy-preserving usage counts (telemetry.mjs).
