@@ -45,6 +45,14 @@ export function executeBatchData(ops) {
 
 // The stakers' share of every creator fee, in basis points, from the mandate's coinStakersPct (a whole percent of what is
 // left after the burn): 80 bps per percent with the 20% burn.
+// EIP-7702 holders (demand 9:28 AM ET, shell 9:29 AM ET): an EOA whose code is exactly 0xef0100 + a 20-byte delegate still signs
+// its own transactions, so it can send the plan. Only the exact 23-byte designator, and only to a known smart-account delegator
+// (Sourcify-verified on Robinhood Chain; an allowlist, not a sweeper denylist), is admitted. Any other code is a contract holder.
+export const KNOWN_7702_DELEGATES = Object.freeze({
+  '0x63c0c19a282a1b52b07dd5a65b58948a07dae32b': 'MetaMask EIP7702StatelessDeleGator',
+  '0x69007702764179f14f51cdce752f4f775d74e139': 'Alchemy SemiModularAccount7702',
+});
+const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
 export const stakersBpsOf = pct => (10_000 - BURN_BPS) * pct / 100;
 
 // deps: rpc(calls) -> results (an execution revert is null), walletOf(cat), holderOf(cat), controlOf(cat) -> the Cat's current
@@ -71,7 +79,28 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   let wallet, holder, control, row;
   try { [wallet, holder, control, row] = await Promise.all([walletOf(String(cat)), holderOf(String(cat)), controlOf(String(cat)), modesOf(cat)]); }
   catch (e) { return refuse('Could not read the Cat right now: ' + String(e.message).slice(0, 120), 'unavailable'); }
-  wallet = low(wallet); holder = low(holder);
+  wallet = low(wallet); holder = holder == null ? null : low(holder);
+  // holderOf answers null when the holder has code: an EIP-7702 EOA to a known delegator still signs; anything else can't.
+  let delegated = null;
+  if (holder === null) {
+    // review-2 P3: Robinhood Chain only, and the owner and its code read at ONE pinned block; code "0x" here means the holder
+    // just changed (it had code a moment ago): 'unavailable', never "held by a contract".
+    let ownerR, codeR;
+    try {
+      const [chainR, blockR] = await rpc([['eth_chainId', []], ['eth_blockNumber', []]]);
+      if (typeof chainR !== 'string' || BigInt(chainR) !== 4663n || typeof blockR !== 'string' || !/^0x[0-9a-f]+$/i.test(blockR)) throw Error('chain');
+      [ownerR] = await rpc([['eth_call', [{to: GENESIS, data: '0x' + sel('ownerOf(uint256)') + word(cat)}, blockR]]]);
+      const o = asAddr(ownerR);
+      if (isAddr(o)) [codeR] = await rpc([['eth_getCode', [o, blockR]]]);
+      holder = o;
+    } catch { return refuse('Could not read the Cat\'s holder right now.', 'unavailable'); }
+    if (!isAddr(holder) || zero(holder) || typeof codeR !== 'string' || codeR === '0x') return refuse('Could not read the Cat\'s holder right now.', 'unavailable');
+    const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
+    if (!m) return refuse(`JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, 'holder-is-contract');
+    const delegate = '0x' + m[1].toLowerCase(), name = KNOWN_7702_DELEGATES[delegate];
+    if (!name) return refuse(`JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which New Jazz City doesn't recognize as a smart-account contract. Nothing to sign.`, 'holder-delegate-unknown');
+    delegated = {delegate, name};
+  }
   if (!isAddr(wallet) || !isAddr(holder) || zero(holder)) return refuse('Could not read the Cat\'s wallet or holder right now.', 'unavailable');
   // The stakers' share comes only from the holder's own mandate, signed under the Cat's current control (a sale voids it).
   let shares = null;
@@ -162,7 +191,9 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
     fees: {burnBps: BURN_BPS, stakersBps, catBps, mandate: {coinStakersPct: pct},
       how: `Every creator fee is split by the splitter: ${pctOf(BURN_BPS)} for the $JAZZ burn (${pairName === 'JAZZ' ? 'burned directly' : 'the USDG goes to JazzFeeFlow, which sells it only for $JAZZ that is burned, once its first auction runs'}), ${pctOf(stakersBps)} to the coin's stakers (your mandate: ${pct}% of what is left after the burn), ${pctOf(catBps)} to the Cat's own wallet. Anyone can run the split. The splitter has no owner; Pons' operator can redirect a coin's creator fees only after a public 3-day notice.`},
     checks: ['the Cat\'s wallet answers to its holder', 'the stakers\' share is the holder\'s own mandate, signed under the Cat\'s current control', 'the splitter factory pins the City\'s vault factory', `${pairName} is an approved launch pair`, 'the coin address is the launch simulated from the Cat\'s wallet', 'the whole transaction simulates from the holder'],
+    ...(delegated ? {holderDelegation: {standard: 'EIP-7702', delegate: delegated.delegate, contract: delegated.name}} : {}),
     notes: [`Send it from the Cat's holder wallet ${holder}, with ${Number(fee) / 1e18} ETH (the launch fee). One transaction; if any step fails, nothing happens.`,
+      ...(delegated ? [`The holder's wallet delegates to ${delegated.name} (${delegated.delegate}, EIP-7702); it still signs this as itself.`] : []),
       'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'No opening buy is included.', 'New Jazz City never signs or holds funds.'],
     execution: false, custody: false};
 }
