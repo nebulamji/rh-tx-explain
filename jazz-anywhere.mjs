@@ -90,6 +90,9 @@ export function jsonRpc(urls, {fetcher = globalThis.fetch, rounds = 2, pauseMs =
 // mainnet.base.org both did in one call), so four independent operators keep a wallet read from failing on two refusals.
 // Probed from the box 11-30: all four answer eth_getCode in about 0.1 s. Keyed (own-quota) nodes need an account: KB's call.
 export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://base.drpc.org', 'https://base-mainnet.public.blastapi.io'];
+// Each origin chain has four independent free operators, like Base (demand's 12-03 AM read-back: Ethereum's two nodes
+// were one 429 and one miss, so the depository read refused). Probed from the box 12-02: every node below answers
+// eth_getCode for Relay's depository and an eth_call with a balance override; eth.merkle.io was left out (429 at once).
 // The EVM chains Relay quotes straight into $JAZZ on Robinhood Chain in one step (Airport grid, 12-01:
 // tg/drafts/AIRPORT-GRID-20261202.md, read live). order = Relay's protocol-v2 chain name in the order. usdc: the chain's USDC,
 // only where it signs an EIP-3009 authorization (Binance-Peg USDC on BNB does not: native BNB only there, in one step).
@@ -98,11 +101,11 @@ export const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.ba
 export const EVM_ORIGINS = {
   base: {chainId: 8453, order: 'base', name: 'Base', native: 'eth', usdc: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', rpcs: BASE_RPCS,
     depositoryCodehash: '0x77df38a47ee0c4453bc1bdc5f322712f0104ba1d97c4798dd49f16d4ed2e6256'},
-  ethereum: {chainId: 1, order: 'ethereum', name: 'Ethereum', native: 'eth', usdc: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'],
+  ethereum: {chainId: 1, order: 'ethereum', name: 'Ethereum', native: 'eth', usdc: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth-mainnet.public.blastapi.io', 'https://1rpc.io/eth', 'https://eth.drpc.org'],
     depositoryCodehash: '0x27fed69438cf2a1e69f053e52d5ee6f9637963c44da6035fb9241063240c799e'},
-  arbitrum: {chainId: 42161, order: 'arbitrum', name: 'Arbitrum', native: 'eth', usdc: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc'],
+  arbitrum: {chainId: 42161, order: 'arbitrum', name: 'Arbitrum', native: 'eth', usdc: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc', 'https://arbitrum-one.public.blastapi.io', 'https://1rpc.io/arb'],
     depositoryCodehash: '0x849d623d81c9334b401ae365455e32b0e248dc6af4e3a75b081b3d22114c24af'},
-  bnb: {chainId: 56, order: 'bnb', name: 'BNB Chain', native: 'bnb', usdc: null, rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org'],
+  bnb: {chainId: 56, order: 'bnb', name: 'BNB Chain', native: 'bnb', usdc: null, rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-mainnet.public.blastapi.io', 'https://1rpc.io/bnb'],
     depositoryCodehash: '0xd3424b0a939bfc09770ae1c33b5e2c86ae295a4dde4c8d21f2aabf2d8674aeaf'},
 };
 const ORIGIN_OF_CHAIN = new Map(Object.values(EVM_ORIGINS).map(o => [o.chainId, o]));

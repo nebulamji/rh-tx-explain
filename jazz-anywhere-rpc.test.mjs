@@ -2,7 +2,7 @@
 // a busy node's JSON-RPC rate-limit error was taken as final and the second node was never asked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jsonRpc, baseWalletCheck, BASE_RPCS} from './jazz-anywhere.mjs';
+import {jsonRpc, baseWalletCheck, BASE_RPCS, EVM_ORIGINS} from './jazz-anywhere.mjs';
 
 const A = 'https://a.example', B = 'https://b.example';
 const reply = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
@@ -117,4 +117,21 @@ test('Base reads have four independent public nodes, so two 429s in one call sti
   const n = nodes(script);
   assert.equal(await jsonRpc(BASE_RPCS, {fetcher: n.fetcher, ...quiet})('eth_getCode', []), '0x');
   assert.deepEqual(n.calls, BASE_RPCS.slice(0, 3));
+});
+
+// demand's 12-03 AM read-back: with two Ethereum nodes, one 429 plus one miss refused the depository read. Every origin
+// chain keeps four independent operators, so two refusals never end a plan.
+test('every origin chain reads through four distinct https operators', () => {
+  for (const [k, o] of Object.entries(EVM_ORIGINS)) {
+    const hosts = o.rpcs.map(u => new URL(u)).filter(u => u.protocol === 'https:').map(u => u.host.split('.').slice(-2).join('.'));
+    assert.equal(hosts.length, o.rpcs.length, `${k}: https only`);
+    assert.ok(new Set(hosts).size >= 4, `${k}: four operators, got ${[...new Set(hosts)]}`);
+  }
+});
+
+test('a third node answers when the first two refuse (429, then a timeout)', async () => {
+  const C = 'https://c.example';
+  const {calls, fetcher} = nodes({[A]: [() => reply(429, {error: {code: 429}})], [B]: [() => { throw Object.assign(new Error('t'), {name: 'TimeoutError'}); }], [C]: [() => reply(200, {jsonrpc: '2.0', id: 1, result: '0x60'})]});
+  assert.equal(await jsonRpc([A, B, C], {fetcher, ...quiet})('eth_getCode', ['0x' + '11'.repeat(20), 'latest']), '0x60');
+  assert.deepEqual(calls, [A, B, C]);
 });
