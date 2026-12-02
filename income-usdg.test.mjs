@@ -53,3 +53,13 @@ test('a snapshot amount becomes the exact raw USDG value', async () => {
   const raw = a => BigInt(usdgLog({tx: '0x' + '00'.repeat(32), block: 1, from: '0x' + OUT, to: '0x' + TBA, amount: a}).data);
   assert.equal(raw('5'), 5_000_000n); assert.equal(raw('0.000001'), 1n); assert.equal(raw('123.456789'), 123_456_789n); assert.equal(raw('0.5'), 500_000n);
 });
+
+test('review b2310fc P3s: a malformed snapshot row means the chain read, never a failed read; lastTx follows chain order either way', async () => {
+  const {incomeRead} = await import('./income.mjs');
+  calls.length = 0; const bad = await incomeRead('0x' + TBA, 7, {usdg: async () => snapshot({rows: [{dir: 'in', tx: '0x' + 'a1'.repeat(32), block: B1, from: '0xnope', to: '0x' + TBA, amount: 'x'}]})});
+  assert.equal(bad.read.from, 'chain'); assert.equal(bad.income.outsideUsdg, 2);
+  const two = {dir: 'in', tx: '0x' + 'c3'.repeat(32), logIndex: 4, block: B2 + 5, time: null, from: '0x' + OUT, to: '0x' + TBA, txFrom: '0x' + OUT, amount: '1'};
+  const rows = [two, ...snapshot().rows];   // the index wrote the newer row first
+  const r = await incomeRead('0x' + TBA, 7, {usdg: async () => snapshot({rows})});
+  assert.equal(r.payers.find(p => p.payer === '0x' + OUT).lastTx, '0x' + 'c3'.repeat(32), 'the newest transfer is lastTx, whatever the row order');
+});

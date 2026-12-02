@@ -92,7 +92,7 @@ async function morphoMarkets(borrowLogs, repayLogs, partial = new Set()) {
 // read on chain, and the Morpho loans still are. Otherwise the read is the RPC path, unchanged.
 export const USDG_SNAPSHOT_MAX_AGE_MS = 30 * 60e3;
 const rawUsdg = d => { const [i, f = ''] = String(d).split('.'); return BigInt(i) * 1_000_000n + BigInt((f + '000000').slice(0, 6)); };
-export const usdgLog = r => ({transactionHash: r.tx, blockNumber: '0x' + Number(r.block).toString(16), topics: [TRANSFER, pad(r.from), pad(r.to)], data: '0x' + rawUsdg(r.amount).toString(16).padStart(64, '0')});
+export const usdgLog = r => ({transactionHash: r.tx, blockNumber: '0x' + Number(r.block).toString(16), logIndex: '0x' + Number(r.logIndex ?? 0).toString(16), topics: [TRANSFER, pad(r.from), pad(r.to)], data: '0x' + rawUsdg(r.amount).toString(16).padStart(64, '0')});
 export function usdgSnapshotUsable(snap, {from, latest}) {
   return !!snap && snap.listed === true && snap.complete === true && Number.isFinite(Number(snap.ageMs)) && Number(snap.ageMs) <= USDG_SNAPSHOT_MAX_AGE_MS
     && Array.isArray(snap.rows) && BigInt(snap.fromBlock) <= from && BigInt(snap.asOfBlock) >= from && BigInt(snap.asOfBlock) <= latest;
@@ -130,12 +130,21 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
   const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set(), starter = new Map();
   let snap = null; if (usdg) { try { snap = await usdg(wallet); } catch { snap = null; } }
-  const useSnap = usdgSnapshotUsable(snap, {from, latest}), tail = useSnap ? BigInt(snap.asOfBlock) + 1n : null;
-  if (useSnap) for (const r of snap.rows) {
-    if (BigInt(r.block) < from) continue;
-    (r.dir === 'in' ? logs : sent).push(usdgLog(r));
-    if (r.dir === 'in' && /^0x[0-9a-fA-F]{40}$/.test(r.txFrom || '')) starter.set(r.tx, r.txFrom.toLowerCase());
+  let useSnap = usdgSnapshotUsable(snap, {from, latest});
+  // a snapshot row that doesn't convert sends the whole read to the chain path, never a failed read (review b2310fc P3)
+  if (useSnap) {
+    try {
+      const inL = [], outL = [], st = new Map();
+      for (const r of snap.rows) {
+        if (BigInt(r.block) < from) continue;
+        const l = usdgLog(r);
+        (r.dir === 'in' ? inL : r.dir === 'out' ? outL : null).push(l);
+        if (r.dir === 'in' && /^0x[0-9a-fA-F]{40}$/.test(r.txFrom || '')) st.set(r.tx, r.txFrom.toLowerCase());
+      }
+      logs.push(...inL); sent.push(...outL); for (const [k, v] of st) starter.set(k, v);
+    } catch { useSnap = false; logs.length = 0; sent.length = 0; starter.clear(); }
   }
+  const tail = useSnap ? BigInt(snap.asOfBlock) + 1n : null;
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
     const range = {fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16)};
@@ -152,6 +161,10 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
       if (Array.isArray(got)) arr.push(...got); else partial.add(what);
     }
   }
+  // chain order (block, then log index) for both paths, so a payer's lastTx doesn't depend on how the index wrote its rows
+  // (review b2310fc P3)
+  const ord = l => [BigInt(l.blockNumber ?? 0), BigInt(l.logIndex ?? 0)];
+  for (const arr of [logs, sent]) arr.sort((a, b) => { const [x1, y1] = ord(a), [x2, y2] = ord(b); return x1 < x2 ? -1 : x1 > x2 ? 1 : y1 < y2 ? -1 : y1 > y2 ? 1 : 0; });
   // A transfer the agent's own wallet started (a withdrawal, refund or claim from a vault, jar or escrow) is its own money
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
 // token's sender, and never count it as outside pay.
