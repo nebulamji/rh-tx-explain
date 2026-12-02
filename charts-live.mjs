@@ -72,7 +72,7 @@ export const PARTNERS = {QHOOKS: '0x20429af7ca3b0ce4d99edbaa0693f26c5df05195', Q
 // $JAZZCAT was a test (KB 11-27): never promoted, so never trending here.
 const NOT_PROMOTED = new Set(['0x623bd60147c0369599016c8bb1592f5f5722acd8']);
 // A coin wearing one of these names at another address is a look-alike (fake USDG exists): flagged, kept out of trending.
-const OFFICIAL = {USDG, WETH, JAZZ, ...PARTNERS};
+const OFFICIAL = {ETH: NATIVE, ETHER: NATIVE, USDG, WETH, JAZZ, ...PARTNERS};
 export const TF = {'1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '6h': 21600, '12h': 43200, '1d': 86400};
 const KEEP = {'1m': 1440, '5m': 864, '15m': 672, '30m': 672, '1h': 720, '6h': 480, '12h': 360, '1d': 400};
 const TRADES = 200, TICK = 3000, WINDOW = 3000, SELF_BACKFILL = 700_000, TREND_BUCKET = 300, TREND_KEEP = 288;

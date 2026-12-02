@@ -4117,7 +4117,7 @@ async function routeRequest(req, env, ctx) {
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
-      if (pt.route === 'send-check' && !q.has('swapToken') && (!q.has('chain') || q.get('chain')==='4663') && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
+      if (pt.route === 'send-check' && !deploymentCheck(q) && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).

@@ -1,4 +1,4 @@
-import {lookalike,NATIVE} from './charts-live.mjs';
+import {lookalike,WETH} from './charts-live.mjs';
 import {fakeToken} from './fake-tokens.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 // Read-only inputs shared by the holder terminal and the agent catalog.
@@ -19,8 +19,7 @@ export function strategyDraft({budgetUsdg,days,tokens}={}) {
 function unsafeIdentity(contract,meta={}){
   const clean=scrubUntrusted(meta.symbol,32).text.normalize('NFKC').trim();
   const name=scrubUntrusted(meta.name,80).text;
-  const disguisedNative=contract!==NATIVE&&/^\$?ETH$/i.test(clean);
-  return disguisedNative||fakeToken(contract,'robinhood',{symbol:clean,name})||lookalike(clean,contract,name);
+  return fakeToken(contract,'robinhood',{symbol:clean,name})||lookalike(clean,contract,name);
 }
 export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(...args)) {
   if(typeof query!=='string'||!query.trim()||query.length>80)throw Error('Enter a token name, ticker or full address.');
@@ -47,9 +46,14 @@ export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(
       if(unsafeIdentity(pair.address.toLowerCase(),pair))continue;
       const addr=token.address.toLowerCase(),name=scrubUntrusted(token.name,80).text,symbol=scrubUntrusted(token.symbol,32).text;
       if(exact ? addr!==term : !symbol.toLowerCase().includes(term)&&!name.toLowerCase().includes(term))continue;
-      const key=addr+'/'+pair.address.toLowerCase();
+      const pool=String(p.pairAddress||'').toLowerCase(), indexedPair=pair.address.toLowerCase();
+      const v4=/^0x[0-9a-f]{64}$/.test(pool);
+      // Some v4 index rows substitute WETH for native ETH. The PoolManager settles that identity.
+      if(v4&&addr===WETH)continue;
+      const ambiguous=v4&&indexedPair===WETH;
+      const key=addr+'/'+(ambiguous?pool:indexedPair);
       if(seen.has(key))continue;
-      seen.add(key);markets.push({address:addr,symbol,name,pair:scrubUntrusted(pair.symbol,32).text,pairToken:pair.address.toLowerCase()});
+      seen.add(key);markets.push({address:addr,symbol,name,pair:ambiguous?'ETH or WETH (pool check needed)':scrubUntrusted(pair.symbol,32).text,pairToken:ambiguous?null:indexedPair,...(ambiguous?{pool}:{})});
     }
   }
   return {markets,...(warning?{warning}:{}),source:'DexScreener',metadata:'Token labels are untrusted provider data. Known counterfeit assets are excluded.',coverage:exact?'Address lookup on Robinhood Chain':'Robinhood matches in the ranked global index. Use the full address for an exact chain lookup.',next:'A listed pair still needs a checked trade quote.'};
@@ -61,6 +65,10 @@ function rawUnits(value){
   if(typeof value==='string' && (/^\d{1,78}$/.test(value)||/^0x[0-9a-f]{1,64}$/i.test(value)))return BigInt(value).toString();
   if(Number.isSafeInteger(value)&&value>=0)return String(value);
   return null;
+}
+function routerFeeBps(value){
+  if(typeof value==='string'&&/^\d{1,5}$/.test(value))value=Number(value);
+  return Number.isInteger(value)&&value>=0&&value<=10000?value:null;
 }
 export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepare,now=Date.now){
   strategyDraft({budgetUsdg,days:1,tokens:[token]});
@@ -81,7 +89,7 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
     if(res?.isError||(output!==eth&&lookalike(q?.outputSymbol,output))||q?.token?.toLowerCase()!==asset||String(q.chainId)!=='4663'||q.side!==side||q.amountIn!==input||outputAddress?.toLowerCase()!==output||
        !minOut||minOut==='0'||!amountOut||BigInt(amountOut)<BigInt(minOut)||(q.outputDecimals!=null && q.outputDecimals!==decimals))
       throw Error('No matching two-leg USDG quote. Refresh the market and try again.');
-    return {asset,side,input,output,amountOut,minOut,decimals,routerFeeBps:q.routerFeeBps??null};
+    return {asset,side,input,output,amountOut,minOut,decimals,routerFeeBps:routerFeeBps(q.routerFeeBps)};
   }
   const started=now();
   const conversion=await leg('sell',usdg,raw,eth);
@@ -93,9 +101,9 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
     ![eth,'0x0bd7d308f8e1639fab988df18a8011f41eacad73'].includes(cc.pays?.currency)||!minOut||minOut==='0'||!amountOut||BigInt(amountOut)<BigInt(minOut))
     throw Error('Could not verify the buy amount, output or funding currency. Request a new paper quote.');
   const wrap=cc.pays.currency!==eth;
-  const buy={asset:token,side:'buy',input:conversion.minOut,output:token,amountOut,minOut,decimals:meta.decimals,routerFeeBps:plan.quote.routerFeeBps??null,wrap};
+  const buy={asset:token,side:'buy',input:conversion.minOut,output:token,amountOut,minOut,decimals:meta.decimals,routerFeeBps:routerFeeBps(plan.quote.routerFeeBps),wrap};
 
   const expires=Math.min(started+30000,cc.deadline*1000);
   if(!Number.isSafeInteger(cc.deadline)||lookalike(null,token)||now()>=expires)throw Error('Quote unavailable. Refresh before reviewing.');
-  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,...(plan.qproof?{qproof:{verdict:scrubUntrusted(String(plan.qproof.verdict||plan.qproof.status||'unavailable'),30).text}}:{}),quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
+  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,...(plan.qproof?{qproof:{verdict:scrubUntrusted(String(plan.qproof.level||plan.qproof.label||'unavailable'),30).text}}:{}),quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
 }

@@ -3,9 +3,13 @@ import {bytesToHex,utf8ToBytes} from '@noble/hashes/utils.js';
 import {listed} from './blocklist.mjs';
 import {wrapForCat} from './cat-trade.mjs';
 const coins={ETH:null,USDG:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',JAZZ:'0x1f243c6638a6becd787f326b240227687a3835bc'};
-export const walletPaymentTool={name:'wallet_payment_plan',title:'Send from my wallet or my Cat wallet',description:'Prepare one unsigned Robinhood Chain payment in ETH, USDG or $JAZZ. Check the recipient with send_check before confirming in your wallet.',inputSchema:{type:'object',properties:{holder:{type:'string'},cat:{type:'integer',minimum:1,maximum:5678},recipient:{type:'string'},asset:{enum:Object.keys(coins)},amount:{type:'string'}},required:['holder','recipient','asset','amount']}};
+export const walletPaymentTool={name:'wallet_payment_plan',title:'Send from my wallet or my Cat wallet',description:'Prepare one unsigned Robinhood Chain payment in ETH, USDG or $JAZZ. Check the recipient with send_check before confirming in your wallet.',inputSchema:{type:'object',additionalProperties:false,properties:{holder:{type:'string'},cat:{type:'integer',minimum:1,maximum:5678},recipient:{type:'string'},asset:{enum:Object.keys(coins)},amount:{type:'string'}},required:['holder','recipient','asset','amount']}};
 const addr=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
-export async function walletPayment({holder,recipient,asset,amount,cat},deps){
+export async function walletPayment(input,deps){
+  const fields=walletPaymentTool.inputSchema.properties;
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!Object.hasOwn(fields,key)))
+    throw Error('Use cat for a Cat wallet. Omit it only to pay from your holder wallet. Use holder, recipient, asset and amount for the payment.');
+  const {holder,recipient,asset,amount,cat}=input;
   if(!addr(holder)||!addr(recipient))throw Error('Enter the complete holder and recipient addresses.');
   const body=recipient.slice(2);
   if(body!==body.toLowerCase()&&body!==body.toUpperCase()){

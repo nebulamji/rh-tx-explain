@@ -15,3 +15,11 @@ test('payment binds the asset, raw units, recipient, holder and selected Cat',as
   await assert.rejects(walletPayment({...args,cat:3},{...deps,ownerOf:async()=>args.recipient}),/currently hold/);
   await assert.rejects(walletPayment({...args,amount:'0.0000001'},deps),/decimal places/);
 });
+
+test('ambiguous sources never silently fall back to the holder',async()=>{
+  for(const extra of [{catId:3},{cat_id:3},{source:'cat'},{cat:2,catId:3}]){
+    await assert.rejects(walletPayment({...args,...extra},deps),/Use cat/);
+  }
+  assert.equal((await walletPayment(args,deps)).source,args.holder);
+  assert.equal((await walletPayment({...args,cat:3},deps)).source,await deps.catWallet());
+});
