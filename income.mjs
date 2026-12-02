@@ -130,13 +130,16 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
   const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set(), starter = new Map();
   let snap = null; if (usdg) { try { snap = await usdg(wallet); } catch { snap = null; } }
-  let useSnap = usdgSnapshotUsable(snap, {from, latest});
-  // a snapshot row that doesn't convert sends the whole read to the chain path, never a failed read (review b2310fc P3)
+  let useSnap = false;
+  // a snapshot (or a row of it) that doesn't convert sends the whole read to the chain path, never a failed read (reviews
+  // b2310fc P3, e2a5607 P3-a: the usable check and the log index are inside the same fallback)
+  try { useSnap = usdgSnapshotUsable(snap, {from, latest}); } catch { useSnap = false; }
   if (useSnap) {
     try {
       const inL = [], outL = [], st = new Map();
       for (const r of snap.rows) {
         if (BigInt(r.block) < from) continue;
+        if (!Number.isSafeInteger(Number(r.logIndex ?? 0)) || Number(r.logIndex ?? 0) < 0) throw Error('bad log index');
         const l = usdgLog(r);
         (r.dir === 'in' ? inL : r.dir === 'out' ? outL : null).push(l);
         if (r.dir === 'in' && /^0x[0-9a-fA-F]{40}$/.test(r.txFrom || '')) st.set(r.tx, r.txFrom.toLowerCase());

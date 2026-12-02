@@ -63,3 +63,11 @@ test('review b2310fc P3s: a malformed snapshot row means the chain read, never a
   const r = await incomeRead('0x' + TBA, 7, {usdg: async () => snapshot({rows})});
   assert.equal(r.payers.find(p => p.payer === '0x' + OUT).lastTx, '0x' + 'c3'.repeat(32), 'the newest transfer is lastTx, whatever the row order');
 });
+
+test('review e2a5607 P3-a: a snapshot whose blocks or log index don\'t convert also falls back to the chain read', async () => {
+  const {incomeRead} = await import('./income.mjs');
+  for (const o of [{fromBlock: 'x'}, {asOfBlock: 1.5}, {rows: [{...snapshot().rows[0], logIndex: 0.5}]}]) {
+    const r = await incomeRead('0x' + TBA, 7, {usdg: async () => snapshot(o)});
+    assert.equal(r.read.from, 'chain', JSON.stringify(o)); assert.equal(r.income.outsideUsdg, 2);
+  }
+});
