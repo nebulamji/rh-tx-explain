@@ -129,6 +129,14 @@ export async function setVault(db, holder, cat, multisig) {
   if (Number(w?.meta?.changes) !== 1) throw Error('Make your Cat Solana wallet first.');
   return {cat: Number(cat), vaultMultisig: String(multisig)};
 }
+/// For the box's runner (part 3b): every holder whose vault pointer is set, with the ids the box made for them. The runner
+/// trusts none of it on its own: it checks the ids against its own records, the Cat's holder on Robinhood Chain, and the vault
+/// and the limit on Solana, before it signs anything.
+export async function vaultHolders(db) {
+  await ensure(db);
+  const rows = (await db.prepare('SELECT holder, cat, trading_id, trading_address, policy_id, vault_multisig, created FROM njc_r10_holders WHERE vault_multisig IS NOT NULL ORDER BY created, holder, cat').bind().all()).results ?? [];
+  return rows.map(r => ({holder: r.holder, cat: Number(r.cat), trading: {id: r.trading_id, address: r.trading_address}, policy: r.policy_id, multisig: r.vault_multisig, created: r.created}));
+}
 export async function targetsOf(db, holder, cat) {
   const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
   return t ? {vaultKey: t.vault_key_id, trading: t.trading_id, policy: t.policy_id} : null;
@@ -210,7 +218,7 @@ const json = (b, status = 200, extra = {}) => new Response(JSON.stringify(b), {s
 export async function r10Route(req, env, url, {holderOf, controlOf, now = () => Date.now()} = {}) {
   if (!open(env)) return json({error: 'Not open yet.'}, 404);
   const db = env.QDB, path = url.pathname, t = Math.floor(now() / 1000);
-  const isBox = path === '/r10/box/claim' || path === '/r10/box/result';
+  const isBox = path === '/r10/box/claim' || path === '/r10/box/result' || path === '/r10/box/holders';
   if (!isBox) {
     const cors = corsFor(req);
     if (req.method === 'OPTIONS') return new Response(null, {status: cors['access-control-allow-origin'] ? 204 : 403, headers: cors});
@@ -218,12 +226,13 @@ export async function r10Route(req, env, url, {holderOf, controlOf, now = () => 
     for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
     return res;
   }
-  if (path === '/r10/box/claim' || path === '/r10/box/result') {
+  if (isBox) {
     if (req.method !== 'POST') return json({error: 'POST only.'}, 405);
     const body = await req.text();
     if (body.length > MAX_BODY) return json({error: 'too large'}, 413);
     if (!await boxSigned(env, path, req.headers.get('x-r10-ts'), req.headers.get('x-r10-sig'), body, now())) return json({error: 'bad signature'}, 403);
     if (path === '/r10/box/claim') { let b = {}; try { b = JSON.parse(body || '{}'); } catch {} const lim = Number(b.limit); return json({requests: await claim(db, t, Number.isInteger(lim) && lim >= 1 ? Math.min(lim, MAX_CLAIM) : MAX_CLAIM)}); }
+    if (path === '/r10/box/holders') return json({holders: await vaultHolders(db)});
     let b; try { b = JSON.parse(body); } catch { return json({error: 'JSON body'}, 400); }
     return json({ok: await finish(db, b.id, b, t)});
   }
