@@ -761,10 +761,27 @@ const CAT_AGENTS = {'1': 26026, '2': 26466, '3': 26467}, EARLIER_AGENTS = {'1': 
 const catAgentCache = new Map(), catAgentPending = new Map(), siteTitleInflight = new Map();
 // One in-flight read of the site's title per Cat per isolate, shared by the record and the agent lookup: two cold reads of
 // the same Cat at once each cost the site ~11 s (its edge cache doesn't merge them). Never null-throws: null on failure.
+// The site's title read takes ~11 s cold, and every record read waited on it. A title answer is kept 2 minutes, in this
+// isolate and shared through KV, so one read serves every isolate for that time; a failed read is never kept.
+export const TITLE_FRESH_MS = 120_000;
+const titleMem = new Map();
+export const titleCacheReset = () => titleMem.clear();   // tests
+export const siteTitleForTests = n => siteTitle(n);
 function siteTitle(n) {
-  const k = String(n); if (siteTitleInflight.has(k)) return siteTitleInflight.get(k);
-  const p = fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null)
-    .finally(() => siteTitleInflight.delete(k));
+  const k = String(n), hit = titleMem.get(k);
+  if (hit && Date.now() - hit.at < TITLE_FRESH_MS) return Promise.resolve(hit.data);
+  if (siteTitleInflight.has(k)) return siteTitleInflight.get(k);
+  const p = (async () => {
+    const kept = await sharedGet('title:' + k);
+    if (kept?.data && Number.isFinite(kept.at) && Date.now() - kept.at < TITLE_FRESH_MS && Date.now() >= kept.at) { titleMem.set(k, kept); return kept.data; }
+    const data = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (data && typeof data === 'object' && !data.error) {
+      const v = {at: Date.now(), data};
+      if (titleMem.size > 2000) titleMem.clear();
+      titleMem.set(k, v); await sharedPut('title:' + k, v, 600);
+    }
+    return data;
+  })().finally(() => siteTitleInflight.delete(k));
   siteTitleInflight.set(k, p); return p;
 }
 function catAgentOf(n) {
@@ -1165,11 +1182,27 @@ const BOOK = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa', BOOK_FROM = 122378399
 // timed out (a 503 for the whole record at 21.7 s, 12-01 11:3x AM ET).
 // The last BOOK_REREAD blocks are read again every time (duplicates dropped), so a node a little behind another can't
 // leave a row out for good.
-const BOOK_KEYS = {v1: 'https://book.cache/v1', v2: 'https://book.cache/v2'}, BOOK_V2_PUT_MS = 60_000, BOOK_REREAD = 500;
+const BOOK_KEYS = {v1: 'book:v1', v2: 'book:v2'}, BOOK_V2_PUT_MS = 60_000, BOOK_REREAD = 500;
 const bookMem = {v1: null, v2: null, v2PutAt: 0, inflight: null, inflightAt: 0}, BOOK_INFLIGHT_MAX_MS = 25_000;
 const keepLog = l => ({data: l.data, topics: l.topics, transactionHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex});
 async function edgeGet(k) { try { const r = await globalThis.caches?.default?.match(new Request(k)); return r ? await r.json() : null; } catch { return null; } }
 async function edgePut(k, v, maxAge) { try { await globalThis.caches?.default?.put(new Request(k), new Response(JSON.stringify(v), {headers: {'cache-control': `public, max-age=${maxAge}`}})); } catch {} }
+// A copy shared by every isolate: KV (USAGE) first. caches.default does nothing on *.workers.dev, so the edge copy alone
+// never served a cold isolate here (12-02: /cat/N/record 14-31 s cold). The edge cache stays as the second layer (a custom
+// domain). Never throws; a miss is null.
+let SHARED_KV = null;
+export const sharedKvForTests = kv => { SHARED_KV = kv; };
+const sharedKv = () => SHARED_KV ?? FLOW_KV;
+async function sharedGet(k) {
+  const kv = sharedKv();
+  if (kv) { try { const v = await kv.get('cache:' + k, 'json'); if (v != null) return v; } catch {} }
+  return edgeGet('https://shared.cache/' + k);
+}
+async function sharedPut(k, v, ttlS) {
+  const kv = sharedKv();
+  if (kv) { try { await kv.put('cache:' + k, JSON.stringify(v), {expirationTtl: Math.max(60, ttlS)}); } catch {} }
+  await edgePut('https://shared.cache/' + k, v, ttlS);
+}
 export function bookCacheReset() { bookMem.v1 = null; bookMem.v2 = null; bookMem.v2PutAt = 0; bookMem.inflight = null; bookMem.inflightAt = 0; }   // tests
 export async function bookRows() {
   // One read at a time per isolate: callers arriving while it runs share it. One older than BOOK_INFLIGHT_MAX_MS (its
@@ -1189,8 +1222,8 @@ async function bookRowsRead() {
   // on 11-26; a single query would start failing about a week later and drop every row).
   const [head] = await rpcBatch([['eth_blockNumber', []]], OFFICIAL), top = Number(BigInt(head));
   const wins = (from, to, address) => { const w = []; for (let b = from; b <= to; b += 9_000_000) w.push(['eth_getLogs', [{address, fromBlock: '0x' + b.toString(16), toBlock: '0x' + Math.min(to, b + 8_999_999).toString(16), topics: [RECORDED]}]]); return w; };
-  let v1 = bookMem.v1 ?? (await edgeGet(BOOK_KEYS.v1))?.logs ?? null;
-  let v2 = bookMem.v2 ?? await edgeGet(BOOK_KEYS.v2);   // {logs, upTo}
+  let v1 = bookMem.v1 ?? (await sharedGet(BOOK_KEYS.v1))?.logs ?? null;
+  let v2 = bookMem.v2 ?? await sharedGet(BOOK_KEYS.v2);   // {logs, upTo}
   if (v2 && !(Array.isArray(v2.logs) && Number.isInteger(v2.upTo) && v2.upTo >= BOOK_FROM - 1 && v2.upTo <= top)) v2 = null;   // a malformed or future copy is read again
   // Completeness (review 0ccc51a P1-2, P2-1): a book is kept only when its rows run 1..n by seq with no gap; v1 (closed)
   // must hold all of 1..BOOK_V1_LAST. A gap in v2 reads v2 again from its first block. The logs node's own head (read
@@ -1219,12 +1252,12 @@ async function bookRowsRead() {
   // read releases its payment (incompleteRead), a budgeted record answers 202, nothing caches it, and /book never publishes a
   // head from it. A short v1 or a v2 gap the full re-read didn't close, or a book that didn't answer at all.
   const missing = [];
-  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else { v1 = k; missing.push('receipt book v1 (rows 1-242)'); } }
+  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await sharedPut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else { v1 = k; missing.push('receipt book v1 (rows 1-242)'); } }
   if (!v1) missing.push('receipt book v1');
   if (logs2 && v2Whole(logs2)) {
     v2 = {logs: logs2, upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, r.nodeHead - BOOK_REREAD)};
     bookMem.v2 = v2;
-    if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
+    if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await sharedPut(BOOK_KEYS.v2, v2, 86400); }
   } else if (logs2) { v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1}; missing.push('receipt book v2 (a gap)'); }
   if (!logs2 && !v2) missing.push('receipt book v2');
   if (!logs2 && v2) missing.push('receipt book v2 (newest rows)');   // the tail read failed: the held rows are served, marked (shell b414c5e P3-3)
