@@ -49,3 +49,41 @@ export const gated = fetcher => (url, init = {}) => {
   let calls = 1; try { const b = JSON.parse(init.body); if (Array.isArray(b)) calls = b.length; } catch {}
   return proxyFetch(url, init, {calls, fetcher});
 };
+
+// Keyed providers (CITY READ LAYER PLAN step 1: Alchemy, Dwellir...): the secret RPC_KEYED holds up to three https URLs,
+// comma separated, key and all. They are tried before the free nodes by every reader that takes this list. A URL with its
+// key is never logged or put in a message: scrub() removes it from any text that might leave this process.
+let KEYED = [], KEYED_SRC = null;
+export function setKeyed(env) {
+  const src = String(env?.RPC_KEYED || '');
+  if (src === KEYED_SRC) return KEYED;
+  KEYED_SRC = src; REST.clear();
+  KEYED = src.split(',').map(s => s.trim()).filter(u => /^https:\/\/[^\s,]+$/.test(u)).slice(0, 3);
+  SECRETS = secretsOf(KEYED);
+  return KEYED;
+}
+export const keyed = () => KEYED;
+// what is redacted: each keyed URL whole, then any host label, path segment, query value or userinfo of 12+ characters in it
+// (a provider's error can echo the key alone, and some put the key in the subdomain: shell's P3 on 05f3333)
+let SECRETS = [];
+const secretsOf = list => {
+  const out = [];
+  for (const u of list) { out.push(u); try { const x = new URL(u); out.push(...x.hostname.split('.'), ...x.pathname.split('/'), ...[...x.searchParams.values()], x.username, x.password); } catch {} }
+  return [...new Set(out.filter(t => t && t.length >= 12))].sort((a, b) => b.length - a.length);
+};
+const esc = k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// case-insensitive: URL parsing lowercases the host, and a provider may echo a mixed-case key either way (review 8fe2d90 P3-1)
+export const scrub = text => SECRETS.reduce((t, k) => t.replace(new RegExp(esc(k), 'gi'), '[keyed node]'), String(text ?? ''));
+// A keyed node that fails (no answer in time, 429, 5xx, an answer that isn't JSON-RPC, e.g. a 401 for a bad key) rests in this
+// isolate, 30 s doubling to 5 min, and each keyed attempt is capped, so a provider outage never eats the read budget before the
+// free nodes get their turn (review 8fe2d90 P2-1). A good answer ends the rest.
+export const KEYED_LIMITS = {attemptMs: 3000, restMs: 30_000, maxRestMs: 300_000};
+const REST = new Map();
+export const keyedResting = (u, now = Date.now()) => (REST.get(u)?.until ?? 0) > now;
+export function keyedFailed(u, now = Date.now()) {
+  if (!KEYED.includes(u)) return;
+  const r = REST.get(u), ms = Math.min(KEYED_LIMITS.maxRestMs, r ? r.ms * 2 : KEYED_LIMITS.restMs);
+  REST.set(u, {until: now + ms, ms});
+}
+export const keyedOk = u => { REST.delete(u); };
+export const withKeyed = list => [...KEYED.filter(u => !keyedResting(u)), ...list.filter(u => !KEYED.includes(u))];
