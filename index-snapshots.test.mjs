@@ -132,3 +132,31 @@ test('season push refused: a private field, a board over 10 or out of order, a b
   assert.equal((await push(env, 'season', season(t(20), 150))).status, 409, 'an older asOfBlock is refused (A7)');
   assert.equal((await push(env, 'season', season(t(10), 201))).status, 200);
 });
+
+// USDG in/out per wallet (quant's income read): one signed push, read one wallet at a time.
+const UW = '0x' + 'c'.repeat(40), UP = '0x' + 'b'.repeat(40);
+const usdgSnap = (at, asOfBlock, rows = [{dir: 'in', tx: '0x' + 'ab'.repeat(32), logIndex: 3, block: 90, time: '2026-11-30T00:00:00.000Z', from: UP, to: UW, txFrom: UP, amount: '2.5'}]) =>
+  ({v: 1, kind: 'njc-usdg', at, fromBlock: 10, asOfBlock, days: 60, wallets: {[UW]: {complete: true, rows}}});
+test('usdg: one wallet\'s rows; an unlisted wallet answers listed false; the whole blob is not served; bad rows refused', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await get(env, 'usdg/' + UW)).status, 404);
+  assert.equal((await push(env, 'usdg', usdgSnap(at, 100))).status, 200);
+  const one = await (await get(env, 'usdg/' + UW.toUpperCase().replace('0X', '0x'))).json();
+  assert.deepEqual([one.wallet, one.listed, one.complete, one.rows.length, one.rows[0].amount, one.asOfBlock], [UW, true, true, 1, '2.5', 100]);
+  const none = await (await get(env, 'usdg/0x' + '1'.repeat(40))).json();
+  assert.deepEqual([none.listed, none.complete, none.rows], [false, false, []]);
+  assert.equal((await get(env, 'usdg')).status, 404, 'no full dump');
+  const t = s => new Date(Date.now() - s * 1000).toISOString(), r0 = usdgSnap(t(1), 100).wallets[UW].rows[0];
+  for (const rows of [[{...r0, dir: 'sideways'}], [{...r0, amount: '1e6'}], [{...r0, amount: '0.0000001'}], [{...r0, to: UP}], [{...r0, block: 102}], [{...r0, txFrom: 'nope'}]])
+    assert.equal((await push(env, 'usdg', usdgSnap(t(0.5), 101, rows))).status, 400, JSON.stringify(rows[0]).slice(0, 80));
+});
+
+test('season lanesOn: carried to the public read; only known lanes, no repeats', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
+  assert.equal((await push(env, 'season', season(t(9), 300, {lanesOn: ['paid_job', 'bribe']}))).status, 400);
+  assert.equal((await push(env, 'season', season(t(8), 300, {lanesOn: ['paid_job', 'paid_job']}))).status, 400);
+  assert.equal((await push(env, 'season', season(t(7), 300, {lanesOn: ['paid_job', 'cat_call', 'first_act']}))).status, 200);
+  assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, ['paid_job', 'cat_call', 'first_act']);
+  assert.equal((await push(env, 'season', season(t(6), 301))).status, 200, 'an older box without lanesOn still pushes');
+  assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, []);
+});

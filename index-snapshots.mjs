@@ -8,20 +8,32 @@
 //                               The holder is for labels and "mine" (shell 4:11: never by the Cat's current owner); pages
 //                               show a label or "JazzCat #N", never the address (rule 10).
 //   GET  /index/season/<0x…>    one holder's public Season slice (lanes, totals, acts with their public note)
+//   GET  /index/usdg/<0x…>      one Cat or Cat-agent wallet's USDG in and out, the last 60 days (quant's income read)
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season']);
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg']);
 const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
-  season: 'njc-season'};
+  season: 'njc-season', usdg: 'njc-usdg'};
 const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
 // The Season snapshot (KB P0-B): the box's public copy only. It is refused if it carries a private field (why_zero, cluster),
 // a board longer than 10, or an asOfBlock older than the stored one (shell A7: a replay can't roll points back).
+// USDG in/out per wallet (kind njc-usdg): every row well-formed, so income.mjs can trust the shape and fall back on complete false.
+const A40 = /^0x[0-9a-f]{40}$/, H64 = /^0x[0-9a-f]{64}$/, DEC = /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/;
+export function usdgOk(v) {
+  if (!Number.isSafeInteger(v?.asOfBlock) || !Number.isSafeInteger(v.fromBlock) || v.fromBlock > v.asOfBlock || !v.wallets || typeof v.wallets !== 'object' || Array.isArray(v.wallets)) return false;
+  return Object.entries(v.wallets).every(([w, x]) => A40.test(w) && typeof x?.complete === 'boolean' && Array.isArray(x.rows) && x.rows.every(r =>
+    (r.dir === 'in' || r.dir === 'out') && H64.test(r.tx) && Number.isSafeInteger(r.logIndex) && Number.isSafeInteger(r.block) && r.block >= v.fromBlock && r.block <= v.asOfBlock
+    && (r.time === null || !isNaN(Date.parse(r.time))) && A40.test(r.from) && A40.test(r.to) && (r.txFrom === null || A40.test(r.txFrom)) && DEC.test(r.amount)
+    && (r.dir === 'in' ? r.to === w : r.from === w)));
+}
+
 export function seasonOk(v) {
   if (!Number.isSafeInteger(v?.asOfBlock) || v.asOfBlock <= 0 || !v.season || typeof v.season.name !== 'string') return false;
   if (!Array.isArray(v.board) || v.board.length > 10 || !v.holders || typeof v.holders !== 'object' || Array.isArray(v.holders)) return false;
   if (/"(why_zero|cluster)"\s*:/.test(JSON.stringify(v))) return false;
+  if (v.lanesOn != null && !(Array.isArray(v.lanesOn) && v.lanesOn.every(l => SEASON_LANES.includes(l)) && new Set(v.lanesOn).size === v.lanesOn.length)) return false;
   const lanesOk = l => l && SEASON_LANES.every(k => pts(l[k]));
   if (!v.board.every(p => /^0x[0-9a-f]{40}$/.test(p.holder) && pts(p.capped_total) && lanesOk(p.lanes) && (p.cat == null || (Number.isSafeInteger(p.cat) && p.cat >= 0 && p.cat <= 5678)))) return false;
   for (let i = 1; i < v.board.length; i++) if (v.board[i - 1].capped_total < v.board[i].capped_total) return false;
@@ -79,13 +91,22 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if ((rest === 'season' || sh) && req.method === 'GET') {
     const v = await read(env, 'season', now());
     if (!v) return out({error: 'not published yet'}, 404);
-    const head = {v: 1, kind: 'njc-season', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock, season: v.season};
+    const head = {v: 1, kind: 'njc-season', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock, season: v.season, lanesOn: v.lanesOn ?? []};
     if (sh) {
       const h = sh[1].toLowerCase(), x = v.holders[h];
       return out({...head, holder: h, total: x?.total ?? 0, capped_total: x?.capped_total ?? 0, lanes: x?.lanes ?? ZERO_LANES, acts: x?.acts ?? []}, 200, {'cache-control': 'public, max-age=30'});
     }
     return out({...head, top: v.board.map((p, i) => ({rank: i + 1, holder: p.holder, cat: p.cat ?? null, capped_total: p.capped_total, lanes: p.lanes}))}, 200, {'cache-control': 'public, max-age=30'});
   }
+  const uw = /^usdg\/(0x[0-9a-fA-F]{40})$/.exec(rest);
+  if (uw && req.method === 'GET') {
+    const v = await read(env, 'usdg', now());
+    if (!v) return out({error: 'not published yet'}, 404);
+    const w = uw[1].toLowerCase(), x = v.wallets[w];
+    return out({v: 1, kind: 'njc-usdg', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), fromBlock: v.fromBlock, asOfBlock: v.asOfBlock, days: v.days ?? 60,
+      wallet: w, listed: !!x, complete: x?.complete ?? false, rows: x?.rows ?? []}, 200, {'cache-control': 'public, max-age=30'});
+  }
+  if (rest === 'usdg' && req.method === 'GET') return out({error: 'read one wallet: /index/usdg/<0x…>'}, 404);
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
   if (req.method === 'GET') {
     const snap = await read(env, rest, now());
@@ -106,6 +127,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   // A future-dated snapshot would wedge this name: every honest push after it would read as older (review-2/shell P3-1).
   if (Date.parse(snap.at) > now() + SKEW * 1000) return out({error: 'at is in the future'}, 400);
   if (rest === 'season' && !seasonOk(snap)) return out({error: 'not a public njc-season v1 snapshot'}, 400);
+  if (rest === 'usdg' && !usdgOk(snap)) return out({error: 'not an njc-usdg v1 snapshot'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) {
     const p = JSON.parse(prev);
