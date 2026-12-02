@@ -104,11 +104,14 @@ export async function publishNet(db, body = {}, {control, signedBy, house = new 
     const c = await db.prepare('SELECT COUNT(*) AS n FROM njc_datanets WHERE cat=? AND pulled=0').bind(n.cat).first();
     if (Number(c?.n ?? 0) >= MAX_NETS_PER_CAT) return {status: 409, error: `A Cat publishes up to ${MAX_NETS_PER_CAT} nets. Pull one first.`};
   }
-  await db.prepare(`INSERT INTO njc_datanets(id, cat, kind, source, commit_sha, title, about, micro, holder_micro, holders_only, holder, fingerprint, signature, signed_at, pulled, updated)
+  const w = await db.prepare(`INSERT INTO njc_datanets(id, cat, kind, source, commit_sha, title, about, micro, holder_micro, holders_only, holder, fingerprint, signature, signed_at, pulled, updated)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, source=excluded.source, commit_sha=excluded.commit_sha, title=excluded.title,
     about=excluded.about, micro=excluded.micro, holder_micro=excluded.holder_micro, holders_only=excluded.holders_only, holder=excluded.holder, fingerprint=excluded.fingerprint,
-    signature=excluded.signature, signed_at=excluded.signed_at, pulled=0, updated=excluded.updated`)
+    signature=excluded.signature, signed_at=excluded.signed_at, pulled=0, updated=excluded.updated
+    WHERE njc_datanets.cat = excluded.cat AND excluded.signed_at > njc_datanets.signed_at`)
     .bind(n.id, n.cat, n.kind, n.source, n.commit, n.title, n.about, n.micro, n.holderMicro, n.holdersOnly ? 1 : 0, low(control.root), low(control.fingerprint), String(body.signature), at, now).run();
+  // The order and the owner are checked inside the write (shell P3): a racing older or other-Cat write changes nothing.
+  if (Number(w?.meta?.changes) !== 1) return {status: 409, error: 'A newer change to this net, or another Cat\'s net with this id, is already signed. Sign again.'};
   return {status: 200, net: await netInfo(db, n.id)};
 }
 
@@ -122,7 +125,8 @@ export async function pullNet(db, id, body = {}, {control, signedBy, now = Math.
   if (!control?.root) return {status: 503, error: 'The Cat\'s holder could not be read. Try again in a moment.'};
   if (!await signedBy(control.root, pullMessage(row, {holder: control.root, epoch: control.fingerprint, at}), body.signature))
     return {status: 401, error: `Sign with the Cat's current holder, ${low(control.root)}.`};
-  await db.prepare('UPDATE njc_datanets SET pulled=1, signed_at=?, updated=? WHERE id=?').bind(at, now, row.id).run();
+  const w = await db.prepare('UPDATE njc_datanets SET pulled=1, signed_at=?, updated=? WHERE id=? AND cat=? AND signed_at < ?').bind(at, now, row.id, row.cat, at).run();
+  if (Number(w?.meta?.changes) !== 1) return {status: 409, error: 'A newer change to this net is already signed. Sign again.'};
   return {status: 200, id: row.id, cat: Number(row.cat), pulled: true};
 }
 
