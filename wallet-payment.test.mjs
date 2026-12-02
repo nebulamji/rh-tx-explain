@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {walletPayment} from './wallet-payment.mjs';
+const args={holder:'0x'+'1'.repeat(40),recipient:'0x'+'2'.repeat(40),asset:'USDG',amount:'12.50'};
+const deps={ownerOf:async()=>args.holder,catWallet:async()=>'0x'+'3'.repeat(40),codeAt:async()=>'0x1234'};
+test('payment binds the asset, raw units, recipient, holder and selected Cat',async()=>{
+  const usd=await walletPayment(args,deps);
+  assert.equal(usd.units,'12500000');assert.equal(usd.transactions[0].data,'0xa9059cbb'+args.recipient.slice(2).padStart(64,'0')+(12500000).toString(16).padStart(64,'0'));
+  const cat=await walletPayment({...args,cat:3,asset:'ETH'},deps);
+  assert.equal(cat.transactions[0].to,await deps.catWallet());assert.equal(cat.transactions[0].inner.to,args.recipient);
+  await assert.rejects(walletPayment({...args,cat:3},{...deps,ownerOf:async()=>args.recipient}),/currently hold/);
+  await assert.rejects(walletPayment({...args,amount:'0.0000001'},deps),/decimal places/);
+});

@@ -1,0 +1,23 @@
+import {wrapForCat} from './cat-trade.mjs';
+const coins={ETH:null,USDG:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',JAZZ:'0x1f243c6638a6becd787f326b240227687a3835bc'};
+export const walletPaymentTool={name:'wallet_payment_plan',title:'Send from my wallet or my Cat wallet',description:'Prepare one unsigned Robinhood Chain payment in ETH, USDG or $JAZZ. Check the recipient with send_check before confirming in your wallet.',inputSchema:{type:'object',properties:{holder:{type:'string'},cat:{type:'integer',minimum:1,maximum:5678},recipient:{type:'string'},asset:{enum:Object.keys(coins)},amount:{type:'string'}},required:['holder','recipient','asset','amount']}};
+const addr=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
+export async function walletPayment({holder,recipient,asset,amount,cat},deps){
+  if(!addr(holder)||!addr(recipient))throw Error('Enter the complete holder and recipient addresses.');
+  if(!Object.hasOwn(coins,asset)||typeof amount!=='string'||!/^\d{1,24}(\.\d{1,18})?$/.test(amount))throw Error('Choose ETH, USDG or $JAZZ and a positive decimal amount.');
+  const decimals=asset==='USDG'?6:18,[whole,frac='']=amount.split('.');
+  if(frac.length>decimals)throw Error('Use at most '+decimals+' decimal places for '+asset+'.');
+  const units=BigInt(whole+frac.padEnd(decimals,'0'));
+  if(units===0n)throw Error('Enter a positive amount.');
+  let source=holder;
+  if(cat!==undefined){
+    if(!Number.isInteger(cat)||cat<1||cat>5678)throw Error('Choose a Cat you hold.');
+    const [owner,wallet]=await Promise.all([deps.ownerOf(cat),deps.catWallet(cat)]);
+    if(!addr(wallet)||owner?.toLowerCase()!==holder.toLowerCase())throw Error('This wallet does not currently hold that Cat.');
+    if(!/^0x(?:[0-9a-f]{2})+$/i.test(await deps.codeAt(wallet)))throw Error('Activate the Cat wallet before sending.');
+    source=wallet;
+  }
+  if(source.toLowerCase()===recipient.toLowerCase())throw Error('Choose a different receiving address.');
+  const tx={chainId:4663,from:holder,to:coins[asset]||recipient,value:asset==='ETH'?units.toString():'0',data:asset==='ETH'?'0x':'0xa9059cbb'+recipient.slice(2).toLowerCase().padStart(64,'0')+units.toString(16).padStart(64,'0')};
+  return {status:'unsigned',holder,source,recipient,amount,asset,units:units.toString(),transactions:cat?wrapForCat([tx],{wallet:source,holder}):[tx]};
+}
