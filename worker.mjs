@@ -147,6 +147,7 @@ import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} fr
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
 import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet, paidRead, readUrl} from './datanets.mjs';
+import {r10Route} from './r10-queue.mjs';
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
@@ -3265,6 +3266,11 @@ async function routeRequest(req, env, ctx) {
     if (jobMatch && req.method === 'GET') return paidJob(req, url, env, jobMatch[1]);
     const awardMatch = url.pathname.match(/^\/x402\/award\/([0-9a-f]{12})$/);
     if (awardMatch && req.method === 'GET') return paidAward(req, url, env, awardMatch[1]);
+    // R10 (r10-queue.mjs): the queue between the holder's Cat Solana wallet page and the box. Dark until R10=on + R10_BOX_KEY.
+    if (url.pathname.startsWith('/r10/')) { count(env, ctx, 'r10');
+      const rpc = calls => rpcBatch(calls, OFFICIAL);
+      return r10Route(req, env, url, {holderOf: async r => (await verifiedSigner(r.headers.get('x-jazz-holder'), env))?.address ?? null,
+        controlOf: cat => controlOfCat(cat, rpc)}).catch(() => json({error: 'Could not answer right now. Nothing was queued.'}, 503)); }
     // Data Nets (datanets.mjs, S10): the registry, the holder-signed publish and pull, list and info. Dark until DATANETS=on.
     if (url.pathname === '/v1/datanets' || url.pathname.startsWith('/v1/datanets/')) { count(env, ctx, 'datanets');
       if (env.DATANETS !== 'on') return json({error: 'Data Nets are not open yet.'}, 404);
