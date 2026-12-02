@@ -143,7 +143,7 @@ const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} from './checkpoint.mjs';
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
-import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet} from './datanets.mjs';
+import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet, paidRead, readUrl} from './datanets.mjs';
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
@@ -3237,6 +3237,24 @@ async function routeRequest(req, env, ctx) {
         return json({error: 'Not found.'}, 404);
       } catch { return json({error: 'Data Nets could not answer right now. Try again in a moment.'}, 503); }
     }
+    // A Data Net file, paid per read (datanets.mjs head b): read from the City's mirror and checked first, then charged, to
+    // the publishing Cat's payee. Dark until DATANETS=on.
+    { const dm = url.pathname.match(/^\/x402\/datanet\/([a-z0-9][a-z0-9-]{2,39})$/);
+      if (dm && req.method === 'GET') { count(env, ctx, 'x402-datanet');
+        if (env.DATANETS !== 'on') return json({error: 'Data Nets are not open yet.'}, 404);
+        if (!env.QDB) return json({error: 'Data Nets are not available right now. Try again in a moment.'}, 503);
+        const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+        let r;
+        try {
+          r = await paidRead({db: env.QDB, id: dm[1], path: url.searchParams.get('path'), paying,
+            holderOf: () => verifyHolder(req.headers.get('x-jazz-holder'), env),
+            charge: async ({micro, payTo, description}) => { try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}); }
+              catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
+        } catch { return json({error: 'Data Nets could not answer right now. Nothing was charged; try again.'}, 503); }
+        if (r.response) return r.response;
+        if (r.status !== 200) return json({error: r.error, paid: false}, r.status);
+        return new Response(JSON.stringify(r.body), {headers: {...H402, 'x-payment-response': b64(r.charged.st), 'payment-response': b64(r.charged.st)}});
+      } }
     if (url.pathname === '/x402/intel' && req.method === 'GET') { count(env, ctx, 'x402-intel');
       const cat = Number(url.searchParams.get('cat'));
       if (!Number.isInteger(cat) || cat < 1 || cat > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
@@ -3942,7 +3960,9 @@ async function routeRequest(req, env, ctx) {
       try { const a = m.params.arguments ?? {};
         const out = m.params.name === 'datanet_list' ? await listNets(env.QDB, {cat: a.cat}) : await netInfo(env.QDB, String(a.net ?? ''));
         if (!out) return ok({content: [{type: 'text', text: 'No net with that id.'}], isError: true});
-        const r = m.params.name === 'datanet_read' ? {...out, read: 'Paid reads of a net\'s files open in the next release.'} : out;
+        const origin = url.origin, p = typeof a.path === 'string' ? a.path : null;
+        const r = m.params.name === 'datanet_read' ? {...out, ...(p ? {buy: readUrl(origin, out.id, p), price: out.price, holderPrice: out.holderPrice,
+          how: 'Pay per read over x402 at buy (USDG on Robinhood Chain). Holders send their holder key for the holder price.'} : {read: 'Name a file (path) from files to get its paid read link.'})} : out;
         return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch { return ok({content: [{type: 'text', text: 'Data Nets could not answer right now. Try again in a moment.'}], isError: true}); }
     }

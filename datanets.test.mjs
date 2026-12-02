@@ -7,7 +7,8 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parsePublish, publishMessage, pullMessage, publishNet, pullNet, netInfo, listNets, publishText, ensureTables, MAX_NETS_PER_CAT, DATANET_TOOLS} from './datanets.mjs';
+import {parsePublish, publishMessage, pullMessage, publishNet, pullNet, netInfo, listNets, publishText, ensureTables, MAX_NETS_PER_CAT, DATANET_TOOLS, readFile, paidRead, readUrl, UNTRUSTED_NOTE} from './datanets.mjs';
+import {createHash} from 'node:crypto';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -109,12 +110,17 @@ test('the net stays with the Cat when it sells: still listed, still paid to the 
   assert.equal(replay.status, 400, 'a pull must be newer than the last change');
 });
 
-test('feeds: only a house Cat publishes one, and it is live at once', async t => {
-  const {db} = fresh(t);
+test('feeds: only a house Cat publishes one; it is live once the City\'s first snapshot lands, and reads the newest', async t => {
+  const {raw, db} = fresh(t);
   const f = {id: 'jazzcats-calls', cat: 1, feed: 'calls-ledger', price: '0.50'};
   assert.equal((await publishNet(db, await signed(f, holderA, FP1, NOW), deps(holderA, FP1))).status, 403);
   const r = await publishNet(db, await signed(f, house, FP1, NOW), deps(house, FP1));
-  assert.equal(r.status, 200); assert.equal(r.net.status, 'live'); assert.equal(r.net.feed, 'calls-ledger'); assert.equal(r.net.repo, undefined);
+  assert.equal(r.status, 200); assert.equal(r.net.status, 'pending'); assert.equal(r.net.feed, 'calls-ledger'); assert.equal(r.net.repo, undefined);
+  manifest(raw, 'jazzcats-calls', 'block-127900000');
+  raw.prepare("UPDATE njc_datanet_manifests SET at=? WHERE commit_sha='block-127900000'").run(NOW - 100);
+  manifest(raw, 'jazzcats-calls', 'block-127950000');
+  const live = await netInfo(db, 'jazzcats-calls');
+  assert.equal(live.status, 'live'); assert.equal(live.snapshot, 'block-127950000', 'the newest clean snapshot');
   assert.equal((await listNets(db, {cat: 1})).count, 1); assert.equal((await listNets(db, {cat: 2})).count, 0);
 });
 
@@ -139,13 +145,20 @@ test('the worker: dark by default (404, the MCP tools refuse and are not listed)
   const {raw, db} = fresh(t); await ensureTables(db);
   raw.prepare(`INSERT INTO njc_datanets(id, cat, kind, source, commit_sha, title, about, micro, holder_micro, holders_only, holder, fingerprint, signature, signed_at, pulled, updated)
     VALUES ('jazzcats-calls', 1, 'feed', 'calls-ledger', NULL, 'The JazzCats call ledger', '', 500000, 500000, 0, '0x', '0x', '0x', ${NOW}, 0, ${NOW})`).run();
+  manifest(raw, 'jazzcats-calls', 'block-1');
   const env = {DATANETS: 'on', QDB: db};
   const on = await worker.fetch(new Request('https://fixture.example/v1/datanets'), env, {waitUntil() {}});
   assert.equal(on.status, 200); const body = await on.json(); assert.equal(body.count, 1); assert.equal(body.nets[0].payee, payeeOf(1));
   assert.equal((await worker.fetch(new Request('https://fixture.example/v1/datanets/jazzcats-calls'), env, {waitUntil() {}})).status, 200);
   assert.equal((await worker.fetch(new Request('https://fixture.example/v1/datanets/nope-net'), env, {waitUntil() {}})).status, 404);
   const mcp = await (await call(env, 'datanet_read', {net: 'jazzcats-calls'})).json();
-  assert.equal(mcp.result.structuredContent.id, 'jazzcats-calls'); assert.match(mcp.result.structuredContent.read, /next release/);
+  assert.equal(mcp.result.structuredContent.id, 'jazzcats-calls'); assert.match(mcp.result.structuredContent.read, /Name a file/);
+  const withPath = (await (await call(env, 'datanet_read', {net: 'jazzcats-calls', path: 'notes/2026-12-01.md'})).json()).result.structuredContent;
+  assert.equal(withPath.buy, 'https://fixture.example/x402/datanet/jazzcats-calls?path=notes%2F2026-12-01.md');
+  const dark = await worker.fetch(new Request('https://fixture.example/x402/datanet/jazzcats-calls?path=x'), {}, {waitUntil() {}});
+  assert.equal(dark.status, 404, 'the paid read is dark too');
+  const nofile = await worker.fetch(new Request('https://fixture.example/x402/datanet/jazzcats-calls?path=nope.md'), env, {waitUntil() {}});
+  assert.equal(nofile.status, 404, 'a path that is not in the manifest is refused before any payment');
   const bad = await worker.fetch(new Request('https://fixture.example/v1/datanets', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id: 'x'})}), env, {waitUntil() {}});
   assert.equal(bad.status, 400, 'a bad publish is refused before any chain read');
   assert.equal((await worker.fetch(new Request('https://fixture.example/v1/datanets'), {DATANETS: 'on'}, {waitUntil() {}})).status, 503, 'no QDB, no answer');
@@ -168,4 +181,59 @@ test('shell P3: the order and the owner are enforced inside the write, so a stal
   const pullOld = await pullNet(stale, 'jazz-calls-data', {at: NOW + 60, signature: await holderA.signMessage({message: pullMessage({id: 'jazz-calls-data', cat: 586}, {holder: holderA.address, epoch: FP1, at: NOW + 60})})}, deps(holderA, FP1, NOW + 100));
   assert.equal(pullOld.status, 409, 'an older pull is refused by the write');
   assert.equal(raw.prepare('SELECT pulled FROM njc_datanets WHERE id=?').get('jazz-calls-data').pulled, 0);
+});
+
+// ---- head b: the paid read ----
+const sha = b => createHash('sha256').update(b).digest('hex');
+function liveNet(raw, {id = 'jazz-calls-data', cat = 586, holdersOnly = 0, files = {'notes/a.md': Buffer.from('# Notes\nBTC up\n'), 'data/b.bin': Buffer.from([0, 255, 1, 2])}} = {}) {
+  raw.prepare(`INSERT INTO njc_datanets(id, cat, kind, source, commit_sha, title, about, micro, holder_micro, holders_only, holder, fingerprint, signature, signed_at, pulled, updated)
+    VALUES (?, ?, 'repo', 'someone/jazz-data', ?, 'Jazz market notes', '', 250000, 100000, ?, '0x', '0x', '0x', ${NOW}, 0, ${NOW})`).run(id, cat, SHA, holdersOnly);
+  manifest(raw, id, SHA, {files: Object.entries(files).map(([path, b]) => ({path, size: b.length, sha256: sha(b)}))});
+  for (const [path, b] of Object.entries(files)) raw.prepare('INSERT INTO njc_datanet_files(net, commit_sha, path, size, sha256, bytes) VALUES (?,?,?,?,?,?)').run(id, SHA, path, b.length, sha(b), b);
+}
+const settled = {st: {payer: '0xAbC0000000000000000000000000000000000001', transaction: '0x' + 'e'.repeat(64)}, paidTo: payeeOf(586), network: 'robinhood'};
+
+test('paid read: the file is read and checked before the charge; the price, payee and register row are the City\'s', async t => {
+  const {raw, db} = fresh(t); await ensureTables(db); liveNet(raw);
+  const calls = [];
+  const charge = async x => { calls.push(x); return settled; };
+  const r = await paidRead({db, id: 'jazz-calls-data', path: 'notes/a.md', paying: true, holderOf: async () => null, charge, now: NOW});
+  assert.equal(r.status, 200); assert.equal(r.body.content, '# Notes\nBTC up\n'); assert.equal(r.body.encoding, 'utf8'); assert.equal(r.body.commit, SHA);
+  assert.deepEqual(r.body.untrusted, UNTRUSTED_NOTE); assert.equal(r.body.receipt.price, 0.25); assert.equal(r.body.receipt.holderPrice, false);
+  assert.deepEqual(calls.map(c => [c.micro, c.payTo]), [[250000, payeeOf(586)]], 'the price and the Cat\'s payee, never from the caller');
+  const row = raw.prepare('SELECT * FROM njc_datanet_reads').get();
+  assert.deepEqual([row.net, row.commit_sha, row.path, row.payer, row.micro, row.score], ['jazz-calls-data', SHA, 'notes/a.md', settled.st.payer.toLowerCase(), 250000, null]);
+  assert.ok(!Object.keys(row).some(k => /ip|agent|ua/i.test(k)), 'the register row stores the payer, never an IP');
+  // binary files come back as base64; the holder price for a holder
+  const b = await paidRead({db, id: 'jazz-calls-data', path: 'data/b.bin', paying: true, holderOf: async () => ({address: '0x1'}), charge, now: NOW});
+  assert.equal(b.body.encoding, 'base64'); assert.equal(Buffer.from(b.body.content, 'base64').toString('hex'), '00ff0102'); assert.equal(calls[1].micro, 100000);
+  assert.equal((await netInfo(db, 'jazz-calls-data')).reads, 2);
+});
+
+test('paid read refusals: never charged for a missing, mismatched or unlisted file; holders-only gate; unpaid asks get the offer', async t => {
+  const {raw, db} = fresh(t); await ensureTables(db); liveNet(raw);
+  let charges = 0; const charge = async () => { charges++; return settled; };
+  const read = (extra = {}) => paidRead({db, id: 'jazz-calls-data', path: 'notes/a.md', paying: true, holderOf: async () => null, charge, now: NOW, ...extra});
+  assert.equal((await read({path: '../../etc/passwd'})).status, 404); assert.equal((await read({path: null})).status, 404);
+  assert.equal((await read({id: 'no-such-net'})).status, 404);
+  raw.prepare("UPDATE njc_datanet_files SET bytes=? WHERE path='notes/a.md'").run(Buffer.from('# Notes\nBTC down\n'));
+  assert.match((await read()).error, /checksum/, 'a changed file is refused');
+  raw.prepare("DELETE FROM njc_datanet_files WHERE path='notes/a.md'").run();
+  assert.match((await read()).error, /not in the City's mirror/);
+  assert.equal(charges, 0, 'none of those was charged');
+  // unpaid: the charge answers with its offer (a Response) and no file is read
+  const offer = await paidRead({db, id: 'jazz-calls-data', path: 'data/b.bin', paying: false, holderOf: async () => null, charge: async x => new Response(JSON.stringify({x402Version: 1, accepts: [x]}), {status: 402}), now: NOW});
+  assert.equal(offer.response.status, 402); assert.equal((await offer.response.json()).accepts[0].payTo, payeeOf(586));
+  // a refused or failed payment is passed back as is, nothing written
+  const refused = await paidRead({db, id: 'jazz-calls-data', path: 'data/b.bin', paying: true, holderOf: async () => null, charge: async () => new Response('{}', {status: 402}), now: NOW});
+  assert.equal(refused.response.status, 402); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM njc_datanet_reads').get().n, 0);
+  // holders only
+  const h = fresh(t); await ensureTables(h.db); liveNet(h.raw, {holdersOnly: 1});
+  const gate = await paidRead({db: h.db, id: 'jazz-calls-data', path: 'data/b.bin', paying: true, holderOf: async () => null, charge, now: NOW});
+  assert.equal(gate.status, 403); assert.match(gate.error, /holders/); assert.equal(charges, 0);
+  assert.equal((await paidRead({db: h.db, id: 'jazz-calls-data', path: 'data/b.bin', paying: true, holderOf: async () => { throw Error('site down'); }, charge, now: NOW})).status, 403, 'a failed holder check is not a holder');
+  // a pending or blocked net is not readable
+  raw.prepare("UPDATE njc_datanet_manifests SET claim=0").run();
+  assert.equal((await read({path: 'data/b.bin'})).status, 404, 'no claim file, no reads');
+  assert.equal(readUrl('https://x.example', 'jazz-calls-data', 'a b/c.md'), 'https://x.example/x402/datanet/jazz-calls-data?path=a+b%2Fc.md');
 });
