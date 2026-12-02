@@ -238,6 +238,11 @@ async function prefetch(addrs) {
     const m = {symbol: sy.v || a, name: nm.v, decimals: dec && dec !== '0x' ? Number(BigInt(dec)) : null, ...(sy.changed || nm.changed ? {cleaned: true} : {})};
     meta.set(a, m); if (cache && (sym || name)) await cache.put('https://meta.cache/v2/' + a, new Response(JSON.stringify(m), {headers: {'cache-control': 'max-age=86400'}})); }
 }
+async function marketTokenIdentity(a) {
+  const [sy,nm,dec]=await rpcBatch(['0x95d89b41','0x06fdde03','0x313ce567'].map(data=>['eth_call',[{to:a,data},'latest']]),OFFICIAL);
+  if(!/^0x[0-9a-f]{64}$/i.test(dec||''))throw Error('Could not verify token decimals.');
+  return {symbol:decodeString(sy),name:decodeString(nm),decimals:Number(BigInt(dec))};
+}
 async function token(a) { if (!meta.has(a)) await prefetch([a]); return meta.get(a); }
 export function untrustedMeta(raw, max) {
   if (raw == null) return {v: null, changed: false};
@@ -4023,7 +4028,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && explorerTools.some(t=>t.name===m.params?.name)) {
       try {
         const args=m.params.arguments||{};
-        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,token):strategyDraft(args);
+        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,marketTokenIdentity,a=>qhooksTrade(a,CITY_WALLET || NJC_TREASURY)):strategyDraft(args);
         count(env,ctx,'mcp-'+m.params.name);
         return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
       } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }

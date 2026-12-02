@@ -18,6 +18,11 @@ test('paper quote converts six-decimal USDG and uses the minimum ETH for the buy
   const {paperQuote}=await import('./explorer-markets.mjs');
   const seen=[];
   const quote=async(_,args)=>{seen.push(args);return {structuredContent:{...args,chainId:'4663',outputToken:args.side==='sell'?'0x'+'0'.repeat(40):token.address,amountOut:'400',minOut:'395',outputDecimals:18}};};
-  const result=await paperQuote({budgetUsdg:'2.5',token:token.address},quote,async()=>({...token,decimals:18}));assert.equal(seen[0].amountIn,'2500000');assert.equal(seen[1].amountIn,'395');assert.equal(result.status,'quote');
-  await assert.rejects(paperQuote({budgetUsdg:'1',token:token.address},async()=>({isError:true}),async()=>({...token,decimals:18})),/No matching/);
+  const args={budgetUsdg:'2.5',token:token.address,trader:quoteTokenAddress()};
+  function quoteTokenAddress(){return '0x'+'4'.repeat(40);}
+  const readToken=async()=>({...token,decimals:18});
+  const prepare=async a=>({structuredContent:{quote:{netAmountOut:'410'},cityCheck:{checked:true,trader:a.trader,token:a.token,currencyOut:a.token,pays:{amount:a.amountIn,currency:'0x'+'0'.repeat(40)},minOut:'400'}}});
+  const result=await paperQuote(args,quote,readToken,prepare);assert.equal(seen[0].amountIn,'2500000');assert.equal(result.buy.input,'395');assert.equal(result.status,'quote');
+  await assert.rejects(paperQuote(args,async()=>({isError:true}),readToken,prepare),/No matching/);
+  await assert.rejects(paperQuote(args,quote,readToken,async()=>({})),/verify the buy/);
 });
