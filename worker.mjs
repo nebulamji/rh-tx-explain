@@ -1385,11 +1385,43 @@ export function joinInflight(map, key, start, done = p => p, {maxAgeMs = 30000, 
 }
 // Book rows dated from their blocks (newest 120 distinct blocks per Cat; older rows keep at: null and fall outside the 14-day
 // daily view). One batch of eth_getBlockByNumber; a block that doesn't answer leaves its rows undated, never guessed.
-async function datedRows(rows) {
+// Block times for the record's rows. A block's time never changes once it is final, so each is read from the chain once and
+// kept in this isolate and in the shared KV copy (12-02: every record read waited on a batch of up to 120 block headers from
+// the official node). A time younger than BLOCK_TIME_FINAL_MS is used but not kept (its block could still be replaced), and
+// an answer whose number isn't the block asked for is not used at all. The shared copy keeps the newest BLOCK_TIME_MAX.
+export const BLOCK_TIME_FINAL_MS = 20 * 60e3, BLOCK_TIME_KEY = 'blocktimes:v1', BLOCK_TIME_MAX = 4000;
+const blockTimeMem = {map: new Map(), loaded: false};
+export function blockTimeReset() { blockTimeMem.map = new Map(); blockTimeMem.loaded = false; }   // tests
+export async function blockTimes(blocks) {
+  if (!blockTimeMem.loaded && blocks.some(b => !blockTimeMem.map.has(b))) {
+    blockTimeMem.loaded = true;
+    const shared = await sharedGet(BLOCK_TIME_KEY);
+    if (shared && typeof shared === 'object' && !Array.isArray(shared)) for (const [k, t] of Object.entries(shared)) {
+      if (/^\d{1,12}$/.test(k) && typeof t === 'string' && Number.isFinite(Date.parse(t))) blockTimeMem.map.set(Number(k), t);
+    }
+  }
+  const memo = blockTimeMem.map, out = new Map(), missing = [];
+  for (const b of blocks) memo.has(b) ? out.set(b, memo.get(b)) : missing.push(b);
+  if (!missing.length) return out;
+  const got = await rpcBatch(missing.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
+  let added = 0;
+  missing.forEach((b, i) => {
+    const r = got?.[i];
+    let num = null, ms = null; try { num = Number(BigInt(r?.number)); ms = Number(BigInt(r?.timestamp)) * 1000; } catch { return; }
+    if (num !== b || !Number.isFinite(ms) || ms <= 0) return;
+    const iso = new Date(ms).toISOString(); out.set(b, iso);
+    if (Date.now() - ms >= BLOCK_TIME_FINAL_MS) { memo.set(b, iso); added++; }
+  });
+  if (added) {
+    if (memo.size > BLOCK_TIME_MAX) { const keep = [...memo.keys()].sort((x, y) => y - x).slice(0, BLOCK_TIME_MAX); blockTimeMem.map = new Map(keep.map(k => [k, memo.get(k)])); }
+    await sharedPut(BLOCK_TIME_KEY, Object.fromEntries(blockTimeMem.map), 30 * 86400);
+  }
+  return out;
+}
+export async function datedRows(rows) {
   const blocks = [...new Set(rows.map(r => r.block).filter(b => Number.isInteger(b)))].sort((a, b) => b - a).slice(0, 120);
   if (!blocks.length) return rows;
-  const got = await rpcBatch(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
-  const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
+  const at = await blockTimes(blocks).catch(() => new Map());
   const out = rows.map(r => ({...r, at: at.get(r.block) ?? null}));
   if (rows.partial) out.partial = rows.partial;
   return out;
