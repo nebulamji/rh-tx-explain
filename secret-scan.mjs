@@ -42,9 +42,12 @@ const checksumOk = b => {
   return sum.every((x, i) => x === b[b.length - 4 + i]);
 };
 
-const KEY_LABEL = /(priv(ate)?[_\s-]?key|secret|signing[_\s-]?key|\bsk\b|\bpk\b|mnemonic|seed|wallet[_\s-]?key|deployer[_\s-]?key|key\s*[:=])/i;
-const KEY_FILE = /(^|\/)(\.env(\.[\w.-]+)?|[^/]*\.(key|pem|p12|pfx|keystore|secret|secrets)|[^/]*(secret|private|keystore|wallet|key|account|mnemonic|seed)[^/]*)$/i;
-const KEY_COLUMN = /^\W*([\w\s-]*[_\s-])?(key|private|private_?key|secret|secret_?key|pk|sk|seed|mnemonic)([_\s-][\w\s-]*)?\W*$/i;
+const KEY_LABEL = /(priv(ate)?[_\s-]?key|secret|signing[_\s-]?key|\bsk\b|\bpk\b|mnemonic|seed[_\s-]?phrase|recovery[_\s-]?phrase|wallet[_\s-]?key|deployer[_\s-]?key|\bkey\s*[:=])/i;
+// A key-ish file: .env files, key/cert extensions, or a basename with a whole key-ish word (keys.txt, wallet-2.json,
+// my_mnemonic.md) — word-bounded, so keynote.md, monkey.txt, accounts.csv and seed-round.md are data (review-2 P2-1).
+const KEY_FILE = /(^|\/)(\.env(\.[\w.-]+)?|[^/]*\.(key|pem|p12|pfx|keystore|secret|secrets)|(?:[^/]*[._-])?(keys?|wallets?|mnemonics?|seed[_-]?phrases?|secrets?|private[_-]?keys?|privkeys?|keystores?)(?:[._-][^/]*)?)$/i;
+// Exact key-column headers only: not "key" (storage dumps: slot,key,value) or "*_key" (pool_key).
+const KEY_COLUMN = /^\W*(private[_\s-]?key|privkey|secret|secret[_\s-]?key|pk|sk|mnemonic|seed|seed[_\s-]?phrase)\W*$/i;
 const SPACED_HEX = /(?<![0-9a-fA-F])((?:[0-9a-fA-F]{2}[ :]){31}[0-9a-fA-F]{2})(?![0-9a-fA-F])/g;
 const B64_32 = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=?(?![A-Za-z0-9+/=])/;
 const HEX64G = /(?<![0-9a-fA-F])(?:0x)?([0-9a-fA-F]{64})(?![0-9a-fA-F])/g, ADDR = /(?<![0-9a-fA-F])0x([0-9a-fA-F]{40})(?![0-9a-fA-F])/g;
@@ -54,8 +57,39 @@ const CONTEXTS = [
   [new RegExp(`accounts\\s*:\\s*\\[[^\\]]{0,400}?${H64}`, 'g'), 'a hardhat/foundry accounts entry'],
   [new RegExp(`new\\s+(?:\\w+\\.)*Wallet\\s*\\(\\s*${H64}`, 'g'), 'a Wallet built from a key'],
   [new RegExp(`(?:from_key|fromPrivateKey|privateKeyToAccount|SigningKey|signingKey|from_private_key|PrivateKey)\\s*\\(\\s*${H64}`, 'g'), 'a key passed to a key constructor'],
-  [new RegExp(`\\b(?:signer|wallet|owner|deployer|account|operator|admin|minter|relayer|keeper)\\b["']?\\s*[:=]\\s*${H64}`, 'gi'), 'a role set to a 64-hex value (an address is 40)'],
+  // key-holding roles only (signer, deployer): owner/operator/account are address roles that event data carries as topics
+  [new RegExp(`\\b(?:signer|deployer|signer_?key|deployer_?key)\\b["']?\\s*[:=]\\s*["'\`]?(?:0x)?(?!0{24})[0-9a-fA-F]{64}(?![0-9a-fA-F])`, 'gi'), 'a signer set to a 64-hex value (an address is 40)'],
 ];
+// Code and config files (review-2 P2-2, structural, not a name list): a 64-hex literal used as a call argument, an assigned
+// value, an array element, a command-line value or the receiver of .parse is a key, unless its line names a hash context
+// (tx, hash, receipt, block, topic, slot, salt, root, digest, typehash, bytes32, id, …) as a whole identifier part. In shell
+// scripts any non-hash 64-hex counts. A value whose first 24 hex digits are zero (a padded address or number) never counts.
+const CODE_FILE = /\.(go|rs|sol|vy|py|js|ts|mjs|cjs|jsx|tsx|sh|bash|zsh|yaml|yml|toml|rb|java|kt|swift|c|cc|cpp|h|php|ex|exs)$/i;
+const SHELL_FILE = /\.(sh|bash|zsh)$/i;
+const HASH_WORDS = new Set(['tx', 'txs', 'txn', 'txid', 'txhash', 'hash', 'hashes', 'receipt', 'receipts', 'block', 'blocks', 'blockhash', 'topic', 'topics', 'slot',
+  'slots', 'salt', 'root', 'roots', 'digest', 'typehash', 'bytes32', 'id', 'ids', 'commit', 'sha', 'sha256', 'keccak', 'keccak256', 'selector', 'event', 'events', 'nonce', 'checksum']);
+const partsOf = ln => ln.split(/[^A-Za-z0-9]+/).flatMap(w => w.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(' ')).map(w => w.toLowerCase()).filter(Boolean);
+const LIT = /(["'`]?)(?:0x)?([0-9a-fA-F]{64})(?![0-9a-fA-F])/g;
+// A JSON file named as config (config.json, hardhat.config.json, settings.json, secrets.json) is config, not data:
+// events.json and decoded-logs.json with an owner/operator topic stay data (review-2 DATA rows).
+const CONFIG_JSON = /(^|[\/._-])(config|settings|secrets?|deploy|deployer|networks?)([._-][^/]*)?\.json$/i;
+function codeKeys(path, lines, add) {
+  if (!CODE_FILE.test(path) && !CONFIG_JSON.test(path)) return;
+  const shell = SHELL_FILE.test(path);
+  lines.forEach((ln, i) => {
+    if (!/[0-9a-fA-F]{64}/.test(ln)) return;
+    if (partsOf(ln).some(w => HASH_WORDS.has(w))) return;
+    for (const m of ln.matchAll(LIT)) {
+      if (/^0{24}/.test(m[2])) continue;
+      const before = ln.slice(0, m.index).replace(/["'`\s]+$/, ''), after = ln.slice(m.index + m[0].length).replace(/^["'`]/, '');
+      if (shell || /[(,=:\[]$/.test(before) || /(^|\s)--?[\w-]*(pk|key|priv|secret)[\w-]*$/i.test(before) || /^\s*\.parse\b/.test(after)) {
+        add(i + 1, 'evm-key', 'a 64-hex literal used as a value in code'); break;
+      }
+    }
+  });
+}
+// A labelled array of exactly 32 integers 0–255 (a raw private key: privateKey: [12, 34, …]).
+const INT32 = /\[\s*(?:\d{1,3}\s*,\s*){31}\d{1,3}\s*\]/g;
 const N = secp256k1.CURVE.n;
 // The EVM address a 64-hex private key controls (null for a value that isn't a valid key).
 export const evmAddressOf = hex => { const k = BigInt('0x' + hex); if (k === 0n || k >= N) return null;
@@ -76,10 +110,15 @@ const JSON64 = /\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g;
 export function scanFile(path, text) {
   const out = [], seen = new Set(), add = (line, kind, what) => { const k = line + kind; if (!seen.has(k)) { seen.add(k); out.push({path, line, kind, what}); } };
   const keyFile = KEY_FILE.test(path);
+  // shell's (c) named account files; review-2's accounts.csv (account,tx) is data. Both hold: in an account-named file a
+  // line that is nothing but a 64-hex value (a key file's shape) blocks; a hash beside other columns or words doesn't.
+  const accountFile = /(^|\/)(?:[^/]*[._-])?accounts?(?:[._-][^/]*)?$/i.test(path);
   const lines = String(text).normalize('NFKC').replace(/\p{Cf}/gu, '').split(/\r?\n/).map(l => l.replace(SPACED_HEX, m => m.replace(/[ :]/g, '')));
   // a CSV/TSV header column named like a key labels every value in that column
   const sep = /\.tsv$/i.test(path) ? '\t' : ',', head = lines[0]?.includes(sep) ? lines[0].split(sep) : [];
-  const keyCols = head.map((h, i) => KEY_COLUMN.test(h) ? i : -1).filter(i => i >= 0);
+  // a bare "key" column counts only beside an address column (a wallet export); slot,key,value storage dumps stay data
+  const addrCol = head.some(h => /^\W*(address|addr|wallet|account|public[_\s-]?key|pubkey)\W*$/i.test(h));
+  const keyCols = head.map((h, i) => KEY_COLUMN.test(h) || (addrCol && /^\W*key\W*$/i.test(h)) ? i : -1).filter(i => i >= 0);
   // seed phrases can wrap across lines: count runs over the whole text, then report the line where the run reaches 12
   let run = 0, runStart = 0;
   lines.forEach((ln, i) => {
@@ -88,6 +127,7 @@ export function scanFile(path, text) {
       else run = 0;
     }
     if (HEX64.test(ln) && (keyFile || KEY_LABEL.test(ln))) add(i + 1, 'evm-key', 'a 64-hex value labelled as a key');
+    else if (accountFile && /^\s*["'`]?(0x)?(?!0{24})[0-9a-fA-F]{64}["'`]?,?\s*$/.test(ln)) add(i + 1, 'evm-key', 'a 64-hex value alone in an account file');
     if (KEY_LABEL.test(ln) && B64_32.test(ln)) { const m = B64_32.exec(ln)[0]; try { if (atob(m.padEnd(44, '=')).length === 32) add(i + 1, 'evm-key', 'a base64 32-byte value labelled as a key'); } catch {} }
     if (i > 0 && keyCols.length) { const cells = ln.split(sep);
       if (keyCols.some(c => HEX64.test(cells[c] ?? '') || (B64_32.test(cells[c] ?? '') && (cells[c] ?? '').trim().length <= 44))) add(i + 1, 'evm-key', 'a value in a key column'); }
@@ -103,6 +143,11 @@ export function scanFile(path, text) {
   });
   const flat = lines.join('\n');
   for (const [re, what] of CONTEXTS) for (const m of flat.matchAll(re)) add(flat.slice(0, m.index + m[0].length).split('\n').length, 'evm-key', what);
+  codeKeys(path, lines, add);
+  for (const m of flat.matchAll(INT32)) {
+    const nums = m[0].slice(1, -1).split(',').map(x => Number(x.trim())), line = flat.slice(0, m.index).split('\n').length;
+    if (nums.every(n => n <= 255) && KEY_LABEL.test(lines[line - 1] ?? '')) add(line, 'evm-key', 'a labelled 32-byte array');
+  }
   for (const m of flat.match(JSON64) || []) {
     const nums = m.slice(1, -1).split(',').map(x => Number(x.trim()));
     if (nums.length === 64 && nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255) && isSolanaKeypair(Uint8Array.from(nums)))
@@ -110,6 +155,15 @@ export function scanFile(path, text) {
   }
   if (/"(crypto|Crypto)"\s*:/.test(flat) && /"ciphertext"\s*:/.test(flat) && /"kdf"\s*:/.test(flat)) add(1, 'keystore', 'an encrypted keystore file');
   return out;
+}
+
+// A value whose own label names a hash (its CSV column header, its JSON key, the word just before it: tx, hash, topics,
+// blockHash, …) is not tried as a key: tx ledgers and log dumps cost nothing to check (review-2 P3, derive CPU).
+function hashLabelled(ln, at, head, sep) {
+  if (head) { const col = ln.slice(0, at).split(sep).length - 1; return partsOf(head[col] ?? '').some(w => HASH_WORDS.has(w)); }
+  const before = ln.slice(0, at).replace(/(?:["'`\s,\[]|0x[0-9a-fA-F]+)+$/, '');
+  const label = before.match(/([A-Za-z_][\w-]*)["'`]?\s*[:=]?\s*$/)?.[1];
+  return !!label && partsOf(label).some(w => HASH_WORDS.has(w));
 }
 
 // Every file: [{path, text}] → {findings, blocked}. Then the net-wide check: every 64-hex value is tried as a private key
@@ -122,7 +176,13 @@ export function scanFiles(files, {maxDerive = 10_000} = {}) {
     const t = String(f.text).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(SPACED_HEX, m => m.replace(/[ :]/g, ''));
     for (const m of t.matchAll(ADDR)) addresses.add(m[1].toLowerCase());
     if (!addresses.size && !cand.size) { /* keep collecting: addresses may come later */ }
-    t.split(/\r?\n/).forEach((ln, i) => { for (const m of ln.matchAll(HEX64G)) { const h = m[1].toLowerCase(); if (!cand.has(h)) cand.set(h, {path: f.path, line: i + 1}); } });
+    const lines = t.split(/\r?\n/), table = /\.(csv|tsv)$/i.test(f.path), sep = /\.tsv$/i.test(f.path) ? '\t' : ',';
+    const head = table ? (lines[0] ?? '').split(sep) : [];
+    lines.forEach((ln, i) => { for (const m of ln.matchAll(HEX64G)) {
+      const h = m[1].toLowerCase();
+      if (/^0{24}/.test(h) || cand.has(h) || hashLabelled(ln, m.index, table && i > 0 ? head : null, sep)) continue;
+      cand.set(h, {path: f.path, line: i + 1});
+    } });
   }
   if (addresses.size && cand.size) {
     if (cand.size > maxDerive) findings.push({path: '(net)', line: 0, kind: 'evm-key', what: `${cand.size} 64-hex values next to addresses: more than the ${maxDerive} the scan checks, so it blocks`});

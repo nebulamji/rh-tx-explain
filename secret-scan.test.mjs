@@ -150,6 +150,48 @@ test('still not blocked: ledgers with account addresses next to tx hashes, tx CS
     const r = scanFiles([{path: 'calls.csv', text: 'tx,payer\n' + Array.from({length: 30}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n')}]);
     assert.equal(r.blocked, false, JSON.stringify(r.findings[0]));
   }
-  const many = 'tx,payer\n' + Array.from({length: 60}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n');
+  const many = 'value,payer\n' + Array.from({length: 60}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n');
   assert.equal(scanFiles([{path: 'calls.csv', text: many}], {maxDerive: 50}).blocked, true, 'more candidates than it checks: blocked, not half-checked');
+  // hash-labelled values aren't candidates: a tx ledger far over the cap is checked in full and passes
+  const ledger = 'tx,payer\n' + Array.from({length: 60}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n');
+  assert.equal(scanFiles([{path: 'calls.csv', text: ledger}], {maxDerive: 50}).blocked, false);
+  const logs = Array.from({length: 60}, () => JSON.stringify({transactionHash: '0x' + randomBytes(32).toString('hex'), topics: ['0x' + randomBytes(32).toString('hex'), '0x' + randomBytes(32).toString('hex')], address: '0x' + randomBytes(20).toString('hex')})).join('\n');
+  assert.equal(scanFiles([{path: 'logs.jsonl', text: logs}], {maxDerive: 50}).blocked, false);
+  // a key under any other label is still tried against the net's addresses
+  for (let i = 0; i < N; i++) { const k = evmKey(); netHits([{path: 'calls.csv', text: 'tx,payer,note\n' + `0x${randomBytes(32).toString('hex')},${addrOf(k)},${k}`}]); }
+});
+
+// review-2 round 2 (e6885fe): P2-2 key-loading forms by structure, not a name list; P2-1 on-chain data that must pass.
+test(`review-2 P2-2: ${N} each: a 64-hex literal used as a value in code or config`, () => {
+  for (let i = 0; i < N; i++) {
+    const k = evmKey(), q = pick(['"', "'"]);
+    hits('main.go', `key, _ := crypto.HexToECDSA("${k}")`, 'evm-key');
+    hits('script/Deploy.s.sol', pick([`vm.startBroadcast(0x${k});`, `address d = vm.addr(0x${k});`]), 'evm-key');
+    hits('bot.py', pick([`acct = Account.from_key(bytes.fromhex("${k}"))`, `w3.eth.account.from_key(HexBytes("0x${k}"))`]), 'evm-key');
+    hits('index.js', `web3.eth.accounts.wallet.add(${q}0x${k}${q});`, 'evm-key');
+    hits('src/main.rs', pick([`let wallet: LocalWallet = "${k}".parse()?;`, `let signer = PrivateKeySigner::from_str("0x${k}")?;`]), 'evm-key');
+    hits(pick(['bot.js', 'a.ts', 'b.mjs']), pick([`const priv = ${q}0x${k}${q};`, `let x = ${q}${k}${q}`, `const signer = new ethers.Wallet(Buffer.from("${k}", "hex"));`]), 'evm-key');
+    hits('ape-config.yaml', `accounts = ["0x${k}"]`, 'evm-key');
+    hits('run.sh', pick([`cast send 0x${randomBytes(20).toString('hex')} --value 1 --private-key 0x${k}`, `cast send 0x${randomBytes(20).toString('hex')} --pk 0x${k}`, `export K=${k}`]), 'evm-key');
+    hits('notes.md', `privateKey: [${[...Buffer.from(k, 'hex')].join(', ')}]`, 'evm-key');
+    hits(pick(['config.json', 'hardhat.config.json', 'settings.json']), `{"${pick(['owner', 'operator', 'wallet', 'keeper', 'admin'])}": "0x${k}"}`, 'evm-key');
+  }
+});
+
+test(`review-2 P2-1: ${N} each of the on-chain data that must NOT block`, () => {
+  const a = () => '0x' + randomBytes(20).toString('hex'), h = () => '0x' + randomBytes(32).toString('hex'), pad = () => '0x' + '0'.repeat(24) + randomBytes(20).toString('hex');
+  for (let i = 0; i < N; i++) {
+    clean('accounts.csv', 'account,tx\n' + Array.from({length: 5}, () => `${a()},${h()}`).join('\n'));
+    clean('agent-accounts.json', JSON.stringify({agent: h(), registeredBy: a(), tx: h()}));
+    clean('keynote.md', `Our launch tx: ${h()}`);
+    clean('seed-round.md', `The raise closed in tx ${h()}`);
+    clean('storage.csv', 'slot,key,value\n' + Array.from({length: 5}, () => `${h()},${h()},${h()}`).join('\n'));
+    clean('pools.csv', 'pool_key,fee\n' + Array.from({length: 5}, () => `${h()},3000`).join('\n'));
+    clean('decoded-logs.json', JSON.stringify({event: 'Transfer', owner: pad(), operator: pad(), id: h()}));
+    clean('events.json', JSON.stringify({operator: h()}));
+    clean('monkey.txt', `tx ${h()}`);
+    clean('src/indexer.ts', pick([`const TOPIC = "${h()}";`, `const txHash = "${h()}"`, `getReceipt("${h()}")`, `const poolId = ${q2()}${h()}${q2()};`, `const salt = "${h()}";`]));
+    clean('Deploy.s.sol', pick([`bytes32 constant TYPEHASH = ${h()};`, `bytes32 root = ${h()};`, `address a = address(${pad()});`]));
+  }
+  function q2() { return pick(['"', "'"]); }
 });
