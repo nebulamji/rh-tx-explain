@@ -113,7 +113,7 @@ import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,par
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
-import {indexRoute} from './index-snapshots.mjs';
+import {indexRoute, usdgOf} from './index-snapshots.mjs';
 import {mirrorPending} from './datanet-mirror.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
@@ -1538,7 +1538,7 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf())]);
+  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
     return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
