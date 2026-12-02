@@ -21,8 +21,13 @@ test('paper quote converts six-decimal USDG and uses the minimum ETH for the buy
   const args={budgetUsdg:'2.5',token:token.address,trader:quoteTokenAddress()};
   function quoteTokenAddress(){return '0x'+'4'.repeat(40);}
   const readToken=async()=>({...token,decimals:18});
-  const prepare=async a=>({structuredContent:{quote:{netAmountOut:'410'},cityCheck:{checked:true,trader:a.trader,token:a.token,currencyOut:a.token,pays:{amount:a.amountIn,currency:'0x'+'0'.repeat(40)},minOut:'400'}}});
-  const result=await paperQuote(args,quote,readToken,prepare);assert.equal(seen[0].amountIn,'2500000');assert.equal(result.buy.input,'395');assert.equal(result.status,'quote');
+  const prepare=async a=>({structuredContent:{quote:{netAmountOut:'0x19a'},cityCheck:{checked:true,deadline:Math.floor(Date.now()/1000)+6,trader:a.trader,token:a.token,currencyOut:a.token,pays:{amount:a.amountIn,currency:'0x'+'0'.repeat(40)},minOut:'400'}}});
+  const result=await paperQuote(args,quote,readToken,prepare);assert.equal(seen[0].amountIn,'2500000');assert.equal(result.buy.input,'395');assert.equal(result.status,'quote');assert.equal(result.buy.amountOut,'410');assert(Date.parse(result.expiresAt)<=Date.now()+6000);
   await assert.rejects(paperQuote(args,async()=>({isError:true}),readToken,prepare),/No matching/);
   await assert.rejects(paperQuote(args,quote,readToken,async()=>({})),/verify the buy/);
+});
+
+test('default market reader preserves the host fetch receiver',async t=>{
+  t.mock.method(globalThis,'fetch',function(){assert.equal(this,globalThis);return Response.json({pairs:[]});});
+  assert.deepEqual((await searchMarkets({query:'sample'})).markets,[]);
 });
