@@ -50,6 +50,26 @@ test('the gate: scoped to ETH buys on 4663 through the pinned router; every fail
   assert.match((await roundTrip({chainId: 8453, token: T, buyTx, expectedOut: '1000'}, deps())).roundTrip.warning, /not checked for sell traps/);
 });
 
+test('shell R1 P3: the probe runs AT the trader (a Cat wallet: its holder sends; a plain wallet: one merged override)', async () => {
+  const buyTx = {to: ROUTER, data: '0xa1dfd5d8', value: '0x3e8'};
+  const sell = {transactions: [{to: T, data: '0x095ea7b3' + ROUTER.slice(2).padStart(64, '0') + '1'.padStart(64, '0')}, {to: ROUTER, data: '0xa1dfd5d8ff'}]};
+  const CAT_WALLET = '0x' + 'ca'.repeat(20), HOLDER = '0x' + 'ab'.repeat(20);
+  const OK = '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e8000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000001f400000000000000000000000000000000000000000000000000000000000001c200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
+  let seen;
+  const deps = {donors: [{address: '0x' + '11'.repeat(20)}], sellPlan: async () => sell, gasPrice: async () => '0x3b9aca00',
+    probe: () => { throw Error('no fresh address is drawn when the trader is known'); }, codeAt: async () => '0x6080', call: async (tx, ov) => { seen = {tx, ov}; return OK; }};
+  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER, trader: CAT_WALLET}, deps)).gate, 'pass');
+  assert.equal(seen.tx.to, CAT_WALLET, 'the probe is at the Cat wallet the router will see');
+  assert.equal(seen.tx.from, HOLDER, 'sent by the holder (tx.origin), as the real trade');
+  assert.equal(seen.ov[CAT_WALLET].code, PROBE_CODE);
+  assert.ok(BigInt(seen.ov[HOLDER].balance) > 0n);
+  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER, trader: HOLDER}, deps)).gate, 'pass');
+  assert.equal(seen.tx.to, HOLDER);
+  assert.deepEqual(Object.keys(seen.ov), [HOLDER], 'a plain wallet sending its own buy: one override entry');
+  assert.equal(seen.ov[HOLDER].code, PROBE_CODE);
+  assert.equal(BigInt(seen.ov[HOLDER].balance), 1000n + 10n ** 17n + 10n ** 19n, 'the probe\'s and the sender\'s balances, together');
+});
+
 test('worker: a Robinhood Chain buy whose simulated sell is blocked gets no plan; the probe ran the buy QHooks planned', async () => {
   const {default: worker} = await import('./worker.mjs');
   const {qhooksPlan} = await import('./qhooks-fixture.mjs');
