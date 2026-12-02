@@ -178,7 +178,7 @@ test('usdgOf: the GET object in process; null when dark, unpublished or not an a
 import {bookOf} from './index-snapshots.mjs';
 const BT = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf', sq = n => '0x' + n.toString(16).padStart(64, '0');
 const blog = (n, block = 100) => ({data: '0x' + '00'.repeat(32), topics: [BT, sq(n), sq(1), sq(2)], transactionHash: '0x' + 'ab'.repeat(32), blockNumber: '0x' + block.toString(16), logIndex: '0x0'});
-const bookSnap = (at, {v1 = Array.from({length: 242}, (_, i) => blog(i + 1)), v2 = [blog(1), blog(2)], upTo = 500} = {}) => ({v: 1, kind: 'njc-book', at, asOfBlock: upTo, v1: {logs: v1}, v2: {logs: v2, upTo}});
+const bookSnap = (at, {v1 = Array.from({length: 242}, (_, i) => blog(i + 1)), v2 = [blog(1), blog(2)], upTo = 500, upToAt = at} = {}) => ({v: 1, kind: 'njc-book', at, asOfBlock: upTo, v1: {logs: v1}, v2: {logs: v2, upTo, upToAt}});
 test('book: a whole book is stored and read in process (bookOf); a gap, a short v1, a foreign event or a row past upTo is refused; never served whole', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
   assert.equal(await bookOf(env, Date.now() + 60_000), null);
@@ -190,4 +190,14 @@ test('book: a whole book is stored and read in process (bookOf); a gap, a short 
   assert.deepEqual([b.v1.logs.length, b.v2.logs.length, b.v2.upTo], [242, 2, 500]);
   assert.ok(b.ageMs >= 5000);
   assert.equal((await get(env, 'book')).status, 404, 'never served whole');
+});
+
+test('book upToAt (quant 9:02): required; a book whose data trails its push by more than 2 min, or runs ahead of it, is refused; bookOf passes it through', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 5000).toISOString(), ago = s => new Date(Date.parse(at) - s * 1000).toISOString();
+  assert.equal((await push(env, 'book', bookSnap(at, {upToAt: null}))).status, 400, 'no upToAt');
+  assert.equal((await push(env, 'book', bookSnap(at, {upToAt: ago(86400)}))).status, 400, 'a day-old book pushed a minute ago');
+  assert.equal((await push(env, 'book', bookSnap(at, {upToAt: ago(121)}))).status, 400);
+  assert.equal((await push(env, 'book', bookSnap(at, {upToAt: new Date(Date.parse(at) + 600_000).toISOString()}))).status, 400, 'ahead of its push');
+  assert.equal((await push(env, 'book', bookSnap(at, {upToAt: ago(30)}))).status, 200);
+  assert.equal((await bookOf(env, Date.now() + 31_000)).v2.upToAt, ago(30));
 });
