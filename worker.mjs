@@ -110,6 +110,7 @@ import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,par
 import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
+import {indexRoute} from './index-snapshots.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
 import {chartsRoute} from './charts-live.mjs';
@@ -3164,6 +3165,8 @@ async function routeRequest(req, env, ctx) {
     }
     // Live charts (KB 1:37–1:44 PM ET 11-30): candles, trades, trending and Cat wallets, read live from Robinhood Chain (charts-live.mjs).
     if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
+    // The City indexer's snapshots (index lane, 12-02): signed pushes from the box, served from KV with their age. Dark until INDEX_PUSH_KEY.
+    if (url.pathname.startsWith('/index/')) return indexRoute(req, env);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
         isHouse: houseHolder,

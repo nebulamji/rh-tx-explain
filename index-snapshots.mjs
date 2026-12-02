@@ -1,0 +1,71 @@
+// The City indexer's snapshots at the edge (index lane, 12-02). The box (njc_index on njc-big) builds them and pushes each one
+// signed; this route keeps the latest in KV and serves it to anyone, with its age. Viewers never reach the box or an RPC.
+//   POST /index/<name>          signed push from the box: x-index-ts (unix s, ±5 min) and
+//                               x-index-sig = hex HMAC-SHA256(INDEX_PUSH_KEY, ts + "|" + name + "|" + sha256hex(body))
+//   GET  /index/<name>          the latest snapshot + ageMs; names: market-jazz, census, pulse, transparency, transparency-cats
+//   GET  /index/transparency/N  one Cat's record, out of transparency-cats (one KV value for every Cat: one write per push)
+// Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
+// captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats']);
+const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats'};
+const MAX_BODY = 4 * 1024 * 1024, SKEW = 300, MEMO_MS = 30_000;
+const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type'};
+const out = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json', ...cors, ...extra}});
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+const unhex = s => /^[0-9a-f]{64}$/.test(s) ? Uint8Array.from(s.match(/../g), h => parseInt(h, 16)) : null;
+const memo = new Map(); // per isolate: name -> {at, value} (KV on workers.dev has no edge cache for us to lean on)
+
+export const open = env => !!(env.USAGE && typeof env.INDEX_PUSH_KEY === 'string' && env.INDEX_PUSH_KEY.length >= 32);
+
+async function read(env, name, now) {
+  const m = memo.get(name);
+  if (m && now - m.at < MEMO_MS) return m.value;
+  const raw = await env.USAGE.get('index:' + name);
+  const value = raw ? JSON.parse(raw) : null;
+  memo.set(name, {at: now, value});
+  return value;
+}
+const aged = (snap, now) => ({...snap, ageMs: Math.max(0, now - Date.parse(snap.at))});
+
+export async function verifyPush(env, name, ts, sig, body, now = Date.now()) {
+  const t = Number(ts), mac = unhex(String(sig || '').toLowerCase());
+  if (!Number.isInteger(t) || Math.abs(now / 1000 - t) > SKEW || !mac) return false;
+  const enc = new TextEncoder();
+  const digest = hex(await crypto.subtle.digest('SHA-256', enc.encode(body)));
+  const key = await crypto.subtle.importKey('raw', enc.encode(env.INDEX_PUSH_KEY), {name: 'HMAC', hash: 'SHA-256'}, false, ['verify']);
+  return crypto.subtle.verify('HMAC', key, mac, enc.encode(`${t}|${name}|${digest}`)); // constant time
+}
+
+export async function indexRoute(req, env, {now = Date.now} = {}) {
+  if (!open(env)) return out({error: 'not found'}, 404);
+  const url = new URL(req.url), rest = url.pathname.slice('/index/'.length);
+  if (req.method === 'OPTIONS') return new Response(null, {status: 204, headers: cors});
+  const cat = /^transparency\/([1-9][0-9]{0,3})$/.exec(rest);
+  if (cat && req.method === 'GET') {
+    const n = Number(cat[1]);
+    if (n > 5678) return out({error: 'no such Cat'}, 404);
+    const all = await read(env, 'transparency-cats', now());
+    const rec = all?.records?.find(r => r.cat === n);
+    if (!rec) return out({error: all ? 'no record for this Cat yet' : 'not published yet'}, 404);
+    return out(aged(rec, now()), 200, {'cache-control': 'public, max-age=30'});
+  }
+  if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
+  if (req.method === 'GET') {
+    const snap = await read(env, rest, now());
+    return snap ? out(aged(snap, now()), 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
+  }
+  if (req.method !== 'POST') return out({error: 'method not allowed'}, 405);
+  const len = Number(req.headers.get('content-length') || 0);
+  if (len > MAX_BODY) return out({error: 'too large'}, 413);
+  const body = await req.text();
+  if (body.length > MAX_BODY) return out({error: 'too large'}, 413);
+  if (!await verifyPush(env, rest, req.headers.get('x-index-ts'), req.headers.get('x-index-sig'), body, now())) return out({error: 'bad signature'}, 403);
+  let snap;
+  try { snap = JSON.parse(body); } catch { return out({error: 'not JSON'}, 400); }
+  if (snap?.v !== 1 || snap.kind !== KINDS[rest] || isNaN(Date.parse(snap.at))) return out({error: 'not a ' + KINDS[rest] + ' v1 snapshot'}, 400);
+  const prev = await env.USAGE.get('index:' + rest);
+  if (prev) { const p = JSON.parse(prev); if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409); }
+  await env.USAGE.put('index:' + rest, body);
+  memo.delete(rest);
+  return out({stored: rest, at: snap.at});
+}
