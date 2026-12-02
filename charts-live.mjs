@@ -197,6 +197,10 @@ export function fold(list, t, price, usd, keep) {
 export function foldSwaps(pool, meta, logs, {timeOf, ethUsdAt = null, upToBlock, firstBlock = null} = {}) {
   if (typeof timeOf !== 'function') throw Error('foldSwaps needs timeOf(log)');
   if (!Number.isSafeInteger(upToBlock)) throw Error('foldSwaps needs upToBlock: the block every swap was read through');
+  // a pool with no meta, or one quoted in WETH/ETH with no ETH price per swap, would fold to nothing and look complete (P2-2)
+  const sd = meta && sides(meta);
+  if (!sd) throw Error('foldSwaps needs the pool\'s meta, quoted in USDG, WETH or ETH');
+  if ((sd.quote ? meta.token1 : meta.token0) !== USDG && typeof ethUsdAt !== 'function') throw Error('foldSwaps needs ethUsdAt for a pool not quoted in USDG');
   const p = String(pool).toLowerCase(), candles = {}, trades = [];
   let first = null, prev = -1;
   for (const l of logs) {
@@ -215,7 +219,7 @@ export function foldSwaps(pool, meta, logs, {timeOf, ethUsdAt = null, upToBlock,
   }
   return {candles, trades, upToBlock, firstBlock: firstBlock ?? first};
 }
-export const BACKFILL_POOLS = {[JAZZ_POOL]: {firstBlock: JAZZ_POOL_INIT}};
+export const BACKFILL_POOLS = {[JAZZ_POOL]: {firstBlock: JAZZ_POOL_INIT}}, BACKFILL_AHEAD = 10_000;
 export const knownMeta = pool => (KNOWN[String(pool).toLowerCase()] ? {...KNOWN[String(pool).toLowerCase()]} : null);   // pools the box may backfill, and where each starts
 
 // Block times between two read headers, by straight line (windows are seconds long live, ~20 minutes in a backfill).
@@ -867,8 +871,13 @@ export class ChartsLive {
     if (saved.get('u:' + pool) != null) {
       for (const tf of Object.keys(TF)) if (saved.get(`c:${pool}:${tf}`)) into.candles[tf] = saved.get(`c:${pool}:${tf}`);
       into.trades = saved.get('t:' + pool) || []; upTo = saved.get('u:' + pool);
-    } else if (back?.candles && back.upToBlock) { into.candles = JSON.parse(JSON.stringify(back.candles)); into.trades = back.trades || []; upTo = back.upToBlock; }
+    }
     let head = this.cursor || Number(BigInt((await rpcBatch([['eth_blockNumber', []]], this.fetch_))[0]));
+    // the box backfill, unless it claims blocks the chain hasn't reached (a wrong head would make take() drop every live swap
+    // up to it as already counted: review b9c8792 P2-1); a few blocks ahead is a node lag, fine
+    if (upTo == null && back?.candles && Number.isSafeInteger(back.upToBlock) && back.upToBlock <= head + BACKFILL_AHEAD) {
+      into.candles = JSON.parse(JSON.stringify(back.candles)); into.trades = back.trades || []; upTo = back.upToBlock;
+    }
     const fresh = upTo == null;
     upTo ??= pool === JAZZ_POOL ? JAZZ_POOL_INIT - 1 : Math.max(0, head - SELF_BACKFILL);
     // A fresh ETH-quoted pool's history starts no earlier than the WETH/USDG history that prices it, so no swap is skipped

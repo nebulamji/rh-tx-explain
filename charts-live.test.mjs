@@ -1029,4 +1029,12 @@ test('foldSwaps (the box backfill, index 12-02): the same candles and trades Cha
   assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), [logs[1], logs[0]], {timeOf: () => T0, upToBlock}), /oldest first/);
   assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), logs, {timeOf: () => T0, upToBlock: B0}), /after upToBlock/);
   assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), logs, {timeOf: () => T0}), /upToBlock/);
+  // review b9c8792: no meta, or an ETH-quoted pool without ETH prices, refuses; a backfill claiming blocks far ahead is ignored
+  assert.throws(() => foldSwaps(JAZZ_POOL, null, logs, {timeOf: () => T0, upToBlock}), /meta/);
+  assert.throws(() => foldSwaps(WETH_POOL, {kind: 'v4', token0: JAZZ, token1: WETH, dec0: 18, dec1: 18, sym0: 'JAZZ', sym1: 'WETH'}, [], {timeOf: () => T0, upToBlock}), /ethUsdAt/);
+  const h3 = harness({rpc: rpc(logs, head), dex: () => ({pairs: []})});
+  h3.doo.env.USAGE = {get: async k => (k === 'charts:backfill:' + JAZZ_POOL ? {...JSON.parse(JSON.stringify(v)), upToBlock: head + 1_000_000} : null)};
+  await h3.doo.ready; await h3.doo.track(JAZZ_POOL);
+  assert.deepEqual(h3.doo.candles.get(JAZZ_POOL), v.candles, 'a backfill far ahead of the chain is ignored: the normal load builds the same history');
+  assert.ok(h3.doo.upTo.get(JAZZ_POOL) <= head, 'and the pool resumes from the real head, not the claimed one (live swaps are not dropped)');
 });
