@@ -258,3 +258,31 @@ test('shell 08dc1ae P2: a partial book never publishes a head (/book.json 503), 
     assert.ok(incompleteRead({partial: rows.partial}), 'and incomplete for a paid read');
   } finally { if (!hadCaches) delete globalThis.caches; }
 });
+
+test('shell b414c5e P3-3: the newest-rows read failing while an older v2 is held serves the held rows marked partial', async () => {
+  const RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf', V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', V2 = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa';
+  const w = v => BigInt(v).toString(16).padStart(64, '0');
+  const label = 'Cat #1 · test', hex = Buffer.from(label).toString('hex');
+  const logAt = (book, seq, block) => ({address: book, topics: [RECORDED, '0x' + w(seq), '0x' + w('0x' + '11'.repeat(20)), '0x' + w('0x' + '22'.repeat(20))],
+    data: '0x' + w(1_000_000) + w(4663) + w('0x' + 'aa'.repeat(32)) + w('0x' + 'bb'.repeat(32)) + w(160) + w(label.length) + hex.padEnd(64, '0'), transactionHash: '0x' + w(seq * 1000 + block), blockNumber: '0x' + block.toString(16), logIndex: '0x0'});
+  const head = 127_000_000, chainLogs = [...Array.from({length: 242}, (_, i) => logAt(V1, i + 1, 116_400_000 + i * 1000)), logAt(V2, 1, 122_400_000), logAt(V2, 2, 126_999_900)];
+  let v2Fails = false;
+  globalThis.fetch = async (u, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(JSON.stringify(body.map(c => {
+      if (c.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: c.id, result: '0x' + head.toString(16)};
+      const f = c.params[0], a = Number(BigInt(f.fromBlock)), b = Number(BigInt(f.toBlock));
+      if (v2Fails && f.address === V2) return {jsonrpc: '2.0', id: c.id, error: {code: 3, message: 'execution reverted'}};   // a revert is the call's own answer (null); any other error throws
+      return {jsonrpc: '2.0', id: c.id, result: chainLogs.filter(l => l.address === f.address && Number(BigInt(l.blockNumber)) >= a && Number(BigInt(l.blockNumber)) <= b)};
+    })));
+  };
+  const hadCaches = 'caches' in globalThis; globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  try {
+    const whole = await bookRows();
+    assert.equal(whole.length, 244); assert.equal(whole.partial, undefined, 'the first read is whole');
+    v2Fails = true;
+    const held = await bookRows();
+    assert.equal(held.length, 244, 'the held rows are still served');
+    assert.ok(held.partial?.some(m => /newest/.test(m)), `marked partial: ${JSON.stringify(held.partial)}`);
+  } finally { if (!hadCaches) delete globalThis.caches; }
+});
