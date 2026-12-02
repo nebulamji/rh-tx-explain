@@ -34,11 +34,11 @@ export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(
     for(const [token,pair] of [[p.baseToken,p.quoteToken],[p.quoteToken,p.baseToken]]){
       if(!address.test(token?.address)||!address.test(pair?.address))continue;
       if([token.address.toLowerCase(),pair.address.toLowerCase()].includes(retired))continue;
-      if(fakeToken(token.address.toLowerCase(),'robinhood',token)||lookalike(token.symbol,token.address.toLowerCase(),token.name)){
+      if(/^\$?ETH$/i.test(String(token.symbol||'').trim())||fakeToken(token.address.toLowerCase(),'robinhood',token)||lookalike(token.symbol,token.address.toLowerCase(),token.name)){
         if(exact && token.address.toLowerCase()===term)warning='Possible counterfeit token at '+term+'. Choose the official contract.';
         continue;
       }
-      if(fakeToken(pair.address.toLowerCase(),'robinhood',pair)||lookalike(pair.symbol,pair.address.toLowerCase(),pair.name))continue;
+      if(/^\$?ETH$/i.test(String(pair.symbol||'').trim())||fakeToken(pair.address.toLowerCase(),'robinhood',pair)||lookalike(pair.symbol,pair.address.toLowerCase(),pair.name))continue;
       const addr=token.address.toLowerCase(),name=scrubUntrusted(token.name,80).text,symbol=scrubUntrusted(token.symbol,32).text;
       if(exact ? addr!==term : !symbol.toLowerCase().includes(term)&&!name.toLowerCase().includes(term))continue;
       const key=addr+'/'+pair.address.toLowerCase();
@@ -64,7 +64,7 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
   const [whole,fraction='']=budgetUsdg.split('.');
   const raw=String(BigInt(whole)*1000000n+BigInt(fraction.padEnd(6,'0')));
   const meta=await readToken(token);
-  if(!meta?.symbol || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||lookalike(meta.symbol,token,meta.name))throw Error('Token identity or decimals could not be verified.');
+  if(!meta?.symbol || /^\$?ETH$/i.test(meta.symbol.trim()) || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||lookalike(meta.symbol,token,meta.name))throw Error('Token identity or decimals could not be verified.');
   async function leg(side,asset,input,output){
     const res=await quote('quote',{chain:'4663',token:asset,side,amountIn:input},8000);
     let q=res?.structuredContent;
@@ -91,5 +91,5 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
 
   const expires=Math.min(started+30000,cc.deadline*1000);
   if(!Number.isSafeInteger(cc.deadline)||lookalike(null,token)||now()>=expires)throw Error('Quote unavailable. Refresh before reviewing.');
-  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,...(plan.qproof?{qproof:plan.qproof}:{}),quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
+  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,...(plan.qproof?{qproof:{verdict:scrubUntrusted(String(plan.qproof.verdict||plan.qproof.status||'unavailable'),30).text}}:{}),quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
 }

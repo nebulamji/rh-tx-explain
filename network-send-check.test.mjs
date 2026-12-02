@@ -10,3 +10,9 @@ test('standalone destination check refuses an unknown chain, wrong token or targ
   await assert.rejects(swapDestinations(scope,async()=>Response.json([{id:0,result:'0x1'},{id:1,result:null}])),/latest block/);
   await assert.rejects(swapDestinations(scope,async()=>new Response('',{status:503})),/unavailable/);
 });
+
+test('unchanged token proxy bytecode cannot mask a changed implementation',async()=>{
+  const head={number:'0x17',hash:'0x'+'a'.repeat(64),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)};
+  const env=async(_,init)=>Response.json(JSON.parse(init.body).map(({id,method})=>({id,result:method==='eth_chainId'?'0x2105':method==='eth_getBlockByNumber'?head:method==='eth_getStorageAt'?'0x'+'0'.repeat(24)+'3'.repeat(40):'0x01'})));
+  await assert.rejects(swapDestinations(scope,env),/different implementation/);
+});

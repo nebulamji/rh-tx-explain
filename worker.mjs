@@ -566,12 +566,21 @@ const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', queryParams: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}}}});
 // Send check before a payment: is `to` an address `from` has really paid, a look-alike of one, or new. 0.90 USDG, free for holders.
 function readSendCheck(q,ctx){
-  if(q.has('swapToken')||q.has('chain')&&q.get('chain')!=='4663')return swapDestinations(Object.fromEntries(q));
+  const chain=q.has('chain')?chainIdOf(q.get('chain')):4663;
+  if(q.has('swapToken')||chain!==4663)return swapDestinations({chain:String(chain),from:q.get('from'),to:q.get('to'),swapToken:q.get('swapToken')});
   return sendCheckFast(q.get('from'),q.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)});
 }
-const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
+const historicalSendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
   description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or new (UNKNOWN), with the full address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
+function sendReq(resource){
+  const original=historicalSendReq(resource);
+  const query=new URL(resource).searchParams;
+  if(!query.has('swapToken')&&(!query.has('chain')||chainIdOf(query.get('chain'))===4663))return original;
+  const input=original.outputSchema.input;
+  return {...original,description:'Check the router, allowance target and quote token on the chosen network against pinned deployments. An unrecognized address or changed deployment stops the swap.',
+    outputSchema:{...original.outputSchema,input:{...input,resourceTemplate:input.resourceTemplate+'&chain={chain}&swapToken={swapToken}',queryParams:{...input.queryParams,chain:{type:'string',description:'Execution network'},swapToken:{type:'string',description:'Full token contract on that network'}}}}};
+}
 // Agent-wallet handover read (ERC-6551 / Tokenbound V3) on Base or Robinhood Chain: owner now, callers still permitted
 // (live or dormant), overrides and lock. 1.80 USDG to the Cat.
 const tbaReq = resource => ({...ledgerReq(resource), maxAmountRequired: TRANSFER_PRICE,
