@@ -36,9 +36,16 @@ export async function verifyPush(env, name, ts, sig, body, now = Date.now()) {
   return crypto.subtle.verify('HMAC', key, mac, enc.encode(`${t}|${name}|${digest}`)); // constant time
 }
 
+// ChartsLive's cold-start history (quant's foldSwaps, option (a), 12-02): the box folds a pool's indexed swaps and pushes the
+// value here, signed like every snapshot; it is stored at the key ChartsLive's load1 reads (charts:backfill:<pool>), so the
+// box needs no Cloudflare token. Only pools ChartsLive lists as backfillable (BACKFILL_POOLS) are taken. Never served here.
+export const BACKFILL_POOLS = new Set(['0xfa8639235a1e5e83447a1debb8f334e6132be1f6fa3b32602fc15ea47e9366a3']);   // the $JAZZ v4 pool
+
 export async function indexRoute(req, env, {now = Date.now} = {}) {
   if (!open(env)) return out({error: 'not found'}, 404);
   const url = new URL(req.url), rest = url.pathname.slice('/index/'.length);
+  const bf = /^charts-backfill\/(0x[0-9a-f]{64})$/.exec(rest);
+  if (bf) return chartsBackfill(req, env, bf[1], now);
   if (req.method === 'OPTIONS') return new Response(null, {status: 204, headers: cors});
   const cat = /^transparency\/([1-9][0-9]{0,3})$/.exec(rest);
   if (cat && req.method === 'GET') {
@@ -55,17 +62,43 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
     return snap ? out(aged(snap, now()), 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
   }
   if (req.method !== 'POST') return out({error: 'method not allowed'}, 405);
+  // Headers first (shell P3-2): no body is read for a push that can't be ours.
+  const ts = req.headers.get('x-index-ts'), sig = req.headers.get('x-index-sig');
+  if (!/^[0-9]{9,11}$/.test(ts || '') || !/^[0-9a-f]{64}$/i.test(sig || '') || Math.abs(now() / 1000 - Number(ts)) > SKEW) return out({error: 'bad signature'}, 403);
   const len = Number(req.headers.get('content-length') || 0);
   if (len > MAX_BODY) return out({error: 'too large'}, 413);
   const body = await req.text();
   if (body.length > MAX_BODY) return out({error: 'too large'}, 413);
-  if (!await verifyPush(env, rest, req.headers.get('x-index-ts'), req.headers.get('x-index-sig'), body, now())) return out({error: 'bad signature'}, 403);
+  if (!await verifyPush(env, rest, ts, sig, body, now())) return out({error: 'bad signature'}, 403);
   let snap;
   try { snap = JSON.parse(body); } catch { return out({error: 'not JSON'}, 400); }
   if (snap?.v !== 1 || snap.kind !== KINDS[rest] || isNaN(Date.parse(snap.at))) return out({error: 'not a ' + KINDS[rest] + ' v1 snapshot'}, 400);
+  // A future-dated snapshot would wedge this name: every honest push after it would read as older (review-2/shell P3-1).
+  if (Date.parse(snap.at) > now() + SKEW * 1000) return out({error: 'at is in the future'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) { const p = JSON.parse(prev); if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409); }
   await env.USAGE.put('index:' + rest, body);
   memo.delete(rest);
   return out({stored: rest, at: snap.at});
+}
+
+// POST /index/charts-backfill/<pool>: {v: 1, kind: 'njc-charts-backfill', at, pool, candles, trades, upToBlock, firstBlock}.
+async function chartsBackfill(req, env, pool, now) {
+  if (req.method !== 'POST' || !BACKFILL_POOLS.has(pool)) return out({error: 'not found'}, 404);
+  const name = 'charts-backfill/' + pool, ts = req.headers.get('x-index-ts'), sig = req.headers.get('x-index-sig');
+  if (!/^[0-9]{9,11}$/.test(ts || '') || !/^[0-9a-f]{64}$/i.test(sig || '') || Math.abs(now() / 1000 - Number(ts)) > SKEW) return out({error: 'bad signature'}, 403);
+  if (Number(req.headers.get('content-length') || 0) > MAX_BODY) return out({error: 'too large'}, 413);
+  const body = await req.text();
+  if (body.length > MAX_BODY) return out({error: 'too large'}, 413);
+  if (!await verifyPush(env, name, ts, sig, body, now())) return out({error: 'bad signature'}, 403);
+  let v;
+  try { v = JSON.parse(body); } catch { return out({error: 'not JSON'}, 400); }
+  const ok = v?.v === 1 && v.kind === 'njc-charts-backfill' && v.pool === pool && !isNaN(Date.parse(v.at)) && Date.parse(v.at) <= now() + SKEW * 1000
+    && v.candles && typeof v.candles === 'object' && !Array.isArray(v.candles) && Array.isArray(v.trades)
+    && Number.isSafeInteger(v.upToBlock) && v.upToBlock > 0 && (v.firstBlock == null || (Number.isSafeInteger(v.firstBlock) && v.firstBlock <= v.upToBlock));
+  if (!ok) return out({error: 'not an njc-charts-backfill v1 value for this pool'}, 400);
+  const prev = await env.USAGE.get('charts:backfill:' + pool);
+  if (prev) { try { const p = JSON.parse(prev); if (Number.isSafeInteger(p.upToBlock) && p.upToBlock >= v.upToBlock) return out({error: 'not newer than the stored backfill', storedUpTo: p.upToBlock}, 409); } catch {} }
+  await env.USAGE.put('charts:backfill:' + pool, body);
+  return out({stored: 'charts:backfill:' + pool, upToBlock: v.upToBlock});
 }
