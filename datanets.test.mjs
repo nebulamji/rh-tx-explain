@@ -150,3 +150,22 @@ test('the worker: dark by default (404, the MCP tools refuse and are not listed)
   assert.equal(bad.status, 400, 'a bad publish is refused before any chain read');
   assert.equal((await worker.fetch(new Request('https://fixture.example/v1/datanets'), {DATANETS: 'on'}, {waitUntil() {}})).status, 503, 'no QDB, no answer');
 });
+
+test('shell P3: the order and the owner are enforced inside the write, so a stale read cannot let a race through', async t => {
+  const {raw, db} = fresh(t);
+  assert.equal((await publishNet(db, await signed(base, holderA, FP1, NOW + 100), deps(holderA, FP1, NOW + 100))).status, 200);
+  // a reader that saw the table before that write (the race): no prior row, an old signed_at on pull
+  const stale = {prepare(sql) { const real = db.prepare(sql);
+    if (sql.startsWith('SELECT cat, signed_at FROM njc_datanets')) return {bind: () => ({first: async () => null})};
+    if (sql.startsWith('SELECT id, cat, signed_at FROM njc_datanets')) return {bind: (...a) => ({first: async () => ({...(raw.prepare(sql).get(...a)), signed_at: 0})})};
+    return real; }};
+  const older = await publishNet(stale, await signed({...base, price: '9'}, holderA, FP1, NOW + 50), deps(holderA, FP1, NOW + 100));
+  assert.equal(older.status, 409, 'an older signature never overwrites a newer one');
+  const other = await publishNet(stale, await signed({...base, cat: 587}, holderB, FP2, NOW + 200), deps(holderB, FP2, NOW + 200));
+  assert.equal(other.status, 409, 'another Cat never takes the id');
+  const row = raw.prepare('SELECT cat, micro, signed_at FROM njc_datanets WHERE id=?').get('jazz-calls-data');
+  assert.deepEqual([row.cat, row.micro, row.signed_at], [586, 250000, NOW + 100], 'the row is the newer, own-Cat write');
+  const pullOld = await pullNet(stale, 'jazz-calls-data', {at: NOW + 60, signature: await holderA.signMessage({message: pullMessage({id: 'jazz-calls-data', cat: 586}, {holder: holderA.address, epoch: FP1, at: NOW + 60})})}, deps(holderA, FP1, NOW + 100));
+  assert.equal(pullOld.status, 409, 'an older pull is refused by the write');
+  assert.equal(raw.prepare('SELECT pulled FROM njc_datanets WHERE id=?').get('jazz-calls-data').pulled, 0);
+});
