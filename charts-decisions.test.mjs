@@ -91,6 +91,22 @@ test('shell 12:35: a live buy at its mark is not pushed; it is pushed once its t
   assert.deepEqual(w.sent.map(m => m.action), ['buy', 'stop']);
 });
 
+for (const action of ['stop', 'target']) test(`a live ${action} exit is held until its trade lands, then pushed and served once (shell 12:43)`, async () => {
+  const h = make(); h.kv.set('cat:decisions:4', {events: [ev(1)]});
+  const w = h.viewer({cats: new Set([4]), decisions: true});
+  await h.doo.decisionSnapshots(h.doo.sockets.get(w), () => {});
+  const row = r => ev(2, {action, paper: false, amountIn: '19,400 QHOOKS', receipt: r});
+  const served = async () => (await (await h.doo.fetch(new Request('https://x.test/charts/cat/4/decisions'))).json()).items.map(x => [x.seq, x.action]);
+  for (const r of [null, {markTx: '0x' + 'ef'.repeat(32)}]) {
+    h.kv.set('cat:decisions:4', {events: [ev(1), row(r)]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
+    assert.deepEqual(w.sent, [], `${action} with ${JSON.stringify(r)}: not pushed`); assert.deepEqual(await served(), [[1, 'hold']], 'nor served');
+  }
+  h.kv.set('cat:decisions:4', {events: [ev(1), row({markTx: '0x' + 'ef'.repeat(32), tradeTx: '0x' + 'cd'.repeat(32)})]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
+  assert.deepEqual(w.sent.map(m => [m.seq, m.action, m.amountIn, m.receipt.tradeTx.slice(0, 6)]), [[2, action, '19,400 QHOOKS', '0xcdcd']]);
+  assert.deepEqual(await served(), [[1, 'hold'], [2, action]]);
+  h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop; assert.equal(w.sent.length, 1, 'once');
+});
+
 test('at most 20 Cats a round, rotating, so every watched Cat is read', async () => {
   const h = make();
   for (let i = 0; i < 5; i++) h.viewer({cats: new Set([1, 2, 3, 4, 5].map(c => c + i * 5)), decisions: true});   // 25 Cats
