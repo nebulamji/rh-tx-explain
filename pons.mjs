@@ -1,3 +1,4 @@
+import {gated} from './read-proxy.mjs';
 // pons_launch: an unsigned coin launch on Pons v2 (Robinhood Chain) for the caller's own wallet, or for a JazzCat's own
 // ERC-6551 wallet (then the transaction is the Cat wallet's execute(), sent by its owner). Read live from the Pons factory
 // (launch fee, pair approval, launch economics) and simulated before it is returned. No opening buy: the factory's
@@ -27,7 +28,7 @@ async function rpc(fetcher, calls) {
     if (got.every(Boolean)) break;
     const want = calls.map((c, i) => [c, i]).filter(([, i]) => !got[i]);
     try {
-      const r = await fetcher(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(12000),
+      const r = await gated(fetcher)(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(12000),
         body: JSON.stringify(want.map(([[method, params], id]) => ({jsonrpc: '2.0', id, method, params})))});
       const out = await r.json(); if (!Array.isArray(out)) throw Error(`${new URL(u).host} refused the batch`);
       for (const [, i] of want) { const x = out.find(y => y.id === i); if (x && ('result' in x || (x.error && /revert|execution/i.test(JSON.stringify(x.error))))) got[i] = x; }

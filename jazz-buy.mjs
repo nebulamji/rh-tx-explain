@@ -1,10 +1,11 @@
+import {gated} from './read-proxy.mjs';
 // Official JAZZ only. Public RPC reads and unsigned ERC-20/curve calldata; no signer.
 import {checkQhooksPlan} from './trade-guard.mjs';
 export const JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 export const USDG='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const FACTORY='0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
 const RPCS=['https://njc-read-proxy.vercel.app/api/rpc','https://robinhood-rpc.publicnode.com'];
-const hostFetch=(...a)=>globalThis.fetch(...a);
+const hostFetch=gated((...a)=>globalThis.fetch(...a));   // the proxy behind the shared gate (read-proxy.mjs)
 const U256=(1n<<256n)-1n, BPS=10000n;
 const address=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
 const word=n=>{n=BigInt(n);if(n<0n||n>U256)throw Error('uint256 out of range');return n.toString(16).padStart(64,'0');};

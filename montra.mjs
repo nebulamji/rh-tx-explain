@@ -1,3 +1,4 @@
+import {gated} from './read-proxy.mjs';
 // montra_launch: an unsigned plan to launch a coin on Montra, the launchpad on Elysium (chain 99901), for the caller's own
 // wallet to sign. New Jazz City never signs, never holds funds and never sends the transaction. Everything that matters is
 // read live from Montra's registry on chain (factory, menu rows, launch fee), because Montra switches rows on and off.
@@ -131,7 +132,7 @@ async function rhBatch(fetcher, calls) {
   for (const u of RH_READS) {
     const want = calls.map((c, i) => i).filter(i => got[i] === null); if (!want.length) break;
     try {
-      const r = await fetcher(u, {method: 'POST', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
+      const r = await gated(fetcher)(u, {method: 'POST', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
         body: JSON.stringify(want.map(i => ({jsonrpc: '2.0', id: i, method: calls[i][0], params: calls[i][1]})))});
       const j = await r.json(); if (!Array.isArray(j)) continue;
       for (const x of j) if (Number.isSafeInteger(x?.id) && typeof x.result === 'string' && got[x.id] === null) got[x.id] = x.result;

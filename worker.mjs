@@ -1200,6 +1200,7 @@ export async function bookRows() {
   // Each caller gets its own copies (review 0ccc51a P2-2: chained() writes onto rows).
   const rows = await bookMem.inflight, out = rows.map(r => ({...r}));
   out.ignoredV1Rows = rows.ignoredV1Rows;
+  if (rows.partial) out.partial = [...rows.partial];
   return out;
 }
 async function bookRowsRead() {
@@ -1233,12 +1234,18 @@ async function bookRowsRead() {
   let logs2 = r.tail ? merge(v2, r.tail) : null;
   // A gap: v2 again from the start. Only the tail and head are taken from the re-read; the first read's v1 is kept (review 997f30e P2-A).
   if (logs2 && !v2Whole(logs2) && v2) { const again = await read(false, BOOK_FROM); r = {...r, tail: again.tail, nodeHead: again.nodeHead}; logs2 = r.tail ? merge(null, r.tail) : null; }
-  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else v1 = k; }   // short: used now, never kept
+  // A book with missing rows is marked partial and never kept (shell 08dc1ae P2): every caller carries the mark, so a paid
+  // read releases its payment (incompleteRead), a budgeted record answers 202, nothing caches it, and /book never publishes a
+  // head from it. A short v1 or a v2 gap the full re-read didn't close, or a book that didn't answer at all.
+  const missing = [];
+  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else { v1 = k; missing.push('receipt book v1 (rows 1-242)'); } }
+  if (!v1) missing.push('receipt book v1');
   if (logs2 && v2Whole(logs2)) {
     v2 = {logs: logs2, upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, r.nodeHead - BOOK_REREAD)};
     bookMem.v2 = v2;
     if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
-  } else if (logs2) v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1};   // a gap that a full read didn't close: served now, never kept
+  } else if (logs2) { v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1}; missing.push('receipt book v2 (a gap)'); }
+  if (!logs2 && !v2) missing.push('receipt book v2');
 
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
@@ -1248,6 +1255,7 @@ async function bookRowsRead() {
   const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
   const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2?.logs || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
   rows.ignoredV1Rows = ignored;
+  if (missing.length) rows.partial = missing;
   return rows;
 }
 // Each row is hashed with the one before it, so the whole book folds into one head: change any row and every hash after it
@@ -1280,7 +1288,9 @@ async function cityLedger() {
   return {kind: 'related-party', wallets: name, note: 'Payments between New Jazz City and its own wallets and house Cats. Disclosed; never counted as outside income.', rows};
 }
 async function bookPage(url) {
-  const rows = await bookRows(), total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
+  const rows = await bookRows();
+  if (rows.partial) return json({error: `The receipt book did not come back whole (${rows.partial.join(', ')}); no head is published from part of it. Try again in a moment.`}, 503);
+  const total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
   const chains = Object.fromEntries([...new Set(rows.map(r => r.chainId))].map(c => [c, rows.filter(r => r.chainId === c).length]));
   if (url.pathname.endsWith('.json')) return json({name: 'Jazz receipt chain', contract: BOOK, book: BOOK, chainId: CHAIN_ID, receipts: rows.length, head, chains, total, buyers,
     books: [{version: 1, address: BOOK_V1, rows: `1-${BOOK_V1_LAST}`, status: `closed at row ${BOOK_V1_LAST} (11-24: its fixed writer key was retired); later rows there are not ours`, ignoredRows: rows.ignoredV1Rows},
@@ -1294,7 +1304,8 @@ async function bookPage(url) {
 }
 // A Cat's own page: its wallet, its holder, what it sells and its paid jobs from the Book.
 // Rows written before per-Cat sellers existed were all Cat #1's; later rows name their Cat in the label ("Cat #N · …").
-const catRows = async n => (await bookRows()).filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
+const catRows = async n => { const all = await bookRows(), out = all.filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
+  if (all.partial) out.partial = all.partial; return out; };   // a partial book's mark goes with the Cat's rows
 async function catPage(n, url) {
   const namedP = officialNameOf(n), wallet = await catWallet(n), holder = await catHolderEOA(n).catch(() => null);
   const [bal] = await rpcBatch([['eth_call', [{to: USDG, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']]]);
@@ -1325,7 +1336,9 @@ async function datedRows(rows) {
   if (!blocks.length) return rows;
   const got = await rpcBatch(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
   const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
-  return rows.map(r => ({...r, at: at.get(r.block) ?? null}));
+  const out = rows.map(r => ({...r, at: at.get(r.block) ?? null}));
+  if (rows.partial) out.partial = rows.partial;
+  return out;
 }
 // GET /cat/N/place (journey 11-28: the map needs a cheap read; a full record takes 8-52 s): D1 only, no chain reads, cached 60 s.
 // The same lastPlaceOf as the record's lastPlace, over the D1 sources (recorded wallet actions, Orbio compute, Texel works,
@@ -1479,10 +1492,11 @@ async function recordParts(n, env) {
     return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
-    const value = build(r, title), income = r[1], cityJobs = r[3];
-    Object.defineProperty(value, 'whole', {value: r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
+    const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
+    if (bookPartial) value.partial = [...(Array.isArray(value.partial) ? value.partial : []), ...bookPartial];   // incomplete: a paid read releases payment
+    Object.defineProperty(value, 'whole', {value: !bookPartial && r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable ? 300000 : 60000}); // a read with a failed source is retried sooner
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
   });
   return {rest, title: titleP, build, full};

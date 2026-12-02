@@ -33,6 +33,7 @@ export async function readChain(calls) {
 // single call that keeps failing means the chain is unreachable.
 async function batch(calls) {
   if (!calls.length) return [];
+  let rested = false;   // the proxy refused (resting): splitting would only send more requests when it wakes (review 08dc1ae P2-2)
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
       const r = await proxyFetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
@@ -40,9 +41,9 @@ async function batch(calls) {
       // HEY Research F-3: only an execution revert is an answer (null); any other per-call error fails the attempt (retry, split, then throw).
       if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');
       const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
-    } catch { await new Promise(res => setTimeout(res, 300 * (i + 1))); }
+    } catch (e) { if (e?.proxyRest) rested = true; await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
-  if (calls.length > 1) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }
+  if (calls.length > 1 && !rested) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
 }
 const rpc = readChain;
