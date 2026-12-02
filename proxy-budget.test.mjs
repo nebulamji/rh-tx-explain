@@ -146,3 +146,50 @@ test('a batch bigger than the proxy burst still reaches the proxy when the offic
   const out = await rpcBatchRaw(calls, [OFF, READ_PROXY]);
   assert.equal(out.length, 60); assert.equal(proxyCalls, 1);
 });
+
+test('one gate for every module: income, poison, tba and title-refresh reads skip a resting proxy and go to their other node', async () => {
+  const {proxyFetch} = await import('./read-proxy.mjs');
+  const {rpc: incomeRpc} = await import('./income.mjs');
+  let proxy = 0, off = 0;
+  // the official refuses its first try each read, so each read's second try would be the proxy
+  globalThis.fetch = async (u, init) => (u === READ_PROXY ? (proxy++, busy()) : (off++ % 2 === 0 ? busy() : ok(init.body)));
+  globalThis.NJC_RPC_BACKOFF_MS = 1;
+  try {
+    // the first busy answer puts the proxy to rest; the read still answers from the official node
+    assert.deepEqual(await incomeRpc([['eth_blockNumber', []]]), ['0x10']);
+    assert.equal(proxy, 1, 'the proxy was tried once and answered busy');
+    const before = proxy;
+    for (let i = 0; i < 5; i++) await incomeRpc([['eth_blockNumber', []]]);
+    assert.equal(proxy, before, 'while it rests no module reaches it');
+    assert.ok(proxyStats().coolUntil > Date.now());
+    await assert.rejects(proxyFetch(READ_PROXY, {method: 'POST', body: '[]'}), /resting/);
+    globalThis.fetch = async (u, init) => ok(init.body);
+    assert.equal((await proxyFetch(OFF, {method: 'POST', body: JSON.stringify([{jsonrpc: '2.0', id: 0, method: 'eth_blockNumber', params: []}])})).status, 200, 'other URLs pass straight through');
+  } finally { delete globalThis.NJC_RPC_BACKOFF_MS; }
+});
+
+test('review 997f30e P2-A: a v2 gap re-read in the same request as a v1 read keeps rows 1-242', async () => {
+  const RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf', V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', V2 = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa';
+  const w = v => BigInt(v).toString(16).padStart(64, '0'), label = 'Cat #1 · test', hex = Buffer.from(label).toString('hex');
+  const logAt = (book, seq, block) => ({address: book, topics: [RECORDED, '0x' + w(seq), '0x' + w('0x' + '11'.repeat(20)), '0x' + w('0x' + '22'.repeat(20))],
+    data: '0x' + w(1_000_000) + w(4663) + w('0x' + 'aa'.repeat(32)) + w('0x' + 'bb'.repeat(32)) + w(160) + w(label.length) + hex.padEnd(64, '0'), transactionHash: '0x' + w(seq * 1000 + block), blockNumber: '0x' + block.toString(16), logIndex: '0x0'});
+  let head = 127_000_000;
+  const v1All = Array.from({length: 242}, (_, i) => logAt(V1, i + 1, 116_400_000 + i * 1000));
+  const v2 = [logAt(V2, 1, 122_400_000), logAt(V2, 2, 124_000_000)];
+  let hideV1 = false;
+  globalThis.fetch = async (u, init) => new Response(JSON.stringify(JSON.parse(init.body).map(c => {
+    if (c.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: c.id, result: '0x' + head.toString(16)};
+    const f = c.params[0], a = Number(BigInt(f.fromBlock)), b = Number(BigInt(f.toBlock)), inR = l => Number(BigInt(l.blockNumber)) >= a && Number(BigInt(l.blockNumber)) <= b;
+    return {jsonrpc: '2.0', id: c.id, result: (f.address === V1 ? (hideV1 ? [] : v1All) : v2).filter(inR)};
+  })));
+  const hadCaches = 'caches' in globalThis; globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  try {
+    // A cold isolate whose v1 edge copy expired: the warm read gets a short v1 (never kept) and keeps v2 (1, 2).
+    bookCacheReset(); hideV1 = true; await bookRows(); hideV1 = false;
+    // Next read: v1 is read in this request, and v2's new blocks show row 4 without row 3, a gap that re-reads v2.
+    head += 2000; v2.push(logAt(V2, 4, head - 100));
+    const rows = await bookRows();
+    assert.equal(rows.filter(r => r.book === V1).length, 242, 'rows 1-242 survive the gap re-read');
+    assert.deepEqual(rows.filter(r => r.book === V2).map(r => r.seq), [1, 2, 4], 'the gap is served, never kept');
+  } finally { if (!hadCaches) delete globalThis.caches; }
+});

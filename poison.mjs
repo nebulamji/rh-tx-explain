@@ -3,6 +3,7 @@
 // with invisible characters, a USDC that is not USDC's contract), and counterparties that share the first and last
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
+import {proxyFetch} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc';
@@ -34,7 +35,7 @@ async function batch(calls) {
   if (!calls.length) return [];
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
-      const r = await fetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      const r = await proxyFetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
       // HEY Research F-3: only an execution revert is an answer (null); any other per-call error fails the attempt (retry, split, then throw).
       if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');

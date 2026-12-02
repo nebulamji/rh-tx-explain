@@ -1,3 +1,4 @@
+import {proxyFetch} from './read-proxy.mjs';
 // Agent-wallet handover read: an ERC-6551 (Tokenbound V3) account on Base or Robinhood Chain, read before you accept or
 // spend from it. Three answers from the chain: who owns it now (the holder of the NFT it is bound to), which callers
 // still hold a permission (live under the current owner, or dormant under a past owner and back if the NFT returns),
@@ -13,7 +14,7 @@ async function rpc(chain, calls) {
   const urls = RPCS[chain];
   for (let i = 0; i < 9; i++) {
     try {
-      const r = await fetch(urls[i % urls.length], {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))});
+      const r = await proxyFetch(urls[i % urls.length], {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})))}, {calls: calls.length});
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
       // HEY Research F-3: only an execution revert is a call's answer (null); any other per-call error fails the attempt.
       if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');

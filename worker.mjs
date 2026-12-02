@@ -1,3 +1,4 @@
+import {READ_PROXY, PROXY_BUDGET, proxyTake, proxyBusy, proxyOk} from './read-proxy.mjs';
 import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
 import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 import {MORPHO_TOOLS, runMorpho} from './morpho.mjs';
@@ -200,22 +201,7 @@ export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
 //   deadline, and one that can't be covered in time goes to the other nodes instead;
 // - at most one proxy attempt per batch;
 // - a cool-off after the proxy answers busy (429 or 5xx), 10 s doubling to 60 s, while the other nodes alone are tried.
-export const READ_PROXY = 'https://njc-read-proxy.vercel.app/api/rpc';
-export const PROXY_BUDGET = {rate: 4, burst: 40, coolMs: 10_000, coolMaxMs: 60_000};
-const proxyState = {tokens: PROXY_BUDGET.burst, at: Date.now(), coolUntil: 0, cool: 0, sent: 0, skipped: 0, waitedMs: 0};
-export const proxyStats = () => ({...proxyState});
-export function proxyStateReset() { Object.assign(proxyState, {tokens: PROXY_BUDGET.burst, at: Date.now(), coolUntil: 0, cool: 0, sent: 0, skipped: 0, waitedMs: 0}); }
-async function proxyTake(n, maxWaitMs) {
-  const now = Date.now(), b = PROXY_BUDGET;
-  if (now < proxyState.coolUntil) return false;
-  proxyState.tokens = Math.min(b.burst, proxyState.tokens + Math.max(0, now - proxyState.at) / 1000 * b.rate); proxyState.at = now;
-  const wait = proxyState.tokens >= n ? 0 : ((n - proxyState.tokens) / b.rate) * 1000;
-  if (wait > maxWaitMs) return false;
-  proxyState.tokens -= n;   // reserved now: later reads wait behind it
-  if (wait) { proxyState.waitedMs += Math.round(wait); await new Promise(res => setTimeout(res, wait)); }
-  return Date.now() >= proxyState.coolUntil;   // a cool-off that began while it waited still applies
-}
-const proxyBusy = () => { proxyState.cool = Math.min(PROXY_BUDGET.coolMaxMs, proxyState.cool ? proxyState.cool * 2 : PROXY_BUDGET.coolMs); proxyState.coolUntil = Date.now() + proxyState.cool; };
+export {READ_PROXY, PROXY_BUDGET, proxyStats, proxyStateReset} from './read-proxy.mjs';
 export async function rpcBatchRaw(calls, list = RPCS) {
   const deadline = Date.now() + RPC_BUDGET.ms, left = () => deadline - Date.now();
   const retry = async (i, ms) => { if (i >= 7 || left() <= ms + 250) return false; await new Promise(res => setTimeout(res, ms)); return true; };
@@ -226,19 +212,18 @@ export async function rpcBatchRaw(calls, list = RPCS) {
     if (RPC === READ_PROXY && others) {
       // The proxy once per batch, inside the budget and outside a cool-off; otherwise straight on to the other nodes.
       // A batch bigger than the burst is charged the burst (review 0ccc51a P2-3): it still gets its turn.
-      if (proxyTried || !(await proxyTake(Math.min(calls.length, PROXY_BUDGET.burst), Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
-        proxyState.skipped++;
+      if (proxyTried || !(await proxyTake(calls.length, Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
         if (await retry(i, 0)) continue;
         throw lastFail || new Error('RPC unavailable (the other nodes refused and the read proxy is busy); nothing was charged.');
       }
-      proxyTried = true; proxyState.sent += calls.length;
+      proxyTried = true;
     }
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
     let r;
     try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(Math.max(250, Math.min(RPC_BUDGET.attemptMs, left())))}); }
     catch (e) { if (RPC === READ_PROXY) proxyBusy(); lastFail = new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
     if (RPC === READ_PROXY && (r.status === 429 || r.status >= 500)) proxyBusy();   // "upstream busy": give it a rest
-    else if (RPC === READ_PROXY) proxyState.cool = 0;
+    else if (RPC === READ_PROXY) proxyOk();
     if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(i, 400 * (i + 1))) continue; }
     const j = await r.json().catch(() => null); if (!Array.isArray(j)) { lastFail = new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
     // HEY Research F-3: a per-call error is never an empty answer. An execution revert is the call's own answer (null); any
@@ -1216,7 +1201,7 @@ async function bookRowsRead() {
   if (v2 && !v2Whole(v2.logs)) v2 = null;
   const read = async (v1Need, from2) => {
     const w1 = v1Need ? wins(BOOK_V1_FROM, top, BOOK_V1) : [], w2 = from2 <= top ? wins(from2, top, BOOK) : [];
-    const got = await rpcBatch([...w1, ...w2, ['eth_blockNumber', []]], OFFICIAL), nodeHead = Number(BigInt(got.at(-1) || '0x0'));
+    const got = await rpcBatch([...w1, ...w2, ['eth_blockNumber', []]], OFFICIAL), nodeHead = Number(BigInt(got[w1.length + w2.length] || '0x0'));
     const part = (a, b) => got.slice(a, b).some(x => x == null) ? null : got.slice(a, b).flat();
     return {p1: v1Need ? part(0, w1.length) : null, tail: part(w1.length, w1.length + w2.length), nodeHead: Math.min(top, nodeHead || top)};
   };
@@ -1227,7 +1212,8 @@ async function bookRowsRead() {
     return out;
   };
   let logs2 = r.tail ? merge(v2, r.tail) : null;
-  if (logs2 && !v2Whole(logs2) && v2) { r = {...r, ...(await read(false, BOOK_FROM))}; logs2 = r.tail ? merge(null, r.tail) : null; }   // a gap: v2 again from the start
+  // A gap: v2 again from the start. Only the tail and head are taken from the re-read; the first read's v1 is kept (review 997f30e P2-A).
+  if (logs2 && !v2Whole(logs2) && v2) { const again = await read(false, BOOK_FROM); r = {...r, tail: again.tail, nodeHead: again.nodeHead}; logs2 = r.tail ? merge(null, r.tail) : null; }
   if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else v1 = k; }   // short: used now, never kept
   if (logs2 && v2Whole(logs2)) {
     v2 = {logs: logs2, upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, r.nodeHead - BOOK_REREAD)};
