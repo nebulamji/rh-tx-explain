@@ -9,12 +9,13 @@
 //                               show a label or "JazzCat #N", never the address (rule 10).
 //   GET  /index/season/<0x…>    one holder's public Season slice (lanes, totals, acts with their public note)
 //   GET  /index/usdg/<0x…>      one Cat or Cat-agent wallet's USDG in and out, the last 60 days (quant's income read)
+//   book: the Book's Recorded logs for /cat/N/record, read in process by bookOf() only (never served whole)
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
 // airport-prices: group-lab's box feeder (jc-jobs airport/prices.mjs), served shaped at GET /feeds/prices (feeds.mjs).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices']);
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices', 'book']);
 const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
-  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices'};
+  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices', book: 'njc-book'};
 const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
@@ -39,6 +40,30 @@ export async function usdgOf(env, wallet, now = Date.now()) {
   const w = wallet.toLowerCase(), x = v.wallets[w];
   return {v: 1, kind: 'njc-usdg', at: v.at, ageMs: Math.max(0, now - Date.parse(v.at)), fromBlock: v.fromBlock, asOfBlock: v.asOfBlock, days: v.days ?? 60,
     wallet: w, listed: !!x, complete: x?.complete ?? false, rows: x?.rows ?? []};
+}
+
+// The Book (quant 12-02 8:48): both ReceiptBook contracts' Recorded logs in the worker's own cache shapes ({logs}, {logs,
+// upTo}; keepLog's fields). Refused unless every log is well-formed, carries the Book's event, and the box's completeness rules
+// hold: v1 has every seq 1..242, v2's seqs run 1..n with no gap.
+const BOOK_RECORDED_TOPIC = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf', BOOK_V1_ROWS = 242;
+const HEXQ = /^0x[0-9a-f]+$/;
+const bookLogOk = l => l && typeof l === 'object' && /^0x[0-9a-f]*$/.test(l.data ?? '') && Array.isArray(l.topics) && l.topics.length >= 2 && l.topics.length <= 4
+  && l.topics.every(t => /^0x[0-9a-f]{64}$/.test(t)) && l.topics[0] === BOOK_RECORDED_TOPIC && /^0x[0-9a-f]{64}$/.test(l.transactionHash ?? '')
+  && HEXQ.test(l.blockNumber ?? '') && HEXQ.test(l.logIndex ?? '');
+export function bookOk(v) {
+  if (!Array.isArray(v?.v1?.logs) || !Array.isArray(v?.v2?.logs) || !Number.isSafeInteger(v.v2.upTo) || v.v2.upTo <= 0) return false;
+  if (!v.v1.logs.every(bookLogOk) || !v.v2.logs.every(bookLogOk)) return false;
+  const seq = l => parseInt(l.topics[1], 16);
+  if (v.v2.logs.some(l => parseInt(l.blockNumber, 16) > v.v2.upTo)) return false;
+  const s1 = new Set(v.v1.logs.map(seq).filter(q => q <= BOOK_V1_ROWS)), q2 = [...new Set(v.v2.logs.map(seq))].sort((a, b) => a - b);
+  return s1.size === BOOK_V1_ROWS && q2.every((x, i) => x === i + 1);
+}
+// In process, for /cat/N/record (quant): {v1, v2, at, ageMs}, or null when dark or nothing is published. The caller decides how
+// fresh is fresh enough (quant: ≤ 5 min, else its own tail read).
+export async function bookOf(env, now = Date.now()) {
+  if (!open(env)) return null;
+  const v = await read(env, 'book', now);
+  return v ? {v1: v.v1, v2: v.v2, at: v.at, ageMs: Math.max(0, now - Date.parse(v.at))} : null;
 }
 
 export function seasonOk(v) {
@@ -116,6 +141,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
     return r ? out(r, 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
   }
   if (rest === 'usdg' && req.method === 'GET') return out({error: 'read one wallet: /index/usdg/<0x…>'}, 404);
+  if (rest === 'book' && req.method === 'GET') return out({error: 'not found'}, 404);   // read in process (bookOf), never served whole
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
   if (req.method === 'GET') {
     const snap = await read(env, rest, now());
@@ -137,6 +163,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if (Date.parse(snap.at) > now() + SKEW * 1000) return out({error: 'at is in the future'}, 400);
   if (rest === 'season' && !seasonOk(snap)) return out({error: 'not a public njc-season v1 snapshot'}, 400);
   if (rest === 'usdg' && !usdgOk(snap)) return out({error: 'not an njc-usdg v1 snapshot'}, 400);
+  if (rest === 'book' && !bookOk(snap)) return out({error: 'not a whole njc-book v1 snapshot'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) {
     const p = JSON.parse(prev);
