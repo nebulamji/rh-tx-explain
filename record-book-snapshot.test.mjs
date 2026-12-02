@@ -93,5 +93,17 @@ test('review ac61e74 P3-1: the source and upTo reach datedRows (and so the recor
   const d = await datedRows(rows); assert.equal(d.from, 'index'); assert.equal(d.upTo, 126_999_950);
   const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
   assert.match(src, /out\.from = all\.from; out\.upTo = all\.upTo; return out; \};/, 'catRows carries them');
-  assert.match(src, /return \{bookRead: \{from: rows\?\.from \?\? null, upTo: rows\?\.upTo \?\? null\}, \.\.\.catRecord\(/, 'the record says it');
+  assert.match(src, /return \{bookRead: \{from: rows\?\.from \?\? null, upTo: rows\?\.upTo \?\? null, datesFetched: rows\?\.datesFetched \?\? null\}, \.\.\.catRecord\(/, 'the record says it');
+});
+
+test('index 09daa74\'s rule mirrored: a repeated seq in either book makes a snapshot unusable', () => {
+  const s = {...snapshot(), ageMs: 60e3}; assert.equal(bookSnapshotUsable(s), true);
+  const r2 = structuredClone(s); r2.v2.logs = [r2.v2.logs[0], r2.v2.logs[0], r2.v2.logs[1]]; assert.equal(bookSnapshotUsable(r2), false, 'v2 seq 1 twice');
+  const r1 = structuredClone(s); r1.v1.logs = [...r1.v1.logs, r1.v1.logs[5]]; assert.equal(bookSnapshotUsable(r1), false, 'v1 seq 6 twice');
+});
+
+test('the record times its book and its dates apart, and says how many headers it read from the chain', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /timed\('rows', timed\('book', catRows\(n\)\)\.then\(rs => timed\('dates', datedRows\(rs\)\)\)\)/);
+  assert.match(src, /bookRead: \{from: rows\?\.from \?\? null, upTo: rows\?\.upTo \?\? null, datesFetched: rows\?\.datesFetched \?\? null\}/);
 });

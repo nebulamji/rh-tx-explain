@@ -69,3 +69,9 @@ test('review e631d2e P3-2: a write merges what another isolate kept since this o
   await datedRows(rows([700_000_002]));
   assert.deepEqual(Object.keys(JSON.parse(kv.m.get('cache:blocktimes:v1'))).sort(), ['700000001', '700000002', '700000500']);
 });
+
+test('datedRows says how many headers it read from the chain: all of them cold, none once kept', async () => {
+  const kv = kvStub(); sharedKvForTests(kv);
+  const a = await datedRows(rows([900_000_001, 900_000_002, 900_000_003])); assert.equal(a.datesFetched, 3);
+  const b = await datedRows(rows([900_000_001, 900_000_002, 900_000_003])); assert.equal(b.datesFetched, 0);
+});
