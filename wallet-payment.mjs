@@ -1,3 +1,5 @@
+import {keccak_256} from '@noble/hashes/sha3.js';
+import {bytesToHex,utf8ToBytes} from '@noble/hashes/utils.js';
 import {listed} from './blocklist.mjs';
 import {wrapForCat} from './cat-trade.mjs';
 const coins={ETH:null,USDG:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',JAZZ:'0x1f243c6638a6becd787f326b240227687a3835bc'};
@@ -5,6 +7,12 @@ export const walletPaymentTool={name:'wallet_payment_plan',title:'Send from my w
 const addr=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
 export async function walletPayment({holder,recipient,asset,amount,cat},deps){
   if(!addr(holder)||!addr(recipient))throw Error('Enter the complete holder and recipient addresses.');
+  const body=recipient.slice(2);
+  if(body!==body.toLowerCase()&&body!==body.toUpperCase()){
+    const digest=bytesToHex(keccak_256(utf8ToBytes(body.toLowerCase())));
+    const checksum=[...body.toLowerCase()].map((c,i)=>parseInt(digest[i],16)>=8?c.toUpperCase():c).join('');
+    if(checksum!==body)throw Error('Recipient checksum mismatch. Copy the full address again.');
+  }
   if(listed(recipient))throw Error('This receiving address is on the City blocklist. Verify a different recipient.');
   if(typeof asset!=='string'||!Object.hasOwn(coins,asset)||typeof amount!=='string'||!/^\d{1,24}(\.\d{1,18})?$/.test(amount))throw Error('Choose ETH, USDG or $JAZZ and a positive decimal amount.');
   const decimals=asset==='USDG'?6:18,[whole,frac='']=amount.split('.');
@@ -20,6 +28,6 @@ export async function walletPayment({holder,recipient,asset,amount,cat},deps){
     source=wallet;
   }
   if(source.toLowerCase()===recipient.toLowerCase())throw Error('Choose a different receiving address.');
-  const tx={chainId:4663,from:holder,to:coins[asset]||recipient,value:asset==='ETH'?units.toString():'0',data:asset==='ETH'?'0x':'0xa9059cbb'+recipient.slice(2).toLowerCase().padStart(64,'0')+units.toString(16).padStart(64,'0')};
+  const tx={chainId:4663,from:holder,to:coins[asset]||recipient,value:'0x'+(asset==='ETH'?units:0n).toString(16),data:asset==='ETH'?'0x':'0xa9059cbb'+recipient.slice(2).toLowerCase().padStart(64,'0')+units.toString(16).padStart(64,'0')};
   return {status:'unsigned',holder,source,recipient,amount,asset,units:units.toString(),transactions:cat?wrapForCat([tx],{wallet:source,holder}):[tx]};
 }

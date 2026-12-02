@@ -7,6 +7,7 @@ test('payment binds the asset, raw units, recipient, holder and selected Cat',as
   await assert.rejects(walletPayment({...args,asset:['USDG']},deps),/Choose ETH/);
   const {BLOCKLIST}=await import('./blocklist.mjs');
   for(const cat of [undefined,3])await assert.rejects(walletPayment({...args,cat,recipient:BLOCKLIST.entries[0].address},deps),/blocklist/);
+  await assert.rejects(walletPayment({...args,recipient:'0x5fc5360d0400a0Fd4f2af552add042d716f1d168'},deps),/checksum/);
   const usd=await walletPayment(args,deps);
   assert.equal(usd.units,'12500000');assert.equal(usd.transactions[0].data,'0xa9059cbb'+args.recipient.slice(2).padStart(64,'0')+(12500000).toString(16).padStart(64,'0'));
   const cat=await walletPayment({...args,cat:3,asset:'ETH'},deps);

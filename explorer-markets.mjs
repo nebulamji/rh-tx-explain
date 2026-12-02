@@ -34,11 +34,11 @@ export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(
     for(const [token,pair] of [[p.baseToken,p.quoteToken],[p.quoteToken,p.baseToken]]){
       if(!address.test(token?.address)||!address.test(pair?.address))continue;
       if([token.address.toLowerCase(),pair.address.toLowerCase()].includes(retired))continue;
-      if(lookalike(token.symbol,token.address.toLowerCase(),token.name)){
+      if(fakeToken(token.address.toLowerCase(),'robinhood',token)||lookalike(token.symbol,token.address.toLowerCase(),token.name)){
         if(exact && token.address.toLowerCase()===term)warning='Possible counterfeit token at '+term+'. Choose the official contract.';
         continue;
       }
-      if(lookalike(pair.symbol,pair.address.toLowerCase(),pair.name))continue;
+      if(fakeToken(pair.address.toLowerCase(),'robinhood',pair)||lookalike(pair.symbol,pair.address.toLowerCase(),pair.name))continue;
       const addr=token.address.toLowerCase(),name=scrubUntrusted(token.name,80).text,symbol=scrubUntrusted(token.symbol,32).text;
       if(exact ? addr!==term : !symbol.toLowerCase().includes(term)&&!name.toLowerCase().includes(term))continue;
       const key=addr+'/'+pair.address.toLowerCase();
@@ -63,7 +63,6 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
   if(token===usdg||token===eth)throw Error('Choose a token to buy with the USDG budget.');
   const [whole,fraction='']=budgetUsdg.split('.');
   const raw=String(BigInt(whole)*1000000n+BigInt(fraction.padEnd(6,'0')));
-  const started=now();
   const meta=await readToken(token);
   if(!meta?.symbol || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||lookalike(meta.symbol,token,meta.name))throw Error('Token identity or decimals could not be verified.');
   async function leg(side,asset,input,output){
@@ -78,6 +77,7 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
       throw Error('No matching two-leg USDG quote. Refresh the market and try again.');
     return {asset,side,input,output,amountOut,minOut,decimals,routerFeeBps:q.routerFeeBps??null};
   }
+  const started=now();
   const conversion=await leg('sell',usdg,raw,eth);
   const checked=await prepare({chain:'4663',token,side:'buy',amountIn:conversion.minOut,trader,slippageBps:100});
   const plan=checked?.structuredContent,cc=plan?.cityCheck;
@@ -91,5 +91,5 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
 
   const expires=Math.min(started+30000,cc.deadline*1000);
   if(!Number.isSafeInteger(cc.deadline)||lookalike(null,token)||now()>=expires)throw Error('Quote unavailable. Refresh before reviewing.');
-  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
+  return {mode:'paper',status:'quote',budgetUsdg,conversion,buy,...(plan.qproof?{qproof:plan.qproof}:{}),quotedAt:new Date(started).toISOString(),expiresAt:new Date(expires).toISOString(),next:(wrap?'Wrap the converted ETH to WETH at 1:1 first. ':'')+'The simulated buy uses the minimum ETH from the conversion. Gas is excluded. No transaction has been submitted.'};
 }
