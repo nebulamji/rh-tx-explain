@@ -4024,6 +4024,7 @@ async function routeRequest(req, env, ctx) {
       try {
         const args=m.params.arguments||{};
         const data=m.params.name==='city_market_search'?await searchMarkets(args):strategyDraft(args);
+        count(env,ctx,'mcp-'+m.params.name);
         return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
       } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }
     }
