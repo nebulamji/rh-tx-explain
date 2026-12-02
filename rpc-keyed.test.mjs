@@ -99,3 +99,14 @@ test('review 8fe2d90 P3-1: a mixed-case key in the subdomain is redacted in eith
   setKeyed({RPC_KEYED: 'https://AbCdEfGhIjKlMnOp.provider.example/'});
   assert.equal(scrub('ENOTFOUND abcdefghijklmnop.provider.example and AbCdEfGhIjKlMnOp'), 'ENOTFOUND [keyed node].provider.example and [keyed node]');
 });
+
+test('review e9e5cf7 P3: dropped keyed nodes never use up the free nodes\' attempts', async () => {
+  const K = [1, 2, 3].map(n => `https://k${n}.example-provider.test/v2/SECRETKEY12${n}`);
+  const run = async keyedSrc => {
+    let free = 0; globalThis.fetch = async u => { if (!K.includes(u)) free++; return new Response('busy', {status: 503}); };
+    setKeyed({RPC_KEYED: keyedSrc}); proxyStateReset();
+    await rpcBatchRaw([['eth_blockNumber', []]]).catch(() => null); return free;
+  };
+  const without = await run(''), withKeyed = await run(K.join(','));
+  assert.ok(without > 1); assert.equal(withKeyed, without, 'the same free attempts with three failing keyed nodes');
+});

@@ -216,10 +216,11 @@ export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
 export {READ_PROXY, PROXY_BUDGET, proxyStats, proxyStateReset, setKeyed} from './read-proxy.mjs';
 export async function rpcBatchRaw(calls, base = RPCS) {
   // keyed providers first (RPC_KEYED); a keyed node that refuses a wide log range hands it on instead of ending the read
-  // A keyed node that fails drops out of this read at once (and rests, if the failure was the node's), without using one of
-  // the attempts, so the free nodes always get theirs (review 8fe2d90 P2-1)
-  let list = withKeyed(base), pos = 0, dropped = false;
-  const isKeyed = u => keyed().includes(u), drop = (u, rest) => { if (!isKeyed(u)) return; if (rest) keyedFailed(u); list = list.filter(x => x !== u); dropped = true; };
+  // A keyed node that fails drops out of this read at once (and rests, if the failure was the node's); a drop is not counted
+  // as an attempt or in the backoff, so the free nodes always get all of theirs (review 8fe2d90 P2-1, e9e5cf7 P3)
+  let list = withKeyed(base), pos = 0, dropped = false, drops = 0;   // n() = attempts so far, dropped keyed nodes not counted
+  const isKeyed = u => keyed().includes(u), drop = (u, rest) => { if (!isKeyed(u)) return; if (rest) keyedFailed(u); list = list.filter(x => x !== u); dropped = true; drops++; };
+  const n = i => i - drops;
   const deadline = Date.now() + RPC_BUDGET.ms, left = () => deadline - Date.now();
   const retry = async (i, ms) => { if (i >= 7 || left() <= ms + 250) return false; await new Promise(res => setTimeout(res, ms)); return true; };
   const others = list.some(u => u !== READ_PROXY);
@@ -231,7 +232,7 @@ export async function rpcBatchRaw(calls, base = RPCS) {
       // The proxy once per batch, inside the budget and outside a cool-off; otherwise straight on to the other nodes.
       // A batch bigger than the burst is charged the burst (review 0ccc51a P2-3): it still gets its turn.
       if (proxyTried || !(await proxyTake(calls.length, Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
-        if (await retry(i, 0)) continue;
+        if (await retry(n(i), 0)) continue;
         throw lastFail || new Error('RPC unavailable (the other nodes refused and the read proxy is busy); nothing was charged.');
       }
       proxyTried = true;
@@ -239,17 +240,17 @@ export async function rpcBatchRaw(calls, base = RPCS) {
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
     let r;
     try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(Math.max(250, Math.min(isKeyed(RPC) ? KEYED_LIMITS.attemptMs : RPC_BUDGET.attemptMs, left())))}); }
-    catch (e) { if (RPC === READ_PROXY) proxyBusy(); drop(RPC, true); lastFail = new Error('RPC unavailable (' + scrub(e?.message || 'network error') + '); nothing was charged.'); if (await retry(i, dropped ? 0 : 150 * (i + 1))) continue; throw lastFail; }
+    catch (e) { if (RPC === READ_PROXY) proxyBusy(); drop(RPC, true); lastFail = new Error('RPC unavailable (' + scrub(e?.message || 'network error') + '); nothing was charged.'); if (await retry(n(i), dropped ? 0 : 150 * (n(i) + 1))) continue; throw lastFail; }
     if (RPC === READ_PROXY && (r.status === 429 || r.status >= 500)) proxyBusy();   // "upstream busy": give it a rest
     else if (RPC === READ_PROXY) proxyOk();
     if (isKeyed(RPC) && (r.status === 429 || r.status >= 500)) drop(RPC, true);
-    if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(i, isKeyed(RPC) ? 0 : 400 * (i + 1))) continue; }
-    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (!dropped) drop(RPC, true); lastFail = new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); if (await retry(i, dropped ? 0 : 150 * (i + 1))) continue; throw lastFail; }
+    if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(n(i), isKeyed(RPC) ? 0 : 400 * (n(i) + 1))) continue; }
+    const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (!dropped) drop(RPC, true); lastFail = new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); if (await retry(n(i), dropped ? 0 : 150 * (n(i) + 1))) continue; throw lastFail; }
     // HEY Research F-3: a per-call error is never an empty answer. An execution revert is the call's own answer (null); any
     // other error (node error, rate limit, pruned state) fails this attempt and the next node is tried; in the end the read
     // throws, so a paid read is never settled on it. A range that is too large throws at once, for callers that split it.
     const bad = j.find(x => x?.error && !callReverted(x.error));
-    if (bad) { const m = scrub(String(bad.error.message || bad.error.code || 'error')); lastFail = new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); drop(RPC, false); if ((!rangeTooLarge(m) || dropped) && await retry(i, dropped ? 0 : 150 * (i + 1))) continue;
+    if (bad) { const m = scrub(String(bad.error.message || bad.error.code || 'error')); lastFail = new Error('RPC call failed (' + m.slice(0, 120) + '); nothing was charged.'); drop(RPC, false); if ((!rangeTooLarge(m) || dropped) && await retry(n(i), dropped ? 0 : 150 * (n(i) + 1))) continue;
       throw lastFail; }
     if (isKeyed(RPC)) keyedOk(RPC);
     const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
