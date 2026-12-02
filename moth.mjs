@@ -275,7 +275,7 @@ function refusal(cat, status) {
 // After an over-cap answer the cached price list is dropped first, then read again when the caller's deadline leaves room
 // (review 0512a92 P3-1). So the next turn on this isolate reads Moth's prices fresh, even when that read fails or is skipped,
 // instead of reserving against the old ones for up to 5 minutes (reviews 9cd83d2 P3-2, 58bea1e P3-1b). Other isolates keep
-// their own lists until their 5 minutes run out (each Cat overshoots at most once a day: its over-cap pause). The over-cap
+// their own lists until their 5 minutes run out (each Cat overshoots at most once a day, plus any of its turns already in flight: its over-cap pause). The over-cap
 // pause is recorded either way.
 const room = deps => !deps.deadline || deps.deadline - deps.clock() > CHECK_MS + 1_000;
 const refreshPrice = async (model, deps) => { dropPrices(deps.fetcher); if (room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); };
