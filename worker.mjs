@@ -2573,7 +2573,8 @@ function normalizeQhooksInput(a) {
   const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
   return {...a, token: chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
 }
-async function qhooksTrade(a, referrer) {
+// ctx.caller (the MCP's client address): GoPlus wants are budgeted per caller (review-2 5:28 P2); internal callers pass none.
+async function qhooksTrade(a, referrer, ctx = {}) {
   const missing = missingTradeFields(a);
   if (missing.length) return onboardingError('Missing trade fields: ' + missing.join(', ') + '.',
     'Send the full token address, buy or sell in side, a positive amountIn in raw units and the trader wallet that will sign.');
@@ -2586,7 +2587,7 @@ async function qhooksTrade(a, referrer) {
   if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
     'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
   // R1 (KB 12-02): GoPlus as a hard gate on every buy (RugCheck on Solana); fail closed. Sells are never gated.
-  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side}, {cache: goplusKv(FLOW_KV)});
+  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller})});
   const safety = g.goplus ?? g.rugcheck ?? null;
   if (g.gate === 'refuse') return onboardingError(chain === 'solana' ? `RugCheck: ${safety?.hard?.length ? safety.hard.join('; ') : safety?.why}. No buy plan was prepared.` : goplusRefusalText(safety),
     'Check the token and choose a different token for the buy.', {refused: chain === 'solana' ? 'rugcheck' : 'goplus', [chain === 'solana' ? 'rugcheck' : 'goplus']: scrubDeep(safety)});
@@ -4365,7 +4366,7 @@ async function routeRequest(req, env, ctx) {
       const referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
       const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer, env.CAT_STOA_QUOTE === '1' && a.compareStoa === true))
         : m.params.name === 'qhooks_trade'
-        ? await qhooksTrade(normalizeQhooksInput(a), referrer)
+        ? await qhooksTrade(normalizeQhooksInput(a), referrer, {caller: req.headers.get('cf-connecting-ip') || 'unknown'})
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(scrubProse(res));
     }

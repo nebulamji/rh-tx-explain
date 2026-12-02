@@ -9,12 +9,16 @@
 //   GET  /goplus/wanted  from the box, signed the same way over an empty body (name "goplus-wanted"): the tokens a buy
 //                        asked for that had no fresh row, so the box checks them next
 // KV (env.USAGE): goplus:<chain>:<token> = {checkedAt, row} (kept a day; fresh for FRESH_MS), goplus-want:<chain>:<token>
-// (15 minutes). Dark until INDEX_PUSH_KEY is set (index's open()): every path answers 404. Never serves a row to anyone.
+// (an hour, the want time as metadata), goplus-none:<chain>:<token> (15 minutes), and the want budgets' counters. Dark until INDEX_PUSH_KEY is set (index's open()): every path answers 404. Never serves a row to anyone.
 import {verifyPush, open} from './index-snapshots.mjs';
 
 export const FRESH_MS = 30 * 60e3;
 export const MAX_ROWS = 200;
-export const MAX_NEW_WANTS = 200; // new wants per 15-minute window, all callers (review-2 P2: a public caller can't flood the box)
+// review-2 5:28 P2: a public caller must not be able to keep another caller's token from being checked. So: a budget per
+// caller (its client address, hashed; nothing raw is stored), a larger soft cap over all callers that only bounds KV writes,
+// wants kept an hour, and the box serves them oldest first (goplus/feed.mjs), so a waiting want's wait is bounded by the
+// wants ahead of it, never by how many arrive after.
+export const PER_CALLER_WANTS = 10, MAX_NEW_WANTS = 1000, WANT_TTL = 3600;
 const MAX_BODY = 1024 * 1024, SKEW = 300, CHAINS = new Set([4663, 8453, 1, 42161, 56, 5042]);
 // Only what goplusVerdict and the round trip's donors read: a pushed row can't grow KV with anything else.
 // Flags are normalized to "1"/"0" (review-2 P3-1: a boolean true must not be dropped and pass); values kept as given.
@@ -44,7 +48,10 @@ export function trimRow(row) {
 
 /// The cache as the gate uses it: get() a fresh row (or null), unknown() = the box found no GoPlus row for it in the last
 /// 15 minutes, want() a token for the box's next pass, put() a row the worker itself read (when its own call did answer).
-export function goplusKv(kv, {now = Date.now} = {}) {
+const callerKey = async c => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('goplus-caller:' + String(c))))]
+  .slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+
+export function goplusKv(kv, {now = Date.now, caller = null} = {}) {
   if (!kv?.get) return null;
   return {
     async get(id, t) {
@@ -54,14 +61,20 @@ export function goplusKv(kv, {now = Date.now} = {}) {
       return age >= -SKEW * 1000 && age <= FRESH_MS ? {row: v.row, checkedAt: v.checkedAt} : null;
     },
     async unknown(id, t) { return !!(await kv.get(noneKey(id, t)).catch(() => null)); },
-    // One KV write per token per 15 minutes at most (shell P3-1), none for a token the box just found unknown, and at most
-    // MAX_NEW_WANTS new wants per 15-minute window in all (review-2 P2). The want time rides as metadata: newest first.
+    // One write per token while it waits (shell P3-1), none for a token the box just found unknown, PER_CALLER_WANTS new
+    // wants per caller per 15 minutes, MAX_NEW_WANTS in all. The want time rides as metadata: the box serves oldest first.
     async want(id, t) {
       if (await kv.get(wantKey(id, t)).catch(() => null) || await kv.get(noneKey(id, t)).catch(() => null)) return;
-      const bucket = `goplus-want-n:${Math.floor(now() / 900e3)}`, n = Number(await kv.get(bucket).catch(() => null)) || 0;
+      const win = Math.floor(now() / 900e3);
+      if (caller != null) {
+        const ck = `goplus-want-c:${await callerKey(caller)}:${win}`, c = Number(await kv.get(ck).catch(() => null)) || 0;
+        if (c >= PER_CALLER_WANTS) return;
+        await kv.put(ck, String(c + 1), {expirationTtl: 1800}).catch(() => {});
+      }
+      const bucket = `goplus-want-n:${win}`, n = Number(await kv.get(bucket).catch(() => null)) || 0;
       if (n >= MAX_NEW_WANTS) return;
       await kv.put(bucket, String(n + 1), {expirationTtl: 1800}).catch(() => {});
-      await kv.put(wantKey(id, t), '1', {expirationTtl: 900, metadata: {at: now()}}).catch(() => {});
+      await kv.put(wantKey(id, t), '1', {expirationTtl: WANT_TTL, metadata: {at: now()}}).catch(() => {});
     },
     async put(id, t, row, checkedAt) {
       const r = trimRow(row);
@@ -81,12 +94,12 @@ export async function goplusRoute(req, env, {now = Date.now} = {}) {
   const path = new URL(req.url).pathname;
   if (path === '/goplus/wanted' && req.method === 'GET') {
     if (!await signed(req, env, 'goplus-wanted', '', now())) return out({error: 'bad signature'}, 403);
-    // All of them (KV lists in byte order, so order by the want time, newest first: review-2 P2)
+    // All of them (KV lists in byte order, so order by the want time, oldest first: review-2 P2)
     const keys = [];
     let cursor;
     do { const l = await env.USAGE.list({prefix: 'goplus-want:', limit: 1000, cursor}); keys.push(...l.keys); cursor = l.list_complete ? null : l.cursor; } while (cursor && keys.length < 2000);
     const wanted = keys.map(k => ({p: k.name.split(':'), at: Number(k.metadata?.at) || 0})).filter(x => x.p.length === 3)
-      .map(({p: [, id, token], at}) => ({chainId: Number(id), token, at})).sort((a, b) => b.at - a.at);
+      .map(({p: [, id, token], at}) => ({chainId: Number(id), token, at})).sort((a, b) => a.at - b.at);
     return out({v: 1, wanted});
   }
   if (path !== '/goplus/push') return out({error: 'not found'}, 404);
