@@ -113,6 +113,7 @@ import {presaleList, presaleRow} from './presale.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
 import {indexRoute} from './index-snapshots.mjs';
+import {mirrorPending} from './datanet-mirror.mjs';
 import {cat1BookRoute} from './cat1-book.mjs';
 export {CityLive} from './city-live.mjs';
 import {chartsRoute} from './charts-live.mjs';
@@ -4519,6 +4520,9 @@ export default {
     ctx.waitUntil(texelFinishRound(texelDeps(env)).catch(() => {})); // cat_texel: pieces still rendering or waiting for their proof (three a round)
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
     if (env.QDB) ctx.waitUntil(purgeTelemetry(env.QDB).catch(() => {})); // MCP usage counts: client hashes and salts older than 2 days, aggregates older than 400
+    // Data Nets mirror (datanet-mirror.mjs, index lane): one repo net@commit a tick, fetched from GitHub, claim-checked and scanned
+    // here in the worker (never on the City's box), before the paid read may serve it. Dark until DATANETS is on.
+    if (env.QDB && env.DATANETS === 'on') ctx.waitUntil(mirrorPending(env.QDB).then(r => { if (r.length) console.log('Data Nets mirror', JSON.stringify(r)); }).catch(e => console.warn('Data Nets mirror failed', e.message)));
   },
 };
 export {PAID_RUN, catWallet};
