@@ -29,7 +29,7 @@ export const R10_SQL = [
   // the two public Solana addresses so the page can show them again after the request itself is purged (KEEP_S). R10 has never
   // been on, so these columns are in the first CREATE (no table exists yet to alter).
   `CREATE TABLE IF NOT EXISTS njc_r10_holders(holder TEXT NOT NULL, cat INTEGER NOT NULL, quorum_id TEXT NOT NULL, vault_key_id TEXT NOT NULL,
-    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, vault_key_address TEXT, trading_address TEXT, PRIMARY KEY(holder, cat))`,
+    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, vault_key_address TEXT, trading_address TEXT, vault_multisig TEXT, PRIMARY KEY(holder, cat))`,
 ];
 export const TTL_S = 900, LEASE_S = 300, SKEW_S = 300, MAX_BODY = 256 * 1024, MAX_CLAIM = 10, KEEP_S = 86400; // 256 KB: a holder-signed policy with its IDLs (~100 KB)
 export const LAPSED = 'Unknown: the box took this request and did not answer in time, so it may have happened. Check your wallet before you ask again.';
@@ -110,8 +110,19 @@ const SOL_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /// The holder's Cat Solana wallets, for the page (public addresses and the ids their signed requests name). Null if none yet.
 export async function walletsOf(db, holder, cat) {
   await ensure(db);
-  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id, vault_key_address, trading_address, created FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
-  return t ? {cat: Number(cat), vaultKey: {id: t.vault_key_id, address: t.vault_key_address}, tradingWallet: {id: t.trading_id, address: t.trading_address}, runnerPolicy: {id: t.policy_id}, created: t.created} : null;
+  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id, vault_key_address, trading_address, vault_multisig, created FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
+  return t ? {cat: Number(cat), vaultKey: {id: t.vault_key_id, address: t.vault_key_address}, tradingWallet: {id: t.trading_id, address: t.trading_address}, runnerPolicy: {id: t.policy_id},
+    vaultMultisig: t.vault_multisig ?? null, created: t.created} : null;
+}
+/// The holder's own pointer to their vault's multisig (R10 part 2): a convenience only. The page never trusts it: it reads the
+/// multisig on chain from two RPCs, requires the holder's own Solana wallet as its authority and only member, and derives the
+/// funding address itself. One per holder and Cat; the current holder may replace it (a new vault).
+export async function setVault(db, holder, cat, multisig) {
+  if (!SOL_ADDRESS.test(String(multisig))) throw Error('That is not a Solana address.');
+  await ensure(db);
+  const w = await db.prepare('UPDATE njc_r10_holders SET vault_multisig=? WHERE holder=? AND cat=?').bind(String(multisig), low(holder), Number(cat)).run();
+  if (Number(w?.meta?.changes) !== 1) throw Error('Make your Cat Solana wallet first.');
+  return {cat: Number(cat), vaultMultisig: String(multisig)};
 }
 export async function targetsOf(db, holder, cat) {
   const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
@@ -231,6 +242,14 @@ async function holderRoutes(req, env, db, path, t, {holderOf, controlOf}) {
     if (no) return no;
     const w = await walletsOf(db, holder, cat);
     return w ? json(w) : json({error: 'No Solana wallet for this Cat yet.'}, 404);
+  }
+  if (path === '/r10/vault' && req.method === 'POST') {
+    let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }
+    const cat = Number(b?.cat), no = await holds(cat);
+    if (no) return no;
+    await ensure(db);
+    if (!await take(db, 'v:' + low(holder), Math.floor(t / 86400), LIMITS.holderDay)) return json({error: 'Too many requests for now. Try again later.'}, 429);
+    try { return json(await setVault(db, holder, cat, b?.multisig)); } catch (e) { return json({error: e.message}, 400); }
   }
   if (path === '/r10/request' && req.method === 'POST') {
     let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }

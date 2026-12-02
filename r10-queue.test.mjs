@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHmac, createHash} from 'node:crypto';
-import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf, walletsOf, take, holderAllowed, LIMITS} from './r10-queue.mjs';
+import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf, walletsOf, take, holderAllowed, LIMITS, setVault} from './r10-queue.mjs';
 
 function d1(db) {
   return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
@@ -161,7 +161,7 @@ test('the holder reads their Cat Solana wallets again after the request is purge
   await finish(db, id, {ok: true, result: {...IDS, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}}}, NOW + 2);
   await claim(db, NOW + KEEP_S + 10); // purges the request row
   assert.equal(await getRequest(db, A, id, NOW + KEEP_S + 10), null, 'the request itself is gone');
-  assert.deepEqual(await walletsOf(db, A, 586), {cat: 586, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}, runnerPolicy: {id: 'policyaaaa01'}, created: NOW + 2});
+  assert.deepEqual(await walletsOf(db, A, 586), {cat: 586, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}, runnerPolicy: {id: 'policyaaaa01'}, vaultMultisig: null, created: NOW + 2});
   const env = {R10: 'on', R10_BOX_KEY: KEY, R10_HOLDERS: '*', QDB: db};
   const get = (path, holder, root) => r10Route(new Request('https://w.example' + path, {headers: {origin: 'https://newjazzcity.pages.dev'}}), env, new URL('https://w.example' + path), {holderOf: async () => holder, controlOf: async () => (root ? {root} : null), now: () => (NOW + KEEP_S + 20) * 1000});
   const ok = await get('/r10/wallets?cat=586', A, A);
@@ -222,4 +222,22 @@ test('limits on POST /r10/request (KB rule 2): per holder a day, per Cat a day, 
   await claim(db3, NOW + 3 * 86400);
   assert.equal(raw3.prepare('SELECT COUNT(*) AS n FROM njc_r10_rate').get().n, 0);
   void raw;
+});
+
+test('the vault pointer (part 2): the holder\'s own, a Solana address, after their wallets exist; the current holder only; never trusted by the page', async t => {
+  const {db} = fresh(t);
+  const MS = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+  await assert.rejects(setVault(db, A, 586, MS), /Make your Cat Solana wallet first/);
+  await registered(db, A, 586);
+  await assert.rejects(setVault(db, A, 586, '<img src=x>'), /not a Solana address/);
+  assert.deepEqual(await setVault(db, A, 586, MS), {cat: 586, vaultMultisig: MS});
+  assert.equal((await walletsOf(db, A, 586)).vaultMultisig, MS);
+  await assert.rejects(setVault(db, B, 586, MS), /Make your Cat Solana wallet first/, 'another holder has no row to point');
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db, R10_HOLDERS: '*'};
+  const post = (who, root, body) => r10Route(new Request('https://w.example/r10/vault', {method: 'POST', body: JSON.stringify(body)}), env, new URL('https://w.example/r10/vault'), {holderOf: async () => who, controlOf: async () => ({root}), now: () => NOW * 1000});
+  assert.equal((await post(A, A, {cat: 586, multisig: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'})).status, 200, 'replaced by the current holder');
+  assert.equal((await walletsOf(db, A, 586)).vaultMultisig, '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM');
+  assert.equal((await post(A, B, {cat: 586, multisig: MS})).status, 403, 'sold: not theirs to point any more');
+  assert.equal((await post(A, A, {cat: 586, multisig: 'x'})).status, 400);
+  assert.equal((await post(null, A, {cat: 586, multisig: MS})).status, 401);
 });
