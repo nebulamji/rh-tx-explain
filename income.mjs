@@ -1,4 +1,4 @@
-import {proxyFetch, withKeyed, scrub} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, scrub, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 // Income read: who actually paid an agent. Every USDG into the agent's wallet over N days (max 60), sorted by payer and
 // labelled: its own wallets (ERC-8004 owner / agent wallet), its own withdrawals (transfers its wallet started), loans
 // (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
@@ -21,16 +21,17 @@ const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = w => 
 export const reverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
 export async function rpc(calls) {
   if (!calls.length) return [];
-  let last = 'no answer';
+  let last = 'no answer', url = null;
   for (let i = 0; i < 9; i++) {
     try {
-      const order = withKeyed([RPC_ALT, RPC]), r = await proxyFetch(order[i % order.length], {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
-      const j = await r.json(); if (!Array.isArray(j) || j.length !== calls.length) throw new Error('the node did not answer the whole batch');
+      const order = withKeyed([RPC_ALT, RPC]); url = order[i % order.length];
+      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(keyed().includes(url) ? KEYED_LIMITS.attemptMs : 6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      const j = await r.json().catch(() => null); if (!Array.isArray(j) || j.length !== calls.length) { keyedFailed(url); throw new Error('the node did not answer the whole batch'); }
       const bad = j.find(x => x?.error && !reverted(x.error)); if (bad) throw new Error(String(bad.error.message || 'call error').slice(0, 120));
       const out = new Array(calls.length); const got = new Set();
       for (const x of j) { if (!Number.isInteger(x?.id) || x.id < 0 || x.id >= calls.length || got.has(x.id)) throw new Error('the node answered with unknown ids'); got.add(x.id); out[x.id] = x.error ? null : x.result; }
-      return out;
-    } catch (e) { last = scrub(String(e?.message || 'error')).slice(0, 120); await new Promise(res => setTimeout(res, (globalThis.NJC_RPC_BACKOFF_MS ?? 300) * (i + 1))); }
+      keyedOk(url); return out;
+    } catch (e) { if (/abort|timeout|fetch failed|network/i.test(String(e?.name) + ' ' + String(e?.message))) keyedFailed(url); last = scrub(String(e?.message || 'error')).slice(0, 120); await new Promise(res => setTimeout(res, (globalThis.NJC_RPC_BACKOFF_MS ?? 300) * (i + 1))); }
   }
   throw new Error('Robinhood Chain RPC unavailable right now (' + last + '); nothing was charged.');
 }
