@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHmac, createHash} from 'node:crypto';
-import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf} from './r10-queue.mjs';
+import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf, walletsOf} from './r10-queue.mjs';
 
 function d1(db) {
   return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
@@ -151,4 +151,29 @@ test('CORS: only the site\'s own origin, only on the holder routes; never on the
   assert.equal(ok.status, 200); assert.equal(ok.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev');
   assert.equal((await call('/r10/salt', {origin: 'https://evil.example'})).headers.get('access-control-allow-origin'), null);
   assert.equal((await call('/r10/box/claim', {method: 'OPTIONS', origin: 'https://newjazzcity.pages.dev'})).headers.get('access-control-allow-origin'), null, 'the box routes never get CORS');
+});
+
+test('the holder reads their Cat Solana wallets again after the request is purged; the Cat\'s current holder only', async t => {
+  const {db} = fresh(t);
+  const VKA = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', TWA = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
+  const {id} = await putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW);
+  await claim(db, NOW);
+  await finish(db, id, {ok: true, result: {...IDS, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}}}, NOW + 2);
+  await claim(db, NOW + KEEP_S + 10); // purges the request row
+  assert.equal(await getRequest(db, A, id, NOW + KEEP_S + 10), null, 'the request itself is gone');
+  assert.deepEqual(await walletsOf(db, A, 586), {cat: 586, vaultKey: {id: 'vaultkeyaa01', address: VKA}, tradingWallet: {id: 'tradingaaa01', address: TWA}, runnerPolicy: {id: 'policyaaaa01'}, created: NOW + 2});
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db};
+  const get = (path, holder, root) => r10Route(new Request('https://w.example' + path, {headers: {origin: 'https://newjazzcity.pages.dev'}}), env, new URL('https://w.example' + path), {holderOf: async () => holder, controlOf: async () => (root ? {root} : null), now: () => (NOW + KEEP_S + 20) * 1000});
+  const ok = await get('/r10/wallets?cat=586', A, A);
+  assert.equal(ok.status, 200); assert.equal((await ok.json()).vaultKey.address, VKA); assert.equal(ok.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev');
+  assert.equal((await get('/r10/wallets?cat=586', A, B)).status, 403, 'sold: only the Cat\'s current holder');
+  assert.equal((await get('/r10/wallets?cat=586', B, B)).status, 404, 'the new holder has none yet (they are the old holder\'s)');
+  assert.equal((await get('/r10/wallets?cat=586', A, null)).status, 503, 'holder unreadable: refuse');
+  assert.equal((await get('/r10/wallets?cat=0', A, A)).status, 400);
+  assert.equal((await get('/r10/wallets?cat=586', null, A)).status, 401);
+  // an address that isn't a Solana address is not kept
+  const {db: db2} = fresh(t);
+  const r2 = await putRequest(db2, A, 587, 'register-owner', {publicSpki: SPKI}, NOW); await claim(db2, NOW);
+  await finish(db2, r2.id, {ok: true, result: {...IDS, vaultKey: {id: 'vaultkeyaa01', address: '<img src=x>'}}}, NOW + 1);
+  assert.equal((await walletsOf(db2, A, 587)).vaultKey.address, null);
 });
