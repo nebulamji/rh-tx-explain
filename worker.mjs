@@ -27,6 +27,7 @@ import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJazzUsdg, parseETH as parseJazzEth} from './jazz-buy.mjs';
 import {jazzBuyV4} from './jazz-v4.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
+import {goplusGate, rugcheckGate, goplusRefusalText} from './goplus-gate.mjs';
 import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {stoaComparison} from './stoa-quote.mjs';
@@ -2532,6 +2533,11 @@ async function qhooksTrade(a, referrer) {
   const {gate, qproof} = await qproofGate(req, (n, x) => qhooksCall(n, x, 8000));
   if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
     'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
+  // R1 (KB 12-02): GoPlus as a hard gate on every buy (RugCheck on Solana); fail closed. Sells are never gated.
+  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side});
+  const safety = g.goplus ?? g.rugcheck ?? null;
+  if (g.gate === 'refuse') return onboardingError(chain === 'solana' ? `RugCheck: ${safety?.hard?.length ? safety.hard.join('; ') : safety?.why}. No buy plan was prepared.` : goplusRefusalText(safety),
+    'Check the token and choose a different token for the buy.', {refused: chain === 'solana' ? 'rugcheck' : 'goplus', [chain === 'solana' ? 'rugcheck' : 'goplus']: scrubDeep(safety)});
   const res = await qhooksCall('prepare_trade', {...req, ...(chain !== 'solana' && referrer ? {referrer} : {})}, 11000);
   let plan = res?.structuredContent;
   if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
@@ -2546,7 +2552,7 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return onboardingError(e.message, 'Request a fresh quote. If this happens again, stop and check the route on qhooks.com.'); }
-  return checkedTradeResult(plan, qproof ? {cityCheck, qproof} : {cityCheck});
+  return checkedTradeResult(plan, {cityCheck, ...(qproof ? {qproof} : {}), ...(safety ? {[chain === 'solana' ? 'rugcheck' : 'goplus']: safety} : {})});
 }
 // tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
 // its raw text are dropped; `steps` is exactly the checked `transactions`.
