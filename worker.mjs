@@ -210,10 +210,10 @@ async function proxyTake(n, maxWaitMs) {
   if (now < proxyState.coolUntil) return false;
   proxyState.tokens = Math.min(b.burst, proxyState.tokens + Math.max(0, now - proxyState.at) / 1000 * b.rate); proxyState.at = now;
   const wait = proxyState.tokens >= n ? 0 : ((n - proxyState.tokens) / b.rate) * 1000;
-  if (n > b.burst || wait > maxWaitMs) return false;
+  if (wait > maxWaitMs) return false;
   proxyState.tokens -= n;   // reserved now: later reads wait behind it
   if (wait) { proxyState.waitedMs += Math.round(wait); await new Promise(res => setTimeout(res, wait)); }
-  return true;
+  return Date.now() >= proxyState.coolUntil;   // a cool-off that began while it waited still applies
 }
 const proxyBusy = () => { proxyState.cool = Math.min(PROXY_BUDGET.coolMaxMs, proxyState.cool ? proxyState.cool * 2 : PROXY_BUDGET.coolMs); proxyState.coolUntil = Date.now() + proxyState.cool; };
 export async function rpcBatchRaw(calls, list = RPCS) {
@@ -225,7 +225,8 @@ export async function rpcBatchRaw(calls, list = RPCS) {
     const RPC = list[i % list.length];
     if (RPC === READ_PROXY && others) {
       // The proxy once per batch, inside the budget and outside a cool-off; otherwise straight on to the other nodes.
-      if (proxyTried || !(await proxyTake(calls.length, Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
+      // A batch bigger than the burst is charged the burst (review 0ccc51a P2-3): it still gets its turn.
+      if (proxyTried || !(await proxyTake(Math.min(calls.length, PROXY_BUDGET.burst), Math.max(0, left() - RPC_BUDGET.attemptMs)))) {
         proxyState.skipped++;
         if (await retry(i, 0)) continue;
         throw lastFail || new Error('RPC unavailable (the other nodes refused and the read proxy is busy); nothing was charged.');
@@ -235,7 +236,7 @@ export async function rpcBatchRaw(calls, list = RPCS) {
     // A node that drops the connection (fetch rejects) is retried on the next node like any other failure (round-2 review).
     let r;
     try { r = await fetch(RPC, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(Math.max(250, Math.min(RPC_BUDGET.attemptMs, left())))}); }
-    catch (e) { lastFail = new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
+    catch (e) { if (RPC === READ_PROXY) proxyBusy(); lastFail = new Error('RPC unavailable (' + (e?.message || 'network error') + '); nothing was charged.'); if (await retry(i, 150 * (i + 1))) continue; throw lastFail; }
     if (RPC === READ_PROXY && (r.status === 429 || r.status >= 500)) proxyBusy();   // "upstream busy": give it a rest
     else if (RPC === READ_PROXY) proxyState.cool = 0;
     if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(i, 400 * (i + 1))) continue; }
@@ -1180,15 +1181,22 @@ const BOOK = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa', BOOK_FROM = 122378399
 // The last BOOK_REREAD blocks are read again every time (duplicates dropped), so a node a little behind another can't
 // leave a row out for good.
 const BOOK_KEYS = {v1: 'https://book.cache/v1', v2: 'https://book.cache/v2'}, BOOK_V2_PUT_MS = 60_000, BOOK_REREAD = 500;
-const bookMem = {v1: null, v2: null, v2PutAt: 0, inflight: null};
+const bookMem = {v1: null, v2: null, v2PutAt: 0, inflight: null, inflightAt: 0}, BOOK_INFLIGHT_MAX_MS = 25_000;
 const keepLog = l => ({data: l.data, topics: l.topics, transactionHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex});
 async function edgeGet(k) { try { const r = await globalThis.caches?.default?.match(new Request(k)); return r ? await r.json() : null; } catch { return null; } }
 async function edgePut(k, v, maxAge) { try { await globalThis.caches?.default?.put(new Request(k), new Response(JSON.stringify(v), {headers: {'cache-control': `public, max-age=${maxAge}`}})); } catch {} }
-export function bookCacheReset() { bookMem.v1 = null; bookMem.v2 = null; bookMem.v2PutAt = 0; bookMem.inflight = null; }   // tests
-export function bookRows() {
-  // One read at a time per isolate: callers arriving while it runs share it.
-  bookMem.inflight ??= bookRowsRead().finally(() => { bookMem.inflight = null; });
-  return bookMem.inflight;
+export function bookCacheReset() { bookMem.v1 = null; bookMem.v2 = null; bookMem.v2PutAt = 0; bookMem.inflight = null; bookMem.inflightAt = 0; }   // tests
+export async function bookRows() {
+  // One read at a time per isolate: callers arriving while it runs share it. One older than BOOK_INFLIGHT_MAX_MS (its
+  // request may have been cancelled, so it may never settle) is replaced by a fresh read (review 0ccc51a P1-1, as joinInflight).
+  if (!bookMem.inflight || Date.now() - bookMem.inflightAt > BOOK_INFLIGHT_MAX_MS) {
+    const p = bookRowsRead().finally(() => { if (bookMem.inflight === p) bookMem.inflight = null; });
+    bookMem.inflight = p; bookMem.inflightAt = Date.now();
+  }
+  // Each caller gets its own copies (review 0ccc51a P2-2: chained() writes onto rows).
+  const rows = await bookMem.inflight, out = rows.map(r => ({...r}));
+  out.ignoredV1Rows = rows.ignoredV1Rows;
+  return out;
 }
 async function bookRowsRead() {
   // The node answers ≤10M blocks per log query: each range is read in 9M-block windows (BOOK_V1 passed 7.4M blocks of span
@@ -1198,17 +1206,35 @@ async function bookRowsRead() {
   let v1 = bookMem.v1 ?? (await edgeGet(BOOK_KEYS.v1))?.logs ?? null;
   let v2 = bookMem.v2 ?? await edgeGet(BOOK_KEYS.v2);   // {logs, upTo}
   if (v2 && !(Array.isArray(v2.logs) && Number.isInteger(v2.upTo) && v2.upTo >= BOOK_FROM - 1 && v2.upTo <= top)) v2 = null;   // a malformed or future copy is read again
-  const w1 = v1 ? [] : wins(BOOK_V1_FROM, top, BOOK_V1), from2 = v2 ? v2.upTo + 1 : BOOK_FROM, w2 = from2 <= top ? wins(from2, top, BOOK) : [];
-  const got = w1.length + w2.length ? await rpcBatch([...w1, ...w2], OFFICIAL) : [];
-  const part = (a, b) => got.slice(a, b).some(x => x == null) ? null : got.slice(a, b).flat();
-  if (!v1) { const p1 = part(0, w1.length); if (p1) { v1 = p1.map(keepLog); bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } }
-  const tail = part(w1.length, got.length);
-  if (tail) {
-    const seen = new Set((v2?.logs || []).map(l => `${l.transactionHash}:${l.logIndex}`));
-    v2 = {logs: [...(v2?.logs || []), ...tail.map(keepLog).filter(l => !seen.has(`${l.transactionHash}:${l.logIndex}`))], upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, top - BOOK_REREAD)};
+  // Completeness (review 0ccc51a P1-2, P2-1): a book is kept only when its rows run 1..n by seq with no gap; v1 (closed)
+  // must hold all of 1..BOOK_V1_LAST. A gap in v2 reads v2 again from its first block. The logs node's own head (read
+  // in the same batch) bounds how far v2 counts as read, so a node behind the head can't mark unread blocks read.
+  const seqOf = l => parseInt(l.topics[1], 16);
+  const v1Whole = logs => { const s = new Set(logs.map(seqOf).filter(q => q <= BOOK_V1_LAST)); return s.size === BOOK_V1_LAST; };
+  const v2Whole = logs => { const q = [...new Set(logs.map(seqOf))].sort((a, b) => a - b); return q.every((x, i) => x === i + 1); };
+  if (v1 && !v1Whole(v1)) v1 = null;
+  if (v2 && !v2Whole(v2.logs)) v2 = null;
+  const read = async (v1Need, from2) => {
+    const w1 = v1Need ? wins(BOOK_V1_FROM, top, BOOK_V1) : [], w2 = from2 <= top ? wins(from2, top, BOOK) : [];
+    const got = await rpcBatch([...w1, ...w2, ['eth_blockNumber', []]], OFFICIAL), nodeHead = Number(BigInt(got.at(-1) || '0x0'));
+    const part = (a, b) => got.slice(a, b).some(x => x == null) ? null : got.slice(a, b).flat();
+    return {p1: v1Need ? part(0, w1.length) : null, tail: part(w1.length, w1.length + w2.length), nodeHead: Math.min(top, nodeHead || top)};
+  };
+  let r = await read(!v1, v2 ? v2.upTo + 1 : BOOK_FROM);
+  const merge = (base, tail) => {
+    const seen = new Set(), out = [];
+    for (const l of [...(base?.logs || []), ...tail.map(keepLog)]) { const k = seqOf(l); if (!seen.has(k)) { seen.add(k); out.push(l); } }   // one row per seq
+    return out;
+  };
+  let logs2 = r.tail ? merge(v2, r.tail) : null;
+  if (logs2 && !v2Whole(logs2) && v2) { r = {...r, ...(await read(false, BOOK_FROM))}; logs2 = r.tail ? merge(null, r.tail) : null; }   // a gap: v2 again from the start
+  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else v1 = k; }   // short: used now, never kept
+  if (logs2 && v2Whole(logs2)) {
+    v2 = {logs: logs2, upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, r.nodeHead - BOOK_REREAD)};
     bookMem.v2 = v2;
     if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
-  }
+  } else if (logs2) v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1};   // a gap that a full read didn't close: served now, never kept
+
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
     return {n: book === BOOK ? BOOK_V1_LAST + seq : seq, seq, book, buyer: '0x' + l.topics[2].slice(26), token: '0x' + l.topics[3].slice(26), amount: Number(BigInt('0x' + w(0))) / 1e6,
