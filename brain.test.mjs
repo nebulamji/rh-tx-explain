@@ -36,7 +36,7 @@ function fixture(t, {now = 1796200000, cap = 5} = {}) {
       : Response.json({balance_usd: state.balance, requests: 9, spent_usd: '0.58', daily: [{date: '2026-12-01', requests: 9, spent_usd: '0.58'}], by_model: [{model: 'secret-model', requests: 9}]});
     if (u === MOTH.api + '/chat/completions') {
       if (state.chat.status !== 200) return Response.json({error: {message: 'moth says ' + init.headers?.authorization, type: 'insufficient_credit'}}, {status: state.chat.status});
-      return Response.json({choices: [{message: {content: state.chat.text}}], usage: {prompt_tokens: 40, completion_tokens: 12}},
+      return Response.json({choices: state.chat.text == null ? [] : [{message: {content: state.chat.text}}], usage: {prompt_tokens: 40, completion_tokens: 12}},
         {headers: {...(state.chat.charged ? {'moth-charged-micros': state.chat.charged} : {}), 'moth-request-id': state.chat.reqId}});
     }
     return new Response('no', {status: 404});
@@ -227,4 +227,81 @@ test('the status texts: what the holder signs to set the pool and to connect a k
   assert.equal(s.sign.mothConnect.text, connectMessage({cat: 12, fingerprint: FP1, holder: HOLDER, at: s.sign.mothConnect.at, digest}));
   assert.match(s.sign.mothConnect.text, /It never moves tokens\./); assert.match(s.how, /Never paste a key in chat/);
   assert.match(s.sign.set.text, /JazzCat #12 thinks on my own Moth key \(claude-haiku-5\.5\)/);
+});
+
+// Review 3558216: its P1, P2 and P3s, each as a test.
+test('P1-1: the reservation bounds the prompt at UTF-8 bytes / 2 and the output at min_output_tokens; a charge above it pauses the Cat', async t => {
+  const f = fixture(t, {cap: 5});
+  await f.connect();
+  const cjk = [{role: 'user', content: '漢字'.repeat(3000)}]; // 6,000 characters, 18,000 UTF-8 bytes
+  const p = {inUsd: 15, outUsd: 75, minOut: null};
+  assert.ok(reserveFor(p, cjk, 512) >= Math.ceil((18000 / 2 + 8) * 15 + BILL_FLOOR_TOKENS * 75), 'at least bytes/2 tokens in, the floor out');
+  assert.ok(reserveFor({...p, minOut: 20000}, ask, 512) >= 20000 * 75, 'a published min_output_tokens above the floor');
+  // Moth charges more than the reservation: recorded as over-cap, and the Cat's next Moth turn waits for the new day.
+  f.state.chat.charged = '9000000';
+  const r = await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps);
+  assert.equal(r.overCap, true);
+  assert.equal(f.raw.prepare('SELECT over FROM njc_compute_log').get().over, 1);
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length, before = models();
+  await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /cost more than the City reserved for it today/);
+  f.tick(86400);
+  f.state.chat.charged = '1800';
+  assert.equal((await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps)).text, 'Thinking on Moth.', 'a new day');
+  assert.ok(models() > before, 'the price list was read again after the over-cap charge');
+});
+
+test('P2-1: newest signature wins across connect and disconnect: an old disconnect never removes a newer key; an old connect never re-seats one', async t => {
+  const f = fixture(t);
+  await f.connect(KEY); f.tick(10);
+  const td = f.at(), sd = f.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: td}));
+  assert.equal((await mothDisconnect(12, {at: td, signature: sd}, f.deps)).deleted, true);
+  f.tick(60); await f.connect(KEY2);
+  f.tick(120);
+  await assert.rejects(mothDisconnect(12, {at: td, signature: sd}, f.deps), /newer Moth connect or disconnect/);
+  assert.equal(f.raw.prepare('SELECT last4 FROM njc_moth_keys').get().last4, 'zzzz', 'the newer key stays');
+  // a connect signed before a disconnect can't come back after it
+  const g = fixture(t);
+  const t0 = g.at(), digest = await keyDigest(KEY), body = {key: KEY, at: t0, signature: g.sign(HOLDER, connectMessage({cat: 12, fingerprint: FP1, holder: HOLDER, at: t0, digest}))};
+  await mothConnect(12, body, g.deps); g.tick(30);
+  const t1 = g.at();
+  await mothDisconnect(12, {at: t1, signature: g.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: t1}))}, g.deps);
+  g.tick(60);
+  await assert.rejects(mothConnect(12, body, g.deps), /newer Moth/);
+  assert.equal(g.raw.prepare('SELECT COUNT(*) AS n FROM njc_moth_keys').get().n, 0);
+});
+
+test('P3s: model ids per pool; the log shows only the current holder; no database or a bad seal secret answers 503 before Moth is called', async t => {
+  const f = fixture(t);
+  await assert.rejects(f.setPool('moth', 'anthropic/claude-sonnet-5.5'), /needs a model id/, 'a slash is an Orbio id');
+  await assert.rejects(f.setPool('moth', 'x'), /needs a model id/);
+  await assert.rejects(f.setPool('orbio', 'claude-sonnet-5.5'), /needs a model id/, 'Orbio ids have a provider');
+  assert.equal((await brainStatus(12, {pool: 'moth', model: 'anthropic/claude-sonnet-5.5'}, f.deps)).sign, undefined, 'no text for an id it would refuse');
+  // the log after a sale
+  await f.connect();
+  await mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps);
+  assert.equal((await computeLog(12, f.deps)).length, 1);
+  f.state.owner = BUYER; f.state.epoch = '4'; f.state.fingerprint = FP2;
+  assert.equal((await computeLog(12, f.deps)).length, 0, 'the seller\'s turns are not the buyer\'s');
+  // no database
+  await assert.rejects(brainStatus(12, {}, {...f.deps, db: undefined}), e => e.status === 503);
+  // a malformed seal secret: 503, and the key never goes to Moth
+  const g = fixture(t);
+  g.deps.config = {sealKeys: {k1: '!!!!'}, sealKid: 'k1'};
+  const e = await g.connect().catch(x => x);
+  assert.equal(e.status, 503); assert.ok(!g.state.calls.length, 'nothing sent to Moth');
+  // the disconnect text
+  const s = await brainStatus(12, {mothDisconnect: '1'}, f.deps);
+  assert.match(s.sign.mothDisconnect.text, /stop JazzCat #12 thinking on my Moth key/);
+});
+
+test('P3s: a reply with a charge header but no text is counted at the header; an undocumented 503 is kept at the reservation', async t => {
+  const f = fixture(t);
+  await f.connect();
+  f.state.chat.text = null; f.state.chat.charged = '1500'; // under this call's reservation (about 2,040)
+  await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /answered without a reply/);
+  assert.equal((await spendToday(f.deps.db, 12, {holder: HOLDER, fingerprint: FP1}, f.at())).other, 1500);
+  f.state.chat.text = 'ok'; f.state.chat.status = 503;
+  const before = (await spendToday(f.deps.db, 12, {holder: HOLDER, fingerprint: FP1}, f.at())).other;
+  await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /answered without a reply/);
+  assert.ok((await spendToday(f.deps.db, 12, {holder: HOLDER, fingerprint: FP1}, f.at())).other > before, 'kept at the reservation');
 });

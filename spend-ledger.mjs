@@ -55,7 +55,7 @@ export async function spendToday(db, cat, ctl, now) {
 }
 export const spendView = t => ({day: t.day, cap: usd(t.cap), spent: {orbio: usd(t.orbio), other: usd(t.other), total: usd(t.total)}, left: usd(t.left),
   rule: t.cap == null ? 'No daily cap is signed for this Cat: only its Orbio budget applies, and nothing else may spend for it.'
-    : 'The holder\'s signed daily cap covers every spend the City makes for this Cat (Orbio, jobs, trades, gas, reads), enforced before each one.'});
+    : 'The holder\'s signed daily cap covers every spend the City makes for this Cat (Orbio, compute on Moth, jobs, trades, gas, reads), enforced before each one.'});
 
 // Reserve a spend. Holds only if a signed cap exists and today's total (both tables) plus micro stays within it, in one
 // statement. Returns {seq} or {refused: why}.
