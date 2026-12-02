@@ -4,7 +4,9 @@
 //                               x-index-sig = hex HMAC-SHA256(INDEX_PUSH_KEY, ts + "|" + name + "|" + sha256hex(body))
 //   GET  /index/<name>          the latest snapshot + ageMs; names: market-jazz, census, pulse, transparency, transparency-cats
 //   GET  /index/transparency/N  one Cat's record, out of transparency-cats (one KV value for every Cat: one write per push)
-//   GET  /index/season          the Season top 10 for anyone: rank, Cat, points, lanes; never a wallet (rule 10)
+//   GET  /index/season          the Season top 10 for anyone: rank, the scoring holder, a Cat they still hold, points, lanes.
+//                               The holder is for labels and "mine" (shell 4:11: never by the Cat's current owner); pages
+//                               show a label or "JazzCat #N", never the address (rule 10).
 //   GET  /index/season/<0x…>    one holder's public Season slice (lanes, totals, acts with their public note)
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
@@ -82,7 +84,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
       const h = sh[1].toLowerCase(), x = v.holders[h];
       return out({...head, holder: h, total: x?.total ?? 0, capped_total: x?.capped_total ?? 0, lanes: x?.lanes ?? ZERO_LANES, acts: x?.acts ?? []}, 200, {'cache-control': 'public, max-age=30'});
     }
-    return out({...head, top: v.board.map((p, i) => ({rank: i + 1, cat: p.cat ?? null, capped_total: p.capped_total, lanes: p.lanes}))}, 200, {'cache-control': 'public, max-age=30'});
+    return out({...head, top: v.board.map((p, i) => ({rank: i + 1, holder: p.holder, cat: p.cat ?? null, capped_total: p.capped_total, lanes: p.lanes}))}, 200, {'cache-control': 'public, max-age=30'});
   }
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
   if (req.method === 'GET') {

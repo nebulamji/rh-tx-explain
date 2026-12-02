@@ -99,14 +99,14 @@ const season = (at, asOfBlock, extra = {}) => ({v: 1, kind: 'njc-season', at, as
   holders: {[HA]: {holder: HA, cat: 586, total: 40, capped_total: 40, lanes: L(40), acts: [{lane: 'paid_job', token_id: 586, points: 20, block_number: 5, block_time: at, tx: '0x1', note: null}]},
     [HB]: {holder: HB, cat: 12, total: 20, capped_total: 20, lanes: L(20), acts: []}}, ...extra});
 
-test('season: guests get rank, Cat and points (never a wallet); a holder gets their slice; an unknown holder gets zeros', async () => {
+test('season: anyone gets rank, scoring holder, Cat and points (no acts, no slices); a holder gets their slice; an unknown holder gets zeros', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
   assert.equal((await get(env, 'season')).status, 404);
   assert.equal((await push(env, 'season', season(at, 100))).status, 200);
   const top = await (await get(env, 'season')).json();
-  assert.deepEqual(top.top.map(p => [p.rank, p.cat, p.capped_total]), [[1, 586, 40], [2, 12, 20]]);
+  assert.deepEqual(top.top.map(p => [p.rank, p.holder, p.cat, p.capped_total]), [[1, HA, 586, 40], [2, HB, 12, 20]]);
   assert.equal(top.asOfBlock, 100);
-  assert.ok(!JSON.stringify(top).includes(HA.slice(2, 12)) && !JSON.stringify(top).includes('"holders"'), 'no wallet in the public top 10');
+  assert.ok(!JSON.stringify(top).includes('"holders"') && !JSON.stringify(top).includes('"acts"'), 'the top 10 carries no slices');
   const me = await (await get(env, 'season/' + HA.toUpperCase().replace('0X', '0x'))).json();
   assert.deepEqual([me.holder, me.capped_total, me.acts.length], [HA, 40, 1]);
   const none = await (await get(env, 'season/0x' + '1'.repeat(40))).json();
