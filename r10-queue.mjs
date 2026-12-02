@@ -22,9 +22,11 @@ export const R10_SQL = [
   // At most one registration in flight per holder and Cat, enforced by the table itself (two racing puts can't both land).
   "CREATE UNIQUE INDEX IF NOT EXISTS njc_r10_one_register ON njc_r10_requests(holder, cat) WHERE kind='register-owner' AND status IN ('queued','claimed')",
   'CREATE TABLE IF NOT EXISTS njc_r10_salts(holder TEXT PRIMARY KEY, salt TEXT NOT NULL, created INTEGER NOT NULL)',
-  // A holder's own vendor resources, recorded from the box's answer to their register-owner (one row per holder and Cat).
+  // A holder's own vendor resources, recorded from the box's answer to their register-owner (one row per holder and Cat), with
+  // the two public Solana addresses so the page can show them again after the request itself is purged (KEEP_S). R10 has never
+  // been on, so these columns are in the first CREATE (no table exists yet to alter).
   `CREATE TABLE IF NOT EXISTS njc_r10_holders(holder TEXT NOT NULL, cat INTEGER NOT NULL, quorum_id TEXT NOT NULL, vault_key_id TEXT NOT NULL,
-    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(holder, cat))`,
+    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, vault_key_address TEXT, trading_address TEXT, PRIMARY KEY(holder, cat))`,
 ];
 export const TTL_S = 900, LEASE_S = 300, SKEW_S = 300, MAX_BODY = 256 * 1024, MAX_CLAIM = 10, KEEP_S = 86400; // 256 KB: a holder-signed policy with its IDLs (~100 KB)
 export const LAPSED = 'Unknown: the box took this request and did not answer in time, so it may have happened. Check your wallet before you ask again.';
@@ -86,6 +88,13 @@ export async function saltFor(db, holder, now = Math.floor(Date.now() / 1000)) {
   return (await db.prepare('SELECT salt FROM njc_r10_salts WHERE holder=?').bind(h).first()).salt; // a racing insert keeps the first
 }
 
+const SOL_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+/// The holder's Cat Solana wallets, for the page (public addresses and the ids their signed requests name). Null if none yet.
+export async function walletsOf(db, holder, cat) {
+  await ensure(db);
+  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id, vault_key_address, trading_address, created FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
+  return t ? {cat: Number(cat), vaultKey: {id: t.vault_key_id, address: t.vault_key_address}, tradingWallet: {id: t.trading_id, address: t.trading_address}, runnerPolicy: {id: t.policy_id}, created: t.created} : null;
+}
 export async function targetsOf(db, holder, cat) {
   const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
   return t ? {vaultKey: t.vault_key_id, trading: t.trading_id, policy: t.policy_id} : null;
@@ -150,9 +159,10 @@ export async function finish(db, id, {ok, result, error}, now = Math.floor(Date.
   // A finished registration records the holder's own resource ids: the only targets their later requests may touch.
   const req = await db.prepare('SELECT holder, cat, kind FROM njc_r10_requests WHERE id=?').bind(String(id)).first();
   const ids = [result?.quorumId, result?.vaultKey?.id, result?.tradingWallet?.id, result?.runnerPolicy?.id];
+  const addr = a => SOL_ADDRESS.test(String(a)) ? String(a) : null;
   if (ok && req?.kind === 'register-owner' && ids.every(x => ID.test(String(x))))
-    await db.prepare('INSERT INTO njc_r10_holders(holder, cat, quorum_id, vault_key_id, trading_id, policy_id, created) VALUES (?,?,?,?,?,?,?) ON CONFLICT(holder, cat) DO NOTHING')
-      .bind(req.holder, Number(req.cat), ...ids, now).run();
+    await db.prepare('INSERT INTO njc_r10_holders(holder, cat, quorum_id, vault_key_id, trading_id, policy_id, created, vault_key_address, trading_address) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(holder, cat) DO NOTHING')
+      .bind(req.holder, Number(req.cat), ...ids, now, addr(result?.vaultKey?.address), addr(result?.tradingWallet?.address)).run();
   return true;
 }
 
@@ -188,13 +198,24 @@ async function holderRoutes(req, db, path, t, {holderOf, controlOf}) {
   const holder = await Promise.resolve().then(() => holderOf(req)).catch(() => null);
   if (!holder) return json({error: 'Sign in with your holder key.'}, 401);
   if (path === '/r10/salt' && req.method === 'GET') return json({holder: low(holder), salt: await saltFor(db, holder, t)});
-  if (path === '/r10/request' && req.method === 'POST') {
-    let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }
-    const cat = Number(b?.cat);
+  // The Cat's current holder only (read live), for the wallets read and for every request.
+  const holds = async cat => {
     if (!Number.isInteger(cat) || cat < 1 || cat > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
     const control = await Promise.resolve().then(() => controlOf(cat)).catch(() => null);
     if (!control?.root) return json({error: 'The Cat\'s holder could not be read. Try again in a moment.'}, 503);
     if (low(control.root) !== low(holder)) return json({error: 'Only the Cat\'s current holder can do this.'}, 403);
+    return null;
+  };
+  if (path === '/r10/wallets' && req.method === 'GET') {
+    const cat = Number(new URL(req.url).searchParams.get('cat')), no = await holds(cat);
+    if (no) return no;
+    const w = await walletsOf(db, holder, cat);
+    return w ? json(w) : json({error: 'No Solana wallet for this Cat yet.'}, 404);
+  }
+  if (path === '/r10/request' && req.method === 'POST') {
+    let b; try { b = await req.json(); } catch { return json({error: 'JSON body'}, 400); }
+    const cat = Number(b?.cat), no = await holds(cat);
+    if (no) return no;
     try { return json(await putRequest(db, holder, cat, b.kind, b.payload, t)); } catch (e) { return json({error: e.message}, 400); }
   }
   const m = path.match(/^\/r10\/request\/([0-9a-f-]{36})$/);
