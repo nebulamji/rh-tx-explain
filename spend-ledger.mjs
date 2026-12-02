@@ -8,7 +8,8 @@
 // parallel spends of any kind can never pass the cap together. Amounts are integer micro-USD (1 USDG = 1,000,000).
 // Days are UTC, like the Orbio budget's.
 
-export const KINDS = ['job', 'trade', 'gas', 'read'];
+// compute: a Cat's thinking on a pool the City reserves for itself (brain.mjs: the holder's Moth key), beside Orbio's own table.
+export const KINDS = ['job', 'trade', 'gas', 'read', 'compute'];
 export const LEDGER_SQL = `CREATE TABLE IF NOT EXISTS njc_cat_spend(seq INTEGER PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
  fingerprint TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, micro INTEGER NOT NULL, ok INTEGER)`;
 export const LEDGER_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_cat_spend_cat ON njc_cat_spend(cat, holder, at)';

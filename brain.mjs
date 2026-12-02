@@ -1,0 +1,119 @@
+// The Cat Brain (PLAN-CAT-BRAIN-CITY-API-20261201, Phase B1–B2): one setting per Cat for what it thinks with, and one place
+// every turn goes through.
+//   - Pools: city (the City model, metered in $JAZZ on the site), orbio (the holder's Orbio balance, orbio.mjs), moth (the
+//     holder's capped Moth key, moth.mjs), own (the holder's own agent, through local Talk).
+//   - The setting is the holder's signed choice of pool and model, bound to the Cat's control fingerprint, ownership epoch and
+//     holder (Standard No. 1, Rule G): a sale or buy-back drops it, and the Cat goes back to the City pool.
+//   - One budget: every pool's spend reserves against the holder's own signed daily cap for the Cat (spend-ledger.mjs). One
+//     receipt log: njc_compute_log, a row per turn (pool, model, tokens, cost).
+// Slice 1 (dark, behind env CAT_BRAIN=on): the setting, the status, and think() for the moth pool. The other pools keep their
+// own callers until the next slice moves them here.
+import {siweText, NEVER} from './siwe-text.mjs';
+import {spendToday, spendView} from './spend-ledger.mjs';
+import {LOG_SQL, LOG_INDEX_SQL, connectMessage as mothConnectMessage, mothChat, mothStatus, readMessage as mothReadMessage} from './moth.mjs';
+
+export const POOLS = Object.freeze(['city', 'orbio', 'moth', 'own']);
+export const LABEL = Object.freeze({city: 'the City model, on its free allowance and then my $JAZZ', orbio: 'my own Orbio balance', moth: 'my own Moth key', own: 'my own agent'});
+export const SET_WINDOW_S = 900;
+export const BRAIN_SQL = `CREATE TABLE IF NOT EXISTS njc_cat_brain(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL,
+ epoch TEXT NOT NULL, pool TEXT NOT NULL, model TEXT, at INTEGER NOT NULL)`;
+// A model id as Moth and Orbio write it (moth: claude-sonnet-5.5; orbio: anthropic/claude-sonnet-5.5). The City pool and
+// the holder's own agent take no model here.
+const MODEL_ID = /^[a-z0-9][a-z0-9._:-]{0,60}(?:\/[a-z0-9][a-z0-9._:-]{0,60})?$/i;
+const lower = a => String(a || '').toLowerCase();
+const sec = ms => Math.floor(ms / 1000);
+const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
+
+export const brainMessage = ({cat, fingerprint, holder, at, pool, model}) => siweText({address: holder, at, ttl: SET_WINDOW_S,
+  statement: `New Jazz City: JazzCat #${cat} thinks on ${LABEL[pool]}${model ? ' (' + model.replace(/[^A-Za-z0-9 ._:/-]/g, '') + ')' : ''}, within its daily cap, until I change it or control of the Cat changes.${NEVER}`,
+  resources: [`urn:njc:cat:${cat}`, `urn:njc:control:${lower(fingerprint)}`, `urn:njc:pool:${pool}`, ...(model ? [`urn:njc:model:${model.replace(/\//g, ':')}`] : [])]});
+
+async function ensure(db) { await db.prepare(BRAIN_SQL).run(); await db.prepare(LOG_SQL).run(); await db.prepare(LOG_INDEX_SQL).run(); }
+async function loadBrain(db, cat) {
+  try { return await db.prepare('SELECT cat,holder,fingerprint,epoch,pool,model,at FROM njc_cat_brain WHERE cat=?').bind(Number(cat)).first(); }
+  catch (e) { if (/no such table/i.test(e?.message || '')) return null; throw e; }
+}
+async function controlNow(cat, deps) {
+  let facts, control;
+  try { [facts, control] = await Promise.all([deps.facts(cat), deps.control(cat)]); } catch { facts = null; }
+  if (!control?.fingerprint || facts?.epoch == null || !facts?.owner) throw fail(`Control of JazzCat #${cat} could not be read just now; nothing changed. Try again.`, 503);
+  return {owner: lower(facts.owner), epoch: String(facts.epoch), fingerprint: lower(control.fingerprint), guarded: control.guarded};
+}
+const DEFAULT = Object.freeze({pool: 'city', model: null, set: false});
+
+/** The Cat's brain now: its holder's signed setting while control is unchanged, else the City pool (and a stale row goes). */
+export async function brainFor(cat, deps, {ctl = null} = {}) {
+  const row = await loadBrain(deps.db, cat); if (!row) return {...DEFAULT};
+  const now = ctl || await controlNow(cat, deps);
+  if (now.fingerprint !== lower(row.fingerprint) || now.epoch !== String(row.epoch) || now.owner !== lower(row.holder)) {
+    await deps.db.prepare('DELETE FROM njc_cat_brain WHERE cat=? AND at=?').bind(Number(cat), row.at).run();
+    return {...DEFAULT, note: `Control of JazzCat #${cat} changed, so its brain setting was cleared and it thinks on the City pool.`};
+  }
+  return {pool: row.pool, model: row.model ?? null, set: true, at: row.at};
+}
+
+/** The holder sets the pool (and model). body: {pool, model?, at, signature}. */
+export async function setBrain(cat, body, deps) {
+  const now = sec(deps.clock()), t = Number(body?.at), pool = String(body?.pool || '');
+  if (!POOLS.includes(pool)) throw fail(`pool is one of ${POOLS.join(', ')}.`, 400);
+  const model = pool === 'moth' || pool === 'orbio' ? String(body?.model || '') : null;
+  if ((pool === 'moth' || pool === 'orbio') && !MODEL_ID.test(model)) throw fail(`The ${pool} pool needs a model id (for example ${pool === 'moth' ? 'claude-sonnet-5.5' : 'anthropic/claude-sonnet-5.5'}).`, 400);
+  if (!Number.isSafeInteger(t) || t > now + 60 || now - t > SET_WINDOW_S) throw fail('at must be the time in the text you signed, within the last 15 minutes.', 400);
+  await ensure(deps.db);
+  const prior = await loadBrain(deps.db, cat);
+  if (prior && Number(prior.at) >= t) throw fail('A newer brain setting is already in place for this Cat. Sign a new text.', 409);
+  const ctl = await controlNow(cat, deps);
+  if (ctl.guarded === false) throw fail(`JazzCat #${cat}'s ownership path is not guarded, and Standard No. 1 (Rule G) refuses a setting on an unguarded path.`, 403);
+  const message = brainMessage({cat, fingerprint: ctl.fingerprint, holder: ctl.owner, at: t, pool, model});
+  if (typeof body?.signature !== 'string' || !(await deps.signedBy(ctl.owner, message, body.signature)))
+    throw fail(`That signature is not the Cat's current holder (${ctl.owner}) signing the brain text from GET /cat/${cat}/brain?pool=${pool}${model ? '&model=' + encodeURIComponent(model) : ''}.`, 401);
+  const r = await deps.db.prepare(`INSERT INTO njc_cat_brain(cat,holder,fingerprint,epoch,pool,model,at) VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder, fingerprint=excluded.fingerprint, epoch=excluded.epoch, pool=excluded.pool,
+    model=excluded.model, at=excluded.at WHERE excluded.at > njc_cat_brain.at`)
+    .bind(Number(cat), ctl.owner, ctl.fingerprint, ctl.epoch, pool, model, t).run();
+  if (r?.meta?.changes !== 1) throw fail('A newer brain setting is already in place for this Cat. Sign a new text.', 409);
+  return {schema: 'njc-cat-brain/v1', cat: Number(cat), pool, model, set: true,
+    ...(pool === 'moth' ? {next: 'Connect a capped Moth key in the Brain panel if you haven\'t: the Cat thinks on Moth only with one.'} : {})};
+}
+
+/**
+ * Public status: the pool and model, whether a Moth key is connected (never the key or the balance), today's spend against
+ * the holder's signed daily cap, and the texts to sign. q: {pool?, model?, mothDigest?} asks for those texts at `now`.
+ */
+export async function brainStatus(cat, q, deps) {
+  const now = sec(deps.clock());
+  await ensure(deps.db);
+  const ctl = await controlNow(cat, deps);
+  const [brain, moth, today] = await Promise.all([brainFor(cat, deps, {ctl}), mothStatus(cat, deps).catch(() => ({connected: null})),
+    spendToday(deps.db, cat, {holder: ctl.owner, fingerprint: ctl.fingerprint}, now).catch(() => null)]);
+  const texts = {};
+  if (q?.pool && POOLS.includes(q.pool)) {
+    const model = q.pool === 'moth' || q.pool === 'orbio' ? String(q.model || '') : null;
+    if (model === null || MODEL_ID.test(model)) texts.set = {at: now, text: brainMessage({cat, fingerprint: ctl.fingerprint, holder: ctl.owner, at: now, pool: q.pool, model})};
+  }
+  if (typeof q?.mothDigest === 'string' && /^[0-9a-f]{64}$/i.test(q.mothDigest))
+    texts.mothConnect = {at: now, text: mothConnectMessage({cat, fingerprint: ctl.fingerprint, holder: ctl.owner, at: now, digest: q.mothDigest})};
+  if (q?.mothRead) texts.mothRead = {at: now, text: mothReadMessage({cat, holder: ctl.owner, at: now})};
+  return {schema: 'njc-cat-brain/v1', cat: Number(cat), holder: ctl.owner, ...brain, moth, ...(today ? {today: spendView(today)} : {}),
+    pools: POOLS.map(p => ({pool: p, label: LABEL[p], live: p === 'moth'})), ...(Object.keys(texts).length ? {sign: texts} : {}),
+    how: 'The holder signs a text from ?pool=…&model=… to set the brain (POST /cat/N/brain), and connects a Moth key only in Explorer\'s Brain panel (POST /cat/N/brain/moth with ?mothDigest=<sha256 of the key>). Never paste a key in chat.'};
+}
+
+/**
+ * One turn for a Cat on its brain. args: {messages, maxTokens?, purpose?, ref?}. Slice 1 runs the moth pool here; any other
+ * pool returns {pool, handled: false} so the caller keeps its own path.
+ */
+export async function think(cat, args, deps) {
+  const b = await brainFor(cat, deps);
+  if (b.pool !== 'moth') return {pool: b.pool, model: b.model, handled: false};
+  return {...(await mothChat(cat, {...args, model: b.model}, deps)), handled: true};
+}
+
+/** The Cat's compute receipts for today (UTC): one row per turn, every pool. */
+export async function computeLog(cat, deps, {limit = 50} = {}) {
+  await ensure(deps.db);
+  const day = sec(deps.clock()); const since = day - (day % 86400);
+  const {results} = await deps.db.prepare('SELECT at,pool,model,purpose,prompt_tokens,completion_tokens,reserved,cost,ok FROM njc_compute_log WHERE cat=? AND at>=? ORDER BY seq DESC LIMIT ?')
+    .bind(Number(cat), since, Math.min(200, Math.max(1, limit))).all();
+  return results || [];
+}

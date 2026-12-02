@@ -147,6 +147,8 @@ import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlemen
 import {bodyAccepts, v2Order} from './x402-order.mjs';
 import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
+import {brainStatus, setBrain, computeLog} from './brain.mjs';
+import {mothConnect, mothDisconnect, mothRead, mothSweep} from './moth.mjs';
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
 // Read-only. No keys, no model calls: every sentence is built from the chain's own transaction, receipt and logs.
@@ -996,6 +998,10 @@ const orbioDeps = env => ({db: env?.QDB, fetcher: orbioFetch, clock: () => Date.
   facts: n => catFacts(String(n)), control: n => controlFingerprint({collection: GENESIS, tokenId: String(n)}, {rpc: calls => rpcBatch(calls)}),
   signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
   rpc: calls => rpcBatch(calls, OFFICIAL), sendCheck: (from, to) => sendCheck(from, to), listed});
+// The Cat Brain (brain.mjs, moth.mjs; PLAN-CAT-BRAIN-CITY-API-20261201 Phase B): dark until env CAT_BRAIN = "on". The Moth key
+// sealing secrets (MOTH_SEAL_KEYS, MOTH_SEAL_KID) are KB's to set; without them every Moth route answers "not set up yet".
+const brainOn = env => env?.CAT_BRAIN === 'on';
+const brainDeps = env => ({...orbioDeps(env), config: {sealKeys: env?.MOTH_SEAL_KEYS, sealKid: env?.MOTH_SEAL_KID}});
 // A holder's budget call: with a signature it sets the budget; without, it returns the text to sign.
 const orbioBudgetCall = (n, b, deps) => b?.signature ? orbioBudget(n, b, deps) : orbioBudgetText(n, b || {}, deps);
 // cat_texel (texel.mjs): Texel works a holder pays for, proven and kept on the Cat's record. The City never pays.
@@ -3333,6 +3339,20 @@ async function routeRequest(req, env, ctx) {
     { const c = url.pathname.match(/^\/cat\/(\d+)\/spend$/); if (c && req.method === 'GET') { count(env, ctx, 'spend');
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try { return out(await catSpend(c[1], orbioDeps(env))); } catch (e) { return out({error: e.message}, [503].includes(e.status) ? e.status : 400); } } }
+    // brain.mjs / moth.mjs: a Cat's brain setting, its Moth key (POST only, from Explorer's Brain panel) and today's compute
+    // receipts. Dark until CAT_BRAIN=on. Never cached; never a key in any answer.
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/brain(\/moth|\/moth\/disconnect|\/moth\/read|\/log)?$/); if (c && brainOn(env)) { count(env, ctx, 'brain' + (c[2] || ''));
+      const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
+      try {
+        const deps = brainDeps(env), body = req.method === 'POST' ? await req.json().catch(() => ({})) : null;
+        if (!c[2] && req.method === 'GET') return out(await brainStatus(c[1], Object.fromEntries(url.searchParams), deps));
+        if (!c[2] && req.method === 'POST') return out(await setBrain(c[1], body, deps));
+        if (c[2] === '/moth' && req.method === 'POST') return out(await mothConnect(c[1], body, deps));
+        if (c[2] === '/moth/disconnect' && req.method === 'POST') return out(await mothDisconnect(c[1], body, deps));
+        if (c[2] === '/moth/read' && req.method === 'POST') return out(await mothRead(c[1], body, deps));
+        if (c[2] === '/log' && req.method === 'GET') return out({schema: 'njc-compute-log/v1', cat: Number(c[1]), today: await computeLog(c[1], deps)});
+        return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
+      } catch (e) { return out({error: e.message, custody: false}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
@@ -4247,6 +4267,7 @@ export default {
     }).catch(() => console.warn('Full title refresh could not read its schedule.')));
     ctx.waitUntil(appendTransfers(env).catch(() => {})); // chain of title: new ERC-8004 transfers
     ctx.waitUntil(priceTransfers(env).catch(() => {})); // price at transfer: money in the same transaction as each change of hands
+    if (brainOn(env)) ctx.waitUntil(mothSweep(brainDeps(env)).catch(() => {})); // Moth keys: delete the ones whose Cat changed hands
     ctx.waitUntil(orbioSweep(orbioDeps(env)).catch(() => {})); // Orbio sessions: renew before they expire, end the ones whose Cat changed hands
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
     ctx.waitUntil(finishMusic(musicDeps(env)).catch(() => console.warn('Cat music could not check its pending tracks.')));
