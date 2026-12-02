@@ -14,25 +14,27 @@ import {verifyPush, open} from './index-snapshots.mjs';
 
 export const FRESH_MS = 30 * 60e3;
 export const MAX_ROWS = 200;
+export const MAX_NEW_WANTS = 200; // new wants per 15-minute window, all callers (review-2 P2: a public caller can't flood the box)
 const MAX_BODY = 1024 * 1024, SKEW = 300, CHAINS = new Set([4663, 8453, 1, 42161, 56, 5042]);
 // Only what goplusVerdict and the round trip's donors read: a pushed row can't grow KV with anything else.
-const KEEP = ['token_symbol', 'is_honeypot', 'buy_tax', 'sell_tax', 'transfer_tax', 'cannot_sell_all', 'cannot_buy', 'owner_change_balance',
-  'can_take_back_ownership', 'hidden_owner', 'selfdestruct', 'is_airdrop_scam', 'is_blacklisted', 'is_whitelisted', 'transfer_pausable',
-  'slippage_modifiable', 'personal_slippage_modifiable', 'trading_cooldown', 'is_mintable', 'is_proxy', 'external_call', 'anti_whale_modifiable',
-  'is_open_source', 'fake_token'];
+// Flags are normalized to "1"/"0" (review-2 P3-1: a boolean true must not be dropped and pass); values kept as given.
+const FLAGS = ['is_honeypot', 'cannot_sell_all', 'cannot_buy', 'owner_change_balance', 'can_take_back_ownership', 'hidden_owner', 'selfdestruct',
+  'is_airdrop_scam', 'is_blacklisted', 'is_whitelisted', 'transfer_pausable', 'slippage_modifiable', 'personal_slippage_modifiable', 'trading_cooldown',
+  'is_mintable', 'is_proxy', 'external_call', 'anti_whale_modifiable', 'is_open_source'];
+const VALUES = ['token_symbol', 'buy_tax', 'sell_tax', 'transfer_tax'];
+const flag = v => v === '1' || v === 1 || v === true ? '1' : v === '0' || v === 0 || v === false ? '0' : undefined;
 const out = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 const keyOf = (id, t) => `goplus:${Number(id)}:${String(t).toLowerCase()}`;
 const wantKey = (id, t) => `goplus-want:${Number(id)}:${String(t).toLowerCase()}`;
+const noneKey = (id, t) => `goplus-none:${Number(id)}:${String(t).toLowerCase()}`;
 
 /// GoPlus' row cut to the fields the gate reads; holders kept as {address, is_contract, is_locked} for the first 10.
 export function trimRow(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const r = {};
-  for (const k of KEEP) {
-    const v = row[k];
-    if (k === 'fake_token') { if (v && typeof v === 'object') r[k] = {value: v.value}; continue; }
-    if (typeof v === 'string' || typeof v === 'number') r[k] = typeof v === 'string' ? v.slice(0, 64) : v;
-  }
+  for (const k of FLAGS) { const f = flag(row[k]); if (f !== undefined) r[k] = f; }
+  for (const k of VALUES) { const v = row[k]; if (typeof v === 'string' || typeof v === 'number') r[k] = typeof v === 'string' ? v.slice(0, 64) : v; }
+  if (row.fake_token && typeof row.fake_token === 'object') r.fake_token = {value: flag(row.fake_token.value) ?? '0'};
   if (Array.isArray(row.holders)) {
     r.holders = row.holders.slice(0, 10).filter(h => h && /^0x[0-9a-fA-F]{40}$/.test(h.address || ''))
       .map(h => ({address: h.address.toLowerCase(), is_contract: h.is_contract === 1 || h.is_contract === '1' ? 1 : 0, is_locked: h.is_locked === 1 || h.is_locked === '1' ? 1 : 0}));
@@ -40,8 +42,8 @@ export function trimRow(row) {
   return r;
 }
 
-/// The cache as the gate uses it: get() a fresh row (or null), want() a token for the box's next pass, put() a row the
-/// worker itself read (when its own call to GoPlus did answer).
+/// The cache as the gate uses it: get() a fresh row (or null), unknown() = the box found no GoPlus row for it in the last
+/// 15 minutes, want() a token for the box's next pass, put() a row the worker itself read (when its own call did answer).
 export function goplusKv(kv, {now = Date.now} = {}) {
   if (!kv?.get) return null;
   return {
@@ -51,8 +53,16 @@ export function goplusKv(kv, {now = Date.now} = {}) {
       const age = now() - Date.parse(v.checkedAt);
       return age >= -SKEW * 1000 && age <= FRESH_MS ? {row: v.row, checkedAt: v.checkedAt} : null;
     },
-    // One KV write per token per 15 minutes at most (shell P3-1): a token already wanted isn't written again.
-    async want(id, t) { if (await kv.get(wantKey(id, t)).catch(() => null)) return; await kv.put(wantKey(id, t), '1', {expirationTtl: 900}).catch(() => {}); },
+    async unknown(id, t) { return !!(await kv.get(noneKey(id, t)).catch(() => null)); },
+    // One KV write per token per 15 minutes at most (shell P3-1), none for a token the box just found unknown, and at most
+    // MAX_NEW_WANTS new wants per 15-minute window in all (review-2 P2). The want time rides as metadata: newest first.
+    async want(id, t) {
+      if (await kv.get(wantKey(id, t)).catch(() => null) || await kv.get(noneKey(id, t)).catch(() => null)) return;
+      const bucket = `goplus-want-n:${Math.floor(now() / 900e3)}`, n = Number(await kv.get(bucket).catch(() => null)) || 0;
+      if (n >= MAX_NEW_WANTS) return;
+      await kv.put(bucket, String(n + 1), {expirationTtl: 1800}).catch(() => {});
+      await kv.put(wantKey(id, t), '1', {expirationTtl: 900, metadata: {at: now()}}).catch(() => {});
+    },
     async put(id, t, row, checkedAt) {
       const r = trimRow(row);
       if (r) await kv.put(keyOf(id, t), JSON.stringify({checkedAt, row: r}), {expirationTtl: 86400}).catch(() => {});
@@ -71,8 +81,12 @@ export async function goplusRoute(req, env, {now = Date.now} = {}) {
   const path = new URL(req.url).pathname;
   if (path === '/goplus/wanted' && req.method === 'GET') {
     if (!await signed(req, env, 'goplus-wanted', '', now())) return out({error: 'bad signature'}, 403);
-    const list = await env.USAGE.list({prefix: 'goplus-want:', limit: 200});
-    const wanted = list.keys.map(k => k.name.split(':')).filter(p => p.length === 3).map(([, id, token]) => ({chainId: Number(id), token}));
+    // All of them (KV lists in byte order, so order by the want time, newest first: review-2 P2)
+    const keys = [];
+    let cursor;
+    do { const l = await env.USAGE.list({prefix: 'goplus-want:', limit: 1000, cursor}); keys.push(...l.keys); cursor = l.list_complete ? null : l.cursor; } while (cursor && keys.length < 2000);
+    const wanted = keys.map(k => ({p: k.name.split(':'), at: Number(k.metadata?.at) || 0})).filter(x => x.p.length === 3)
+      .map(({p: [, id, token], at}) => ({chainId: Number(id), token, at})).sort((a, b) => b.at - a.at);
     return out({v: 1, wanted});
   }
   if (path !== '/goplus/push') return out({error: 'not found'}, 404);
@@ -87,7 +101,18 @@ export async function goplusRoute(req, env, {now = Date.now} = {}) {
   if (!await signed(req, env, 'goplus-push', body, now())) return out({error: 'bad signature'}, 403);
   let p;
   try { p = JSON.parse(body); } catch { return out({error: 'not JSON'}, 400); }
-  if (p?.v !== 1 || p.kind !== 'njc-goplus' || !Array.isArray(p.rows) || p.rows.length > MAX_ROWS) return out({error: 'not a njc-goplus v1 push'}, 400);
+  const none = p?.none ?? [];
+  if (p?.v !== 1 || p.kind !== 'njc-goplus' || !Array.isArray(p.rows) || p.rows.length > MAX_ROWS || !Array.isArray(none) || none.length > MAX_ROWS) return out({error: 'not a njc-goplus v1 push'}, 400);
+  // Tokens GoPlus had no row for (or with no contract code): the want is cleared and the gate answers "unknown" for 15
+  // minutes instead of wanting it again (review-2 P2). Never a pass: the gate stays closed for them.
+  let unknown = 0;
+  for (const x of none) {
+    const id = Number(x?.chainId), t = String(x?.token || '').toLowerCase();
+    if (!CHAINS.has(id) || !/^0x[0-9a-f]{40}$/.test(t)) continue;
+    await env.USAGE.put(noneKey(id, t), '1', {expirationTtl: 900});
+    await env.USAGE.delete(wantKey(id, t)).catch(() => {});
+    unknown++;
+  }
   let stored = 0;
   const skipped = [];
   for (const x of p.rows) {
@@ -101,5 +126,5 @@ export async function goplusRoute(req, env, {now = Date.now} = {}) {
     await env.USAGE.delete(wantKey(id, t)).catch(() => {});
     stored++;
   }
-  return out({ok: true, stored, skipped});
+  return out({ok: true, stored, skipped, unknown});
 }

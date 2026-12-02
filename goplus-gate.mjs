@@ -52,6 +52,9 @@ export async function goplusGate({chainId, token, side}, {fetcher = globalThis.f
   if (!/^0x[0-9a-f]{40}$/.test(t)) return {gate: 'refuse', goplus: {source, why: 'not a token address'}};
   const hit = cache ? await cache.get(id, t).catch(() => null) : null;
   let row = hit?.row ?? null, checkedAt = hit?.checkedAt ?? null, direct = null; // direct: what the worker's own call got (for the record)
+  if (!row && cache && await cache.unknown(id, t).catch(() => false)) {
+    return {gate: 'refuse', goplus: {source, why: 'GoPlus has no record of this token (or it is not a token contract), so no buy is prepared'}};
+  }
   if (!row) {
     let j = null;
     try {
@@ -72,7 +75,8 @@ export async function goplusGate({chainId, token, side}, {fetcher = globalThis.f
   const v = goplusVerdict(row);
   // real holders (not contracts, not locked) for the round-trip simulation's test sell (roundtrip.mjs)
   const donors = (Array.isArray(row.holders) ? row.holders : []).filter(h => h && h.is_contract === 0 && !h.is_locked && /^0x[0-9a-fA-F]{40}$/.test(h.address || '')).slice(0, 5).map(h => ({address: h.address.toLowerCase()}));
-  const goplus = {source, checkedAt: checkedAt || new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v, donors};
+  const goplus = {source: hit ? 'GoPlus token security, checked by GoPlus in the last 30 minutes (a live read, not a guarantee)' : source,
+    checkedAt: checkedAt || new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v, donors};
   return {gate: v.hard.length ? 'refuse' : 'pass', goplus};
 }
 
