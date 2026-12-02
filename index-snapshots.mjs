@@ -52,6 +52,10 @@ const bookLogOk = l => l && typeof l === 'object' && /^0x[0-9a-f]*$/.test(l.data
   && HEXQ.test(l.blockNumber ?? '') && HEXQ.test(l.logIndex ?? '');
 export function bookOk(v) {
   if (!Array.isArray(v?.v1?.logs) || !Array.isArray(v?.v2?.logs) || !Number.isSafeInteger(v.v2.upTo) || v.v2.upTo <= 0) return false;
+  // quant 9:02 (their reviewer's P2): upToAt is block upTo's own time. A book whose data trails its push by more than 2 min is
+  // refused, so a stalled follow can't pass as fresh; bookOf passes v2 (with upToAt) through for the reader's own age check.
+  const upAt = Date.parse(v.v2.upToAt ?? ''), at = Date.parse(v.at ?? '');
+  if (isNaN(upAt) || isNaN(at) || at - upAt > 120_000 || upAt - at > SKEW * 1000) return false;
   if (!v.v1.logs.every(bookLogOk) || !v.v2.logs.every(bookLogOk)) return false;
   const seq = l => parseInt(l.topics[1], 16);
   if (v.v2.logs.some(l => parseInt(l.blockNumber, 16) > v.v2.upTo)) return false;
