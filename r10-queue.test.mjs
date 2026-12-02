@@ -139,3 +139,16 @@ test('shell P3-1: the owner signature is not kept after the claim; rows are purg
   assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM njc_r10_requests').get().n, 0, 'everything older than a day is gone');
   assert.ok(await targetsOf(db, A, 586), 'the holder\'s own targets stay');
 });
+
+test('CORS: only the site\'s own origin, only on the holder routes; never on the box routes', async t => {
+  const {db} = fresh(t);
+  const env = {R10: 'on', R10_BOX_KEY: KEY, QDB: db}, deps = {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000};
+  const call = (path, {method = 'GET', origin} = {}) => r10Route(new Request('https://w.example' + path, {method, headers: origin ? {origin} : {}}), env, new URL('https://w.example' + path), deps);
+  const pre = await call('/r10/salt', {method: 'OPTIONS', origin: 'https://newjazzcity.pages.dev'});
+  assert.equal(pre.status, 204); assert.equal(pre.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev'); assert.match(pre.headers.get('access-control-allow-headers'), /x-jazz-holder/);
+  assert.equal((await call('/r10/salt', {method: 'OPTIONS', origin: 'https://evil.example'})).status, 403);
+  const ok = await call('/r10/salt', {origin: 'https://newjazzcity.pages.dev'});
+  assert.equal(ok.status, 200); assert.equal(ok.headers.get('access-control-allow-origin'), 'https://newjazzcity.pages.dev');
+  assert.equal((await call('/r10/salt', {origin: 'https://evil.example'})).headers.get('access-control-allow-origin'), null);
+  assert.equal((await call('/r10/box/claim', {method: 'OPTIONS', origin: 'https://newjazzcity.pages.dev'})).headers.get('access-control-allow-origin'), null, 'the box routes never get CORS');
+});

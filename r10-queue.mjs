@@ -156,11 +156,23 @@ export async function finish(db, id, {ok, result, error}, now = Math.floor(Date.
   return true;
 }
 
-const json = (b, status = 200) => new Response(JSON.stringify(b), {status, headers: {'content-type': 'application/json', 'cache-control': 'no-store'}});
+// The holder's page is on the site; it calls these routes cross-origin with its holder key. Only the site's own origin gets
+// CORS (the box routes never do).
+export const PAGE_ORIGINS = new Set(['https://newjazzcity.pages.dev']);
+const corsFor = req => { const o = req?.headers?.get?.('origin'); return o && PAGE_ORIGINS.has(o) ? {'access-control-allow-origin': o, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type, x-jazz-holder', 'access-control-max-age': '600', vary: 'Origin'} : {vary: 'Origin'}; };
+const json = (b, status = 200, extra = {}) => new Response(JSON.stringify(b), {status, headers: {'content-type': 'application/json', 'cache-control': 'no-store', ...extra}});
 /// The routes. holderOf(req) -> the verified holder address or null; controlOf(cat) -> {root} or null.
 export async function r10Route(req, env, url, {holderOf, controlOf, now = () => Date.now()} = {}) {
   if (!open(env)) return json({error: 'Not open yet.'}, 404);
   const db = env.QDB, path = url.pathname, t = Math.floor(now() / 1000);
+  const isBox = path === '/r10/box/claim' || path === '/r10/box/result';
+  if (!isBox) {
+    const cors = corsFor(req);
+    if (req.method === 'OPTIONS') return new Response(null, {status: cors['access-control-allow-origin'] ? 204 : 403, headers: cors});
+    const res = await holderRoutes(req, db, path, t, {holderOf, controlOf});
+    for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+    return res;
+  }
   if (path === '/r10/box/claim' || path === '/r10/box/result') {
     if (req.method !== 'POST') return json({error: 'POST only.'}, 405);
     const body = await req.text();
@@ -170,6 +182,9 @@ export async function r10Route(req, env, url, {holderOf, controlOf, now = () => 
     let b; try { b = JSON.parse(body); } catch { return json({error: 'JSON body'}, 400); }
     return json({ok: await finish(db, b.id, b, t)});
   }
+  return json({error: 'Not found.'}, 404);
+}
+async function holderRoutes(req, db, path, t, {holderOf, controlOf}) {
   const holder = await Promise.resolve().then(() => holderOf(req)).catch(() => null);
   if (!holder) return json({error: 'Sign in with your holder key.'}, 401);
   if (path === '/r10/salt' && req.method === 'GET') return json({holder: low(holder), salt: await saltFor(db, holder, t)});
