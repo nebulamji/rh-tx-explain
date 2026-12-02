@@ -20,6 +20,8 @@ function chain(over = {}) {
   const calls = [];
   const answer = ([m, p]) => {
     if (m === 'eth_getCode') return over.code?.[p[0]] ?? '0x6080';
+    if (m === 'eth_chainId') return over.chainId ?? '0x1237';
+    if (m === 'eth_blockNumber') return '0x7a41000';
     const {to, data, from, value} = p[0], s = data.slice(2, 10), t = to.toLowerCase();
     if (t === WALLET && s === sel('owner()')) return w(over.owner ?? HOLDER);
     if (t === '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2' && s === sel('ownerOf(uint256)')) return w(HOLDER);
@@ -168,4 +170,16 @@ test('EIP-7702 holders (demand 9:28, shell 9:29): a known delegator signs; other
   }
   const plain = await catCoinLaunch(args(), chain().deps);
   assert.equal(plain.status, 'ready'); assert.equal(plain.holderDelegation, undefined, 'a plain EOA holder carries no delegation');
+});
+
+test('review-2 P3: the 7702 fallback reads one pinned block on Robinhood Chain; a holder that just turned plain is "unavailable"', async () => {
+  const MM = '0x63c0c19a282a1b52b07dd5a65b58948a07dae32b';
+  const deps = (over) => { const c = chain(over); c.deps.holderOf = async () => null; return c; };
+  const c = deps({code: {[HOLDER]: '0xef0100' + MM.slice(2)}});
+  assert.equal((await catCoinLaunch(args(), c.deps)).status, 'ready');
+  const pinned = c.calls.filter(([m, p]) => (m === 'eth_getCode' && p[0] === HOLDER) || (m === 'eth_call' && p[0].to === '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2'));
+  assert.ok(pinned.length === 2 && pinned.every(([, p]) => p[p.length - 1] === '0x7a41000'), 'ownerOf and getCode at the same pinned block');
+  const turned = await catCoinLaunch(args(), deps({code: {[HOLDER]: '0x'}}).deps);
+  assert.equal(turned.code, 'unavailable'); assert.doesNotMatch(JSON.stringify(turned), /held by a contract/);
+  assert.equal((await catCoinLaunch(args(), deps({chainId: '0x1', code: {[HOLDER]: '0xef0100' + MM.slice(2)}}).deps)).code, 'unavailable', 'another chain');
 });

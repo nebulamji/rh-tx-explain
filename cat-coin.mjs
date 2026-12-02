@@ -83,10 +83,18 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   // holderOf answers null when the holder has code: an EIP-7702 EOA to a known delegator still signs; anything else can't.
   let delegated = null;
   if (holder === null) {
+    // review-2 P3: Robinhood Chain only, and the owner and its code read at ONE pinned block; code "0x" here means the holder
+    // just changed (it had code a moment ago): 'unavailable', never "held by a contract".
     let ownerR, codeR;
-    try { [ownerR] = await rpc([call(GENESIS, sel('ownerOf(uint256)') + word(cat))]); const o = asAddr(ownerR); if (isAddr(o)) [codeR] = await rpc([['eth_getCode', [o, 'latest']]]); holder = o; }
-    catch { return refuse('Could not read the Cat\'s holder right now.', 'unavailable'); }
-    if (!isAddr(holder) || zero(holder) || typeof codeR !== 'string') return refuse('Could not read the Cat\'s holder right now.', 'unavailable');
+    try {
+      const [chainR, blockR] = await rpc([['eth_chainId', []], ['eth_blockNumber', []]]);
+      if (typeof chainR !== 'string' || BigInt(chainR) !== 4663n || typeof blockR !== 'string' || !/^0x[0-9a-f]+$/i.test(blockR)) throw Error('chain');
+      [ownerR] = await rpc([['eth_call', [{to: GENESIS, data: '0x' + sel('ownerOf(uint256)') + word(cat)}, blockR]]]);
+      const o = asAddr(ownerR);
+      if (isAddr(o)) [codeR] = await rpc([['eth_getCode', [o, blockR]]]);
+      holder = o;
+    } catch { return refuse('Could not read the Cat\'s holder right now.', 'unavailable'); }
+    if (!isAddr(holder) || zero(holder) || typeof codeR !== 'string' || codeR === '0x') return refuse('Could not read the Cat\'s holder right now.', 'unavailable');
     const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
     if (!m) return refuse(`JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, 'holder-is-contract');
     const delegate = '0x' + m[1].toLowerCase(), name = KNOWN_7702_DELEGATES[delegate];
