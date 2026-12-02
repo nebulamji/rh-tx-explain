@@ -1247,6 +1247,7 @@ async function bookRowsRead() {
     if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
   } else if (logs2) { v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1}; missing.push('receipt book v2 (a gap)'); }
   if (!logs2 && !v2) missing.push('receipt book v2');
+  if (!logs2 && v2) missing.push('receipt book v2 (newest rows)');   // the tail read failed: the held rows are served, marked (shell b414c5e P3-3)
 
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
