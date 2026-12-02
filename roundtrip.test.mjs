@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {runCalldata, decodeResult, roundTripVerdict, roundTrip, PROBE, PROBE_CODE, PROBE_CODE_SHA256, ROUTER} from './roundtrip.mjs';
+import {runCalldata, decodeResult, roundTripVerdict, roundTrip, freshProbe, PROBE, PROBE_CODE, PROBE_CODE_SHA256, ROUTER} from './roundtrip.mjs';
 
 const T = '0x1f243c6638a6becd787f326b240227687a3835bc';
 test('the embedded probe code is the pinned build; the calldata and the result decode match cast', () => {
@@ -31,15 +31,23 @@ test('verdict: no sell, no tokens, a failed buy and a heavy loss refuse; fees pa
 test('the gate: scoped to ETH buys on 4663 through the pinned router; every failure to check refuses', async () => {
   const buyTx = {to: ROUTER, data: '0xa1dfd5d8', value: '0x3e8'};   // 1000 wei, matching the encoded result's amounts
   const sell = {transactions: [{to: T, data: '0x095ea7b3' + ROUTER.slice(2).padStart(64, '0') + '1'.padStart(64, '0')}, {to: ROUTER, data: '0xa1dfd5d8ff'}]};
-  const deps = (o = {}) => ({donors: [{address: '0x' + '11'.repeat(20)}], sellPlan: async () => sell, call: async (tx, ov) => { assert.equal(tx.to, PROBE); assert.equal(ov[PROBE].code, PROBE_CODE); return '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e8000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000001f400000000000000000000000000000000000000000000000000000000000001c200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'; }, ...o});
+  const FRESH = '0x' + 'f0'.repeat(20), HOLDER = '0x' + 'ab'.repeat(20);
+  const deps = (o = {}) => ({donors: [{address: '0x' + '11'.repeat(20)}], sellPlan: async () => sell, probe: () => FRESH, gasPrice: async () => '0x3b9aca00',
+    call: async (tx, ov) => { assert.equal(tx.to, FRESH); assert.equal(ov[FRESH].code, PROBE_CODE); assert.equal(tx.from, HOLDER, 'from = the real sender (tx.origin)');
+      assert.equal(tx.gasPrice, '0x77359400', 'twice the live gas price: non-zero and over the base fee'); assert.ok(BigInt(ov[HOLDER].balance) > 0n, 'the sender can pay for gas'); return '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e8000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000001f400000000000000000000000000000000000000000000000000000000000001c200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'; }, ...o});
   assert.match((await roundTrip({chainId: 8453, token: T, buyTx, expectedOut: '1000'}, deps())).roundTrip.note, /not simulated/);
   assert.match((await roundTrip({chainId: 4663, token: T, buyTx: {...buyTx, value: '0x0'}, expectedOut: '1000'}, deps())).roundTrip.note, /not simulated/);
-  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000'}, deps())).gate, 'pass');
+  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER}, deps())).gate, 'pass');
   for (const [o, re] of [[{donors: []}, /no sell could be planned/], [{sellPlan: async () => { throw new Error('no'); }}, /no sell could be planned/],
     [{sellPlan: async () => ({transactions: [sell.transactions[0], {to: '0x' + '66'.repeat(20), data: '0x00'}]})}, /no sell could be planned/],
     [{call: async () => { throw new Error('node down'); }}, /could not run/], [{call: async () => null}, /could not run/], [{call: async () => '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006408c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000d73656c6c7320626c6f636b65640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'}, /cannot sell it back/]])
-    assert.match((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000'}, deps(o))).roundTrip.why, re);
-  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '0'}, deps())).gate, 'refuse');
+    assert.match((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER}, deps(o))).roundTrip.why, re);
+  assert.equal((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '0', origin: HOLDER}, deps())).gate, 'refuse');
+  // shell/review-2 2:33-2:34 P2: no fixed probe address, no zero gas price, and a probe address with code is never used
+  assert.notEqual(freshProbe(), freshProbe()); assert.notEqual(freshProbe(), PROBE);
+  assert.match((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER}, deps({codeAt: async () => '0x6080'}))).roundTrip.why, /no fresh probe address/);
+  assert.match((await roundTrip({chainId: 4663, token: T, buyTx, expectedOut: '1000', origin: HOLDER}, deps({gasPrice: async () => '0x0'}))).roundTrip.why, /no live gas price/);
+  assert.match((await roundTrip({chainId: 8453, token: T, buyTx, expectedOut: '1000'}, deps())).roundTrip.warning, /not checked for sell traps/);
 });
 
 test('worker: a Robinhood Chain buy whose simulated sell is blocked gets no plan; the probe ran the buy QHooks planned', async () => {
@@ -58,7 +66,8 @@ test('worker: a Robinhood Chain buy whose simulated sell is blocked gets no plan
       holders: [{address: DONOR, is_contract: 0, is_locked: 0, balance: '1000000'}]}}});
     if (init?.body && u.includes('robinhood')) {
       const body = JSON.parse(init.body), list = Array.isArray(body) ? body : [body];
-      const out = list.map(c => { if (c.method === 'eth_call' && String(c.params[0].to).toLowerCase() === '0x3f3d16f2798f72b016dd5c48372119e3fcac83e1') { probed.push(c.params); return {jsonrpc: '2.0', id: c.id, result: '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006408c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000d73656c6c7320626c6f636b65640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'}; } return {jsonrpc: '2.0', id: c.id, result: '0x'}; });
+      const out = list.map(c => { if (c.method === 'eth_gasPrice') return {jsonrpc: '2.0', id: c.id, result: '0x3b9aca00'};
+        if (c.method === 'eth_call' && c.params[2]?.[String(c.params[0].to).toLowerCase()]?.code?.startsWith('0x6080')) { probed.push(c.params); return {jsonrpc: '2.0', id: c.id, result: '0x0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003e80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006408c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000d73656c6c7320626c6f636b65640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'}; } return {jsonrpc: '2.0', id: c.id, result: '0x'}; });
       return Response.json(Array.isArray(body) ? out : out[0]);
     }
     return real(url, init);
@@ -69,6 +78,9 @@ test('worker: a Robinhood Chain buy whose simulated sell is blocked gets no plan
     assert.equal(r.result.isError, true, JSON.stringify(r.result).slice(0, 300));
     assert.match(JSON.stringify(r.result), /Round trip: a buyer cannot sell it back/);
     assert.equal(probed.length, 1, 'one eth_call to the probe');
-    assert.ok(probed[0][2]['0x3f3d16f2798f72b016dd5c48372119e3fcac83e1'].code.startsWith('0x6080'), 'the probe code by state override');
+    const at = String(probed[0][0].to).toLowerCase();
+    assert.notEqual(at, '0x3f3d16f2798f72b016dd5c48372119e3fcac83e1', 'a fresh probe address, not the published one');
+    assert.equal(String(probed[0][0].from).toLowerCase(), TRADER.toLowerCase(), 'sent from the trader (tx.origin)');
+    assert.equal(probed[0][0].gasPrice, '0x77359400', 'at twice the live gas price');
   } finally { globalThis.fetch = real; }
 });

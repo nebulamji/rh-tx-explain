@@ -2557,7 +2557,12 @@ async function qhooksTrade(a, referrer) {
   // a buyer who can't sell back, or a round trip over 25%, gets no plan. The City's own tokens are not tested (exempt).
   let roundTripCheck = null;
   if (String(a.side).toLowerCase() === 'buy' && safety) {
-    const rt = await roundTrip({chainId, token: a.token, buyTx: plan.transactions?.at(-1), expectedOut: plan.quote?.netAmountOut}, {
+    // who really sends the buy: the trader, or a Cat wallet's holder (AccountV3 owner()), so tx.origin matches the real trade
+    const read1 = async (m, p) => (await rpcBatch([[m, p]], OFFICIAL))[0];
+    let origin = String(a.trader || '');
+    try { const code = await read1('eth_getCode', [origin, 'latest']); if (code && code !== '0x' && !/^0xef0100/i.test(code)) { const o = await read1('eth_call', [{to: origin, data: '0x8da5cb5b'}, 'latest']); if (o && o.length >= 66) origin = '0x' + o.slice(26, 66); } } catch {}
+    const rt = await roundTrip({chainId, token: a.token, buyTx: plan.transactions?.at(-1), expectedOut: plan.quote?.netAmountOut, origin}, {
+      codeAt: async x => read1('eth_getCode', [x, 'latest']), gasPrice: async () => read1('eth_gasPrice', []),
       donors: safety.donors || [],
       sellPlan: async (t, amt, tr) => { const r = await qhooksCall('prepare_trade', {chain: String(chainId), token: t, side: 'sell', amountIn: amt, trader: tr}, 11000);
         return r?.structuredContent || JSON.parse(r?.content?.[0]?.text || 'null'); },
