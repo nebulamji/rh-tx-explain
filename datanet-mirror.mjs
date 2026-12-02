@@ -75,6 +75,7 @@ export async function fetchTar(source, commit, {fetchImpl = fetch} = {}) {
   }
   const buf = new Uint8Array(total);
   let o = 0; for (const p of parts) { buf.set(p, o); o += p.byteLength; }
+  parts.length = 0;   // the chunks and the joined copy aren't kept alive together (review-2 P3-1)
   return {tar: buf};
 }
 
@@ -87,6 +88,11 @@ export function judge(net, files, skipped = {}) {
   const total = files.reduce((a, f) => a + f.bytes.length, 0);
   if (total > LIMITS.net) why.push(`${(total / 1048576).toFixed(1)} MB in all (the limit is 10 MB)`);
   if (skipped.unsafe) why.push(`${skipped.unsafe} path(s) that climb out of the repo`);
+  // archives and databases can carry keys the scan can't read inside: a net doesn't serve them (shell P3)
+  const opaque = files.filter(f => /\.(zip|tar|tgz|gz|bz2|xz|7z|rar|zst|sqlite3?|db|kdbx|keystore|p12|pfx|jks)$/i.test(f.path));
+  if (opaque.length) why.push(`${opaque.length} archive or database file(s) the scan can't read inside (${opaque.slice(0, 3).map(f => f.path).join(', ')})`);
+  // over a size cap the net is blocked already: don't decode it all into strings to scan it (review-2 P3-1, worker memory)
+  if (why.length) return {verdict: 'blocked', claim: 0, why: why.join('; ').slice(0, 1000), files: []};
   const text = f => new TextDecoder('utf-8', {fatal: false}).decode(f.bytes);
   const claimFile = files.find(f => f.path === CLAIM_PATH);
   let claim = 0;

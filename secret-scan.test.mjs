@@ -4,7 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, randomBytes} from 'node:crypto';
 import {ed25519} from '@noble/curves/ed25519';
-import {scanFile, scanFiles, b58decode, isSolanaKeypair} from './secret-scan.mjs';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
+import {scanFile, scanFiles, b58decode, isSolanaKeypair, evmAddressOf} from './secret-scan.mjs';
 import {BIP39_ENGLISH} from './bip39-english.mjs';
 
 const N = 48;
@@ -105,4 +107,49 @@ test('scanFiles: any finding blocks; findings name path, line and kind, never th
   assert.ok(!JSON.stringify(r).includes(key.slice(2, 20)), 'the value is never reported');
   assert.equal(scanFiles([{path: 'a.md', text: 'hello'}]).blocked, false);
   assert.equal(b58decode('0OIl'), null);
+});
+
+const evmKey = () => { for (;;) { const k = randomBytes(32).toString('hex'); if (evmAddressOf(k)) return k; } };
+const addrOf = k => '0x' + Buffer.from(keccak_256(secp256k1.getPublicKey(k, false).slice(1)).slice(12)).toString('hex');
+const netHits = (files, kind = 'evm-key') => { const r = scanFiles(files); assert.ok(r.findings.some(f => f.kind === kind), `missed in ${JSON.stringify(files).slice(0, 200)}`); };
+
+test('evmAddressOf matches an independent derivation', () => { for (let i = 0; i < 10; i++) { const k = evmKey(); assert.equal('0x' + evmAddressOf(k), addrOf(k)); } });
+
+test(`shell P2: ${N} each: a CSV key column, a key next to the address it controls, a key-named file`, () => {
+  for (let i = 0; i < N; i++) {
+    const rows = Array.from({length: 5}, () => { const k = evmKey(); return `${addrOf(k)},${pick(['0x', ''])}${k}`; });
+    hits(pick(['keys.csv', 'export/wallets.csv', 'out.csv']), pick(['address,key', 'address,private_key', 'addr,PrivateKey', 'address,secret', 'wallet,pk']) + '\n' + rows.join('\n'), 'evm-key');
+    const k = evmKey();
+    netHits([{path: 'data/x.json', text: JSON.stringify({addr: addrOf(k), k})}]);
+    netHits([{path: 'notes.txt', text: 'remember ' + k}, {path: 'README.md', text: 'our wallet is ' + addrOf(k)}]);   // across files in one net
+    hits(pick(['keys.txt', 'key.txt', 'wallet-2.txt', 'secrets.md', 'my-account.txt', 'keystore-backup.txt']), k, 'evm-key');
+  }
+});
+
+test(`review-2 P2: ${N} each of the deploy-repo shapes`, () => {
+  for (let i = 0; i < N; i++) {
+    const k = evmKey(), q = pick(['"', "'", '`']);
+    hits('hardhat.config.ts', pick([`accounts: [${q}0x${k}${q}]`, `networks: {rh: {url: RPC, accounts: [\n  ${q}0x${k}${q},\n]}}`, `accounts: [process.env.X ?? ${q}${k}${q}]`]), 'evm-key');
+    hits('scripts/deploy.js', pick([`const w = new ethers.Wallet(${q}0x${k}${q}, provider);`, `const w = new Wallet(${q}${k}${q});`, `new web3.eth.accounts.Wallet(${q}0x${k}${q})`]), 'evm-key');
+    hits('bot.py', pick([`acct = Account.from_key(${q}0x${k}${q})`, `a = privateKeyToAccount(${q}0x${k}${q})`, `key = SigningKey(${q}${k}${q})`]), 'evm-key');
+    hits('config.json', `{"${pick(['signer', 'deployer', 'owner', 'operator', 'wallet', 'keeper'])}": "${pick(['0x', ''])}${k}"}`, 'evm-key');
+  }
+});
+
+test(`P3: ${N} labelled spaced hex and labelled base64 keys`, () => {
+  for (let i = 0; i < N; i++) {
+    const kb = randomBytes(32);
+    hits('n.md', `private key: ${[...kb].map(b => b.toString(16).padStart(2, '0')).join(pick([' ', ':']))}`, 'evm-key');
+    hits('n.md', `secret: ${kb.toString('base64')}`, 'evm-key');
+  }
+});
+
+test('still not blocked: ledgers with account addresses next to tx hashes, tx CSVs across files; over the derivation cap the net blocks', () => {
+  for (let i = 0; i < N; i++) {
+    clean('ledger.jsonl', Array.from({length: 20}, () => JSON.stringify({account: '0x' + randomBytes(20).toString('hex'), tx: '0x' + randomBytes(32).toString('hex'), owner: '0x' + randomBytes(20).toString('hex')})).join('\n'));
+    const r = scanFiles([{path: 'calls.csv', text: 'tx,payer\n' + Array.from({length: 30}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n')}]);
+    assert.equal(r.blocked, false, JSON.stringify(r.findings[0]));
+  }
+  const many = 'tx,payer\n' + Array.from({length: 60}, () => `0x${randomBytes(32).toString('hex')},0x${randomBytes(20).toString('hex')}`).join('\n');
+  assert.equal(scanFiles([{path: 'calls.csv', text: many}], {maxDerive: 50}).blocked, true, 'more candidates than it checks: blocked, not half-checked');
 });
