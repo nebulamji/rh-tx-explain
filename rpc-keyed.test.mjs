@@ -56,4 +56,6 @@ test('a provider message that echoes only the key, or a query-string key, is red
   assert.equal(scrub('bad key QKEY0987654321zz'), 'bad key [keyed node]');
   assert.equal(scrub('failed ' + KEY_URL), 'failed [keyed node]');
   assert.equal(scrub('rh-mainnet v2 rpc'), 'rh-mainnet v2 rpc', 'short path parts are left alone');
+  setKeyed({RPC_KEYED: 'https://k3y0123456789abcdefg.rpc.example-provider.test/'});
+  assert.equal(scrub('unauthorized: k3y0123456789abcdefg'), 'unauthorized: [keyed node]', 'a key in the subdomain (shell P3)');
 });

@@ -63,12 +63,12 @@ export function setKeyed(env) {
   return KEYED;
 }
 export const keyed = () => KEYED;
-// what is redacted: each keyed URL whole, then any path segment or query value of 12+ characters in it (a provider's error
-// can echo the key alone, without the URL)
+// what is redacted: each keyed URL whole, then any host label, path segment, query value or userinfo of 12+ characters in it
+// (a provider's error can echo the key alone, and some put the key in the subdomain: shell's P3 on 05f3333)
 let SECRETS = [];
 const secretsOf = list => {
   const out = [];
-  for (const u of list) { out.push(u); try { const x = new URL(u); out.push(...x.pathname.split('/'), ...[...x.searchParams.values()], x.username, x.password); } catch {} }
+  for (const u of list) { out.push(u); try { const x = new URL(u); out.push(...x.hostname.split('.'), ...x.pathname.split('/'), ...[...x.searchParams.values()], x.username, x.password); } catch {} }
   return [...new Set(out.filter(t => t && t.length >= 12))].sort((a, b) => b.length - a.length);
 };
 export const scrub = text => SECRETS.reduce((t, k) => t.split(k).join('[keyed node]'), String(text ?? ''));
