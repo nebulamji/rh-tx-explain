@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {bucket, etOffset, decodeSwap, trade, price01, fold, interp, lookalike, trendRow, sides, ChartsLive, chartsRoute, BUDGET,
-  TOPIC, PM, USDG, WETH, JAZZ, JAZZ_POOL, WETH_POOL, PARTNERS} from './charts-live.mjs';
+  TOPIC, PM, USDG, WETH, JAZZ, JAZZ_POOL, WETH_POOL, PARTNERS, foldSwaps, knownMeta, JAZZ_POOL_INIT, BACKFILL_POOLS} from './charts-live.mjs';
 
 const w = v => (v < 0n ? (1n << 256n) + v : v).toString(16).padStart(64, '0');
 const data = (...xs) => '0x' + xs.map(x => w(BigInt(x))).join('');
@@ -992,4 +992,49 @@ test('review 68563f8 P2s: the tick never waits on naming or the Calls repair; th
   assert.equal(s.doo.catInflight.size, 3);
   assert.equal((await ask(14, '1.0.0.4')).status, 503, 'over the cap: busy at once');
   void pending;
+});
+
+test('foldSwaps (the box backfill, index 12-02): the same candles and trades ChartsLive builds from the chain; a load from it reads only after upToBlock', async () => {
+  const T0 = Date.UTC(2026, 11, 1, 6) / 1000, B0 = JAZZ_POOL_INIT, timeAt = b => T0 + (b - B0);   // one block a second: interpolation is exact
+  const logs = [];
+  for (let i = 0; i < 400; i++) {   // buys and sells over ~3 hours, prices drifting
+    const block = B0 + 10 + i * 27, buy = i % 3 !== 0, px = 1e-4 * (1 + 0.002 * Math.sin(i / 7) + i * 0.0005);
+    logs.push(v4log(JAZZ_POOL, (buy ? -1n : 1n) * 10n ** 18n * BigInt(100 + i), (buy ? 1n : -1n) * BigInt(Math.round(1e4 * (100 + i) * px * 100)), spFor(px, 18, 6), block, i % 2));
+  }
+  logs.forEach((l, i) => { l.transactionHash = '0x' + (i + 1).toString(16).padStart(64, '0'); });
+  const head = B0 + 10 + 400 * 27 + 5, upToBlock = head;
+  const v = foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), logs, {timeOf: l => timeAt(Number(BigInt(l.blockNumber))), upToBlock, firstBlock: BACKFILL_POOLS[JAZZ_POOL].firstBlock});
+  assert.equal(v.upToBlock, head); assert.equal(v.firstBlock, JAZZ_POOL_INIT); assert.equal(v.trades.length, 200); assert.ok(v.candles['1m'].length > 100);
+  // ChartsLive's own load of the same pool from the chain
+  const rpc = (logsOf, headB) => (m, p) => {
+    if (m === 'eth_blockNumber') return '0x' + headB.toString(16);
+    if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + timeAt(Number(BigInt(p[0]))).toString(16)};
+    if (m === 'eth_getLogs') { const a = Number(BigInt(p[0].fromBlock)), b = Number(BigInt(p[0].toBlock)); return p[0].address === PM ? logsOf.filter(l => { const n = Number(BigInt(l.blockNumber)); return n >= a && n <= b; }) : []; }
+    return null;
+  };
+  const h = harness({rpc: rpc(logs, head), dex: () => ({pairs: []})});
+  await h.doo.ready; await h.doo.track(JAZZ_POOL);
+  assert.deepEqual(h.doo.candles.get(JAZZ_POOL), v.candles, 'every timeframe, every candle');
+  assert.deepEqual(h.doo.trades.get(JAZZ_POOL), v.trades, 'the newest 200 trades');
+  // a load from the backfill: the chain is read only after upToBlock, and the result is the same history plus what came after
+  const later = [v4log(JAZZ_POOL, -(10n ** 21n), 123_456n, spFor(1.3e-4, 18, 6), head + 50, 0)];
+  later[0].transactionHash = '0x' + 'ff'.repeat(32);
+  const ranges = [];
+  const h2 = harness({rpc: (m, p) => { if (m === 'eth_getLogs' && p[0].address === PM) ranges.push(Number(BigInt(p[0].fromBlock))); return rpc([...logs, ...later], head + 100)(m, p); }, dex: () => ({pairs: []})});
+  h2.doo.env.USAGE = {get: async k => (k === 'charts:backfill:' + JAZZ_POOL ? JSON.parse(JSON.stringify(v)) : null)};
+  await h2.doo.ready; await h2.doo.track(JAZZ_POOL);
+  assert.ok(ranges.length && ranges.every(f => f > upToBlock), `only blocks after upToBlock are read: ${ranges}`);
+  assert.equal(h2.doo.trades.get(JAZZ_POOL).at(-1).tx, later[0].transactionHash); assert.equal(h2.doo.trades.get(JAZZ_POOL).length, 200);
+  // refusals: out of order, after upToBlock, no upToBlock
+  assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), [logs[1], logs[0]], {timeOf: () => T0, upToBlock}), /oldest first/);
+  assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), logs, {timeOf: () => T0, upToBlock: B0}), /after upToBlock/);
+  assert.throws(() => foldSwaps(JAZZ_POOL, knownMeta(JAZZ_POOL), logs, {timeOf: () => T0}), /upToBlock/);
+  // review b9c8792: no meta, or an ETH-quoted pool without ETH prices, refuses; a backfill claiming blocks far ahead is ignored
+  assert.throws(() => foldSwaps(JAZZ_POOL, null, logs, {timeOf: () => T0, upToBlock}), /meta/);
+  assert.throws(() => foldSwaps(WETH_POOL, {kind: 'v4', token0: JAZZ, token1: WETH, dec0: 18, dec1: 18, sym0: 'JAZZ', sym1: 'WETH'}, [], {timeOf: () => T0, upToBlock}), /ethUsdAt/);
+  const h3 = harness({rpc: rpc(logs, head), dex: () => ({pairs: []})});
+  h3.doo.env.USAGE = {get: async k => (k === 'charts:backfill:' + JAZZ_POOL ? {...JSON.parse(JSON.stringify(v)), upToBlock: head + 1_000_000} : null)};
+  await h3.doo.ready; await h3.doo.track(JAZZ_POOL);
+  assert.deepEqual(h3.doo.candles.get(JAZZ_POOL), v.candles, 'a backfill far ahead of the chain is ignored: the normal load builds the same history');
+  assert.ok(h3.doo.upTo.get(JAZZ_POOL) <= head, 'and the pool resumes from the real head, not the claimed one (live swaps are not dropped)');
 });
