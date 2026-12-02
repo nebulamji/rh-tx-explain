@@ -1,0 +1,396 @@
+{
+ "requestId": "0x1796189664194ebc9df3ae163a51112eed557ee27a1cf06abc0e76d3bbf5da58",
+ "steps": [
+  {
+   "id": "approve",
+   "action": "Confirm transaction in your wallet",
+   "description": "Sign an approval for USDC",
+   "kind": "transaction",
+   "items": [
+    {
+     "status": "incomplete",
+     "data": {
+      "from": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+      "to": "0x3600000000000000000000000000000000000000",
+      "data": "0x095ea7b30000000000000000000000004cd00e387622c35bddb9b4c962c136462338bc3100000000000000000000000000000000000000000000000000000000004c4b40",
+      "value": "0",
+      "chainId": 5042,
+      "gas": "73113",
+      "maxFeePerGas": "25190246786",
+      "maxPriorityFeePerGas": "3190246786"
+     }
+    }
+   ],
+   "requestId": "0x1796189664194ebc9df3ae163a51112eed557ee27a1cf06abc0e76d3bbf5da58"
+  },
+  {
+   "id": "deposit",
+   "action": "Confirm transaction in your wallet",
+   "description": "Depositing funds to the relayer to execute the swap for JAZZ",
+   "kind": "transaction",
+   "items": [
+    {
+     "status": "incomplete",
+     "data": {
+      "from": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+      "to": "0x4cD00E387622C35bDDB9b4c962C136462338BC31",
+      "data": "0xe801795200000000000000000000000059d45084f20f027448cfd61b986950e261e05a8c000000000000000000000000360000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004c4b40c471385318c27915c6b4fa6398b5f813446ece7612af07b236bf91d34c3b19bf",
+      "value": "0",
+      "chainId": 5042,
+      "gas": "78419",
+      "maxFeePerGas": "25190246786",
+      "maxPriorityFeePerGas": "3190246786"
+     },
+     "check": {
+      "endpoint": "/intents/status?requestId=0x1796189664194ebc9df3ae163a51112eed557ee27a1cf06abc0e76d3bbf5da58",
+      "method": "GET"
+     }
+    }
+   ],
+   "requestId": "0x1796189664194ebc9df3ae163a51112eed557ee27a1cf06abc0e76d3bbf5da58",
+   "depositAddress": ""
+  }
+ ],
+ "fees": {
+  "gas": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x0000000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin (Gas Currency)",
+    "decimals": 18,
+    "metadata": {}
+   },
+   "amount": "1975393962711334",
+   "amountFormatted": "0.001975393962711334",
+   "amountUsd": "0.001975",
+   "minimumAmount": "1975393962711334"
+  },
+  "relayer": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "59666",
+   "amountFormatted": "0.059666",
+   "amountUsd": "0.059656",
+   "minimumAmount": "59666"
+  },
+  "relayerGas": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "29665",
+   "amountFormatted": "0.029665",
+   "amountUsd": "0.029660",
+   "minimumAmount": "29665"
+  },
+  "relayerService": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "30001",
+   "amountFormatted": "0.030001",
+   "amountUsd": "0.029996",
+   "minimumAmount": "30001"
+  },
+  "app": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "0",
+   "amountFormatted": "0.0",
+   "amountUsd": "0",
+   "minimumAmount": "0"
+  },
+  "subsidized": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "0",
+   "amountFormatted": "0.0",
+   "amountUsd": "0",
+   "minimumAmount": "0"
+  }
+ },
+ "details": {
+  "operation": "swap",
+  "sender": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+  "recipient": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+  "currencyIn": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "5000000",
+   "amountFormatted": "5.0",
+   "amountUsd": "4.999165",
+   "minimumAmount": "5000000"
+  },
+  "currencyOut": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x1f243c6638a6becd787f326b240227687a3835bc",
+    "symbol": "JAZZ",
+    "name": "JAZZ",
+    "decimals": 18,
+    "metadata": {
+     "verified": false
+    }
+   },
+   "amount": "55298523045215176463243",
+   "amountFormatted": "55298.523045215176463243",
+   "amountUsd": "4.724854",
+   "minimumAmount": "54192552584310872933979"
+  },
+  "refundCurrency": {
+   "currency": {
+    "chainId": 5042,
+    "address": "0x3600000000000000000000000000000000000000",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+     "verified": true
+    }
+   },
+   "amount": "5000000",
+   "amountFormatted": "5.0",
+   "amountUsd": "4.999165",
+   "minimumAmount": "5000000"
+  },
+  "totalImpact": {
+   "usd": "-0.274311",
+   "percent": "-5.49"
+  },
+  "swapImpact": {
+   "usd": "-0.214655",
+   "percent": "-4.29"
+  },
+  "expandedPriceImpact": {
+   "swap": {
+    "usd": "-0.217154"
+   },
+   "execution": {
+    "usd": "-0.04966"
+   },
+   "relay": {
+    "usd": "-0.007498"
+   },
+   "app": {
+    "usd": "0"
+   },
+   "sponsored": {
+    "usd": "0"
+   }
+  },
+  "rate": "11059.704609043034",
+  "slippageTolerance": {
+   "total": "200",
+   "origin": {
+    "usd": "0.000000",
+    "value": "0",
+    "percent": "0.00"
+   },
+   "destination": {
+    "usd": "0.094025",
+    "value": "1105970460904303529264",
+    "percent": "1.99"
+   }
+  },
+  "timeEstimate": 1,
+  "userBalance": "0",
+  "isFixedRate": false,
+  "route": {
+   "origin": {
+    "inputCurrency": {
+     "currency": {
+      "chainId": 5042,
+      "address": "0x3600000000000000000000000000000000000000",
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "decimals": 6,
+      "metadata": {
+       "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+       "verified": true
+      }
+     },
+     "amount": "5000000",
+     "amountFormatted": "5.0",
+     "amountUsd": "4.999165",
+     "minimumAmount": "5000000"
+    },
+    "outputCurrency": {
+     "currency": {
+      "chainId": 5042,
+      "address": "0x3600000000000000000000000000000000000000",
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "decimals": 6,
+      "metadata": {
+       "logoURI": "https://assets.relay.link/icons/currencies/usdc.png",
+       "verified": true
+      }
+     },
+     "amount": "5000000",
+     "amountFormatted": "5.0",
+     "amountUsd": "4.999165",
+     "minimumAmount": "5000000"
+    },
+    "router": "relay"
+   },
+   "destination": {
+    "inputCurrency": {
+     "currency": {
+      "chainId": 4663,
+      "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+      "symbol": "USDG",
+      "name": "Global Dollar",
+      "decimals": 6,
+      "metadata": {
+       "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+       "verified": true
+      }
+     },
+     "amount": "4938906",
+     "amountFormatted": "4.938906",
+     "amountUsd": "4.938689",
+     "minimumAmount": "4938906"
+    },
+    "outputCurrency": {
+     "currency": {
+      "chainId": 4663,
+      "address": "0x1f243c6638a6becd787f326b240227687a3835bc",
+      "symbol": "JAZZ",
+      "name": "JAZZ",
+      "decimals": 18,
+      "metadata": {
+       "verified": false
+      }
+     },
+     "amount": "55298523045215176463243",
+     "amountFormatted": "55298.523045215176463243",
+     "amountUsd": "4.724854",
+     "minimumAmount": "54192552584310872933979"
+    },
+    "router": "0x"
+   }
+  }
+ },
+ "protocol": {
+  "v2": {
+   "orderId": "0xc471385318c27915c6b4fa6398b5f813446ece7612af07b236bf91d34c3b19bf",
+   "hubType": "onchain",
+   "orderData": {
+    "version": "v1",
+    "solverChainId": "base",
+    "solver": "0xf70da97812cb96acdf810712aa562db8dfa3dbef",
+    "salt": "0x0d69c05f3aa2eae28b3db8c5c8e534005cda560509102debf7827c7d64b9d186",
+    "inputs": [
+     {
+      "payment": {
+       "chainId": "arc",
+       "currency": "0x3600000000000000000000000000000000000000",
+       "amount": "5000000",
+       "weight": "1"
+      },
+      "refunds": [
+       {
+        "chainId": "arc",
+        "recipient": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+        "currency": "0x3600000000000000000000000000000000000000",
+        "minimumAmount": "0",
+        "deadline": 1796794464,
+        "extraData": "0x0000000000000000000000000729e2a4716d9f7dd17858d5d504426d228697f7"
+       },
+       {
+        "chainId": "robinhood",
+        "recipient": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+        "currency": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+        "minimumAmount": "0",
+        "deadline": 1796794464,
+        "extraData": "0x0000000000000000000000000729e2a4716d9f7dd17858d5d504426d228697f7"
+       }
+      ]
+     }
+    ],
+    "output": {
+     "chainId": "robinhood",
+     "payments": [
+      {
+       "recipient": "0x59d45084f20f027448cfd61b986950e261e05a8c",
+       "currency": "0x1f243c6638a6becd787f326b240227687a3835bc",
+       "minimumAmount": "54192552584310872933979",
+       "expectedAmount": "55298523045215176463243"
+      }
+     ],
+     "calls": [],
+     "deadline": 1796794464,
+     "extraData": "0x0000000000000000000000000729e2a4716d9f7dd17858d5d504426d228697f7"
+    },
+    "fees": []
+   },
+   "paymentDetails": {
+    "chainId": "arc",
+    "depository": "0x4cD00E387622C35bDDB9b4c962C136462338BC31",
+    "currency": "0x3600000000000000000000000000000000000000",
+    "amount": "5000000"
+   }
+  }
+ },
+ "deprecation": {
+  "message": "POST /quote is deprecated. Migrate to POST /quote/v3 with an API key or access token. Relay reduces the POST /quote rate limit in stages from January 9, 2027. Relay retires POST /quote on February 23, 2027.",
+  "deprecatedAt": "2026-11-25T00:00:00Z",
+  "migrationGuide": "https://docs.relay.link/references/api/api_guides/migrating-to-quote-v3",
+  "throttledFrom": "2027-01-09T00:00:00Z",
+  "sunsetAt": "2027-02-23T00:00:00Z",
+  "successor": "https://api.relay.link/quote/v3"
+ }
+}

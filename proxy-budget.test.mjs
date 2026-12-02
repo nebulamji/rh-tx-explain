@@ -113,8 +113,8 @@ test('the receipt book: a short v1 answer is used but never kept; a v2 gap reads
   globalThis.caches = {default: {match: async r => (edge.has(r.url) ? new Response(edge.get(r.url)) : undefined), put: async (r, res) => { edge.set(r.url, await res.text()); }}};
   try {
     const a = await bookRows();
-    assert.equal(a.filter(r => r.book === V1).length, 10, 'the short v1 answer is served');
-    assert.ok(!edge.has('https://book.cache/v1'), 'but never kept at the edge');
+    assert.deepEqual(a.partial, ['receipt book v1 (rows 1-242)'], 'a short v1 answer is marked partial (shell 08dc1ae P2)');
+    assert.ok(!edge.has('https://book.cache/v1'), 'and never kept at the edge');
     v1Short = false;
     const b = await bookRows();
     assert.equal(b.filter(r => r.book === V1).length, 242, 'the next read gets the whole v1, and keeps it');
@@ -122,14 +122,14 @@ test('the receipt book: a short v1 answer is used but never kept; a v2 gap reads
     // A v2 gap (the node skipped row 2 this time): v2 is read again from its first block, never kept with a hole.
     bookCacheReset(); edge.delete('https://book.cache/v2'); v2Drop = 2;
     const c = await bookRows();
-    assert.ok(!edge.has('https://book.cache/v2'), 'a v2 with a gap is never kept');
+    assert.deepEqual(c.partial, ['receipt book v2 (a gap)'], 'a v2 gap the re-read did not close is marked partial');
+    assert.ok(!edge.has('https://book.cache/v2'), 'and never kept');
     v2Drop = 0;
     const d = await bookRows();
     assert.deepEqual(d.filter(r => r.book === V2).map(r => r.seq), [1, 2, 3], 'the gap closes on the next read');
     // Copies: one caller writing onto its rows doesn't reach another's.
     const [e1, e2] = await Promise.all([bookRows(), bookRows()]);
     e1[0].hash = 'x'; assert.equal(e2[0].hash, undefined);
-    void c;
     // A read that never settles (its request cancelled) is replaced after BOOK_INFLIGHT_MAX_MS.
     bookCacheReset(); hang = true;
     const stuck = bookRows(); void stuck.catch(() => {});
@@ -182,14 +182,107 @@ test('review 997f30e P2-A: a v2 gap re-read in the same request as a v1 read kee
     const f = c.params[0], a = Number(BigInt(f.fromBlock)), b = Number(BigInt(f.toBlock)), inR = l => Number(BigInt(l.blockNumber)) >= a && Number(BigInt(l.blockNumber)) <= b;
     return {jsonrpc: '2.0', id: c.id, result: (f.address === V1 ? (hideV1 ? [] : v1All) : v2).filter(inR)};
   })));
-  const hadCaches = 'caches' in globalThis; globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  const edge = new Map(), hadCaches = 'caches' in globalThis;
+  globalThis.caches = {default: {match: async r => (edge.has(r.url) ? new Response(edge.get(r.url)) : undefined), put: async (r, res) => { edge.set(r.url, await res.text()); }}};
   try {
-    // A cold isolate whose v1 edge copy expired: the warm read gets a short v1 (never kept) and keeps v2 (1, 2).
-    bookCacheReset(); hideV1 = true; await bookRows(); hideV1 = false;
-    // Next read: v1 is read in this request, and v2's new blocks show row 4 without row 3, a gap that re-reads v2.
+    await bookRows();   // a whole read: v1 and v2 kept in memory and at the edge
+    // A cold isolate whose v1 edge copy expired (7 days) while v2's is fresh: v1 is read in this request, v2 comes from
+    // the edge, and its new blocks show row 4 without row 3: a gap that re-reads v2 in the same request.
+    bookCacheReset(); edge.delete('https://book.cache/v1');
     head += 2000; v2.push(logAt(V2, 4, head - 100));
+    assert.deepEqual((await bookRows()).partial, ['receipt book v2 (a gap)'], 'the gap is marked, and v1 is whole (not "v1 unread")');
+    v2.push(logAt(V2, 3, head - 50));
+    bookCacheReset(); edge.delete('https://book.cache/v1');
     const rows = await bookRows();
     assert.equal(rows.filter(r => r.book === V1).length, 242, 'rows 1-242 survive the gap re-read');
-    assert.deepEqual(rows.filter(r => r.book === V2).map(r => r.seq), [1, 2, 4], 'the gap is served, never kept');
+    assert.deepEqual(rows.filter(r => r.book === V2).map(r => r.seq), [1, 2, 3, 4]);
+  } finally { if (!hadCaches) delete globalThis.caches; }
+});
+
+test('review 08dc1ae: a short rest is waited out, not refused; a 4xx neither rests nor resets; the gated fetcher counts a batch; poison never splits over a refusal', async () => {
+  const {proxyFetch, gated, proxyBusy} = await import('./read-proxy.mjs');
+  // a rest with less than the allowed wait left: waited out, then sent
+  globalThis.fetch = async (u, init) => ok(init.body);
+  proxyBusy();   // 10 s rest
+  const t0 = Date.now();
+  await assert.rejects(proxyFetch(READ_PROXY, {method: 'POST', body: '[]'}, {maxWaitMs: 2000}), /resting/, 'a 10 s rest is more than a 2 s wait: refused');
+  proxyStateReset();
+  const saved = {...PROXY_BUDGET}; Object.assign(PROXY_BUDGET, {coolMs: 300});
+  try {
+    proxyBusy();   // 0.3 s rest
+    const r = await proxyFetch(READ_PROXY, {method: 'POST', body: JSON.stringify([{jsonrpc: '2.0', id: 0, method: 'eth_blockNumber', params: []}])}, {maxWaitMs: 2000});
+    assert.equal(r.status, 200); assert.ok(Date.now() - t0 >= 250, 'it waited the rest out');
+  } finally { Object.assign(PROXY_BUDGET, saved); }
+  // a 4xx: no rest, and the doubling isn't reset
+  proxyStateReset(); proxyBusy(); proxyStateReset();
+  globalThis.fetch = async () => new Response('bad', {status: 400});
+  await proxyFetch(READ_PROXY, {method: 'POST', body: '[]'});
+  assert.equal(proxyStats().coolUntil, 0, 'a 400 does not put the proxy to rest');
+  // the gated fetcher counts the batch's calls and passes other URLs through untouched
+  proxyStateReset(); Object.assign(PROXY_BUDGET, {burst: 3});
+  try {
+    let hits = 0; const f = gated(async (u, init) => { hits++; return ok(init.body); });
+    const body = JSON.stringify(Array.from({length: 3}, (_, id) => ({jsonrpc: '2.0', id, method: 'eth_blockNumber', params: []})));
+    await f(READ_PROXY, {method: 'POST', body});
+    assert.ok(proxyStats().tokens < 1, 'the batch of 3 used the burst of 3');
+    await f(OFF, {method: 'POST', body}); assert.equal(hits, 2);
+  } finally { Object.assign(PROXY_BUDGET, saved); }
+  // poison: a refusal never splits a batch into single calls
+  proxyStateReset(); proxyBusy(); Object.assign(PROXY_BUDGET, {coolMs: 60_000}); proxyBusy();
+  const {readChain} = await import('./poison.mjs').then(m => ({readChain: m.readChain ?? null}));
+  if (readChain) {
+    let sent = 0; globalThis.fetch = async u => { sent++; return busy(); };
+    globalThis.NJC_RPC_BACKOFF_MS = 1;
+    await assert.rejects(readChain(Array.from({length: 8}, () => ['eth_blockNumber', []])), /nothing was charged/);
+    assert.ok(sent <= 3, `${sent} requests (a split would send many more)`);
+    delete globalThis.NJC_RPC_BACKOFF_MS;
+  }
+  Object.assign(PROXY_BUDGET, saved);
+});
+
+test('shell 08dc1ae P2: a partial book never publishes a head (/book.json 503), and a Cat record over it is marked partial (a paid read releases payment)', async () => {
+  const worker = (await import('./worker.mjs')).default;
+  const {incompleteRead} = await import('./paid-complete.mjs');
+  globalThis.fetch = async (u, init) => {
+    const b = String(init?.body || '');
+    if (!b.startsWith('[') && !b.startsWith('{')) return new Response('{}', {status: 404});
+    const one = c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_blockNumber' ? '0x' + (127_000_000).toString(16) : c.method === 'eth_getLogs' ? [] : '0x' + '0'.repeat(63) + '1'});
+    const j = JSON.parse(b); return new Response(JSON.stringify(Array.isArray(j) ? j.map(one) : one(j)));
+  };
+  const hadCaches = 'caches' in globalThis; globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  try {
+    const r = await worker.fetch(new Request('https://x.test/book.json'), {}, {waitUntil: () => {}});
+    assert.equal(r.status, 503); assert.match((await r.json()).error, /did not come back whole/);
+    const rows = await bookRows();
+    assert.ok(rows.partial?.length, 'an empty v1 answer is partial');
+    assert.ok(incompleteRead({partial: rows.partial}), 'and incomplete for a paid read');
+  } finally { if (!hadCaches) delete globalThis.caches; }
+});
+
+test('shell b414c5e P3-3: the newest-rows read failing while an older v2 is held serves the held rows marked partial', async () => {
+  const RECORDED = '0xbb9cdf5ef8abf299ead3bf12616f79df4289c01d584304606963869555ea20cf', V1 = '0x1fa93616bf71263559faf09ced9ba77574555213', V2 = '0x9a0ddf018d9b00bafb570984ae7aa4875e019faa';
+  const w = v => BigInt(v).toString(16).padStart(64, '0');
+  const label = 'Cat #1 · test', hex = Buffer.from(label).toString('hex');
+  const logAt = (book, seq, block) => ({address: book, topics: [RECORDED, '0x' + w(seq), '0x' + w('0x' + '11'.repeat(20)), '0x' + w('0x' + '22'.repeat(20))],
+    data: '0x' + w(1_000_000) + w(4663) + w('0x' + 'aa'.repeat(32)) + w('0x' + 'bb'.repeat(32)) + w(160) + w(label.length) + hex.padEnd(64, '0'), transactionHash: '0x' + w(seq * 1000 + block), blockNumber: '0x' + block.toString(16), logIndex: '0x0'});
+  const head = 127_000_000, chainLogs = [...Array.from({length: 242}, (_, i) => logAt(V1, i + 1, 116_400_000 + i * 1000)), logAt(V2, 1, 122_400_000), logAt(V2, 2, 126_999_900)];
+  let v2Fails = false;
+  globalThis.fetch = async (u, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(JSON.stringify(body.map(c => {
+      if (c.method === 'eth_blockNumber') return {jsonrpc: '2.0', id: c.id, result: '0x' + head.toString(16)};
+      const f = c.params[0], a = Number(BigInt(f.fromBlock)), b = Number(BigInt(f.toBlock));
+      if (v2Fails && f.address === V2) return {jsonrpc: '2.0', id: c.id, error: {code: 3, message: 'execution reverted'}};   // a revert is the call's own answer (null); any other error throws
+      return {jsonrpc: '2.0', id: c.id, result: chainLogs.filter(l => l.address === f.address && Number(BigInt(l.blockNumber)) >= a && Number(BigInt(l.blockNumber)) <= b)};
+    })));
+  };
+  const hadCaches = 'caches' in globalThis; globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  try {
+    const whole = await bookRows();
+    assert.equal(whole.length, 244); assert.equal(whole.partial, undefined, 'the first read is whole');
+    v2Fails = true;
+    const held = await bookRows();
+    assert.equal(held.length, 244, 'the held rows are still served');
+    assert.ok(held.partial?.some(m => /newest/.test(m)), `marked partial: ${JSON.stringify(held.partial)}`);
   } finally { if (!hadCaches) delete globalThis.caches; }
 });

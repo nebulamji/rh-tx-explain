@@ -1,6 +1,7 @@
 // perps-live.mjs, offline: fake viewer sockets, a fake upstream, manual timers, a stubbed Hyperliquid /info.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {clientOf} from './charts-live.mjs';
 import {PerpsLive, route, upstreamOf, keyOf, LIMITS} from './perps-live.mjs';
 
 class Sock { constructor() { this.sent = []; this.l = {}; this.closed = false; }
@@ -52,13 +53,16 @@ test('one upstream socket, one subscription per (feed, coin) however many viewer
 });
 
 test('a viewer may ask only for live perps, at most 4 coins and 8 feeds; a new ask replaces the old one', async () => {
-  const {hub, viewer, ask} = setup();
+  const {hub, viewer, ask, tick} = setup();
   const a = viewer();
   await ask(a, [{coin: 'OLD', feeds: ['book']}, {coin: 'NOPE', feeds: ['book']}]);
   assert.equal(a.sent.filter(m => m.type === 'error').length, 2, 'a delisted perp and an unknown coin are refused');
   await ask(a, ['BTC', 'ETH', 'HYPE', 'SOL', 'DOGE'].map(coin => ({coin, feeds: ['book', 'trades']})));
   const sub = a.sent.filter(m => m.type === 'subscribed').at(-1);
   assert.equal(sub.feeds.length, LIMITS.feeds); assert.ok(new Set(sub.feeds.map(f => f.coin)).size <= LIMITS.coins);
+  await ask(a, [{coin: 'BTC', feeds: ['funding']}]);
+  assert.equal(a.sent.filter(m => m.type === 'subscribed').at(-1).full, 1, 'a 9th new upstream subscription from one address in a minute is refused (shell 12:29)');
+  tick(60_000);
   await ask(a, [{coin: 'BTC', feeds: ['funding']}]);
   assert.deepEqual(a.sent.filter(m => m.type === 'subscribed').at(-1).feeds, [{feed: 'funding', coin: 'BTC'}]);
   assert.deepEqual([...hub.wanted.keys()], [keyOf('funding', 'BTC')], 'the old feeds were released upstream');
@@ -115,4 +119,66 @@ test('worker: /perps/live and /perps/candles are dark until PERPS_LIVE = on, the
   const names = []; const hub = {idFromName: n => { names.push(n); return n; }, get: () => ({fetch: async req => new Response(JSON.stringify({via: new URL(req.url).pathname}))})};
   const r = await worker.fetch(new Request('https://x.example/perps/candles?coin=BTC&interval=1h'), {PERPS_LIVE: 'on', PERPS_HUB: hub}, {waitUntil() {}});
   assert.deepEqual(await r.json(), {via: '/perps/candles'}); assert.deepEqual(names, ['hl']);
+});
+
+// review-2 12:28 P2 and shell 12:29: no request shape turns into a Hyperliquid call per viewer.
+const MANY = {universe: ['BTC', 'ETH', 'HYPE', ...Array.from({length: 30}, (_, i) => 'C' + i)].map(name => ({name}))};
+const candleHub = () => {
+  const asked = [];
+  const fetchImpl = async (u, i) => { const b = JSON.parse(i.body); if (b.type === 'meta') return new Response(JSON.stringify(MANY));
+    asked.push(`${b.req.coin}|${b.req.interval}`); assert.ok(i.signal, 'every Hyperliquid read has a timeout');
+    return new Response(JSON.stringify(Array.from({length: 600}, (_, t) => ({t, o: '1', c: '1', h: '1', l: '1', v: '1'})))); };
+  const h = setup({fetchImpl});
+  const get = (q, ip = '1.1.1.1') => h.hub.fetch(new Request('https://x/perps/candles?' + q, {headers: {'cf-connecting-ip': ip}}));
+  return {...h, asked, get};
+};
+
+test('candles: one read per (coin, interval) shared by every limit and every parallel asker, sliced to the limit', async () => {
+  const {asked, get, tick} = candleHub();
+  for (let n = 1; n <= 100; n++) await get(`coin=BTC&interval=1m&limit=${n}`, '9.9.9.' + (n % 250));
+  assert.deepEqual(asked, ['BTC|1m'], 'review-2\'s probe: 100 limits in 10 s, one upstream read (was 100)');
+  const r = await (await get('coin=BTC&interval=1m&limit=3')).json();
+  assert.deepEqual(r.candles.map(c => c.t), [597, 598, 599]); assert.equal(typeof r.ageMs, 'number');
+  assert.equal((await (await get('coin=BTC&interval=1m&limit=900')).json()).candles.length, 500, 'at most 500');
+  tick(10_000);
+  await Promise.all(Array.from({length: 20}, (_, i) => get(`coin=BTC&interval=1m&limit=${i + 1}`, '8.8.8.' + i)));
+  assert.deepEqual(asked, ['BTC|1m', 'BTC|1m'], '20 parallel askers after the cache ends share one read');
+});
+
+test('candles: an address reads upstream at most 8 times a minute (IPv6 per /64); over it, the last copy is served stale', async () => {
+  const {asked, get, tick} = candleHub();
+  for (let i = 0; i < 8; i++) assert.equal((await get(`coin=C${i}&interval=1h`, '2001:db8:1:2::' + i)).status, 200);
+  const r = await get('coin=C8&interval=1h', '2001:db8:1:2:ffff::9');
+  assert.equal(r.status, 503, 'the same /64 shares one budget'); assert.equal(asked.length, 8);
+  assert.equal((await get('coin=C8&interval=1h', '2001:db8:1:3::1')).status, 200, 'another /64 has its own');
+  tick(10_000);
+  const stale = await (await get('coin=C0&interval=1h', '2001:db8:1:2::1')).json();
+  assert.equal(stale.stale, true, 'a copy past 10 s, over budget: served, marked stale'); assert.equal(asked.length, 9);
+  tick(60_000);
+  assert.equal((await get('coin=C8&interval=1h', '2001:db8:1:2::1')).status, 200, 'a minute later the budget is back');
+});
+
+test('candles: 30 upstream reads a minute in all, the last 10 kept for BTC, ETH and HYPE', async () => {
+  const {asked, get} = candleHub();
+  for (let i = 0; i < 20; i++) assert.equal((await get(`coin=C${i}&interval=1h`, '7.7.7.' + i)).status, 200);
+  assert.equal((await get('coin=C20&interval=1h', '7.7.8.1')).status, 503, 'other coins stop at 20');
+  for (const [i, iv] of ['1m', '5m', '15m', '1h', '4h', '1d', '1m', '5m', '15m', '1h'].entries()) {
+    const coin = i < 6 ? 'BTC' : 'ETH';
+    assert.equal((await get(`coin=${coin}&interval=${iv}`, '6.6.6.' + i)).status, 200, `${coin} ${iv}`);
+  }
+  assert.equal((await get('coin=HYPE&interval=1h', '6.6.7.1')).status, 503, '30 in all'); assert.equal(asked.length, 30);
+});
+
+test('socket: 12 of the 60 upstream subscriptions are kept for the default coins; one /64 is one address', async () => {
+  const {hub, viewer, ask} = setup({fetchImpl: async () => new Response(JSON.stringify(MANY))});
+  const feeds = ['book', 'trades', 'funding', 'candle:1m'];
+  for (let v = 0; v < 6; v++) await ask(viewer('5.5.5.' + v), [0, 1].map(j => ({coin: 'C' + (v * 2 + j), feeds})));
+  assert.equal(hub.wanted.size, 48);
+  const late = viewer('5.5.6.1'); await ask(late, [{coin: 'C20', feeds: ['book']}]);
+  assert.equal(late.sent.filter(m => m.type === 'subscribed').at(-1).full, 1, 'other coins stop at 48');
+  await ask(late, [{coin: 'BTC', feeds: ['book']}]);
+  assert.deepEqual(late.sent.filter(m => m.type === 'subscribed').at(-1).feeds, [{feed: 'book', coin: 'BTC'}], 'a default coin still gets in');
+  for (let i = 0; i < 4; i++) { assert.equal(hub.admit(clientOf('2001:db8:9:9::' + i)), null); viewer(clientOf('2001:db8:9:9::' + i)); }
+  assert.equal(hub.admit(clientOf('2001:db8:9:9:ffff::1')).status, 429, 'a fifth socket from the same /64');
+  assert.equal(hub.admit(clientOf('2001:db8:9:a::1')), null, 'the next /64 is another address');
 });

@@ -20,7 +20,8 @@ import {catMode, CAT_MODE_TOOL, SITE as MODE_SITE} from './cat-mode.mjs';
 import {phraseFor, withPhrase} from './find-phrases.mjs';
 import {raetoGateway} from './raeto-gateway.mjs';
 import {jazzBuyFromBase} from './base-buy.mjs';
-import {jazzFromAnywhere, baseWalletCheck, creatorTaxNote, jsonRpc, BASE_RPCS, EVM_ORIGINS} from './jazz-anywhere.mjs';
+import {jazzFromAnywhere, jazzTwoStepFrom, baseWalletCheck, creatorTaxNote, jsonRpc, BASE_RPCS, EVM_ORIGINS} from './jazz-anywhere.mjs';
+import {btcFromRobinhood, BTC_TOOL} from './btc-buy.mjs';
 import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs';
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJazzUsdg, parseETH as parseJazzEth} from './jazz-buy.mjs';
@@ -150,7 +151,7 @@ import {paymentRequiredV2, railsText, mcpChallenge, syncChallengeText, settlemen
 import {bodyAccepts, v2Order} from './x402-order.mjs';
 import {isShortReason, shortfallOf, shortNext} from './payment-shortfall.mjs';
 import PRIORS_TRAIL from './trails/0xedbf91223639800bcd5756815caf908df3b890be.json' with {type: 'json'};
-import {brainStatus, setBrain, computeLog} from './brain.mjs';
+import {brainStatus, setBrain, computeLog, brainThink, liveSignIn} from './brain.mjs';
 import {mothConnect, mothDisconnect, mothRead, mothSweep} from './moth.mjs';
 const TRAILS = {'0xedbf91223639800bcd5756815caf908df3b890be': PRIORS_TRAIL}; // heavy coins, read once
 // Robinhood Chain transaction explainer: give it a transaction hash, get a short plain-language summary of what happened.
@@ -1201,6 +1202,7 @@ export async function bookRows() {
   // Each caller gets its own copies (review 0ccc51a P2-2: chained() writes onto rows).
   const rows = await bookMem.inflight, out = rows.map(r => ({...r}));
   out.ignoredV1Rows = rows.ignoredV1Rows;
+  if (rows.partial) out.partial = [...rows.partial];
   return out;
 }
 async function bookRowsRead() {
@@ -1234,12 +1236,19 @@ async function bookRowsRead() {
   let logs2 = r.tail ? merge(v2, r.tail) : null;
   // A gap: v2 again from the start. Only the tail and head are taken from the re-read; the first read's v1 is kept (review 997f30e P2-A).
   if (logs2 && !v2Whole(logs2) && v2) { const again = await read(false, BOOK_FROM); r = {...r, tail: again.tail, nodeHead: again.nodeHead}; logs2 = r.tail ? merge(null, r.tail) : null; }
-  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else v1 = k; }   // short: used now, never kept
+  // A book with missing rows is marked partial and never kept (shell 08dc1ae P2): every caller carries the mark, so a paid
+  // read releases its payment (incompleteRead), a budgeted record answers 202, nothing caches it, and /book never publishes a
+  // head from it. A short v1 or a v2 gap the full re-read didn't close, or a book that didn't answer at all.
+  const missing = [];
+  if (!v1 && r.p1) { const k = r.p1.map(keepLog); if (v1Whole(k)) { v1 = k; bookMem.v1 = v1; await edgePut(BOOK_KEYS.v1, {logs: v1}, 7 * 86400); } else { v1 = k; missing.push('receipt book v1 (rows 1-242)'); } }
+  if (!v1) missing.push('receipt book v1');
   if (logs2 && v2Whole(logs2)) {
     v2 = {logs: logs2, upTo: Math.max(v2?.upTo ?? BOOK_FROM - 1, r.nodeHead - BOOK_REREAD)};
     bookMem.v2 = v2;
     if (Date.now() - bookMem.v2PutAt >= BOOK_V2_PUT_MS) { bookMem.v2PutAt = Date.now(); await edgePut(BOOK_KEYS.v2, v2, 86400); }
-  } else if (logs2) v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1};   // a gap that a full read didn't close: served now, never kept
+  } else if (logs2) { v2 = {logs: logs2, upTo: v2?.upTo ?? BOOK_FROM - 1}; missing.push('receipt book v2 (a gap)'); }
+  if (!logs2 && !v2) missing.push('receipt book v2');
+  if (!logs2 && v2) missing.push('receipt book v2 (newest rows)');   // the tail read failed: the held rows are served, marked (shell b414c5e P3-3)
 
   const parse = (l, book) => {
     const d = l.data.slice(2), w = i => d.slice(i * 64, i * 64 + 64), off = parseInt(w(4), 16) * 2, len = parseInt(d.slice(off, off + 64), 16) * 2, seq = parseInt(l.topics[1], 16);
@@ -1249,6 +1258,7 @@ async function bookRowsRead() {
   const old = (v1 || []).map(l => parse(l, BOOK_V1)), ignored = old.filter(r => r.seq > BOOK_V1_LAST).length;
   const rows = [...old.filter(r => r.seq <= BOOK_V1_LAST), ...(v2?.logs || []).map(l => parse(l, BOOK))].sort((a, b) => a.n - b.n);
   rows.ignoredV1Rows = ignored;
+  if (missing.length) rows.partial = missing;
   return rows;
 }
 // Each row is hashed with the one before it, so the whole book folds into one head: change any row and every hash after it
@@ -1281,7 +1291,9 @@ async function cityLedger() {
   return {kind: 'related-party', wallets: name, note: 'Payments between New Jazz City and its own wallets and house Cats. Disclosed; never counted as outside income.', rows};
 }
 async function bookPage(url) {
-  const rows = await bookRows(), total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
+  const rows = await bookRows();
+  if (rows.partial) return json({error: `The receipt book did not come back whole (${rows.partial.join(', ')}); no head is published from part of it. Try again in a moment.`}, 503);
+  const total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
   const chains = Object.fromEntries([...new Set(rows.map(r => r.chainId))].map(c => [c, rows.filter(r => r.chainId === c).length]));
   if (url.pathname.endsWith('.json')) return json({name: 'Jazz receipt chain', contract: BOOK, book: BOOK, chainId: CHAIN_ID, receipts: rows.length, head, chains, total, buyers,
     books: [{version: 1, address: BOOK_V1, rows: `1-${BOOK_V1_LAST}`, status: `closed at row ${BOOK_V1_LAST} (11-24: its fixed writer key was retired); later rows there are not ours`, ignoredRows: rows.ignoredV1Rows},
@@ -1295,7 +1307,8 @@ async function bookPage(url) {
 }
 // A Cat's own page: its wallet, its holder, what it sells and its paid jobs from the Book.
 // Rows written before per-Cat sellers existed were all Cat #1's; later rows name their Cat in the label ("Cat #N · …").
-const catRows = async n => (await bookRows()).filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
+const catRows = async n => { const all = await bookRows(), out = all.filter(r => n === '1' ? !/^Cat #\d+ ·/.test(r.label) || r.label.startsWith('Cat #1 ·') : r.label.startsWith(`Cat #${n} ·`));
+  if (all.partial) out.partial = all.partial; return out; };   // a partial book's mark goes with the Cat's rows
 async function catPage(n, url) {
   const namedP = officialNameOf(n), wallet = await catWallet(n), holder = await catHolderEOA(n).catch(() => null);
   const [bal] = await rpcBatch([['eth_call', [{to: USDG, data: '0x70a08231' + wallet.slice(2).padStart(64, '0')}, 'latest']]]);
@@ -1326,7 +1339,9 @@ async function datedRows(rows) {
   if (!blocks.length) return rows;
   const got = await rpcBatch(blocks.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
   const at = new Map(blocks.map((b, i) => [b, got?.[i]?.timestamp ? new Date(Number(BigInt(got[i].timestamp)) * 1000).toISOString() : null]));
-  return rows.map(r => ({...r, at: at.get(r.block) ?? null}));
+  const out = rows.map(r => ({...r, at: at.get(r.block) ?? null}));
+  if (rows.partial) out.partial = rows.partial;
+  return out;
 }
 // GET /cat/N/place (journey 11-28: the map needs a cheap read; a full record takes 8-52 s): D1 only, no chain reads, cached 60 s.
 // The same lastPlaceOf as the record's lastPlace, over the D1 sources (recorded wallet actions, Orbio compute, Texel works,
@@ -1480,10 +1495,11 @@ async function recordParts(n, env) {
     return {...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
-    const value = build(r, title), income = r[1], cityJobs = r[3];
-    Object.defineProperty(value, 'whole', {value: r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
+    const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
+    if (bookPartial) value.partial = [...(Array.isArray(value.partial) ? value.partial : []), ...bookPartial];   // incomplete: a paid read releases payment
+    Object.defineProperty(value, 'whole', {value: !bookPartial && r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable ? 300000 : 60000}); // a read with a failed source is retried sooner
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial ? 300000 : 60000}); // a read with a failed source is retried sooner
     return value;
   });
   return {rest, title: titleP, build, full};
@@ -2272,7 +2288,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON)); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -2384,8 +2400,8 @@ const CONTROL_TOOL = {name: 'who_controls_agent', title: 'Who controls an ERC-80
 const QHOOKS_MCP = 'https://qhooks.com/mcp?ref=newjazzcity';
 // $JAZZ, once live (JAZZ_TOKEN): an unsigned buy through QHooks for the caller's own wallet, New Jazz City as referrer.
 let JAZZ_TOKEN = null;
-const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Plain connections get unsigned transactions. The one-step Base USDC spending authorization requires action opt-in. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. On Robinhood Chain: $JAZZ has graduated from its launch curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer; when QHooks has no plan, it buys directly on $JAZZ\'s own Uniswap v4 pool through Uniswap\'s published contracts (usdg: USDG in; eth: ETH to USDG to $JAZZ in one transaction), with the minimum output from a live quote and the pool\'s fee said in plain words. From Base, Ethereum, Arbitrum, BNB Chain or Solana in one step, through Relay: pass from "base", "ethereum" or "arbitrum" with usdc (one signature, a USDC authorization your agent submits to Relay) or eth (one transaction), from "bnb" with bnb (one transaction), or from "solana" with usdc or sol (one Solana transaction; pass recipient, your 0x wallet on chain 4663). Relay fills it and $JAZZ arrives on chain 4663. Each plan shows the quote, Relay\'s fee, the price impact, the minimum you receive and the $JAZZ creator tax as read live for that plan (already inside the amounts; the plan says if the read failed). Every step is checked against the contracts Relay publishes. steps 2 from Base keeps the two-transaction USDC path (approve + deposit). Unsigned only: New Jazz City never holds funds or keys; your wallet checks, simulates and signs.',
-  inputSchema: {type: 'object', properties: {from: {type: 'string', enum: ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'solana'], description: 'where you pay from (default robinhood)'}, bnb: {type: 'string', description: 'from bnb: BNB to spend, e.g. "0.01"'}, eth: {type: 'string', description: 'ETH to spend, e.g. "0.01" (on Robinhood Chain, or on Base, Ethereum or Arbitrum with that from)'}, usdg: {type: 'string', description: 'or a USDG amount, e.g. "5". Through QHooks its value is spent in ETH at the live price; on the direct route (when QHooks has no plan) the USDG itself is spent. Check inputCurrency in the plan before signing.'}, usdc: {type: 'string', description: 'from base, ethereum, arbitrum or solana: USDC to spend, e.g. "5" (1-5000)'}, sol: {type: 'string', description: 'from solana: SOL to spend, e.g. "0.05"'}, recipient: {type: 'string', description: 'where $JAZZ lands on chain 4663: a 0x address (required from solana; default from base: trader)'}, trader: {type: 'string', description: 'the wallet that will sign (a Solana address from solana)'}, steps: {type: 'integer', enum: [1, 2], description: 'from Base with USDC: 1 (spending authorization, action opt-in) or 2 (unsigned approve + deposit, default on plain MCP)'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
+const BUY_JAZZ = {name: 'buy_jazz', title: 'Buy $JAZZ, the coin of the work layer (unsigned plan)', description: 'Free. Plain connections get unsigned transactions. The one-step Base USDC spending authorization requires action opt-in. An unsigned plan to buy official $JAZZ on chain 4663 for your own wallet to sign. On Robinhood Chain: $JAZZ has graduated from its launch curve, so the plan buys on its live pool through QHooks with native ETH (pass eth, or usdg to spend its ETH value at the live price), with the minimum output in the calldata and New Jazz City named as the referrer; when QHooks has no plan, it buys directly on $JAZZ\'s own Uniswap v4 pool through Uniswap\'s published contracts (usdg: USDG in; eth: ETH to USDG to $JAZZ in one transaction), with the minimum output from a live quote and the pool\'s fee said in plain words. From Elysium or Arc with usdc: two transactions (an exact USDC approval to Relay\'s depository, then its deposit), every step and the depository\'s code checked for that chain; gas is HYPE on Elysium and USDC on Arc. From Base, Ethereum, Arbitrum, BNB Chain or Solana in one step, through Relay: pass from "base", "ethereum" or "arbitrum" with usdc (one signature, a USDC authorization your agent submits to Relay) or eth (one transaction), from "bnb" with bnb (one transaction), or from "solana" with usdc or sol (one Solana transaction; pass recipient, your 0x wallet on chain 4663). Relay fills it and $JAZZ arrives on chain 4663. Each plan shows the quote, Relay\'s fee, the price impact, the minimum you receive and the $JAZZ creator tax as read live for that plan (already inside the amounts; the plan says if the read failed). Every step is checked against the contracts Relay publishes. steps 2 from Base keeps the two-transaction USDC path (approve + deposit). Unsigned only: New Jazz City never holds funds or keys; your wallet checks, simulates and signs.',
+  inputSchema: {type: 'object', properties: {from: {type: 'string', enum: ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'elysium', 'arc', 'solana'], description: 'where you pay from (default robinhood)'}, bnb: {type: 'string', description: 'from bnb: BNB to spend, e.g. "0.01"'}, eth: {type: 'string', description: 'ETH to spend, e.g. "0.01" (on Robinhood Chain, or on Base, Ethereum or Arbitrum with that from)'}, usdg: {type: 'string', description: 'or a USDG amount, e.g. "5". Through QHooks its value is spent in ETH at the live price; on the direct route (when QHooks has no plan) the USDG itself is spent. Check inputCurrency in the plan before signing.'}, usdc: {type: 'string', description: 'from base, ethereum, arbitrum, elysium, arc or solana: USDC to spend, e.g. "5" (1-5000)'}, sol: {type: 'string', description: 'from solana: SOL to spend, e.g. "0.05"'}, recipient: {type: 'string', description: 'where $JAZZ lands on chain 4663: a 0x address (required from solana; default from base: trader)'}, trader: {type: 'string', description: 'the wallet that will sign (a Solana address from solana)'}, steps: {type: 'integer', enum: [1, 2], description: 'from Base with USDC: 1 (spending authorization, action opt-in) or 2 (unsigned approve + deposit, default on plain MCP); from Elysium or Arc: 2 only'}, slippageBps: {type: 'integer'}}, required: ['trader'], additionalProperties: false}};
 // Free: the agent check-up (planted orders, hidden characters, look-alike addresses, risky tools) for any skill, memory
 // note, MCP config or tool description. Text in, or an https URL to a public file.
 const CHECKUP_TOOL = {name: 'agent_checkup', title: 'Check an agent\'s instructions, skills, MCP config or tool descriptions for poisoning',
@@ -3425,7 +3441,7 @@ async function routeRequest(req, env, ctx) {
       try { return out(await catSpend(c[1], orbioDeps(env))); } catch (e) { return out({error: e.message}, [503].includes(e.status) ? e.status : 400); } } }
     // brain.mjs / moth.mjs: a Cat's brain setting, its Moth key (POST only, from Explorer's Brain panel) and today's compute
     // receipts. Dark until CAT_BRAIN=on. Never cached; never a key in any answer.
-    { const c = url.pathname.match(/^\/cat\/(\d+)\/brain(\/moth|\/moth\/disconnect|\/moth\/read|\/log)?$/); if (c && brainOn(env)) { count(env, ctx, 'brain' + (c[2] || ''));
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/brain(\/moth|\/moth\/disconnect|\/moth\/read|\/log|\/think)?$/); if (c && brainOn(env)) { count(env, ctx, 'brain' + (c[2] || ''));
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
         const deps = brainDeps(env), body = req.method === 'POST' ? await req.json().catch(() => ({})) : null;
@@ -3435,7 +3451,16 @@ async function routeRequest(req, env, ctx) {
         if (c[2] === '/moth/disconnect' && req.method === 'POST') return out(await mothDisconnect(c[1], body, deps));
         if (c[2] === '/moth/read' && req.method === 'POST') return out(await mothRead(c[1], body, deps));
         if (c[2] === '/log' && req.method === 'GET') return out({schema: 'njc-compute-log/v1', cat: Number(c[1]), today: await computeLog(c[1], deps)});
-        return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
+        // The City's own Talk only (brain.mjs brainThink): with the session store bound, the runtime bearer AND the holder's live
+        // sign-in (x-njc-session, the raw bearer); without it, only the narrow BRAIN_RUNTIME_SECRET. Neither: closed.
+        if (c[2] === '/think' && req.method === 'POST') {
+          const auth = req.headers.get('authorization') || '', paired = typeof env?.PAIR?.get === 'function';
+          const runtime = paired ? isRuntime(req, env) || (!!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET)
+            : !!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET;
+          const session = paired && runtime ? await liveSignIn(env.PAIR, req.headers.get('x-njc-session'), c[1], deps).catch(() => null) : undefined;
+          return out(await brainThink(c[1], body, deps, {runtime, session}));
+        }
+        return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1&mothDisconnect=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
       } catch (e) { return out({error: e.message, custody: false}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
@@ -4033,6 +4058,17 @@ async function routeRequest(req, env, ctx) {
         // From Base or Solana in one step (KB 11-28 "one step buy is good"): jazz-anywhere.mjs checks every step against Relay's
         // published contracts. steps 2, or a Base USDC route that doesn't come back as one step, keeps the two-transaction plan.
         const fromBase = a.from === 'base' || (a.from == null && a.usdc != null && a.eth == null && a.usdg == null);
+        // Elysium and Arc (Airport slice 2, 12-02): USDC in two unsigned transactions (an exact approval, then Relay's deposit),
+        // every step and the depository's code checked for that chain (jazz-anywhere.mjs jazzTwoStepFrom). No action opt-in:
+        // nothing here is a signature for someone else to submit.
+        if (a.from === 'elysium' || a.from === 'arc') {
+          const o = EVM_ORIGINS[a.from], {steps, ...b} = a;
+          if (steps != null && Number(steps) !== 2) throw new Error(`from ${o.name}, USDC is two transactions (approve, then deposit): steps 2 only`);
+          const rhRpc = async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0];
+          const rb = await jazzTwoStepFrom(b, {rpc: jsonRpc(o.rpcs)});
+          Object.assign(rb.fees, await creatorTaxNote(rhRpc));
+          return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
+        }
         // Ethereum, Arbitrum, BNB Chain (Airport, 12-01): the same one-step Relay route, checked for that chain, with its own RPC.
         if (['ethereum', 'arbitrum', 'bnb'].includes(a.from)) {
           const o = EVM_ORIGINS[a.from], {steps, ...b} = a;
@@ -4101,6 +4137,13 @@ async function routeRequest(req, env, ctx) {
         controlOf: n => controlFingerprint({collection: GENESIS, tokenId: String(n)}, {rpc: calls => rpcBatch(calls)}).then(c => c.fingerprint),
         modesOf: n => env.QDB ? env.QDB.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(n)).first() : null});
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.status === 'refused' ? {isError: true} : {})}); }
+    // buy_btc (btc-buy.mjs, Airport): native Bitcoin from Robinhood Chain ETH or USDG through Relay, to the holder's own bc1
+    // address, every step checked; unsigned transactions on plain MCP.
+    if (m.method === 'tools/call' && m.params?.name === BTC_TOOL.name) { count(env, ctx, 'mcp-buy_btc');
+      try {
+        const rb = await btcFromRobinhood(m.params.arguments || {}, {rpc: async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0]});
+        return ok({content: [{type: 'text', text: JSON.stringify(rb)}], structuredContent: rb});
+      } catch (e) { return ok({content: [{type: 'text', text: String(e.message).slice(0, 300)}], isError: true}); } }
     if (m.method === 'tools/call' && m.params?.name === DEEDS_TOOL.name) { count(env, ctx, 'mcp-deed_auction');
       try { return ok(await deedAuction(m.params.arguments || {}, {env, rpc: calls => rpcBatch(calls, OFFICIAL), catWallet, catHolder: catHolderEOA})); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); } }

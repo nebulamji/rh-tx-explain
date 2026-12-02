@@ -11,7 +11,7 @@
 // Every step is checked against the contracts Relay itself publishes (GET https://api.relay.link/chains, read
 // 2026-11-28) before the plan is returned. What can't be checked or simulated here is said so in the plan.
 import {JAZZ, FACTORY} from './jazz-buy.mjs';
-import {BASE_USDC, parseUSDC} from './base-buy.mjs';
+import {BASE_USDC, parseUSDC, jazzBuyTwoStep} from './base-buy.mjs';
 import {checkOrder, checkImpact, IMPACT_WARN_PCT, IMPACT_REFUSE_PCT} from './relay-order.mjs';
 export {IMPACT_WARN_PCT, IMPACT_REFUSE_PCT};
 import {getProgramDerivedAddress, getAddressEncoder} from '@solana/addresses';
@@ -107,6 +107,21 @@ export const EVM_ORIGINS = {
     depositoryCodehash: '0x849d623d81c9334b401ae365455e32b0e248dc6af4e3a75b081b3d22114c24af'},
   bnb: {chainId: 56, order: 'bnb', name: 'BNB Chain', native: 'bnb', usdc: null, rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-mainnet.public.blastapi.io', 'https://1rpc.io/bnb'],
     depositoryCodehash: '0xd3424b0a939bfc09770ae1c33b5e2c86ae295a4dde4c8d21f2aabf2d8674aeaf'},
+  // Airport slice 2 (12-02): USDC in two transactions only (twoStep: an exact approval, then Relay's deposit). Their USDC
+  // quotes come back as an approval plus a second step even with a permit asked, and native HYPE / Arc's native USDC go to
+  // Relay's erc20Router, which waits for its own decoder (shell's grid pins). Three free operators each (the chain's own
+  // node, publicnode, drpc); all three agreed on the depository code hash, read 12-02. Both USDCs: 6 decimals, read on chain.
+  elysium: {chainId: 99901, order: 'elysium', name: 'Elysium', native: 'hype', usdc: '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', twoStep: true,
+    rpcs: ['https://rpc.elysium.kinetiq.xyz', 'https://elysium-rpc.publicnode.com', 'https://elysium.drpc.org'],
+    depositoryCodehash: '0x55cb0d107426ad25378b07e24b7af7a03a6e10faca8e9eef07369d94a53019e3',
+    gasNote: 'Gas on Elysium is paid in HYPE: keep a little HYPE in the trader wallet for the two transactions.',
+    nativeNote: 'native HYPE is not open on this route yet'},
+  arc: {chainId: 5042, order: 'arc', name: 'Arc', native: 'usdc', usdc: '0x3600000000000000000000000000000000000000', twoStep: true,
+    rpcs: ['https://rpc.mainnet.arc.io', 'https://arc-rpc.publicnode.com', 'https://arc.drpc.org'],
+    depositoryCodehash: '0xabe152a7865cfefc982178579bab758b25100d752497655aa84ed01af7f93d5c',
+    // read 12-02: Arc's native balance (18 decimals) and its USDC token (6) are one balance, so gas comes out of the USDC
+    gasNote: 'Gas on Arc is paid in USDC from the same balance: keep a little more USDC than the amount for the two transactions.',
+    nativeNote: 'on Arc, USDC is also the gas coin; this route spends it through its token contract'},
 };
 const ORIGIN_OF_CHAIN = new Map(Object.values(EVM_ORIGINS).map(o => [o.chainId, o]));
 
@@ -256,6 +271,26 @@ export async function checkDepository(o, {fetcher = globalThis.fetch, rpc}) {
   const h = '0x' + bytesToHex(keccak_256(hexToBytes(code.slice(2))));
   if (h !== o.depositoryCodehash) refuse(`the depository's code on ${o.name} is not the pinned code`);
   return {address: RELAY.baseDepository, codehash: h};
+}
+
+// Elysium and Arc (Airport slice 2, 12-02): USDC in two transactions, an exact approval to Relay's depository and then its
+// deposit for the quoted order. base-buy.mjs checks every step (the same checks as Base's two-step path); here the wallet
+// type is checked first (a contract wallet names its Robinhood Chain recipient), and the depository by address against
+// Relay's published list and by its code on that chain (shell's pin 1), before the plan is returned.
+export async function jazzTwoStepFrom(args = {}, {fetcher = globalThis.fetch, clock = () => Date.now(), rpc} = {}) {
+  const o = EVM_ORIGINS[String(args.from || '')];
+  if (!o?.twoStep) throw new Error('from must be "elysium" or "arc" for this route');
+  const given = ['usdc', 'eth', 'sol', 'usdg', 'bnb', 'hype'].filter(k => args[k] != null);
+  if (given.length !== 1 || given[0] !== 'usdc') throw new Error(`from ${o.name}, pay usdc (USDC on ${o.name}, the token ${o.usdc}): ${o.nativeNote}`);
+  const trader = low(args.trader);
+  if (!isAddr(trader)) throw new Error(`trader (the ${o.name} wallet that will sign) is required`);
+  if (!rpc) throw new Error(`no ${o.name} node configured`);
+  await baseWalletCheck({trader, recipient: args.recipient, payKey: 'eth', o}, rpc);
+  const depository = await checkDepository(o, {fetcher, rpc});
+  const {from, ...rest} = args;
+  const plan = await jazzBuyTwoStep(rest, {fetcher, clock, o: {chainId: o.chainId, order: o.order, name: o.name, usdc: o.usdc, note: o.gasNote}});
+  if (low(plan.transactions.at(-1)?.to) !== depository.address) refuse('the deposit is not the checked depository');
+  return {...plan, depository};
 }
 
 // Base ETH deposit, simulated with eth_call and a balance override (nothing is sent; no wallet of ours is used).

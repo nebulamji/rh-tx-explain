@@ -240,7 +240,8 @@ export async function mothPrice(model, deps, {fresh = false} = {}) {
 // message) and the output at the largest of max_tokens, the model's min_output_tokens and BILL_FLOOR_TOKENS (8,192), at the
 // listed price, plus the margin.
 export function reserveFor(price, messages, maxTokens) {
-  const bytes = messages.reduce((n, m) => n + enc.encode(m.content).length, 0), inTok = bytes + 8 * messages.length;
+  // max of the text's bytes and its NFKC form's bytes (shell 12:23 AM ET: U+FDFA is 3 bytes and 33 after NFKC)
+  const bytes = messages.reduce((n, m) => n + Math.max(enc.encode(m.content).length, enc.encode(m.content.normalize('NFKC')).length), 0), inTok = bytes + 8 * messages.length;
   const outTok = Math.max(maxTokens, price.minOut ?? 0, BILL_FLOOR_TOKENS); // shell 11:37 PM ET: the largest of the three
   const micro = (inTok * price.inUsd + outTok * price.outUsd); // USD per million tokens × tokens = micro-USD
   return Math.max(1, Math.ceil(micro * (10000 + MARGIN_BPS) / 10000));
