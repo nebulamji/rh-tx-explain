@@ -51,7 +51,9 @@ export async function goplusGate({chainId, token, side}, {fetcher = globalThis.f
   const row = j?.code === 1 ? j.result?.[t] : null;
   if (!row || typeof row !== 'object') return {gate: 'refuse', goplus: {source, why: 'GoPlus did not answer for this token just now (a hard gate: no answer, no buy). Try again in a minute'}};
   const v = goplusVerdict(row);
-  const goplus = {source, checkedAt: new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v};
+  // real holders (not contracts, not locked) for the round-trip simulation's test sell (roundtrip.mjs)
+  const donors = (Array.isArray(row.holders) ? row.holders : []).filter(h => h && h.is_contract === 0 && !h.is_locked && /^0x[0-9a-fA-F]{40}$/.test(h.address || '')).slice(0, 5).map(h => ({address: h.address.toLowerCase()}));
+  const goplus = {source, checkedAt: new Date(now()).toISOString(), symbol: typeof row.token_symbol === 'string' ? row.token_symbol.slice(0, 16) : null, ...v, donors};
   return {gate: v.hard.length ? 'refuse' : 'pass', goplus};
 }
 
