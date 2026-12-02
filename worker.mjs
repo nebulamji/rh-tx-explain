@@ -1277,8 +1277,9 @@ export function bookSnapshotUsable(s) {
     const ok = l => l && /^0x[0-9a-f]*$/i.test(l.data) && fits(l.data.slice(2)) && Array.isArray(l.topics) && l.topics.length === 4 && l.topics[0] === RECORDED && l.topics.every(t => /^0x[0-9a-f]{64}$/i.test(t)) && /^0x[0-9a-f]{64}$/i.test(l.transactionHash || '');
     if (!s.v1.logs.every(ok) || !s.v2.logs.every(ok)) return false;
     if (s.v2.logs.some(l => !(Number.parseInt(l.blockNumber, 16) <= s.v2.upTo))) return false;   // no row past its own upTo (as index's bookOk)
-    const seq = l => parseInt(l.topics[1], 16), s1 = new Set(s.v1.logs.map(seq).filter(q => q <= BOOK_V1_LAST)), q2 = [...new Set(s.v2.logs.map(seq))].sort((a, b) => a - b);
-    return s1.size === BOOK_V1_LAST && q2.every((x, i) => x === i + 1);
+    // a repeated seq is refused, not counted once (index's bookOk since 09daa74): bookRowsOf maps every log to a row, no dedupe
+    const seq = l => parseInt(l.topics[1], 16), q1 = s.v1.logs.map(seq).filter(q => q <= BOOK_V1_LAST).sort((a, b) => a - b), q2 = s.v2.logs.map(seq).sort((a, b) => a - b);
+    return q1.length === BOOK_V1_LAST && q1.every((x, i) => x === i + 1) && q2.every((x, i) => x === i + 1);
   } catch { return false; }
 }
 async function bookRowsRead() {
@@ -1439,6 +1440,7 @@ export async function blockTimes(blocks) {
   if (!blockTimeMem.loaded && blocks.some(b => !blockTimeMem.map.has(b))) { blockTimeMem.loaded = true; mergeShared(await sharedGet(BLOCK_TIME_KEY)); }
   const memo = blockTimeMem.map, out = new Map(), missing = [];
   for (const b of blocks) memo.has(b) ? out.set(b, memo.get(b)) : missing.push(b);
+  out.fetched = missing.length;   // how many headers this read asked the chain for (the record's bookRead.datesFetched)
   if (!missing.length) return out;
   const got = await rpcBatch(missing.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
   const fresh = [];
@@ -1479,6 +1481,7 @@ export async function datedRows(rows) {
   const out = rows.map(r => ({...r, at: at.get(r.block) ?? null}));
   if (rows.partial) out.partial = rows.partial;
   out.from = rows.from; out.upTo = rows.upTo;   // the book's source and the block its receipts run through (review ac61e74 P3-1)
+  out.datesFetched = at.fetched ?? null;   // headers read from the chain for these dates (0: all from the block-time cache)
   return out;
 }
 // GET /cat/N/place (journey 11-28: the map needs a cheap read; a full record takes 8-52 s): D1 only, no chain reads, cached 60 s.
@@ -1627,10 +1630,10 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', catRows(n).then(rs => datedRows(rs))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf())]);
+  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
-    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
+    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
