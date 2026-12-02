@@ -163,7 +163,8 @@ test('season lanesOn: carried to the public read; only known lanes, no repeats',
 
 test('usdgOf: the GET object in process; null when dark, unpublished or not an address', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
-  assert.equal(await usdgOf(env, UW), null, 'nothing published');
+  // the per-isolate memo (30 s) still holds the previous test's snapshot: read past it, as a new isolate would
+  assert.equal(await usdgOf(env, UW, Date.now() + 60_000), null, 'nothing published');
   assert.equal(await usdgOf({USAGE: kv()}, UW), null, 'dark without the key');
   assert.equal((await push(env, 'usdg', usdgSnap(at, 100))).status, 200);
   const r = await usdgOf(env, UW.toUpperCase().replace('0X', '0x'));
