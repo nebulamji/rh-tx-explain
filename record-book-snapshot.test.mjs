@@ -69,3 +69,29 @@ test('a snapshot row past its own upTo is not served', async () => {
   const bad = snapshot(); bad.v2 = {...bad.v2, upTo: 126_999_000};   // row 2 sits at 126,999,900
   indexEnvForTests(env(bad)); await bookRows(); assert.ok(rpc > 0);
 });
+
+test('review 25568fa P3-2: a snapshot is skipped when this isolate holds a later receipt than its newest, whatever the two upTo say', async () => {
+  const extra = logAt(V2, 3, 126_999_990); v2Logs.push(extra);   // the chain now has row 3
+  try {
+    indexEnvForTests(null); await bookRows();   // the chain path: this isolate holds rows 1-3 (upTo = head - 500)
+    clock += 60e3; rpc = 0; const s = snapshot(); s.v2 = {...s.v2, logs: s.v2.logs.slice(0, 2), upTo: 126_999_999};   // a higher upTo than the isolate's, but only rows 1-2
+    indexEnvForTests(env(s)); const r = await bookRows();
+    assert.ok(rpc > 0, 'not served from the snapshot'); assert.ok(r.some(x => x.book === V2 && x.seq === 3), 'row 3 does not vanish');
+  } finally { v2Logs.pop(); }
+});
+
+test('review 25568fa P3-c: a log whose data is too short for its label is not usable', () => {
+  const s = {...snapshot(), ageMs: 60e3}; assert.equal(bookSnapshotUsable(s), true, 'the whole one is');
+  const short = structuredClone(s); short.v2.logs[0].data = short.v2.logs[0].data.slice(0, 2 + 64 * 6);   // the length word, no label bytes
+  assert.equal(bookSnapshotUsable(short), false);
+  const odd = structuredClone(s); odd.v2.logs[0].data = odd.v2.logs[0].data + '0'; assert.equal(bookSnapshotUsable(odd), false, 'an odd hex length');
+});
+
+test('review ac61e74 P3-1: the source and upTo reach datedRows (and so the record\'s bookRead)', async () => {
+  const {datedRows} = await import('./worker.mjs');
+  indexEnvForTests(env(snapshot())); const rows = await bookRows();
+  const d = await datedRows(rows); assert.equal(d.from, 'index'); assert.equal(d.upTo, 126_999_950);
+  const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /out\.from = all\.from; out\.upTo = all\.upTo; return out; \};/, 'catRows carries them');
+  assert.match(src, /return \{bookRead: \{from: rows\?\.from \?\? null, upTo: rows\?\.upTo \?\? null\}, \.\.\.catRecord\(/, 'the record says it');
+});
