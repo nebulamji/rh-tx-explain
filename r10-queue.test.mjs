@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHmac, createHash} from 'node:crypto';
-import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S} from './r10-queue.mjs';
+import {r10Route, checkRequest, saltFor, putRequest, getRequest, claim, finish, TTL_S, LEASE_S, KEEP_S, LAPSED, allowedTarget, targetsOf} from './r10-queue.mjs';
 
 function d1(db) {
   return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
@@ -15,12 +15,18 @@ function d1(db) {
 const fresh = t => { const raw = new DatabaseSync(':memory:'); t.after(() => raw.close()); return {raw, db: d1(raw)}; };
 const KEY = 'k'.repeat(40), A = '0x' + 'a1'.repeat(20), B = '0x' + 'b2'.repeat(20), NOW = 1796200000;
 const SPKI = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcGxzk3qP7TTnmkIKT4jsRFBnX9dPB1UHBnRv2V49KbxJZ5fKCITiRw5wTEM7Bc4MYyEKU0LAdt2RT14ZM7a0xg==';
-const vreq = (over = {}) => ({method: 'POST', url: 'https://api.privy.io/v1/wallets/w1/export', body: {encryption_type: 'HPKE', recipient_public_key: 'AAAA'}, idempotencyKey: 'ab'.repeat(16), signature: 'MEUCIQ==', ...over});
+const IDS = {quorumId: 'quorumaaaa01', vaultKey: {id: 'vaultkeyaa01', address: 'VK'}, tradingWallet: {id: 'tradingaaa01', address: 'TW'}, runnerPolicy: {id: 'policyaaaa01', rules: 0}};
+const vreq = (over = {}) => ({method: 'POST', url: 'https://api.privy.io/v1/wallets/vaultkeyaa01/export', body: {encryption_type: 'HPKE', recipient_public_key: 'AAAA'}, idempotencyKey: 'ab'.repeat(16), signature: 'MEUCIQ==', ...over});
+// a holder whose registration finished: the box answered their register-owner with these ids
+async function registered(db, holder, cat, now = NOW) {
+  const {id} = await putRequest(db, holder, cat, 'register-owner', {publicSpki: SPKI}, now);
+  await claim(db, now); assert.equal(await finish(db, id, {ok: true, result: IDS}, now), true);
+}
 
 test('what a holder may queue', () => {
   assert.deepEqual(checkRequest('register-owner', {publicSpki: SPKI, extra: 1}).payload, {publicSpki: SPKI}, 'only the public key is kept');
   assert.throws(() => checkRequest('register-owner', {publicSpki: 'x'}), /SPKI/);
-  assert.equal(checkRequest('vendor-request', vreq()).payload.url, 'https://api.privy.io/v1/wallets/w1/export');
+  assert.equal(checkRequest('vendor-request', vreq()).payload.url, 'https://api.privy.io/v1/wallets/vaultkeyaa01/export');
   for (const [over, re] of [[{url: 'https://evil.example/v1/wallets'}, /vendor API/], [{url: 'https://api.privy.io/v1/wallets?x=1'}, /vendor API/], [{url: 'https://api.privy.io/v2/x'}, /vendor API/],
     [{url: 'https://api.privy.io/v1/../admin'}, /vendor API/], [{method: 'DELETE'}, /method/], [{idempotencyKey: 'short'}, /idempotency/], [{idempotencyKey: undefined}, /idempotency/],
     [{signature: 'not base64!'}, /signature/], [{body: null}, /body/], [{body: [1]}, /body/]])
@@ -36,6 +42,7 @@ test('salts: one per holder, stable, never changed', async t => {
 
 test('a request is its holder\'s alone, expires, runs once; a dropped claim fails and is never handed out again', async t => {
   const {db} = fresh(t);
+  await registered(db, A, 586);
   const {id} = await putRequest(db, A, 586, 'vendor-request', vreq(), NOW);
   assert.equal((await getRequest(db, A, id, NOW)).status, 'queued');
   assert.equal(await getRequest(db, B, id, NOW), null, 'another wallet sees nothing');
@@ -46,13 +53,15 @@ test('a request is its holder\'s alone, expires, runs once; a dropped claim fail
   assert.equal(await finish(db, id, {ok: false, error: 'again'}, NOW + 4), false, 'an answer lands once');
   assert.deepEqual((await getRequest(db, A, id, NOW + 5)).result, {address: 'So1'});
   // a claim whose box never answers: failed after the lease, never handed out again
-  const {id: id2} = await putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW);
+  const {id: id2} = await putRequest(db, A, 587, 'register-owner', {publicSpki: SPKI}, NOW);
   assert.equal((await claim(db, NOW + 10)).length, 1);
   assert.equal((await claim(db, NOW + 10 + LEASE_S + 1)).length, 0);
   const r2 = await getRequest(db, A, id2, NOW + 10 + LEASE_S + 2);
-  assert.equal(r2.status, 'failed'); assert.match(r2.error, /did not answer in time/);
+  assert.equal(r2.status, 'lapsed'); assert.equal(r2.error, LAPSED, 'it may have happened: check, never "ask again" (shell P2-2)');
+  assert.equal(await finish(db, id2, {ok: true, result: {quorumId: 'q', note: 'late'}}, NOW + 10 + LEASE_S + 3), true, 'a late answer still lands');
+  assert.equal((await getRequest(db, A, id2, NOW + 10 + LEASE_S + 4)).status, 'done');
   // past its time, a queued request is expired and never claimed
-  const {id: id3} = await putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW);
+  const {id: id3} = await putRequest(db, A, 588, 'register-owner', {publicSpki: SPKI}, NOW);
   assert.equal((await getRequest(db, A, id3, NOW + TTL_S + 1)).status, 'expired');
   assert.equal((await claim(db, NOW + TTL_S + 1)).length, 0);
 });
@@ -68,6 +77,8 @@ test('the routes: dark by default; the holder gate; the box signature', async t 
   assert.match((await (await call(env, '/r10/salt')).json()).salt, /^0x[0-9a-f]{64}$/);
   assert.equal((await call(env, '/r10/request', {method: 'POST', body: {cat: 587, kind: 'register-owner', payload: {publicSpki: SPKI}}})).status, 403, 'not the Cat\'s holder');
   assert.equal((await call(env, '/r10/request', {method: 'POST', body: {cat: 586, kind: 'vendor-request', payload: vreq({url: 'https://evil.example/x'})}})).status, 400);
+  assert.equal((await call(env, '/r10/request', {method: 'POST', body: {cat: 586, kind: 'vendor-request', payload: vreq()}})).status, 400, 'nothing before the registration');
+  await registered(db, A, 586);
   const put = await (await call(env, '/r10/request', {method: 'POST', body: {cat: 586, kind: 'vendor-request', payload: vreq()}})).json();
   assert.equal((await call(env, '/r10/request/' + put.id, {who: B})).status, 404, 'another holder');
   // the box
@@ -78,9 +89,53 @@ test('the routes: dark by default; the holder gate; the box signature', async t 
   assert.equal((await call(env, '/r10/box/claim', {method: 'POST', body: '{}', headers: sign('/r10/box/result', '{}')})).status, 403, 'signed for another path');
   const claimed = await (await call(env, '/r10/box/claim', {method: 'POST', body: '{}', headers: sign('/r10/box/claim', '{}')})).json();
   assert.equal(claimed.requests.length, 1); assert.equal(claimed.requests[0].id, put.id);
+  assert.deepEqual(claimed.requests[0].targets, {vaultKey: 'vaultkeyaa01', trading: 'tradingaaa01', policy: 'policyaaaa01'}, 'the box gets the targets to re-check');
   const res = JSON.stringify({id: put.id, ok: false, error: 'The vendor refused: policy.'});
   assert.equal((await call(env, '/r10/box/result', {method: 'POST', body: res, headers: sign('/r10/box/result', JSON.stringify({id: put.id, ok: true}))})).status, 403, 'the signature covers the body');
   assert.deepEqual(await (await call(env, '/r10/box/result', {method: 'POST', body: res, headers: sign('/r10/box/result', res)})).json(), {ok: true});
   const seen = await (await call(env, '/r10/request/' + put.id)).json();
   assert.equal(seen.status, 'failed'); assert.equal(seen.error, 'The vendor refused: policy.');
+});
+
+test('review-2 P2-1: only the holder\'s own R10 operations, by exact path, on their own ids (no confused deputy)', async t => {
+  const {db} = fresh(t);
+  const V = 'https://api.privy.io/v1/';
+  await assert.rejects(putRequest(db, A, 586, 'vendor-request', vreq(), NOW), /Only your own/, 'nothing before the registration');
+  await registered(db, A, 586);
+  assert.deepEqual(await targetsOf(db, A, 586), {vaultKey: 'vaultkeyaa01', trading: 'tradingaaa01', policy: 'policyaaaa01'});
+  for (const [method, url] of [['POST', V + 'wallets/vaultkeyaa01/rpc'], ['POST', V + 'wallets/tradingaaa01/rpc'], ['POST', V + 'wallets/vaultkeyaa01/export'],
+    ['PATCH', V + 'wallets/tradingaaa01'], ['PATCH', V + 'policies/policyaaaa01'], ['GET', V + 'wallets/vaultkeyaa01'], ['GET', V + 'policies/policyaaaa01']])
+    assert.ok((await putRequest(db, A, 586, 'vendor-request', vreq({method, url, ...(method === 'GET' ? {body: undefined} : {})}), NOW)).id, method + ' ' + url);
+  for (const [method, url] of [['GET', V + 'wallets'], ['POST', V + 'wallets'], ['GET', V + 'users'], ['POST', V + 'users'], ['POST', V + 'wallets/otherwallet01/rpc'],
+    ['POST', V + 'wallets/otherwallet01/export'], ['GET', V + 'apps/x/settings'], ['POST', V + 'apps/x/settings'], ['PATCH', V + 'wallets/vaultkeyaa01'], ['PATCH', V + 'policies/otherpolicy01'],
+    ['POST', V + 'key_quorums'], ['POST', V + 'policies'], ['GET', V + 'wallets/tradingaaa01/rpc']])
+    await assert.rejects(putRequest(db, A, 586, 'vendor-request', vreq({method, url, ...(method === 'GET' ? {body: undefined} : {})}), NOW), /Only your own/, method + ' ' + url);
+  await assert.rejects(putRequest(db, B, 586, 'vendor-request', vreq(), NOW), /Only your own/, 'another holder has no targets on this Cat');
+  assert.equal(allowedTarget('POST', V + 'wallets/vaultkeyaa01/export', null), false);
+});
+test('one registration per holder and Cat: refused while one is on its way, and once it has finished', async t => {
+  const {db} = fresh(t);
+  await putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW);
+  await assert.rejects(putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW + 1), /already on its way/);
+  assert.ok((await putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW + TTL_S + 5)).id, 'a stale queued one leaves the slot');
+  await claim(db, NOW + TTL_S + 6);
+  await assert.rejects(putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW + TTL_S + 7), /already on its way/, 'a claimed one holds it');
+  const [r] = (await db.prepare("SELECT id FROM njc_r10_requests WHERE status='claimed'").bind().all()).results;
+  await finish(db, r.id, {ok: true, result: IDS}, NOW + TTL_S + 8);
+  await assert.rejects(putRequest(db, A, 586, 'register-owner', {publicSpki: SPKI}, NOW + TTL_S + 9), /already has its Solana wallets/);
+  assert.ok((await putRequest(db, A, 587, 'register-owner', {publicSpki: SPKI}, NOW)).id, 'another Cat is its own registration');
+});
+
+test('shell P3-1: the owner signature is not kept after the claim; rows are purged after a day; the box can claim one at a time', async t => {
+  const {raw, db} = fresh(t);
+  await registered(db, A, 586);
+  const {id} = await putRequest(db, A, 586, 'vendor-request', vreq(), NOW);
+  const [c] = await claim(db, NOW + 1, 1);
+  assert.equal(c.payload.signature, 'MEUCIQ==', 'the box gets it once');
+  assert.ok(!JSON.parse(raw.prepare('SELECT payload FROM njc_r10_requests WHERE id=?').get(id).payload).signature, 'and the row no longer holds it');
+  await putRequest(db, A, 586, 'vendor-request', vreq(), NOW); await putRequest(db, A, 586, 'vendor-request', vreq(), NOW);
+  assert.equal((await claim(db, NOW + 2, 1)).length, 1, 'limit 1');
+  await claim(db, NOW + KEEP_S + 10);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM njc_r10_requests').get().n, 0, 'everything older than a day is gone');
+  assert.ok(await targetsOf(db, A, 586), 'the holder\'s own targets stay');
 });

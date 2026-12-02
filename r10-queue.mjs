@@ -4,8 +4,12 @@
 // app credentials, and posts the answer back.
 // - The holder: a fresh holder key (x-jazz-holder, the City's own check) whose wallet is the Cat's current holder (the control
 //   resolver). Requests and answers are the holder's own: another wallet sees nothing.
-// - What a holder can queue: their owner public key (to register), or a vendor request they signed with their owner key
-//   (method, url on the vendor API, body, a fresh idempotency key, the signature). The box can't change what was signed.
+// - What a holder can queue: their owner public key (to register, once per Cat), or a vendor request they signed with their
+//   owner key on THEIR OWN resources only (review-2 P2-1, a confused deputy: the box forwards with the app's credentials, so a
+//   free vendor path would let any holder list or act on anything the app can). The allowed operations, by exact path, on the
+//   ids recorded when their registration finished: POST rpc / export on their vault key or trading wallet; PATCH their trading
+//   wallet (its signer); PATCH their runner policy (its rules); GET those three. The box re-checks the same list.
+//   The owner's signature binds method, url, body and a fresh idempotency key, so the box can't change what was signed.
 // - No secrets are stored here: public keys, owner-signed requests (their signatures are bound to one request and one
 //   idempotency key), and the vendor's answers. Every request lives 15 minutes, runs at most once (a claim with a lease), and
 //   a failure is shown to the holder, never retried silently.
@@ -15,9 +19,15 @@ export const R10_SQL = [
   `CREATE TABLE IF NOT EXISTS njc_r10_requests(id TEXT PRIMARY KEY, holder TEXT NOT NULL, cat INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
     status TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, claimed_at INTEGER, result TEXT, error TEXT)`,
   'CREATE INDEX IF NOT EXISTS njc_r10_requests_status ON njc_r10_requests(status, expires)',
+  // At most one registration in flight per holder and Cat, enforced by the table itself (two racing puts can't both land).
+  "CREATE UNIQUE INDEX IF NOT EXISTS njc_r10_one_register ON njc_r10_requests(holder, cat) WHERE kind='register-owner' AND status IN ('queued','claimed')",
   'CREATE TABLE IF NOT EXISTS njc_r10_salts(holder TEXT PRIMARY KEY, salt TEXT NOT NULL, created INTEGER NOT NULL)',
+  // A holder's own vendor resources, recorded from the box's answer to their register-owner (one row per holder and Cat).
+  `CREATE TABLE IF NOT EXISTS njc_r10_holders(holder TEXT NOT NULL, cat INTEGER NOT NULL, quorum_id TEXT NOT NULL, vault_key_id TEXT NOT NULL,
+    trading_id TEXT NOT NULL, policy_id TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(holder, cat))`,
 ];
-export const TTL_S = 900, LEASE_S = 120, SKEW_S = 300, MAX_BODY = 64 * 1024, MAX_CLAIM = 10;
+export const TTL_S = 900, LEASE_S = 300, SKEW_S = 300, MAX_BODY = 256 * 1024, MAX_CLAIM = 10, KEEP_S = 86400; // 256 KB: a holder-signed policy with its IDLs (~100 KB)
+export const LAPSED = 'Unknown: the box took this request and did not answer in time, so it may have happened. Check your wallet before you ask again.';
 const VENDOR = 'https://api.privy.io/v1/';
 const KINDS = new Set(['register-owner', 'vendor-request']);
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -36,6 +46,17 @@ export async function boxSigned(env, path, ts, sig, body, now = Date.now()) {
   return crypto.subtle.verify('HMAC', key, Uint8Array.from(s.match(/../g), h => parseInt(h, 16)), enc.encode(`${t}|${path}|${digest}`));
 }
 
+const ID = /^[a-z0-9]{10,64}$/;
+/// The vendor operations a holder may have the box run, on their own resources only. targets = {vaultKey, trading, policy}.
+export function allowedTarget(method, url, targets) {
+  if (!targets || ![targets.vaultKey, targets.trading, targets.policy].every(x => ID.test(String(x)))) return false;
+  const w = `${VENDOR}wallets/`, p = `${VENDOR}policies/`;
+  const own = [targets.vaultKey, targets.trading];
+  const ok = new Set([
+    ...own.flatMap(id => [`POST ${w}${id}/rpc`, `POST ${w}${id}/export`, `GET ${w}${id}`]),
+    `PATCH ${w}${targets.trading}`, `PATCH ${p}${targets.policy}`, `GET ${p}${targets.policy}`]);
+  return ok.has(`${method} ${url}`);
+}
 /// What the holder may queue, checked. Returns {kind, payload} or throws with the holder-facing reason.
 export function checkRequest(kind, payload) {
   if (!KINDS.has(kind)) throw Error('kind is register-owner or vendor-request.');
@@ -53,7 +74,8 @@ export function checkRequest(kind, payload) {
   return {kind, payload: {method: p.method, url: p.url, ...(p.method === 'GET' ? {} : {body: p.body}), idempotencyKey: p.idempotencyKey, signature: p.signature}};
 }
 
-/// The holder's salt for the owner key: made once, public, never changed (a new salt would mean a new key).
+/// The holder's salt for the owner key: made once, never changed (a new salt would mean a new key), served only to that
+/// holder's own signed session (review-2's owner-key C1).
 export async function saltFor(db, holder, now = Math.floor(Date.now() / 1000)) {
   await ensure(db);
   const h = low(holder);
@@ -64,12 +86,27 @@ export async function saltFor(db, holder, now = Math.floor(Date.now() / 1000)) {
   return (await db.prepare('SELECT salt FROM njc_r10_salts WHERE holder=?').bind(h).first()).salt; // a racing insert keeps the first
 }
 
+export async function targetsOf(db, holder, cat) {
+  const t = await db.prepare('SELECT vault_key_id, trading_id, policy_id FROM njc_r10_holders WHERE holder=? AND cat=?').bind(low(holder), Number(cat)).first();
+  return t ? {vaultKey: t.vault_key_id, trading: t.trading_id, policy: t.policy_id} : null;
+}
 export async function putRequest(db, holder, cat, kind, payload, now = Math.floor(Date.now() / 1000)) {
   const r = checkRequest(kind, payload), id = crypto.randomUUID();
   if (JSON.stringify(r.payload).length > MAX_BODY) throw Error('The request is too large.');
   await ensure(db);
-  await db.prepare('INSERT INTO njc_r10_requests(id, holder, cat, kind, payload, status, created, expires) VALUES (?,?,?,?,?,?,?,?)')
-    .bind(id, low(holder), Number(cat), r.kind, JSON.stringify(r.payload), 'queued', now, now + TTL_S).run();
+  if (r.kind === 'register-owner') {
+    if (await targetsOf(db, holder, cat)) throw Error('This Cat already has its Solana wallets.');
+    const pending = await db.prepare("SELECT 1 AS x FROM njc_r10_requests WHERE holder=? AND cat=? AND kind='register-owner' AND status IN ('queued','claimed') AND expires > ?").bind(low(holder), Number(cat), now).first();
+    if (pending) throw Error('Your registration is already on its way.');
+  } else if (!allowedTarget(r.payload.method, r.payload.url, await targetsOf(db, holder, cat))) {
+    throw Error('Only your own Cat Solana wallet operations can be sent.');
+  }
+  // A stale queued registration (past its time) leaves the unique slot: mark it expired first.
+  if (r.kind === 'register-owner') await db.prepare("UPDATE njc_r10_requests SET status='expired' WHERE holder=? AND cat=? AND kind='register-owner' AND status='queued' AND expires <= ?").bind(low(holder), Number(cat), now).run();
+  try {
+    await db.prepare('INSERT INTO njc_r10_requests(id, holder, cat, kind, payload, status, created, expires) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(id, low(holder), Number(cat), r.kind, JSON.stringify(r.payload), 'queued', now, now + TTL_S).run();
+  } catch (e) { if (/UNIQUE/i.test(String(e.message))) throw Error('Your registration is already on its way.'); throw e; }
   return {id, expires: now + TTL_S};
 }
 /// One request, for its own holder only. A request past its time that never ran shows as expired.
@@ -85,23 +122,38 @@ export async function getRequest(db, holder, id, now = Math.floor(Date.now() / 1
 /// never handed out twice).
 export async function claim(db, now = Math.floor(Date.now() / 1000), limit = MAX_CLAIM) {
   await ensure(db);
-  await db.prepare("UPDATE njc_r10_requests SET status='failed', error='The box took this request but did not answer in time. Nothing is retried; ask again.' WHERE status='claimed' AND claimed_at < ?").bind(now - LEASE_S).run();
+  // A claim past its lease is "lapsed": the box may still have done it (shell P2-2), so the holder is told to check, never to
+  // ask again blindly; a late answer still lands. Rows older than a day are purged (shell P3-1).
+  await db.prepare("UPDATE njc_r10_requests SET status='lapsed', error=? WHERE status='claimed' AND claimed_at < ?").bind(LAPSED, now - LEASE_S).run();
+  await db.prepare('DELETE FROM njc_r10_requests WHERE created < ?').bind(now - KEEP_S).run();
   const rows = (await db.prepare("SELECT id FROM njc_r10_requests WHERE status='queued' AND expires > ? ORDER BY created LIMIT ?").bind(now, Math.min(limit, MAX_CLAIM)).all()).results ?? [];
   const out = [];
   for (const {id} of rows) {
     const w = await db.prepare("UPDATE njc_r10_requests SET status='claimed', claimed_at=? WHERE id=? AND status='queued' AND expires > ?").bind(now, id, now).run();
     if (Number(w?.meta?.changes) !== 1) continue; // another claimer won it
     const r = await db.prepare('SELECT id, holder, cat, kind, payload FROM njc_r10_requests WHERE id=?').bind(id).first();
-    out.push({id: r.id, holder: r.holder, cat: Number(r.cat), kind: r.kind, payload: JSON.parse(r.payload)});
+    const payload = JSON.parse(r.payload);
+    // The owner's signature goes to the box once and is not kept (shell P3-1: a stored signed request could be replayed later).
+    if (payload.signature) { const {signature, ...kept} = payload; await db.prepare('UPDATE njc_r10_requests SET payload=? WHERE id=?').bind(JSON.stringify(kept), id).run(); }
+    // The box re-checks a vendor request against the same holder's own targets before it forwards anything.
+    out.push({id: r.id, holder: r.holder, cat: Number(r.cat), kind: r.kind, payload, ...(r.kind === 'vendor-request' ? {targets: await targetsOf(db, r.holder, r.cat)} : {})});
   }
   return out;
 }
 /// The box's answer for a claimed request: done with the vendor's result, or failed with a reason. Once.
 export async function finish(db, id, {ok, result, error}, now = Math.floor(Date.now() / 1000)) {
   await ensure(db);
-  const w = await db.prepare("UPDATE njc_r10_requests SET status=?, result=?, error=? WHERE id=? AND status='claimed'")
+  // A claimed row, or a lapsed one whose late answer the holder should still see.
+  const w = await db.prepare("UPDATE njc_r10_requests SET status=?, result=?, error=? WHERE id=? AND status IN ('claimed','lapsed')")
     .bind(ok ? 'done' : 'failed', ok ? JSON.stringify(result ?? null).slice(0, MAX_BODY) : null, ok ? null : String(error || 'failed').slice(0, 300), String(id)).run();
-  return Number(w?.meta?.changes) === 1;
+  if (Number(w?.meta?.changes) !== 1) return false;
+  // A finished registration records the holder's own resource ids: the only targets their later requests may touch.
+  const req = await db.prepare('SELECT holder, cat, kind FROM njc_r10_requests WHERE id=?').bind(String(id)).first();
+  const ids = [result?.quorumId, result?.vaultKey?.id, result?.tradingWallet?.id, result?.runnerPolicy?.id];
+  if (ok && req?.kind === 'register-owner' && ids.every(x => ID.test(String(x))))
+    await db.prepare('INSERT INTO njc_r10_holders(holder, cat, quorum_id, vault_key_id, trading_id, policy_id, created) VALUES (?,?,?,?,?,?,?) ON CONFLICT(holder, cat) DO NOTHING')
+      .bind(req.holder, Number(req.cat), ...ids, now).run();
+  return true;
 }
 
 const json = (b, status = 200) => new Response(JSON.stringify(b), {status, headers: {'content-type': 'application/json', 'cache-control': 'no-store'}});
@@ -114,7 +166,7 @@ export async function r10Route(req, env, url, {holderOf, controlOf, now = () => 
     const body = await req.text();
     if (body.length > MAX_BODY) return json({error: 'too large'}, 413);
     if (!await boxSigned(env, path, req.headers.get('x-r10-ts'), req.headers.get('x-r10-sig'), body, now())) return json({error: 'bad signature'}, 403);
-    if (path === '/r10/box/claim') return json({requests: await claim(db, t)});
+    if (path === '/r10/box/claim') { let b = {}; try { b = JSON.parse(body || '{}'); } catch {} const lim = Number(b.limit); return json({requests: await claim(db, t, Number.isInteger(lim) && lim >= 1 ? Math.min(lim, MAX_CLAIM) : MAX_CLAIM)}); }
     let b; try { b = JSON.parse(body); } catch { return json({error: 'JSON body'}, 400); }
     return json({ok: await finish(db, b.id, b, t)});
   }
