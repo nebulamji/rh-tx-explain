@@ -16,12 +16,13 @@ let quotes = [], pick = null; const SMART = '0x555555555555555555555555555555555
 // Airport slice 2 (12-02): Relay's /chains entries for Elysium and Arc are added from their own saved read.
 const chainsOf = f => JSON.parse(readFileSync(new URL('./fixtures/' + f, import.meta.url), 'utf8')).chains;
 const CHAINS = JSON.stringify({chains: [...chainsOf('relay-chains-20261202.json'), ...chainsOf('relay-chains-20261202-elysium-arc.json')]}), DEPO = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
-const DEPO_CODE = u => readFileSync(new URL(`./fixtures/relay-depository-code-${/elysium/.test(u) ? 'elysium' : /\barc[.-]|\.arc\./.test(u) ? 'arc' : /base/.test(u) ? 'base' : /ethereum|eth\.drpc/.test(u) ? 'ethereum' : /arb/.test(u) ? 'arbitrum' : /bsc/.test(u) ? 'bnb' : 'none'}.hex`, import.meta.url), 'utf8').trim();
+const DEPO_CODE = u => readFileSync(new URL(`./fixtures/relay-depository-code-${/elysium/.test(u) ? 'elysium' : /\barc[.-]|\.arc\./.test(u) ? 'arc' : /robinhood/.test(u) ? 'robinhood' : /base/.test(u) ? 'base' : /ethereum|eth\.drpc/.test(u) ? 'ethereum' : /arb/.test(u) ? 'arbitrum' : /bsc/.test(u) ? 'bnb' : 'none'}.hex`, import.meta.url), 'utf8').trim();
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
   if (u === 'https://api.relay.link/chains') return new Response(CHAINS, {status: 200});
   if (u === 'https://api.relay.link/quote') { quotes.push(body); return new Response(JSON.stringify(pick(body)), {status: 200}); }
-  if (Array.isArray(body)) return new Response(JSON.stringify(body.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? REC : '0x1'}))), {status: 200});
+  if (Array.isArray(body)) return new Response(JSON.stringify(body.map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' ? REC
+    : c.method === 'eth_getCode' ? (String(c.params[0]).toLowerCase() === DEPO ? DEPO_CODE(u) : c.params[0] === SMART ? '0x6080604052' : '0x') : '0x1'}))), {status: 200});
   if (body?.method) return new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: body.method === 'eth_getCode' && body.params[0] === SMART ? '0x6080604052'
     : body.method === 'eth_getCode' && String(body.params[0]).toLowerCase() === DEPO ? DEPO_CODE(u) : '0x'}), {status: 200});
   return new Response('offline', {status: 404});
@@ -130,4 +131,21 @@ test('Airport slice 2: buy_jazz from Elysium and Arc is USDC in two checked tran
       assert.match((await buy({from, usdc: '5', trader: SMART})).content[0].text, /contract: pass recipient/);
     } finally { Date.now = save; }
   }
+});
+
+test('Airport: buy_btc through the worker on plain MCP: ETH on Robinhood Chain to a bc1 address, one checked deposit', async () => {
+  const Q = fx('rh-eth-btc'), TR = '0x' + 'a7'.repeat(20), BTC = 'bc1qak7f4nxpgjmcdkhv5nz5mgqmjjelu4afhqczus', save = Date.now;
+  Date.now = () => (Number(Q.protocol.v2.orderData.output.deadline) - 3600) * 1000;
+  const call = args => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'buy_btc', arguments: args}})}), env, {}).then(r => r.json()).then(j => j.result);
+  try {
+    pick = () => Q; const n = quotes.length;
+    const r = (await call({trader: TR, btcAddress: BTC, eth: '0.003'})).structuredContent;
+    assert.equal(quotes[n].destinationChainId, 8253038); assert.equal(quotes[n].recipient, BTC);
+    assert.equal(r.transactions.length, 1); assert.equal(r.transactions[0].to, DEPO); assert.equal(r.receive.address, BTC);
+    assert.equal(r.depository.codehash, '0xc8b9128d5bc2534ff2b2d7a45fd35a657ec345f5b9ad1d7a05b47b73d1ef4b07');
+    const bad = await call({trader: TR, btcAddress: '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy', eth: '0.003'});
+    assert.equal(bad.isError, true); assert.match(bad.content[0].text, /use a bc1 address/); assert.equal(quotes.length, n + 1, 'nothing quoted for a legacy address');
+  } finally { Date.now = save; }
+  const t = (await worker.fetch(new Request('https://fixture.example/mcp?full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json())).result.tools.find(x => x.name === 'buy_btc');
+  assert.ok(t, 'listed on plain MCP'); assert.deepEqual(t.inputSchema.required, ['trader', 'btcAddress']);
 });
