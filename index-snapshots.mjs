@@ -29,6 +29,17 @@ export function usdgOk(v) {
     && (r.dir === 'in' ? r.to === w : r.from === w)));
 }
 
+// One wallet's USDG rows, in process (quant 5:21: income.mjs reads this from /cat/N/record, never a self-fetch). The same object
+// GET /index/usdg/<wallet> returns, or null when nothing is published (or the route is dark, or the address isn't one).
+export async function usdgOf(env, wallet, now = Date.now()) {
+  if (!open(env) || !/^0x[0-9a-fA-F]{40}$/.test(String(wallet ?? ''))) return null;
+  const v = await read(env, 'usdg', now);
+  if (!v) return null;
+  const w = wallet.toLowerCase(), x = v.wallets[w];
+  return {v: 1, kind: 'njc-usdg', at: v.at, ageMs: Math.max(0, now - Date.parse(v.at)), fromBlock: v.fromBlock, asOfBlock: v.asOfBlock, days: v.days ?? 60,
+    wallet: w, listed: !!x, complete: x?.complete ?? false, rows: x?.rows ?? []};
+}
+
 export function seasonOk(v) {
   if (!Number.isSafeInteger(v?.asOfBlock) || v.asOfBlock <= 0 || !v.season || typeof v.season.name !== 'string') return false;
   if (!Array.isArray(v.board) || v.board.length > 10 || !v.holders || typeof v.holders !== 'object' || Array.isArray(v.holders)) return false;
@@ -100,11 +111,8 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   }
   const uw = /^usdg\/(0x[0-9a-fA-F]{40})$/.exec(rest);
   if (uw && req.method === 'GET') {
-    const v = await read(env, 'usdg', now());
-    if (!v) return out({error: 'not published yet'}, 404);
-    const w = uw[1].toLowerCase(), x = v.wallets[w];
-    return out({v: 1, kind: 'njc-usdg', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), fromBlock: v.fromBlock, asOfBlock: v.asOfBlock, days: v.days ?? 60,
-      wallet: w, listed: !!x, complete: x?.complete ?? false, rows: x?.rows ?? []}, 200, {'cache-control': 'public, max-age=30'});
+    const r = await usdgOf(env, uw[1], now());
+    return r ? out(r, 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
   }
   if (rest === 'usdg' && req.method === 'GET') return out({error: 'read one wallet: /index/usdg/<0x…>'}, 404);
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);

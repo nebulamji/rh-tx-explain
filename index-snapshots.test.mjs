@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, createHmac} from 'node:crypto';
-import {indexRoute} from './index-snapshots.mjs';
+import {indexRoute, usdgOf} from './index-snapshots.mjs';
 
 const KEY = 'k'.repeat(40);
 const kv = () => { const m = new Map(); return {m, get: async k => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); }}; };
@@ -159,4 +159,17 @@ test('season lanesOn: carried to the public read; only known lanes, no repeats',
   assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, ['paid_job', 'cat_call', 'first_act']);
   assert.equal((await push(env, 'season', season(t(6), 301))).status, 200, 'an older box without lanesOn still pushes');
   assert.deepEqual((await (await get(env, 'season')).json()).lanesOn, []);
+});
+
+test('usdgOf: the GET object in process; null when dark, unpublished or not an address', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
+  // the per-isolate memo (30 s) still holds the previous test's snapshot: read past it, as a new isolate would
+  assert.equal(await usdgOf(env, UW, Date.now() + 60_000), null, 'nothing published');
+  assert.equal(await usdgOf({USAGE: kv()}, UW), null, 'dark without the key');
+  assert.equal((await push(env, 'usdg', usdgSnap(at, 100))).status, 200);
+  const r = await usdgOf(env, UW.toUpperCase().replace('0X', '0x'));
+  const {ageMs: _a, ...mine} = r, {ageMs: _b, ...served} = await (await get(env, 'usdg/' + UW)).json();
+  assert.deepEqual(mine, served, 'the same object the route serves (ageMs aside: read a moment apart)');
+  assert.equal(await usdgOf(env, 'nope'), null);
+  assert.deepEqual([(await usdgOf(env, '0x' + '1'.repeat(40))).listed], [false]);
 });
