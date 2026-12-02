@@ -59,8 +59,10 @@ export function bookOk(v) {
   if (!v.v1.logs.every(bookLogOk) || !v.v2.logs.every(bookLogOk)) return false;
   const seq = l => parseInt(l.topics[1], 16);
   if (v.v2.logs.some(l => parseInt(l.blockNumber, 16) > v.v2.upTo)) return false;
-  const s1 = new Set(v.v1.logs.map(seq).filter(q => q <= BOOK_V1_ROWS)), q2 = [...new Set(v.v2.logs.map(seq))].sort((a, b) => a - b);
-  return s1.size === BOOK_V1_ROWS && q2.every((x, i) => x === i + 1);
+  // review-2 9:59 P3: a repeated seq is refused, not counted once: the record maps every log to a row (bookRowsOf, no dedupe).
+  // v1 rows past 242 stay out of the check (the worker ignores them); within 1..242 each seq appears exactly once.
+  const q1 = v.v1.logs.map(seq).filter(q => q <= BOOK_V1_ROWS).sort((a, b) => a - b), q2 = v.v2.logs.map(seq).sort((a, b) => a - b);
+  return q1.length === BOOK_V1_ROWS && q1.every((x, i) => x === i + 1) && q2.every((x, i) => x === i + 1);
 }
 // In process, for /cat/N/record (quant): {v1, v2, at, ageMs}, or null when dark or nothing is published. The caller decides how
 // fresh is fresh enough (quant: ≤ 5 min, else its own tail read).
