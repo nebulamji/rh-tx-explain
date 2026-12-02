@@ -18,7 +18,9 @@ export const MAX_ROWS = 200;
 // caller (its client address, hashed; nothing raw is stored), a larger soft cap over all callers that only bounds KV writes,
 // wants kept an hour, and the box serves them oldest first (goplus/feed.mjs), so a waiting want's wait is bounded by the
 // wants ahead of it, never by how many arrive after.
-export const PER_CALLER_WANTS = 10, MAX_NEW_WANTS = 1000, WANT_TTL = 3600;
+// MAX_NEW_WANTS stays under what the box serves in a window (15 a run every 2 min, about 112 per 15 min: review-2 5:56 P3),
+// so the queue can't outgrow service and a waiting want is read within about one window.
+export const PER_CALLER_WANTS = 10, MAX_NEW_WANTS = 100, WANT_TTL = 3600;
 const MAX_BODY = 1024 * 1024, SKEW = 300, CHAINS = new Set([4663, 8453, 1, 42161, 56, 5042]);
 // Only what goplusVerdict and the round trip's donors read: a pushed row can't grow KV with anything else.
 // Flags are normalized to "1"/"0" (review-2 P3-1: a boolean true must not be dropped and pass); values kept as given.
@@ -72,11 +74,10 @@ export function goplusKv(kv, {now = Date.now, caller = null, secret = null} = {}
       if (typeof secret !== 'string' || secret.length < 32) return;
       if (await kv.get(wantKey(id, t)).catch(() => null) || await kv.get(noneKey(id, t)).catch(() => null)) return;
       const win = Math.floor(now() / 900e3);
-      if (caller != null) {
-        const ck = `goplus-want-c:${await callerKey(secret, caller)}:${win}`, c = Number(await kv.get(ck).catch(() => null)) || 0;
-        if (c >= PER_CALLER_WANTS) return;
-        await kv.put(ck, String(c + 1), {expirationTtl: 1800}).catch(() => {});
-      }
+      if (caller == null || caller === '') return; // no caller, no want (review-2 5:56 P2: fail closed, never unbudgeted)
+      const ck = `goplus-want-c:${await callerKey(secret, caller)}:${win}`, c = Number(await kv.get(ck).catch(() => null)) || 0;
+      if (c >= PER_CALLER_WANTS) return;
+      await kv.put(ck, String(c + 1), {expirationTtl: 1800}).catch(() => {});
       const bucket = `goplus-want-n:${win}`, n = Number(await kv.get(bucket).catch(() => null)) || 0;
       if (n >= MAX_NEW_WANTS) return;
       await kv.put(bucket, String(n + 1), {expirationTtl: 1800}).catch(() => {});
