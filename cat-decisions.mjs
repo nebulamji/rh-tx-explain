@@ -6,9 +6,10 @@
 // Public, by rule:
 //   - the stop loss and take profit lines are never in the public feed (shell 12:24 AM ET 12-02: a thin pool's stop level
 //     tells anyone where to push the price); they are for the Cat's holder;
-//   - trade sizes appear only on a buy or a sell (a trade on chain is public anyway), never on a hold or a skip;
-//   - a live buy or sell goes out only once its trade has landed (receipt.tradeTx): before that, at its mark, it would tell
-//     anyone the Cat is about to trade a thin pool (shell 12:35 AM ET 12-02). quant's runner writes it only then; this
+//   - a trade is a buy, a sell, or an exit at the stop or the target (review-2 12:41 AM ET 12-02); trade sizes appear only
+//     on a trade (a trade on chain is public anyway), never on a hold or a skip;
+//   - a live trade goes out only once it has landed (receipt.tradeTx): before that, at its mark, it would tell anyone the
+//     Cat is about to trade (or exit) a thin pool (shell 12:35 AM ET 12-02). quant's runner writes it only then; this
 //     holds it back too, in case another writer ever fills the key. Paper rows have no trade to front-run;
 //   - text is the Cat's plain words: control, format and invisible characters are removed and lengths are capped, and a
 //     page shows it as text, never as HTML.
@@ -16,6 +17,7 @@
 export const SCHEMA = 'njc-cat-decision/v1';
 export const ACTIONS = new Set(['buy', 'sell', 'hold', 'skip', 'stop', 'target']);
 export const KEEP = 200;
+const TRADES = new Set(['buy', 'sell', 'stop', 'target']);
 const HASH = /^0x[0-9a-fA-F]{64}$/, ADDR = /^0x[0-9a-fA-F]{40}$/, SYM = /^\$?[A-Z0-9]{1,12}$/;
 const AMT = /^\d[\d,]{0,24}(\.\d{1,18})? \$?[A-Z0-9]{1,12}$/, TID = /^[A-Za-z0-9._:-]{1,64}$/;
 const FROM_2026 = 1_767_225_600;   // 2026-01-01T00:00:00Z
@@ -45,7 +47,7 @@ export function decisionRow(x, cat, {now = Date.now()} = {}) {
   if (m.chain !== 'robinhood') return null;
   const sym = v => (typeof v === 'string' && (SYM.test(v) || ADDR.test(v)) ? (ADDR.test(v) ? v.toLowerCase() : v) : null);
   const pool = typeof m.pool === 'string' && (ADDR.test(m.pool) || HASH.test(m.pool)) ? m.pool.toLowerCase() : null;
-  const traded = x.action === 'buy' || x.action === 'sell';
+  const traded = TRADES.has(x.action);
   const r = traded && x.receipt && typeof x.receipt === 'object' ? {markTx: tx(x.receipt.markTx), tradeTx: tx(x.receipt.tradeTx)} : null;
   if (traded && x.paper !== true && !r?.tradeTx) return null;   // held back until the trade lands
   const amount = v => (typeof v === 'string' && AMT.test(v) ? v : null);

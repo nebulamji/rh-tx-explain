@@ -28,9 +28,11 @@ test('sizes only on a buy or a sell; receipts only on a buy or a sell, and only 
   assert.equal(junk.amountIn, null); assert.equal(junk.minOut, null); assert.equal(junk.receipt, null);
 });
 
-test('a live buy or sell waits for its trade: at its mark (or with no receipt) it is held back; paper rows pass', () => {
+test('a live trade (buy, sell, or a stop/target exit) waits for its trade: at its mark or with no receipt it is held back; paper rows pass', () => {
   for (const receipt of [{markTx: MARK}, null, {tradeTx: 'not a hash'}])
-    for (const action of ['buy', 'sell']) assert.equal(decisionRow(ev({action, paper: false, receipt}), 4, opts), null, `${action} ${JSON.stringify(receipt)}`);
+    for (const action of ['buy', 'sell', 'stop', 'target']) assert.equal(decisionRow(ev({action, paper: false, receipt}), 4, opts), null, `${action} ${JSON.stringify(receipt)}`);
+  const exit = decisionRow(ev({action: 'stop', paper: false, amountIn: '19,400 QHOOKS', receipt: {markTx: MARK, tradeTx: TX}}), 4, opts);
+  assert.equal(exit.receipt.tradeTx, TX); assert.equal(exit.amountIn, '19,400 QHOOKS', 'an exit carries its receipt and size like a sell (review-2 12:41)');
   assert.equal(decisionRow(ev({action: 'buy', paper: false, receipt: {markTx: MARK, tradeTx: TX}}), 4, opts).receipt.tradeTx, TX);
   assert.equal(decisionRow(ev({action: 'buy', paper: true, receipt: null}), 4, opts).action, 'buy', 'a paper buy has no trade to front-run');
   assert.equal(decisionRow(ev({action: 'hold', paper: false, receipt: null}), 4, opts).action, 'hold');

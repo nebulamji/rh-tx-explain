@@ -83,6 +83,12 @@ test('shell 12:35: a live buy at its mark is not pushed; it is pushed once its t
   assert.deepEqual((await (await h.doo.fetch(new Request('https://x.test/charts/cat/4/decisions'))).json()).items.map(x => x.seq), [1], 'nor served');
   h.kv.set('cat:decisions:4', {events: [ev(1), buy({markTx: '0x' + 'ef'.repeat(32), tradeTx: '0x' + 'cd'.repeat(32)})]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
   assert.deepEqual(w.sent.map(m => [m.seq, m.action, m.receipt.tradeTx.slice(0, 6)]), [[2, 'buy', '0xcdcd']]);
+  // review-2 12:41: a stop exit the same way
+  const stop = r => ev(3, {action: 'stop', paper: false, reason: 'price fell through my stop', receipt: r});
+  h.kv.set('cat:decisions:4', {events: [ev(1), buy({tradeTx: '0x' + 'cd'.repeat(32)}), stop(null)]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
+  assert.equal(w.sent.length, 1, 'an exit not yet landed is not pushed');
+  h.kv.set('cat:decisions:4', {events: [ev(1), buy({tradeTx: '0x' + 'cd'.repeat(32)}), stop({tradeTx: '0x' + 'ab'.repeat(32)})]}); h.tick(15_000); h.doo.pushDecisions(); await h.doo.decLoop;
+  assert.deepEqual(w.sent.map(m => m.action), ['buy', 'stop']);
 });
 
 test('at most 20 Cats a round, rotating, so every watched Cat is read', async () => {
