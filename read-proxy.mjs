@@ -12,8 +12,14 @@ export const proxyStats = () => ({...state});
 export function proxyStateReset() { Object.assign(state, {tokens: PROXY_BUDGET.burst, at: Date.now(), coolUntil: 0, cool: 0, sent: 0, skipped: 0, waitedMs: 0}); }
 // Reserve n calls and wait until they're covered (at most maxWaitMs), or refuse. false = don't send to the proxy now.
 export async function proxyTake(n, maxWaitMs) {
-  const now = Date.now(), b = PROXY_BUDGET, cost = Math.min(Math.max(1, n), b.burst);
-  if (now < state.coolUntil) { state.skipped++; return false; }
+  let now = Date.now();
+  const b = PROXY_BUDGET, cost = Math.min(Math.max(1, n), b.burst);
+  // A rest with no more than the allowed wait left is waited out, not refused (review 08dc1ae P2-1: waits, not refusals).
+  if (now < state.coolUntil) {
+    if (state.coolUntil - now > maxWaitMs) { state.skipped++; return false; }
+    const rest = state.coolUntil - now; maxWaitMs -= rest; state.waitedMs += rest;
+    await new Promise(res => setTimeout(res, rest)); now = Date.now();
+  }
   state.tokens = Math.min(b.burst, state.tokens + Math.max(0, now - state.at) / 1000 * b.rate); state.at = now;
   const wait = state.tokens >= cost ? 0 : ((cost - state.tokens) / b.rate) * 1000;
   if (wait > maxWaitMs) { state.skipped++; return false; }
@@ -27,11 +33,19 @@ export function proxyBusy() { state.cool = Math.min(PROXY_BUDGET.coolMaxMs, stat
 export function proxyOk() { state.cool = 0; }
 // fetch() for any caller: anything but the proxy passes straight through. For the proxy it takes the budget first (a
 // refusal throws, so the caller's own loop moves to its other node) and records a busy answer.
-export async function proxyFetch(url, init = {}, {calls = 1, maxWaitMs = 2000} = {}) {
-  if (url !== READ_PROXY) return fetch(url, init);
-  if (!(await proxyTake(calls, maxWaitMs))) throw new Error('the read proxy is resting (busy or over its budget)');
+export async function proxyFetch(url, init = {}, {calls = 1, maxWaitMs = 2000, fetcher = fetch} = {}) {
+  if (url !== READ_PROXY) return fetcher(url, init);
+  // A refusal is tagged, so a caller never treats it as the proxy's own answer (e.g. never splits a batch over it).
+  if (!(await proxyTake(calls, maxWaitMs))) throw Object.assign(new Error('the read proxy is resting (busy or over its budget)'), {proxyRest: true});
   let r;
-  try { r = await fetch(url, init); } catch (e) { proxyBusy(); throw e; }
-  if (r.status === 429 || r.status >= 500) proxyBusy(); else proxyOk();
+  try { r = await fetcher(url, init); } catch (e) { proxyBusy(); throw e; }
+  if (r.status === 429 || r.status >= 500) proxyBusy(); else if (r.ok) proxyOk();   // a 4xx neither rests nor resets
   return r;
 }
+// A fetcher with the gate in front of the proxy, for modules that take an injectable fetcher (pons, montra, jazz-buy).
+// The calls in a batch body set its cost.
+export const gated = fetcher => (url, init = {}) => {
+  if (url !== READ_PROXY) return fetcher(url, init);
+  let calls = 1; try { const b = JSON.parse(init.body); if (Array.isArray(b)) calls = b.length; } catch {}
+  return proxyFetch(url, init, {calls, fetcher});
+};
