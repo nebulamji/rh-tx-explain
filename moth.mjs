@@ -270,9 +270,11 @@ function refusal(cat, status) {
  * model, cost (micro-USD or null), usage}. Every call is reserved against the Cat's signed daily cap first; it settles at what
  * Moth charged (or stays at the reservation when Moth didn't say). The key never appears in what this returns or throws.
  */
-// The fresh price read after an over-cap answer only when the caller's deadline leaves room for it (review 0512a92 P3-1); the
-// over-cap pause is recorded either way, and the next turn reads prices fresh after their 5-minute cache.
+// After an over-cap answer the price list is read again: now, when the caller's deadline leaves room for it (review 0512a92
+// P3-1), or else the cached list is dropped, so the next turn (any Cat's) reads Moth's prices fresh instead of reserving
+// against the old ones for up to 5 minutes (review 9cd83d2 P3-2). The over-cap pause is recorded either way.
 const room = deps => !deps.deadline || deps.deadline - deps.clock() > CHECK_MS + 1_000;
+const refreshPrice = async (model, deps) => { if (room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); else prices.delete(deps.fetcher); };
 export async function mothChat(cat, args, deps) {
   const cfg = configured(deps), now = sec(deps.clock());
   const messages = messagesOf(args?.messages), model = String(args?.model || '');
@@ -319,7 +321,7 @@ export async function mothChat(cat, args, deps) {
   if (!res.ok || typeof text !== 'string') {
     // It may have run: counted at what Moth said it charged, or at the reservation.
     await done(true, charged);
-    if (charged != null && charged > reserved && room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null);
+    if (charged != null && charged > reserved) await refreshPrice(model, deps);
     throw fail(`Moth answered without a reply. If it ran, it cost at most $${usd(Math.max(reserved, charged ?? 0))}, and it is counted at that.`, 503);
   }
   const pt = Number.isSafeInteger(res.j?.usage?.prompt_tokens) ? res.j.usage.prompt_tokens : null, ct = Number.isSafeInteger(res.j?.usage?.completion_tokens) ? res.j.usage.completion_tokens : null;
@@ -327,7 +329,7 @@ export async function mothChat(cat, args, deps) {
   await done(true, charged, {pt, ct, req: reqId}); // what Moth charged
   // Above the reservation: an over-cap event (the log's over = 1 pauses the Cat's Moth turns for the day) and a fresh price list.
   const overCap = charged != null && charged > reserved;
-  if (overCap && room(deps)) await mothPrice(model, deps, {fresh: true}).catch(() => null); // the pause holds either way
+  if (overCap) await refreshPrice(model, deps); // the pause holds either way
   return {pool: 'moth', model, text, cost: charged, reserved, usage: {prompt: pt, completion: ct}, ref, request: reqId, ...(overCap ? {overCap: true} : {})};
 }
 

@@ -466,3 +466,68 @@ test('a statused error that isn\'t the City\'s own sentence never frees the clai
   await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe');
   await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409, 'never a second Moth call');
 });
+
+// Review 9cd83d2 P3-1: tests that pin each fix (mutations w1, w3, w5, w7, w8), and P3-2 (no stale price after an over-cap turn).
+import {mothPrice} from './moth.mjs';
+const chatCount = f => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+
+test('w3: a statused error that isn\'t the City\'s own, thrown after Moth charged, keeps the claim (one Moth call, ever)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, broken = {...db, prepare: sql => { const q = db.prepare(sql); if (!/^UPDATE njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: () => ({run: async () => { throw Object.assign(Error('boom'), {status: 503}); }})}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-7000-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe' && e.plain !== true);
+  await assert.rejects(brainThink(12, {id: 'msg-7000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409);
+  assert.equal(chatCount(f), 1, 'exactly one Moth call');
+});
+
+test('w1: too little time is refused before the claim is even inserted', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  let claims = 0;
+  const db = f.deps.db, spy = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT OR IGNORE INTO njc_brain_think/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { claims++; return b.run(); }}; }}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-7100-abcd', messages: ask, budgetMs: 80_000}, {...f.deps, db: spy}, {runtime: true, started: f.state.clock - 70_000}), /wasn't time left/);
+  assert.equal(claims, 0); assert.equal(chatCount(f), 0);
+});
+
+test('w5: a key read failing with a raw (non-City) error is never shown as the Moth status note', async t => {
+  const f = fixture(t);
+  await f.connect();
+  const db = f.deps.db, broken = {...db, prepare: sql => (/FROM njc_moth_keys/.test(sql) ? {bind: () => ({first: async () => { throw Object.assign(Error('D1 raw text'), {status: 503}); }})} : db.prepare(sql))};
+  const {mothStatus} = await import('./moth.mjs');
+  await assert.rejects(mothStatus(12, {...f.deps, db: broken}), /D1 raw text/);
+  const s = await brainStatus(12, {}, {...f.deps, db: broken});
+  assert.deepEqual(s.moth, {connected: null}); assert.ok(!JSON.stringify(s).includes('D1 raw text'));
+});
+
+test('w7: the Moth call is capped at what is left after the reserve writes (deadline - now - 1 s)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const seq = [], orig = AbortSignal.timeout;
+  AbortSignal.timeout = ms => { seq.push(['timeout', ms]); return orig.call(AbortSignal, ms); };
+  t.after(() => { AbortSignal.timeout = orig; });
+  const db = f.deps.db, slow = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT INTO njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { f.state.clock += 5_000; return b.run(); }}; }}; }};
+  const fetcher = async (url, init) => { seq.push(['fetch', String(url)]); return f.deps.fetcher(url, init); };
+  const r = await brainThink(12, {id: 'msg-7200-abcd', messages: ask, budgetMs: 20_000}, {...f.deps, db: slow, fetcher}, {runtime: true});
+  assert.equal(r.text, 'Thinking on Moth.');
+  const i = seq.findIndex(([k, v]) => k === 'fetch' && v.endsWith('/chat/completions'));
+  const cap = seq.slice(0, i).filter(([k]) => k === 'timeout').at(-1)?.[1];
+  assert.equal(cap, 14_000, 'budget 20 s, 5 s spent in the writes: 15 s left, minus the 1 s margin');
+});
+
+test('w8 + P3-2: an over-cap answer near the deadline skips the fresh price read and drops the cached price', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.charged = '99999999'; // far above any reservation: an over-cap answer
+  const fetcher = async (url, init) => { if (String(url).endsWith('/chat/completions')) f.state.clock += 15_000; return f.deps.fetcher(url, init); };
+  const deps = {...f.deps, fetcher};
+  await brainThink(12, {id: 'msg-7300-abcd', messages: ask, budgetMs: 20_000}, deps, {runtime: true});
+  const models = () => f.state.calls.filter(c => c.url.endsWith('/models')).length;
+  const afterChat = f.state.calls.slice(f.state.calls.findIndex(c => c.url.endsWith('/chat/completions'))).filter(c => c.url.endsWith('/models')).length;
+  assert.equal(afterChat, 0, 'about 5 s left: no fresh read inside the turn');
+  const before = models();
+  await mothPrice('claude-haiku-5.5', deps);
+  assert.equal(models(), before + 1, 'the cached price was dropped: the next read goes to Moth');
+});
