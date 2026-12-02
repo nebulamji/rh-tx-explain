@@ -114,16 +114,16 @@ test('the receipt book: a short v1 answer is used but never kept; a v2 gap reads
   try {
     const a = await bookRows();
     assert.deepEqual(a.partial, ['receipt book v1 (rows 1-242)'], 'a short v1 answer is marked partial (shell 08dc1ae P2)');
-    assert.ok(!edge.has('https://book.cache/v1'), 'and never kept at the edge');
+    assert.ok(!edge.has('https://shared.cache/book:v1'), 'and never kept at the edge');
     v1Short = false;
     const b = await bookRows();
     assert.equal(b.filter(r => r.book === V1).length, 242, 'the next read gets the whole v1, and keeps it');
-    assert.ok(edge.has('https://book.cache/v1'));
+    assert.ok(edge.has('https://shared.cache/book:v1'));
     // A v2 gap (the node skipped row 2 this time): v2 is read again from its first block, never kept with a hole.
-    bookCacheReset(); edge.delete('https://book.cache/v2'); v2Drop = 2;
+    bookCacheReset(); edge.delete('https://shared.cache/book:v2'); v2Drop = 2;
     const c = await bookRows();
     assert.deepEqual(c.partial, ['receipt book v2 (a gap)'], 'a v2 gap the re-read did not close is marked partial');
-    assert.ok(!edge.has('https://book.cache/v2'), 'and never kept');
+    assert.ok(!edge.has('https://shared.cache/book:v2'), 'and never kept');
     v2Drop = 0;
     const d = await bookRows();
     assert.deepEqual(d.filter(r => r.book === V2).map(r => r.seq), [1, 2, 3], 'the gap closes on the next read');
@@ -188,11 +188,11 @@ test('review 997f30e P2-A: a v2 gap re-read in the same request as a v1 read kee
     await bookRows();   // a whole read: v1 and v2 kept in memory and at the edge
     // A cold isolate whose v1 edge copy expired (7 days) while v2's is fresh: v1 is read in this request, v2 comes from
     // the edge, and its new blocks show row 4 without row 3: a gap that re-reads v2 in the same request.
-    bookCacheReset(); edge.delete('https://book.cache/v1');
+    bookCacheReset(); edge.delete('https://shared.cache/book:v1');
     head += 2000; v2.push(logAt(V2, 4, head - 100));
     assert.deepEqual((await bookRows()).partial, ['receipt book v2 (a gap)'], 'the gap is marked, and v1 is whole (not "v1 unread")');
     v2.push(logAt(V2, 3, head - 50));
-    bookCacheReset(); edge.delete('https://book.cache/v1');
+    bookCacheReset(); edge.delete('https://shared.cache/book:v1');
     const rows = await bookRows();
     assert.equal(rows.filter(r => r.book === V1).length, 242, 'rows 1-242 survive the gap re-read');
     assert.deepEqual(rows.filter(r => r.book === V2).map(r => r.seq), [1, 2, 3, 4]);
