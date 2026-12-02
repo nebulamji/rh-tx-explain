@@ -29,7 +29,7 @@ function chain(over = {}) {
     if (t === PONS && s === sel('launchFee()')) return w(FEE.toString(16));
     if (t === PONS && s === sel('previewLaunchEconomics(uint256,address)')) return ECON;
     if (t === PONS && s === sel('approvedPairTokens(address)')) return w(over.approved ?? 1);
-    if (t === SPLITTER && s === sel('coin()')) return over.bound ? w(over.bound) : null;   // not deployed yet: no answer
+    if (t === SPLITTER && s === sel('coin()')) { if (over.coinRead === 'throw') throw new Error('node down'); if (over.coinRead === 'null') return null; return over.bound ? w(over.bound) : null; }   // not deployed yet: no answer
     if (t === PONS && from) return over.launch === null ? null : w(COIN);                  // the launch, simulated
     if (t === VAULTS && s === sel('vaultFor(address,address)')) return w(VAULT);
     if (t === WALLET && s === sel('executeBatch((address,uint256,bytes,uint8)[])')) { if (over.batch === 'throw') throw new Error('node down'); return over.batch === null ? null : '0x' + '00'.repeat(64); }
@@ -91,6 +91,8 @@ test('refused: dark until both contracts are named, bad inputs, and every chain 
     [{batch: 'throw'}, 'unavailable'],
     // one coin per Cat (review-2 7:44 AM ET P3): another splitter already made for this Cat is refused before any gas
     [{ofCat: OTHER}, 'one-coin-per-cat'], [{ofCat: OTHER, otherCoin: COIN}, 'one-coin-per-cat'], [{ofCat: null}, 'unavailable'], [{ofCat: SPLITTER, bound: COIN}, 'already-launched'],
+    // shell 8:31 AM ET P3: fail closed: a thrown coin() read refuses; a made splitter that doesn't answer refuses
+    [{coinRead: 'throw'}, 'unavailable'], [{ofCat: SPLITTER, coinRead: 'null'}, 'unavailable'],
     // the stakers' share only from the holder's own mandate under the Cat's current control (shell 12:22 readers' rule)
     [{modes: null}, 'shares-not-set'], [{modes: MODES({epoch: '0x' + '11'.repeat(32)})}, 'shares-not-set'], [{modes: MODES({holder: '0x' + '22'.repeat(20)})}, 'shares-not-set'],
     [{modes: MODES({params: JSON.stringify({work: ['reads']})})}, 'shares-not-set'], [{modes: MODES({params: JSON.stringify({shares: {coinStakersPct: 101}})})}, 'shares-not-set'],
@@ -125,7 +127,7 @@ test('worker: dark = unlisted and refused until both contracts are named; then l
 test('one coin per Cat: the refusal names the other splitter and its coin; the same terms made but unbound still plan', async () => {
   const r = await catCoinLaunch(args(), chain({ofCat: OTHER, otherCoin: COIN}).deps);
   assert.match(r.error || r.message || JSON.stringify(r), new RegExp(OTHER.slice(2, 12) + '.*' + COIN.slice(2, 12)));
-  const same = await catCoinLaunch(args(), chain({ofCat: SPLITTER}).deps);
+  const same = await catCoinLaunch(args(), chain({ofCat: SPLITTER, bound: '0'}).deps);   // made, coin() answers zero
   assert.equal(same.status, 'ready', 'make() returns the same splitter for the same inputs');
   assert.match(same.steps[0], /only the Cat's own wallet may, once/);
   assert.doesNotMatch(JSON.stringify(same), /anyone may/);

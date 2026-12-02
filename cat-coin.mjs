@@ -113,8 +113,11 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   }
 
   // Already launched with this splitter? (a bound splitter can't take a second coin)
-  let bound = null;
-  try { [bound] = await rpc([call(splitter, F('coin()'))]); } catch { bound = null; }
+  // shell 8:31 AM ET P3 (fail closed): a read that throws is 'unavailable', never "not bound". Only a splitter that doesn't
+  // exist yet (no code: an empty answer) reads as not bound; once the factory has made it (splitterOfCat), coin() must answer.
+  let bound;
+  try { [bound] = await rpc([call(splitter, F('coin()'))]); } catch { return refuse('Robinhood Chain did not answer whether the Cat\'s splitter already has a coin: nothing to sign. Try again in a minute.', 'unavailable'); }
+  if (ofCat === splitter && !isAddr(asAddr(bound))) return refuse('The Cat\'s splitter did not answer: nothing to sign. Try again in a minute.', 'unavailable');
   if (asAddr(bound) && !zero(asAddr(bound))) return refuse(`JazzCat #${cat} already has its coin ${asAddr(bound)} with this splitter.`, 'already-launched');
 
   // a stable salt per (Cat, symbol, share): the same plan asked twice gives the same coin address
