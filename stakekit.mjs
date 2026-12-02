@@ -188,6 +188,11 @@ export const JAZZ_STAKING_CLOSED = "New Jazz City's tools do not prepare new $JA
 // never reused), then stakes, and says the vault's fee in the step text.
 const JAZZ_TOKEN = '0x1f243c6638a6becd787f326b240227687a3835bc';
 export const JAZZ_FEE_NOTE = 'The vault keeps 10% of what reaches stakers as its fee before anything streams: 9 of those 10 points go to New Jazz City, 1 is held for the vault\'s developer.';
+/// The note follows the vault's bringer, read live from the fee router (review-2's P3-1 on site ac99a71: the 9-of-10 claim folds
+/// the City's 7 and the bringer's 2, true only while the bringer is the City's own wallet). Any other bringer is named in full.
+export const jazzFeeNote = bringer => low(bringer) === CITY_WALLET ? JAZZ_FEE_NOTE
+  : `The vault keeps 10% of what reaches stakers as its fee before anything streams: 7 of those 10 points go to New Jazz City, 2 to the wallet that brought the vault (${low(bringer)}), 1 is held for the vault's developer.`;
+const bringerOf = async (rpc, vault) => { const [b] = await rpc([call(STAKE_ROUTER, S.bringerOf + aw(vault))]); const w = words(b)?.[0]; const a = w != null ? asAddr(w) : null; if (!isAddr(a)) throw Error('unreadable'); return a; };
 // A JazzCat coin's stakers' vault (S6, journey 12-02): QHooks' QStakeModule deployed by the City's CatCoinVaults factory for
 // one (coin, quote), with no builder share. The worker passes the factory (env CAT_COIN_VAULTS) and coinOpen (env
 // CAT_COIN_STAKING === 'on'); neither ever comes from a caller. Unstake, claim and exit are prepared as soon as the factory
@@ -279,6 +284,7 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
   if (!coinVault && !await isStakeKitVault(rpc, vault).catch(() => false)) throw Error('That address is not a StakeKit vault; take the vault from stake_kit_status.');
   const position = {staked: (words(st)?.[0] ?? 0n).toString(), earned: (words(er) || [0n, 0n]).map(String)};
   const transactions = [];
+  let jazzNote = null; // the $JAZZ vault's fee note, read live (a stake fails closed without it; a claim or withdraw never waits on it)
   if (action === 'stake' || action === 'unstake') {
     if (!/^[0-9]+$/.test(String(amount || '')) || BigInt(amount) === 0n) throw Error('amount is raw units of the coin.');
     if (action === 'stake') {
@@ -289,9 +295,10 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
         transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake the coin. No lockup: unstake any time. ' + COIN_VAULT_NOTE));
       } else if (jazzStake) {
         if (coin !== JAZZ_TOKEN) throw Error('The $JAZZ staking vault did not answer with $JAZZ. Nothing was prepared.');
+        jazzNote = await bringerOf(rpc, vault).then(jazzFeeNote).catch(() => { throw Error('The vault\'s fee split could not be read just now. Nothing was prepared.'); });
         if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much $JAZZ.');
         transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount of $JAZZ to the staking vault (an earlier approval to it is replaced)'));
-        transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake $JAZZ. No lockup: unstake any time. What reaches stakers streams over a day. ' + JAZZ_FEE_NOTE));
+        transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake $JAZZ. No lockup: unstake any time. What reaches stakers streams over a day. ' + jazzNote));
       } else {
       if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much of the coin. Buy it through qhooks_trade first.');
       if ((words(al)?.[0] ?? 0n) < BigInt(amount)) transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount to the staking vault'));
@@ -301,6 +308,7 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
   } else if (action === 'claim') transactions.push(tx(from, vault, S.claim, 'Claim what you have earned, in the coin and its pair'));
   else if (action === 'exit') transactions.push(tx(from, vault, S.exit, 'Unstake everything and claim'));
   else throw Error('action is one of harvest, stake, unstake, claim, exit, claim_builder.');
+  if (!jazzNote && low(vault) === JAZZ_DIRECT_VAULT) jazzNote = await bringerOf(rpc, vault).then(jazzFeeNote).catch(() => null);
   return {schema: 'njc-stakekit-tx/v1', action, coin, vault: low(vault), ...(coinVault ? {catCoinVault: true, quote} : {}), position, transactions,
-    ...(jazzStake ? {fee: JAZZ_FEE_NOTE} : coinStake ? {fee: COIN_VAULT_NOTE} : action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
+    ...(jazzNote ? {fee: jazzNote} : coinStake ? {fee: COIN_VAULT_NOTE} : action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
 }
