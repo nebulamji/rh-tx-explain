@@ -3333,7 +3333,7 @@ async function routeRequest(req, env, ctx) {
     // Live charts (KB 1:37–1:44 PM ET 11-30): candles, trades, trending and Cat wallets, read live from Robinhood Chain (charts-live.mjs).
     if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
     // The City indexer's snapshots (index lane, 12-02): signed pushes from the box, served from KV with their age. Dark until INDEX_PUSH_KEY.
-    if (url.pathname.startsWith('/index/')) return indexRoute(req, env);
+    if (url.pathname.startsWith('/index/')) return indexRoute(req, env, {jazzHolders: () => jazzHoldersCached(env, ctx)});
     // R1's GoPlus rows, read on the box and pushed signed (KB 2:47: workers read our caches, never vendor APIs). Dark with index.
     if (url.pathname.startsWith('/goplus/')) return goplusRoute(req, env);
     // The airport's prices from the box (feeds.mjs; group-lab 12-02): served from the index snapshot, with each row's age. Dark with index.
