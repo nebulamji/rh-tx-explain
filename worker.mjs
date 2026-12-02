@@ -1393,30 +1393,41 @@ export const BLOCK_TIME_FINAL_MS = 20 * 60e3, BLOCK_TIME_KEY = 'blocktimes:v1', 
 const blockTimeMem = {map: new Map(), loaded: false};
 export function blockTimeReset() { blockTimeMem.map = new Map(); blockTimeMem.loaded = false; }   // tests
 export async function blockTimes(blocks) {
-  if (!blockTimeMem.loaded && blocks.some(b => !blockTimeMem.map.has(b))) {
-    blockTimeMem.loaded = true;
-    const shared = await sharedGet(BLOCK_TIME_KEY);
-    if (shared && typeof shared === 'object' && !Array.isArray(shared)) for (const [k, t] of Object.entries(shared)) {
-      if (/^\d{1,12}$/.test(k) && typeof t === 'string' && Number.isFinite(Date.parse(t))) blockTimeMem.map.set(Number(k), t);
-    }
-  }
+  if (!blockTimeMem.loaded && blocks.some(b => !blockTimeMem.map.has(b))) { blockTimeMem.loaded = true; mergeShared(await sharedGet(BLOCK_TIME_KEY)); }
   const memo = blockTimeMem.map, out = new Map(), missing = [];
   for (const b of blocks) memo.has(b) ? out.set(b, memo.get(b)) : missing.push(b);
   if (!missing.length) return out;
   const got = await rpcBatch(missing.map(b => ['eth_getBlockByNumber', ['0x' + b.toString(16), false]]), OFFICIAL).catch(() => []);
-  let added = 0;
+  const fresh = [];
   missing.forEach((b, i) => {
     const r = got?.[i];
     let num = null, ms = null; try { num = Number(BigInt(r?.number)); ms = Number(BigInt(r?.timestamp)) * 1000; } catch { return; }
     if (num !== b || !Number.isFinite(ms) || ms <= 0) return;
-    const iso = new Date(ms).toISOString(); out.set(b, iso);
-    if (Date.now() - ms >= BLOCK_TIME_FINAL_MS) { memo.set(b, iso); added++; }
+    out.set(b, new Date(ms).toISOString());
+    if (Date.now() - ms >= BLOCK_TIME_FINAL_MS) fresh.push([b, ms]);
   });
-  if (added) {
-    if (memo.size > BLOCK_TIME_MAX) { const keep = [...memo.keys()].sort((x, y) => y - x).slice(0, BLOCK_TIME_MAX); blockTimeMem.map = new Map(keep.map(k => [k, memo.get(k)])); }
+  // a time is kept only if block times stay in order around it: no later than the next known block's, no earlier than the
+  // previous one's, among the kept times and this batch (review e631d2e P3-1: a node giving the right number with a wrong
+  // time would otherwise sit in the shared copy for 30 days). One that doesn't fit is still shown, just not kept.
+  const known = [...[...memo].map(([k, t]) => [k, Date.parse(t)]), ...fresh].sort((x, y) => x[0] - y[0]);
+  const fits = ([b, ms]) => known.every(([k, t]) => k === b || (k < b ? t <= ms : t >= ms));
+  const keep = fresh.filter(fits);
+  if (keep.length) {
+    for (const [b, ms] of keep) memo.set(b, new Date(ms).toISOString());
+    // merge what other isolates kept since this one loaded, then write (P3-2: last write wins would drop their entries)
+    mergeShared(await sharedGet(BLOCK_TIME_KEY));
+    const m = blockTimeMem.map;
+    if (m.size > BLOCK_TIME_MAX) { const ks = [...m.keys()].sort((x, y) => y - x).slice(0, BLOCK_TIME_MAX); blockTimeMem.map = new Map(ks.map(k => [k, m.get(k)])); }
     await sharedPut(BLOCK_TIME_KEY, Object.fromEntries(blockTimeMem.map), 30 * 86400);
   }
   return out;
+}
+// the shared copy's well-formed entries into this isolate's map (this isolate's own times win for a block both have)
+function mergeShared(shared) {
+  if (!shared || typeof shared !== 'object' || Array.isArray(shared)) return;
+  for (const [k, t] of Object.entries(shared)) {
+    if (/^\d{1,12}$/.test(k) && typeof t === 'string' && Number.isFinite(Date.parse(t)) && !blockTimeMem.map.has(Number(k))) blockTimeMem.map.set(Number(k), t);
+  }
 }
 export async function datedRows(rows) {
   const blocks = [...new Set(rows.map(r => r.block).filter(b => Number.isInteger(b)))].sort((a, b) => b - a).slice(0, 120);
