@@ -245,3 +245,18 @@ test('the vault pointer (part 2): the holder\'s own, a Solana address, after the
   assert.equal((await post(A, A, {cat: 586, multisig: 'x'})).status, 400);
   assert.equal((await post(null, A, {cat: 586, multisig: MS})).status, 401);
 });
+
+test('the box\'s holder list (part 3b): HMAC only, only holders with a vault pointer, no signatures or payloads', async t => {
+  const {db} = fresh(t);
+  await registered(db, A, 586); await registered(db, B, 587);
+  await setVault(db, A, 586, '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU');
+  const env = {R10: 'on', R10_BOX_KEY: KEY, R10_HOLDERS: '*', QDB: db};
+  const box = (body, key = KEY) => { const ts = String(NOW), sig = createHmac('sha256', key).update(`${ts}|/r10/box/holders|${createHash('sha256').update(body).digest('hex')}`).digest('hex');
+    return r10Route(new Request('https://w.example/r10/box/holders', {method: 'POST', body, headers: {'x-r10-ts': ts, 'x-r10-sig': sig}}), env, new URL('https://w.example/r10/box/holders'), {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000}); };
+  const r = await box('{}');
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).holders, [{holder: A, cat: 586, trading: {id: 'tradingaaa01', address: 'TW'}, policy: 'policyaaaa01', multisig: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', created: NOW}]);
+  assert.equal((await box('{}', 'x'.repeat(40))).status, 403, 'only the box');
+  const holderGet = await r10Route(new Request('https://w.example/r10/box/holders', {headers: {origin: 'https://newjazzcity.pages.dev'}}), env, new URL('https://w.example/r10/box/holders'), {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000});
+  assert.equal(holderGet.status, 405, 'a holder can\'t list holders'); assert.equal(holderGet.headers.get('access-control-allow-origin'), null);
+});
