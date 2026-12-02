@@ -30,9 +30,9 @@ export async function swapDestinations({chain,from,to,swapToken},read=(...args)=
   }
   const [id,head]=await rpc([['eth_chainId',[]],['eth_getBlockByNumber',['latest',false]]]);
   if(Number(id)!==base.chainId||!/^0x[0-9a-f]+$/i.test(head?.number)||!/^0x[0-9a-f]{64}$/i.test(head?.hash)||!Number.isSafeInteger(Number(head.timestamp))||Math.abs(Date.now()/1000-Number(head.timestamp))>120)throw Error('The network or its latest block could not be verified.');
-  const at=head.number,approved=[router,target,token],implementation=implementations[chain];
-  const proxyReads=implementation?[['eth_getStorageAt',[token,implementationSlot,at]],['eth_getCode',[implementation[0],at]]]:[];
-  const [routerCode,targetCode,tokenCode,scale,label,confirm,slot,implementationCode]=await rpc([...approved.map(a=>['eth_getCode',[a,at]]),...['0x313ce567','0x95d89b41'].map(data=>['eth_call',[{to:token,data},at]]),['eth_getBlockByNumber',[at,false]],...proxyReads]);
+  const at=head.number,state={blockHash:head.hash,requireCanonical:true},approved=[router,target,token],implementation=implementations[chain];
+  const proxyReads=implementation?[['eth_getStorageAt',[token,implementationSlot,state]],['eth_getCode',[implementation[0],state]]]:[];
+  const [routerCode,targetCode,tokenCode,scale,label,confirm,slot,implementationCode]=await rpc([...approved.map(a=>['eth_getCode',[a,state]]),...['0x313ce567','0x95d89b41'].map(data=>['eth_call',[{to:token,data},state]]),['eth_getBlockByNumber',[at,false]],...proxyReads]);
   if(implementation&&slot?.toLowerCase()!=='0x'+implementation[0].slice(2).padStart(64,'0'))throw Error('The token proxy points to a different implementation. Stop and verify the upgrade.');
   if(confirm?.hash!==head.hash||!/^0x[0-9a-f]{64}$/i.test(scale)||Number(scale)!==decimals)throw Error('The asset, decimals or block changed during verification.');
   const word=n=>n.toString(16).padStart(64,'0');

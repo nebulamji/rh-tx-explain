@@ -16,3 +16,13 @@ test('unchanged token proxy bytecode cannot mask a changed implementation',async
   const env=async(_,init)=>Response.json(JSON.parse(init.body).map(({id,method})=>({id,result:method==='eth_chainId'?'0x2105':method==='eth_getBlockByNumber'?head:method==='eth_getStorageAt'?'0x'+'0'.repeat(24)+'3'.repeat(40):'0x01'})));
   await assert.rejects(swapDestinations(scope,env),/different implementation/);
 });
+
+test('HTTP and MCP contract checks never request or consume another holder’s allowance',async()=>{
+  const {default:worker}=await import('./worker.mjs');
+  const supplied={...scope,swapToken:scope.from},url='https://example.com',env={};
+  const http=await worker.fetch(new Request(url+'/x402/send-check?'+new URLSearchParams(supplied)),env,{});
+  assert.equal(http.status,200);assert.equal((await http.json()).verdict,'BLOCKED');
+  const request=new Request(url+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'run_tool',arguments:{name:'send_check',arguments:supplied}}})});
+  const result=(await (await worker.fetch(request,env,{})).json()).result;
+  assert.equal(result.structuredContent.verdict,'BLOCKED');assert.equal(result.structuredContent.paidWith,undefined);
+});

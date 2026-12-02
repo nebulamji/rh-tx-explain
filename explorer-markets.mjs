@@ -1,4 +1,4 @@
-import {lookalike} from './charts-live.mjs';
+import {lookalike,NATIVE} from './charts-live.mjs';
 import {fakeToken} from './fake-tokens.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 // Read-only inputs shared by the holder terminal and the agent catalog.
@@ -15,6 +15,12 @@ export function strategyDraft({budgetUsdg,days,tokens}={}) {
   if(!Array.isArray(tokens)||!tokens.length||tokens.length>20||!tokens.every(t=>typeof t==='string'&&address.test(t)))throw Error('Select between 1 and 20 tokens by their full contract addresses.');
   if(tokens.some(t=>t.toLowerCase()===retired||fakeToken(t.toLowerCase(),'robinhood')))throw Error('Remove the blocklisted token before drafting a strategy.');
   return {status:'draft',mode:'paper',budgetUsdg,days,tokens:[...new Set(tokens.map(t=>t.toLowerCase()))],tokenIdentity:'Verify the token identity for each contract before quoting a trade.',next:'Choose your Cat, target allocations, entry and exit rules, and limits per trade and per day. This draft has no spending permission.'};
+}
+function unsafeIdentity(contract,meta={}){
+  const clean=scrubUntrusted(meta.symbol,32).text.normalize('NFKC').trim();
+  const name=scrubUntrusted(meta.name,80).text;
+  const disguisedNative=contract!==NATIVE&&/^\$?ETH$/i.test(clean);
+  return disguisedNative||fakeToken(contract,'robinhood',{symbol:clean,name})||lookalike(clean,contract,name);
 }
 export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(...args)) {
   if(typeof query!=='string'||!query.trim()||query.length>80)throw Error('Enter a token name, ticker or full address.');
@@ -34,11 +40,11 @@ export async function searchMarkets({query}={},read=(...args)=>globalThis.fetch(
     for(const [token,pair] of [[p.baseToken,p.quoteToken],[p.quoteToken,p.baseToken]]){
       if(!address.test(token?.address)||!address.test(pair?.address))continue;
       if([token.address.toLowerCase(),pair.address.toLowerCase()].includes(retired))continue;
-      if(/^\$?ETH$/i.test(String(token.symbol||'').trim())||fakeToken(token.address.toLowerCase(),'robinhood',token)||lookalike(token.symbol,token.address.toLowerCase(),token.name)){
+      if(unsafeIdentity(token.address.toLowerCase(),token)){
         if(exact && token.address.toLowerCase()===term)warning='Possible counterfeit token at '+term+'. Choose the official contract.';
         continue;
       }
-      if(/^\$?ETH$/i.test(String(pair.symbol||'').trim())||fakeToken(pair.address.toLowerCase(),'robinhood',pair)||lookalike(pair.symbol,pair.address.toLowerCase(),pair.name))continue;
+      if(unsafeIdentity(pair.address.toLowerCase(),pair))continue;
       const addr=token.address.toLowerCase(),name=scrubUntrusted(token.name,80).text,symbol=scrubUntrusted(token.symbol,32).text;
       if(exact ? addr!==term : !symbol.toLowerCase().includes(term)&&!name.toLowerCase().includes(term))continue;
       const key=addr+'/'+pair.address.toLowerCase();
@@ -64,7 +70,7 @@ export async function paperQuote({budgetUsdg,token,trader},quote,readToken,prepa
   const [whole,fraction='']=budgetUsdg.split('.');
   const raw=String(BigInt(whole)*1000000n+BigInt(fraction.padEnd(6,'0')));
   const meta=await readToken(token);
-  if(!meta?.symbol || /^\$?ETH$/i.test(meta.symbol.trim()) || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||lookalike(meta.symbol,token,meta.name))throw Error('Token identity or decimals could not be verified.');
+  if(!meta?.symbol || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||unsafeIdentity(token,meta))throw Error('Token identity or decimals could not be verified.');
   async function leg(side,asset,input,output){
     const res=await quote('quote',{chain:'4663',token:asset,side,amountIn:input},8000);
     let q=res?.structuredContent;

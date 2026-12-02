@@ -31,3 +31,12 @@ test('default market reader preserves the host fetch receiver',async t=>{
   t.mock.method(globalThis,'fetch',function(){assert.equal(this,globalThis);return Response.json({pairs:[]});});
   assert.deepEqual((await searchMarkets({query:'sample'})).markets,[]);
 });
+
+test('native ETH remains a valid pair and a hidden-character copy is excluded',async()=>{
+  const native={address:'0x'+'0'.repeat(40),symbol:'ETH',name:'Ether'};
+  const copy={...quote,symbol:'E\u200bTH'};
+  const read=async()=>Response.json({pairs:[{chainId:'robinhood',baseToken:token,quoteToken:native},{chainId:'robinhood',baseToken:token,quoteToken:copy}]});
+  assert.deepEqual((await searchMarkets({query:'OAK'},read)).markets.map(x=>x.pairToken),[native.address]);
+  const bad=await searchMarkets({query:copy.address},async()=>Response.json([{chainId:'robinhood',baseToken:copy,quoteToken:token}]));
+  assert.match(bad.warning,/counterfeit/);assert.deepEqual(bad.markets,[]);
+});
