@@ -13,8 +13,10 @@ const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', T = '0xababababababab
 const REC = '0x' + '1f243c6638a6becd787f326b240227687a3835bc'.padStart(64, '0') + '0'.repeat(64 * 7) + (330).toString(16).padStart(64, '0') + '0'.repeat(64 * 6);
 let quotes = [], pick = null; const SMART = '0x5555555555555555555555555555555555555555';
 // Relay's /chains and each chain's real depository code (saved 12-01), so the depository pin runs for real (Airport, 12-01)
-const CHAINS = readFileSync(new URL('./fixtures/relay-chains-20261202.json', import.meta.url), 'utf8'), DEPO = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
-const DEPO_CODE = u => readFileSync(new URL(`./fixtures/relay-depository-code-${/base/.test(u) ? 'base' : /ethereum|eth\.drpc/.test(u) ? 'ethereum' : /arb/.test(u) ? 'arbitrum' : /bsc/.test(u) ? 'bnb' : 'none'}.hex`, import.meta.url), 'utf8').trim();
+// Airport slice 2 (12-02): Relay's /chains entries for Elysium and Arc are added from their own saved read.
+const chainsOf = f => JSON.parse(readFileSync(new URL('./fixtures/' + f, import.meta.url), 'utf8')).chains;
+const CHAINS = JSON.stringify({chains: [...chainsOf('relay-chains-20261202.json'), ...chainsOf('relay-chains-20261202-elysium-arc.json')]}), DEPO = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
+const DEPO_CODE = u => readFileSync(new URL(`./fixtures/relay-depository-code-${/elysium/.test(u) ? 'elysium' : /\barc[.-]|\.arc\./.test(u) ? 'arc' : /base/.test(u) ? 'base' : /ethereum|eth\.drpc/.test(u) ? 'ethereum' : /arb/.test(u) ? 'arbitrum' : /bsc/.test(u) ? 'bnb' : 'none'}.hex`, import.meta.url), 'utf8').trim();
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
   if (u === 'https://api.relay.link/chains') return new Response(CHAINS, {status: 200});
@@ -33,7 +35,7 @@ test.after(() => { Date.now = RealDate; });
 test('buy_jazz on plain MCP lists solana and steps, and names the one step and the creator tax', async () => {
   const r = await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json());
   const t = r.result.tools.find(x => x.name === 'buy_jazz');
-  assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
+  assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'elysium', 'arc', 'solana']); assert.deepEqual(t.inputSchema.properties.steps.enum, [1, 2]);
   assert.match(t.description, /one step/i); assert.match(t.description, /creator tax as read live for that plan/); assert.doesNotMatch(t.description, /3\.3%/);
 });
 
@@ -91,7 +93,7 @@ test('a tampered one-step quote is an error, never a fallback', async () => {
 test('Airport: buy_jazz from Ethereum, Arbitrum and BNB through the worker, each on its own chain; USDC needs the opt-in', async () => {
   const QE = fx('ethereum-eth'), QB = fx('bnb-bnb'), QU = fx('arbitrum-usdc');
   const t = (await worker.fetch(new Request('https://fixture.example/mcp?full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), env, {}).then(r => r.json())).result.tools.find(x => x.name === 'buy_jazz');
-  assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'solana']); assert.ok(t.inputSchema.properties.bnb);
+  assert.deepEqual(t.inputSchema.properties.from.enum, ['robinhood', 'base', 'ethereum', 'arbitrum', 'bnb', 'elysium', 'arc', 'solana']); assert.ok(t.inputSchema.properties.bnb);
   const save = Date.now; Date.now = () => (Number(QE.protocol.v2.orderData.inputs[0].refunds[0].deadline) - 3600) * 1000;
   try {
     pick = () => QE; let r = (await buy({from: 'ethereum', eth: '0.002', trader: T})).structuredContent;
@@ -108,4 +110,24 @@ test('Airport: buy_jazz from Ethereum, Arbitrum and BNB through the worker, each
   finally { Date.now = save2; }
   assert.match((await buy({from: 'bnb', usdc: '5', trader: T}, '?actions=on')).content[0].text, /no one-step authorization/);
   assert.match((await buy({from: 'ethereum', eth: '0.002', trader: T, steps: 2})).content[0].text, /steps 2 is the USDC-on-Base plan only/);
+});
+
+test('Airport slice 2: buy_jazz from Elysium and Arc is USDC in two checked transactions on that chain, on plain MCP', async () => {
+  const Y = '0x59d45084f20f027448cfd61b986950e261e05a8c';   // the fixtures' trader (a random address, not ours)
+  for (const [from, chainId, usdc, codehash, gas] of [['elysium', 99901, '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', '0x55cb0d107426ad25378b07e24b7af7a03a6e10faca8e9eef07369d94a53019e3', /HYPE/],
+    ['arc', 5042, '0x3600000000000000000000000000000000000000', '0xabe152a7865cfefc982178579bab758b25100d752497655aa84ed01af7f93d5c', /USDC from the same balance/]]) {
+    const Q = fx(`${from}-usdc-2step`), save = Date.now;
+    Date.now = () => (Number(Q.protocol.v2.orderData.inputs[0].refunds[0].deadline) - 3600) * 1000;
+    try {
+      pick = () => Q; const n = quotes.length;
+      const r = (await buy({from, usdc: '5', trader: Y})).structuredContent;
+      assert.equal(quotes[n].originChainId, chainId); assert.equal(quotes[n].usePermit, undefined);
+      assert.deepEqual(r.transactions.map(t => [t.name, t.chainId, t.to.toLowerCase()]), [['approve', chainId, usdc], ['deposit', chainId, DEPO]]);
+      assert.equal(r.depository.codehash, codehash); assert.match(r.note, gas); assert.ok('creatorTax' in r.fees || Object.keys(r.fees).length > 3);
+      assert.deepEqual((await buy({from, usdc: '5', trader: Y, steps: 2})).structuredContent.transactions.length, 2);
+      assert.match((await buy({from, usdc: '5', trader: Y, steps: 1})).content[0].text, /steps 2 only/);
+      assert.match((await buy({from, eth: '0.01', trader: Y})).content[0].text, /pay usdc/);
+      assert.match((await buy({from, usdc: '5', trader: SMART})).content[0].text, /contract: pass recipient/);
+    } finally { Date.now = save; }
+  }
 });
