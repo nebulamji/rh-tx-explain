@@ -143,6 +143,7 @@ const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} from './checkpoint.mjs';
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
+import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet} from './datanets.mjs';
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
 import {lastGood, refresh as refreshLastGood, blockTimesRpc, FRESH_S, KEY_PREFIX as LAST_GOOD_PREFIX} from './last-good.mjs';
@@ -3252,6 +3253,23 @@ async function routeRequest(req, env, ctx) {
     if (jobMatch && req.method === 'GET') return paidJob(req, url, env, jobMatch[1]);
     const awardMatch = url.pathname.match(/^\/x402\/award\/([0-9a-f]{12})$/);
     if (awardMatch && req.method === 'GET') return paidAward(req, url, env, awardMatch[1]);
+    // Data Nets (datanets.mjs, S10): the registry, the holder-signed publish and pull, list and info. Dark until DATANETS=on.
+    if (url.pathname === '/v1/datanets' || url.pathname.startsWith('/v1/datanets/')) { count(env, ctx, 'datanets');
+      if (env.DATANETS !== 'on') return json({error: 'Data Nets are not open yet.'}, 404);
+      if (!env.QDB) return json({error: 'Data Nets are not available right now. Try again in a moment.'}, 503);
+      const rpc = calls => rpcBatch(calls, OFFICIAL), sig = (account, message, signature) => signedBy('rh', account, message, signature);
+      const controlOf = async cat => Number.isInteger(Number(cat)) && Number(cat) >= 1 && Number(cat) <= 5678 ? controlOfCat(Number(cat), rpc).catch(() => null) : null;
+      try {
+        if (url.pathname === '/v1/datanets' && req.method === 'GET') return json(await listNets(env.QDB, {cat: url.searchParams.get('cat')}));
+        if (url.pathname === '/v1/datanets' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishNet(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig, house: HOUSE}); return json(r, r.status); }
+        if (url.pathname === '/v1/datanets/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = await publishText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
+        const m = url.pathname.match(/^\/v1\/datanets\/([a-z0-9][a-z0-9-]{2,39})(\/pull)?$/);
+        if (m && !m[2] && req.method === 'GET') { const r = await netInfo(env.QDB, m[1]); return r ? json(r) : json({error: 'No net with that id.'}, 404); }
+        if (m && m[2] && req.method === 'POST') { const info = await netInfo(env.QDB, m[1]); if (!info) return json({error: 'No net with that id.'}, 404);
+          const b = await req.json().catch(() => ({})); const r = await pullNet(env.QDB, m[1], b, {control: await controlOf(info.cat), signedBy: sig}); return json(r, r.status); }
+        return json({error: 'Not found.'}, 404);
+      } catch { return json({error: 'Data Nets could not answer right now. Try again in a moment.'}, 503); }
+    }
     if (url.pathname === '/x402/intel' && req.method === 'GET') { count(env, ctx, 'x402-intel');
       const cat = Number(url.searchParams.get('cat'));
       if (!Number.isInteger(cat) || cat < 1 || cat > 5678) return json({error: 'cat must be a JazzCat number, 1-5678.'}, 400);
@@ -3950,6 +3968,16 @@ async function routeRequest(req, env, ctx) {
         const r=m.params.name==='market_capabilities'?marketCapabilities(m.params.arguments??{}):await marketRead(m.params.arguments);
         return ok({content:[{type:'text',text:JSON.stringify(r)}],structuredContent:r});
       } catch(e) { return ok({content:[{type:'text',text:e.message}],...(e.sourceFailure?{structuredContent:{error:e.message,sourceFailure:e.sourceFailure,execution:false}}:{}),isError:true}); }
+    }
+    // datanet_list / datanet_read (datanets.mjs, S10): unlisted and refused until DATANETS=on.
+    if (m.method === 'tools/call' && DATANET_TOOLS.some(t => t.name === m.params?.name)) { count(env, ctx, 'mcp-' + m.params.name);
+      if (env.DATANETS !== 'on' || !env.QDB) return ok({content: [{type: 'text', text: 'Data Nets are not open yet.'}], isError: true});
+      try { const a = m.params.arguments ?? {};
+        const out = m.params.name === 'datanet_list' ? await listNets(env.QDB, {cat: a.cat}) : await netInfo(env.QDB, String(a.net ?? ''));
+        if (!out) return ok({content: [{type: 'text', text: 'No net with that id.'}], isError: true});
+        const r = m.params.name === 'datanet_read' ? {...out, read: 'Paid reads of a net\'s files open in the next release.'} : out;
+        return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      catch { return ok({content: [{type: 'text', text: 'Data Nets could not answer right now. Try again in a moment.'}], isError: true}); }
     }
     if (m.method === 'tools/call' && STAKE_KIT_TOOLS.some(t => t.name === m.params?.name)) {
       try { const out = await stakeKitRun(m.params.name, m.params.arguments ?? {}); return ok({content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out}); }
