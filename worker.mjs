@@ -28,6 +28,7 @@ import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJ
 import {jazzBuyV4} from './jazz-v4.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
 import {goplusGate, rugcheckGate, goplusRefusalText} from './goplus-gate.mjs';
+import {roundTrip} from './roundtrip.mjs';
 import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
 import {stoaComparison} from './stoa-quote.mjs';
@@ -2552,7 +2553,19 @@ async function qhooksTrade(a, referrer) {
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return onboardingError(e.message, 'Request a fresh quote. If this happens again, stop and check the route on qhooks.com.'); }
-  return checkedTradeResult(plan, {cityCheck, ...(qproof ? {qproof} : {}), ...(safety ? {[chain === 'solana' ? 'rugcheck' : 'goplus']: safety} : {})});
+  // R1, second half: the checked buy is run on the live pool, then a sell of half of it, in one eth_call (roundtrip.mjs);
+  // a buyer who can't sell back, or a round trip over 25%, gets no plan. The City's own tokens are not tested (exempt).
+  let roundTripCheck = null;
+  if (String(a.side).toLowerCase() === 'buy' && safety) {
+    const rt = await roundTrip({chainId, token: a.token, buyTx: plan.transactions?.at(-1), expectedOut: plan.quote?.netAmountOut}, {
+      donors: safety.donors || [],
+      sellPlan: async (t, amt, tr) => { const r = await qhooksCall('prepare_trade', {chain: String(chainId), token: t, side: 'sell', amountIn: amt, trader: tr}, 11000);
+        return r?.structuredContent || JSON.parse(r?.content?.[0]?.text || 'null'); },
+      call: async (tx, ov) => { const [res] = await rpcBatch([['eth_call', [tx, 'latest', ov]]], OFFICIAL); return res; }});
+    roundTripCheck = rt.roundTrip;
+    if (rt.gate === 'refuse') return onboardingError(`Round trip: ${rt.roundTrip.why}. No buy plan was prepared.`, 'Check the token and choose a different token for the buy.', {refused: 'roundtrip', roundTrip: scrubDeep(rt.roundTrip)});
+  }
+  return checkedTradeResult(plan, {cityCheck, ...(qproof ? {qproof} : {}), ...(safety ? {[chain === 'solana' ? 'rugcheck' : 'goplus']: safety} : {}), ...(roundTripCheck ? {roundTrip: roundTripCheck} : {})});
 }
 // tg-4d deep review §9.4: what a caller gets is built from the checked plan only. QHooks' own `steps` (never checked) and
 // its raw text are dropped; `steps` is exactly the checked `transactions`.
