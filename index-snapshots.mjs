@@ -4,10 +4,29 @@
 //                               x-index-sig = hex HMAC-SHA256(INDEX_PUSH_KEY, ts + "|" + name + "|" + sha256hex(body))
 //   GET  /index/<name>          the latest snapshot + ageMs; names: market-jazz, census, pulse, transparency, transparency-cats
 //   GET  /index/transparency/N  one Cat's record, out of transparency-cats (one KV value for every Cat: one write per push)
+//   GET  /index/season          the Season top 10 for anyone: rank, the scoring holder, a Cat they still hold, points, lanes.
+//                               The holder is for labels and "mine" (shell 4:11: never by the Cat's current owner); pages
+//                               show a label or "JazzCat #N", never the address (rule 10).
+//   GET  /index/season/<0x…>    one holder's public Season slice (lanes, totals, acts with their public note)
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats']);
-const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats'};
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season']);
+const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
+  season: 'njc-season'};
+const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
+const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
+const pts = n => Number.isSafeInteger(n) && n >= 0;
+// The Season snapshot (KB P0-B): the box's public copy only. It is refused if it carries a private field (why_zero, cluster),
+// a board longer than 10, or an asOfBlock older than the stored one (shell A7: a replay can't roll points back).
+export function seasonOk(v) {
+  if (!Number.isSafeInteger(v?.asOfBlock) || v.asOfBlock <= 0 || !v.season || typeof v.season.name !== 'string') return false;
+  if (!Array.isArray(v.board) || v.board.length > 10 || !v.holders || typeof v.holders !== 'object' || Array.isArray(v.holders)) return false;
+  if (/"(why_zero|cluster)"\s*:/.test(JSON.stringify(v))) return false;
+  const lanesOk = l => l && SEASON_LANES.every(k => pts(l[k]));
+  if (!v.board.every(p => /^0x[0-9a-f]{40}$/.test(p.holder) && pts(p.capped_total) && lanesOk(p.lanes) && (p.cat == null || (Number.isSafeInteger(p.cat) && p.cat >= 0 && p.cat <= 5678)))) return false;
+  for (let i = 1; i < v.board.length; i++) if (v.board[i - 1].capped_total < v.board[i].capped_total) return false;
+  return Object.entries(v.holders).every(([h, x]) => /^0x[0-9a-f]{40}$/.test(h) && x?.holder === h && pts(x.capped_total) && lanesOk(x.lanes) && Array.isArray(x.acts));
+}
 const MAX_BODY = 4 * 1024 * 1024, SKEW = 300, MEMO_MS = 30_000;
 const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type'};
 const out = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json', ...cors, ...extra}});
@@ -56,6 +75,17 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
     if (!rec) return out({error: all ? 'no record for this Cat yet' : 'not published yet'}, 404);
     return out(aged(rec, now()), 200, {'cache-control': 'public, max-age=30'});
   }
+  const sh = /^season\/(0x[0-9a-fA-F]{40})$/.exec(rest);
+  if ((rest === 'season' || sh) && req.method === 'GET') {
+    const v = await read(env, 'season', now());
+    if (!v) return out({error: 'not published yet'}, 404);
+    const head = {v: 1, kind: 'njc-season', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock, season: v.season};
+    if (sh) {
+      const h = sh[1].toLowerCase(), x = v.holders[h];
+      return out({...head, holder: h, total: x?.total ?? 0, capped_total: x?.capped_total ?? 0, lanes: x?.lanes ?? ZERO_LANES, acts: x?.acts ?? []}, 200, {'cache-control': 'public, max-age=30'});
+    }
+    return out({...head, top: v.board.map((p, i) => ({rank: i + 1, holder: p.holder, cat: p.cat ?? null, capped_total: p.capped_total, lanes: p.lanes}))}, 200, {'cache-control': 'public, max-age=30'});
+  }
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
   if (req.method === 'GET') {
     const snap = await read(env, rest, now());
@@ -75,8 +105,15 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if (snap?.v !== 1 || snap.kind !== KINDS[rest] || isNaN(Date.parse(snap.at))) return out({error: 'not a ' + KINDS[rest] + ' v1 snapshot'}, 400);
   // A future-dated snapshot would wedge this name: every honest push after it would read as older (review-2/shell P3-1).
   if (Date.parse(snap.at) > now() + SKEW * 1000) return out({error: 'at is in the future'}, 400);
+  if (rest === 'season' && !seasonOk(snap)) return out({error: 'not a public njc-season v1 snapshot'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
-  if (prev) { const p = JSON.parse(prev); if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409); }
+  if (prev) {
+    const p = JSON.parse(prev);
+    if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409);
+    // older asOfBlock refused (A7); an equal one passes when at is newer: after the close the block freezes, and a correction
+    // from the pre-payout review must still land
+    if (rest === 'season' && Number(p.asOfBlock) > snap.asOfBlock) return out({error: 'asOfBlock older than the stored snapshot', storedAsOf: p.asOfBlock}, 409);
+  }
   await env.USAGE.put('index:' + rest, body);
   memo.delete(rest);
   return out({stored: rest, at: snap.at});

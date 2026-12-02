@@ -90,3 +90,45 @@ test('charts backfill: signed, only listed pools, stored at ChartsLive\'s own ke
   assert.equal((await indexRoute(new Request('https://w/index/charts-backfill/' + pool, {method: 'POST', body, headers: {'x-index-ts': String(ts), 'x-index-sig': sign('census', body, ts)}}), env)).status, 403, 'a signature for another name');
   assert.equal((await get(env, 'charts-backfill/' + pool)).status, 404, 'never served here');
 });
+
+// Season (KB P0-B): the box's public copy in; a guest top 10 with no wallet and a per-holder slice out; asOfBlock only forward.
+const L = (n = 0) => ({paid_job: n, cat_call: 0, cat_call_right: 0, trade: 0, new_program: 0, day_active: 0, first_act: 0});
+const HA = '0x' + 'a'.repeat(40), HB = '0x' + 'b'.repeat(40);
+const season = (at, asOfBlock, extra = {}) => ({v: 1, kind: 'njc-season', at, asOfBlock, season: {name: 'Season 1', from: '2026-12-02T14:00:00Z', until: '2026-12-21T00:00:00Z'},
+  board: [{holder: HA, cat: 586, total: 40, capped_total: 40, lanes: L(40)}, {holder: HB, cat: 12, total: 20, capped_total: 20, lanes: L(20)}],
+  holders: {[HA]: {holder: HA, cat: 586, total: 40, capped_total: 40, lanes: L(40), acts: [{lane: 'paid_job', token_id: 586, points: 20, block_number: 5, block_time: at, tx: '0x1', note: null}]},
+    [HB]: {holder: HB, cat: 12, total: 20, capped_total: 20, lanes: L(20), acts: []}}, ...extra});
+
+test('season: anyone gets rank, scoring holder, Cat and points (no acts, no slices); a holder gets their slice; an unknown holder gets zeros', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await get(env, 'season')).status, 404);
+  assert.equal((await push(env, 'season', season(at, 100))).status, 200);
+  const top = await (await get(env, 'season')).json();
+  assert.deepEqual(top.top.map(p => [p.rank, p.holder, p.cat, p.capped_total]), [[1, HA, 586, 40], [2, HB, 12, 20]]);
+  assert.equal(top.asOfBlock, 100);
+  assert.ok(!JSON.stringify(top).includes('"holders"') && !JSON.stringify(top).includes('"acts"'), 'the top 10 carries no slices');
+  const me = await (await get(env, 'season/' + HA.toUpperCase().replace('0X', '0x'))).json();
+  assert.deepEqual([me.holder, me.capped_total, me.acts.length], [HA, 40, 1]);
+  const none = await (await get(env, 'season/0x' + '1'.repeat(40))).json();
+  assert.deepEqual([none.capped_total, none.acts, none.lanes.paid_job], [0, [], 0]);
+  assert.equal((await get(env, 'season/0x123')).status, 404);
+});
+
+test('season push refused: a private field, a board over 10 or out of order, a bad holder slice, an older asOfBlock (A7)', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
+  const bad = [
+    season(t(50), 10, {holders: {[HA]: {holder: HA, total: 0, capped_total: 0, lanes: L(), acts: [{lane: 'trade', points: 0, why_zero: 'churn'}]}}}),
+    season(t(50), 10, {holders: {[HA]: {holder: HA, cluster: HB, total: 0, capped_total: 0, lanes: L(), acts: []}}}),
+    season(t(50), 10, {board: Array.from({length: 11}, () => ({holder: HA, cat: 1, total: 1, capped_total: 1, lanes: L(1)}))}),
+    season(t(50), 10, {board: [{holder: HB, cat: 1, total: 1, capped_total: 1, lanes: L(1)}, {holder: HA, cat: 2, total: 9, capped_total: 9, lanes: L(9)}]}),
+    season(t(50), 10, {holders: {[HA]: {holder: HB, total: 0, capped_total: 0, lanes: L(), acts: []}}}),
+    season(t(50), 0),
+  ];
+  for (const b of bad) assert.equal((await push(env, 'season', b)).status, 400, JSON.stringify(b).slice(0, 120));
+  assert.equal((await push(env, 'season', season(t(40), 200))).status, 200);
+  assert.equal((await push(env, 'season', season(t(30), 200))).status, 200, 'same asOfBlock, newer at: a correction after the close lands');
+  assert.equal((await push(env, 'season', season(t(25), 200))).status, 200);
+  assert.equal((await push(env, 'season', season(t(26), 200))).status, 409, 'an older at is still refused');
+  assert.equal((await push(env, 'season', season(t(20), 150))).status, 409, 'an older asOfBlock is refused (A7)');
+  assert.equal((await push(env, 'season', season(t(10), 201))).status, 200);
+});
