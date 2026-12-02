@@ -9,6 +9,7 @@
 import {fakeToken} from './fake-tokens.mjs';
 import {skeleton} from './lookalike.mjs';
 import {paperEvents} from './autoportfolio-read.mjs';
+import {decisionsRead, decisionsOpen, decisionsPage} from './cat-decisions.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
 // Read budgets, in JSON-RPC calls (a batch of n costs n), refilled every second up to a burst. The read proxy serves every
 // worker read (Cat records, cat_self), so this object may use only a slice of it: live d7b4c4a sent its 3-second tick,
@@ -970,6 +971,46 @@ export class ChartsLive {
     this.paperPush(this.env).catch(() => {}).finally(() => { this.paperBusy = false; });
   }
 
+  // "Watch your Cat trade, live" (KB 12:22 AM ET 12-02): each Cat's new decisions to the viewers who asked for that Cat's
+  // decisions, once each, in seq order. The high-water mark per Cat starts where the log is (a viewer's opening snapshot
+  // sets it too, so nothing between the snapshot and the first read is lost), never moves backwards (a stale KV read is
+  // not news), and a row more than 10 minutes old is never pushed as live. At most 20 Cats a round, rotating.
+  pushDecisions() {
+    const t = this.now();
+    if (this.decBusy || !decisionsOpen(this.env) || t - (this.lastDec || 0) < 15_000) return;
+    const all = [...new Set([...this.sockets.values()].filter(sub => sub.decisions).flatMap(sub => [...sub.cats]))].sort((a, b) => a - b);
+    if (!all.length) return;
+    this.decTurn = (this.decTurn || 0) % all.length;
+    const cats = [...new Set([...all.slice(this.decTurn, this.decTurn + 20), ...all.slice(0, Math.max(0, this.decTurn + 20 - all.length))])].slice(0, 20);
+    this.decTurn += 20; this.lastDec = t; this.decBusy = true;
+    this.decLoop = (async () => {
+      this.decHw ??= new Map();
+      for (const n of cats) {
+        const rows = await decisionsRead(this.env, n, {now: this.now()}), top = rows.at(-1)?.seq ?? -1, hw = this.decHw.get(n);
+        if (hw === undefined) { this.decHw.set(n, top); continue; }
+        if (top <= hw) continue;
+        this.decHw.set(n, top);
+        for (const r of rows.filter(r => r.seq > hw && this.now() - r.ts * 1000 <= 10 * 60_000)) {
+          const msg = JSON.stringify({type: 'decision', ...r});
+          for (const [ws, sub] of this.sockets) if (sub.decisions && sub.cats.has(n)) { try { ws.send(msg); } catch { this.sockets.delete(ws); } }
+        }
+      }
+    })().catch(() => {}).finally(() => { this.decBusy = false; });
+  }
+
+  // A viewer's opening view of a Cat's decisions: the newest 20, once per Cat per socket.
+  async decisionSnapshots(sub, say) {
+    if (!sub.decisions) { sub.decSent?.clear(); return; }
+    sub.decSent ??= new Set(); this.decHw ??= new Map();
+    for (const n of sub.cats) {
+      if (sub.decSent.has(n)) continue;
+      sub.decSent.add(n);
+      const rows = await decisionsRead(this.env, n, {now: this.now()});
+      if (!this.decHw.has(n)) this.decHw.set(n, rows.at(-1)?.seq ?? -1);
+      say({type: 'decisions', cat: n, items: rows.slice(-20)});
+    }
+  }
+
   async pushPeriodic() {
     const t = this.now();
     if (t - (this.lastTrend || 0) < 15_000) return;
@@ -977,6 +1018,7 @@ export class ChartsLive {
     const want = [...this.sockets].filter(([, s]) => s.trending);
     if (want.length) { const s = JSON.stringify({type: 'trending', window: '1h', coins: this.trending(3600, 25)}); for (const [ws] of want) { try { ws.send(s); } catch { this.sockets.delete(ws); } } }
     this.pushPaper();   // paper fills (the box writes them to KV): to viewers who asked, once a minute at most
+    this.pushDecisions();   // each watched Cat's decisions (the City's runner writes them to KV): every 15 s at most
     // Cat wallets: refreshed off the swap loop (never awaited by a tick), each Cat once however many watch it, at most 50.
     if (!this.catLoop) {
       // 50 a round, rotating through every Cat someone is watching, so no viewer waits on another's disconnect.
@@ -1131,6 +1173,13 @@ export class ChartsLive {
           note: 'New sealed rounds, reveals and settlements on Call Book v3, every Cat and every agent (house rounds marked). Outcomes only: a call\'s asset and direction are its Cat\'s strategy and are never listed. Paper results. Not financial advice.'});
       }
       if (path === '/charts/paper') return json(await paperEvents(this.env, q.get('limit')));   // the City's paper autoportfolio fills
+      const decCat = /^\/charts\/cat\/(\d{1,4})\/decisions$/.exec(path);
+      if (decCat) {   // a Cat's decision feed (cat-decisions.mjs): public rows only, dark until CAT_DECISIONS = on
+        if (!decisionsOpen(this.env)) return json({error: 'the decision feed is not open yet'}, 404);
+        const n = Number(decCat[1]);
+        if (n < 1 || n > 5678) return json({error: 'cat is 1-5678'}, 400);
+        return json({cat: n, ...decisionsPage(await decisionsRead(this.env, n, {now: this.now()}), q)});
+      }
       if (path === '/charts/calls/rank') {
         const r = this.env.USAGE ? await this.env.USAGE.get('calls:ranking', 'json').catch(() => null) : null;
         return r ? json(r) : json({error: 'the ranking is not published yet'}, 503);
@@ -1232,7 +1281,7 @@ export class ChartsLive {
     if ([...this.sockets.values()].filter(x => x.ip === ip).length >= IP_SOCKETS) return json({error: `at most ${IP_SOCKETS} live connections from one viewer`}, 429);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    const sub = {ip, ws: server, req, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false};
+    const sub = {ip, ws: server, req, pools: new Set(), cats: new Set(), trending: false, calls: false, paper: false, decisions: false};
     this.sockets.set(server, sub);
     server.send(JSON.stringify({type: 'hello', liveSince: this.since, block: this.cursor, timeframes: Object.keys(TF)}));
     const say = o => { try { server.send(JSON.stringify(o)); } catch { this.sockets.delete(server); } };   // a closed socket is dropped, never thrown
@@ -1253,7 +1302,9 @@ export class ChartsLive {
       if (typeof m.trending === 'boolean') sub.trending = m.trending;
       if (typeof m.calls === 'boolean') sub.calls = m.calls;
       if (typeof m.paper === 'boolean') sub.paper = m.paper;
-      say({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls, paper: sub.paper});
+      if (typeof m.decisions === 'boolean') sub.decisions = m.decisions && decisionsOpen(this.env);   // the Cats' decision feeds, while open
+      say({type: 'subscribed', pools: [...sub.pools], cats: [...sub.cats], trending: sub.trending, calls: sub.calls, paper: sub.paper, decisions: sub.decisions});
+      await this.decisionSnapshots(sub, say);
     };
     const drop = () => this.sockets.delete(server);
     server.addEventListener('close', drop); server.addEventListener('error', drop);
