@@ -1,4 +1,5 @@
 import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
+import {swapDestinations} from './network-send-check.mjs';
 import {walletPaymentTool,walletPayment} from './wallet-payment.mjs';
 import {explorerTools,searchMarkets,strategyDraft,paperQuote} from './explorer-markets.mjs';
 import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
@@ -564,6 +565,10 @@ const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
   description: "Poison check before you pay an address copied from a wallet's history on Robinhood Chain: fake look-alike tokens (USDG with hidden characters) and look-alike counterparties (same first and last characters, different middle), with the real address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', queryParams: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}}}});
 // Send check before a payment: is `to` an address `from` has really paid, a look-alike of one, or new. 0.90 USDG, free for holders.
+function readSendCheck(q,ctx){
+  if(q.has('swapToken')||q.has('chain')&&q.get('chain')!=='4663')return swapDestinations(Object.fromEntries(q));
+  return sendCheckFast(q.get('from'),q.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)});
+}
 const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
   description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or new (UNKNOWN), with the full address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
@@ -2543,8 +2548,8 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
   {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. Free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
-  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
-    inputSchema: {type: 'object', properties: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For a network swap, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+    inputSchema: {type: 'object', properties: {chain: {type:'string'}, swapToken:{type:'string',description:'full token address for a network swap destination check'}, from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
   {name: 'income_read', route: 'income-read', price: '0.9', title: 'Income read: who actually paid an agent (outside payers vs own wallets, loans, swaps)', description: 'Paid, 0.90 USDG over x402: every USDG into an agent wallet over N days (max 60) by payer, with its own wallets, loans and swap proceeds split out from outside payers. Each Priors or Longbow (Morpho Blue) loan in the window as a loop: the borrow (and its collateral), every USDG the wallet paid out while it was open, and the repayment that closed it, with txs.',
@@ -2613,7 +2618,7 @@ const PAID_RUN = {
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],
-  'send-check': [(q, ctx) => sendCheckFast(q.get('from'), q.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), r => sendReq(r)],
+  'send-check': [readSendCheck, r => sendReq(r)],
   'income-read': [q => incomeRead(q.get('agent'), q.get('days')), r => incomeReq(r)],
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
@@ -3589,7 +3594,7 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/transfer-read' && req.method === 'GET') return paid(req, url, () => transferRead(url.searchParams.get('contract')), transferReq);
     if (url.pathname === '/x402/income-read' && req.method === 'GET') return paid(req, url, () => incomeRead(url.searchParams.get('agent'), url.searchParams.get('days')), incomeReq);
     if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
-    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => sendCheckFast(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), sendReq);
+    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => readSendCheck(url.searchParams,ctx), sendReq);
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
@@ -4104,7 +4109,7 @@ async function routeRequest(req, env, ctx) {
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
-      if (pt.route === 'send-check' && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
+      if (pt.route === 'send-check' && !q.has('swapToken') && (!q.has('chain') || q.get('chain')==='4663') && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).
