@@ -50,3 +50,11 @@ test('Solana through RugCheck: a danger risk refuses; warnings pass; no answer r
   assert.equal((await rugcheckGate({mint: MINT, side: 'buy'}, {fetcher: async () => { throw new Error('x'); }})).gate, 'refuse');
   assert.equal((await rugcheckGate({mint: 'not-a-mint', side: 'buy'}, {fetcher: rc({risks: []})})).gate, 'refuse');
 });
+
+test('shell 2:13 P2: a row GoPlus hasn\'t simulated is refused, not passed', async () => {
+  for (const row of [{token_symbol: 'NEW'}, {is_honeypot: '', buy_tax: '', sell_tax: '', cannot_buy: ''}, {is_honeypot: '0', buy_tax: '', sell_tax: '0'}, {is_honeypot: '0', buy_tax: '0'}, {is_honeypot: '0', buy_tax: '0', sell_tax: 'x'}]) {
+    const r = await goplusGate({chainId: 4663, token: T, side: 'buy'}, {fetcher: answer(row)});
+    assert.equal(r.gate, 'refuse', JSON.stringify(row)); assert.match(goplusRefusalText(r.goplus), /hasn't checked this token's buys and sells yet/);
+  }
+  assert.equal((await goplusGate({chainId: 4663, token: T, side: 'buy'}, {fetcher: answer({is_honeypot: '0', buy_tax: '0', sell_tax: '0.02'})})).gate, 'pass');
+});

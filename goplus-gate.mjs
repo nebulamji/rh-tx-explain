@@ -31,7 +31,10 @@ export function goplusVerdict(t) {
   const tax = k => (t[k] === '' || t[k] == null ? null : Number(t[k]));
   const taxes = {buy: tax('buy_tax'), sell: tax('sell_tax'), transfer: tax('transfer_tax')};
   for (const [k, v] of Object.entries(taxes)) if (v != null && Number.isFinite(v) && v > MAX_TAX) hard.push(`its ${k} tax is ${Math.round(v * 1000) / 10}% (over ${MAX_TAX * 100}%)`);
-  if (taxes.sell == null && !yes(t.is_honeypot) && t.is_in_dex === '1') warnings.push('its sell tax could not be read');
+  // shell 2:13 P2: a pass needs GoPlus to have actually checked the sell side (it leaves these blank for tokens it hasn't
+  // simulated, often brand-new ones: the riskiest). Not checked is a refusal, never a pass.
+  const num = v => typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v));
+  if (!hard.length && !(t.is_honeypot === '0' && num(t.buy_tax) && num(t.sell_tax))) hard.push('GoPlus hasn\'t checked this token\'s buys and sells yet');
   return {hard, warnings, taxes};
 }
 
@@ -52,7 +55,7 @@ export async function goplusGate({chainId, token, side}, {fetcher = globalThis.f
   return {gate: v.hard.length ? 'refuse' : 'pass', goplus};
 }
 
-// Solana: RugCheck's summary (free, no key). Refused at "danger" level risks or a score over the line; fail closed.
+// Solana: RugCheck's summary (free, no key). Any "danger"-level risk refuses (the score is shown, not used); fail closed.
 export async function rugcheckGate({mint, side}, {fetcher = globalThis.fetch} = {}) {
   if (String(side || '').toLowerCase() !== 'buy') return {gate: 'pass', rugcheck: null};
   const source = 'RugCheck summary (a live read, not a guarantee)';
