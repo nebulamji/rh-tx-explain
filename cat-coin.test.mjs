@@ -2,7 +2,7 @@
 // The batch itself is proven on a fork of Robinhood Chain in stakekit test/CatCoinLaunchFork.t.sol (12-02).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catCoinLaunch, catCoinOf, executeBatchData, BURN_BPS, stakersBpsOf} from './cat-coin.mjs';
+import {catCoinLaunch, catCoinOf, executeBatchData, BURN_BPS, stakersBpsOf, KNOWN_7702_DELEGATES} from './cat-coin.mjs';
 import {sel} from './montra.mjs';
 
 const OTHER = '0x' + '0e'.repeat(20);
@@ -22,6 +22,7 @@ function chain(over = {}) {
     if (m === 'eth_getCode') return over.code?.[p[0]] ?? '0x6080';
     const {to, data, from, value} = p[0], s = data.slice(2, 10), t = to.toLowerCase();
     if (t === WALLET && s === sel('owner()')) return w(over.owner ?? HOLDER);
+    if (t === '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2' && s === sel('ownerOf(uint256)')) return w(HOLDER);
     if (t === FACTORY && s === sel('VAULT_FACTORY()')) return w(over.vf ?? VAULTS);
     if (t === FACTORY && s === sel('splitterFor(uint256,address,uint16)')) return w(SPLITTER);
     if (t === FACTORY && s === sel('splitterOfCat(uint256)')) return 'ofCat' in over ? (over.ofCat === null ? null : w(over.ofCat)) : w(0);
@@ -147,4 +148,24 @@ test('catCoinOf: splitterOfCat then coin(), never "deployed by the Cat wallet"',
   await assert.rejects(catCoinOf(589, fake(w(SPLITTER), null)), /did not answer/);
   assert.equal(await catCoinOf(589, {env: {}, rpc: async () => { throw new Error('no call expected'); }}), null, 'dark: no factory named');
   assert.equal(await catCoinOf(0, fake(w(SPLITTER), w(COIN))), null);
+});
+
+test('EIP-7702 holders (demand 9:28, shell 9:29): a known delegator signs; other delegates and contracts are refused in plain words', async () => {
+  const MM = '0x63c0c19a282a1b52b07dd5a65b58948a07dae32b';
+  assert.equal(KNOWN_7702_DELEGATES[MM], 'MetaMask EIP7702StatelessDeleGator');
+  const as7702 = (code) => { const c = chain({code: {[HOLDER]: code}}); c.deps.holderOf = async () => null; return c.deps; };
+  const ok = await catCoinLaunch(args(), as7702('0xef0100' + MM.slice(2)));
+  assert.equal(ok.status, 'ready', JSON.stringify(ok).slice(0, 200));
+  assert.equal(ok.holder, HOLDER);
+  assert.deepEqual(ok.holderDelegation, {standard: 'EIP-7702', delegate: MM, contract: 'MetaMask EIP7702StatelessDeleGator'});
+  assert.ok(ok.notes.some(n => /delegates to MetaMask EIP7702StatelessDeleGator .*it still signs this as itself/.test(n)));
+  const unknown = await catCoinLaunch(args(), as7702('0xef0100' + 'ab'.repeat(20)));
+  assert.equal(unknown.code, 'holder-delegate-unknown');
+  assert.doesNotMatch(JSON.stringify(unknown), /right now/);
+  for (const code of ['0x6080604052', '0xef0100' + MM.slice(2) + '00', '0xef01' + MM.slice(2)]) {
+    const r = await catCoinLaunch(args(), as7702(code));
+    assert.equal(r.code, 'holder-is-contract', code); assert.match(JSON.stringify(r), /held by a contract/); assert.doesNotMatch(JSON.stringify(r), /right now/);
+  }
+  const plain = await catCoinLaunch(args(), chain().deps);
+  assert.equal(plain.status, 'ready'); assert.equal(plain.holderDelegation, undefined, 'a plain EOA holder carries no delegation');
 });
