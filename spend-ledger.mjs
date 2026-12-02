@@ -39,9 +39,9 @@ async function ensure(db) {
 export async function capFor(db, cat, ctl) {
   let row = null;
   try { row = await db.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(cat)).first(); }
-  catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw Object.assign(Error('The Cat\'s daily cap could not be read just now, so nothing is spent. Try again.'), {status: 503}); }
+  catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw Object.assign(Error('The Cat\'s daily cap could not be read just now, so nothing is spent. Try again.'), {status: 503, plain: true}); }
   if (!row || lower(row.holder) !== lower(ctl.holder) || lower(row.epoch) !== lower(ctl.fingerprint)) return null;
-  let p = null; try { p = JSON.parse(row.params); } catch { throw Object.assign(Error('The Cat\'s signed modes could not be read, so nothing is spent.'), {status: 503}); }
+  let p = null; try { p = JSON.parse(row.params); } catch { throw Object.assign(Error('The Cat\'s signed modes could not be read, so nothing is spent.'), {status: 503, plain: true}); }
   const n = Number(p?.maxSpendUsdgPerDay);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * MICRO) : null;
 }

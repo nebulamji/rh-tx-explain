@@ -23,7 +23,8 @@ const ORBIO_MODEL = /^[a-z0-9-]+\/[a-z0-9.:-]+$/i; // no '~' (review c1c8b84 P3-
 const modelOk = (pool, model) => (pool === 'moth' ? MOTH_MODEL.test(model) : pool === 'orbio' ? ORBIO_MODEL.test(model) && model.length <= 120 : model === null);
 const lower = a => String(a || '').toLowerCase();
 const sec = ms => Math.floor(ms / 1000);
-const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
+// plain: a sentence the City wrote for the caller (shown as is); anything else is a code or D1 error, never shown (brainError).
+const fail = (message, status, extra) => Object.assign(Error(message), {status, plain: true, ...extra});
 
 export const brainMessage = ({cat, fingerprint, holder, at, pool, model}) => siweText({address: holder, at, ttl: SET_WINDOW_S,
   statement: `New Jazz City: JazzCat #${cat} thinks on ${LABEL[pool]}${model ? ' (' + model.replace(/[^A-Za-z0-9 ._:/-]/g, '') + ')' : ''}, within its daily cap, until I change it or control of the Cat changes.${NEVER}`,
@@ -140,7 +141,30 @@ export async function liveSignIn(kv, bearer, cat, deps) {
   if (lower(s.holder) !== ctl.owner || lower(s.cats[String(Number(cat))]) !== ctl.fingerprint) return null;
   return {holder: ctl.owner, fingerprint: ctl.fingerprint};
 }
-export async function brainThink(cat, body, deps, {runtime = false, session = undefined} = {}) {
+// One turn's reads (review 48e0cca P3-1): control (facts + fingerprint) is read once per request and shared by the sign-in
+// check, brainThink, brainFor and liveMoth, so a slow chain can't stack three reads before Moth is called.
+export function turnDeps(deps) {
+  const memo = f => { const seen = new Map(); return typeof f === 'function' ? cat => { const k = String(Number(cat)); if (!seen.has(k)) seen.set(k, Promise.resolve().then(() => f(cat))); return seen.get(k); } : f; };
+  return {...deps, facts: memo(deps.facts), control: memo(deps.control)};
+}
+// The site's wait for a turn: budgetMs (5 s to 120 s) from when the worker took the request; mothChat refuses before the call
+// when it can't finish inside it, and caps the call at what's left (review 48e0cca P3-1).
+export const BUDGET_MIN_MS = 5_000, BUDGET_MAX_MS = 120_000;
+/** What a /cat/N/brain route answers when it throws: the City's own sentence when it wrote one (plain), else one generic line
+ * (a code or D1 error's text never leaves the worker; it goes to the log); for /think, whether the turn may have run. */
+export function brainError(e, {think = false} = {}) {
+  const plain = e?.plain === true && typeof e?.message === 'string';
+  const status = [400, 401, 402, 403, 404, 409, 429, 502, 503].includes(e?.status) ? e.status : plain ? 400 : 500;
+  return {status, plain, body: {error: plain ? e.message : 'The City could not finish this just now. Try again.', custody: false, plain, ...(think ? {ran: e?.ran === 'no' ? 'no' : 'maybe'} : {})}};
+}
+export async function brainThink(cat, body, deps, opts = {}) {
+  // ran: 'no' until a Moth call could have started; an error that may follow one says 'maybe' (the site's charge note).
+  const stage = {ran: 'no'};
+  try { return await thinkTurn(cat, body, deps, opts, stage); }
+  catch (e) { if (e && typeof e === 'object' && e.ran == null) e.ran = stage.ran; throw e; }
+}
+async function thinkTurn(cat, body, deps, {runtime = false, session = undefined} = {}, stage) {
+  const budget = Number(body?.budgetMs), deadline = Number.isFinite(budget) && budget > 0 ? deps.clock() + Math.min(BUDGET_MAX_MS, Math.max(BUDGET_MIN_MS, budget)) : null;
   if (!runtime) throw fail('Not available.', 404);
   const id = String(body?.id ?? '');
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw fail('id is the Talk message id.', 400);
@@ -161,11 +185,14 @@ export async function brainThink(cat, body, deps, {runtime = false, session = un
     throw fail('That message is already being answered.', 409);
   }
   let out;
-  try { out = await think(cat, {messages: body?.messages, maxTokens: body?.maxTokens, purpose: 'talk', ref: `talk:${holder}:${id}`}, deps); }
+  stage.ran = 'maybe';
+  try { out = await think(cat, {messages: body?.messages, maxTokens: body?.maxTokens, purpose: 'talk', ref: `talk:${holder}:${id}`}, deadline ? {...deps, deadline} : deps); }
   catch (e) {
     // Nothing ran (a refusal before Moth, or one Moth said ran nothing): the id may be used again. Anything that may have run
     // keeps its claim, so a retry can never make a second Moth call.
-    if (e?.nothingRan || [400, 401, 402, 403, 409, 503].includes(e?.status) && !/If it ran/.test(String(e?.message))) await deps.db.prepare("DELETE FROM njc_brain_think WHERE holder=? AND id=? AND state='running'").bind(holder, id).run();
+    const none = e?.nothingRan || [400, 401, 402, 403, 409, 503].includes(e?.status) && !/If it ran/.test(String(e?.message));
+    if (e && typeof e === 'object') e.ran = none ? 'no' : 'maybe';
+    if (none) await deps.db.prepare("DELETE FROM njc_brain_think WHERE holder=? AND id=? AND state='running'").bind(holder, id).run();
     throw e;
   }
   const keep = {handled: out.handled, pool: out.pool, model: out.model ?? null, text: out.text ?? null, cost: out.cost ?? null, reserved: out.reserved ?? null, ...(out.overCap ? {overCap: true} : {})};

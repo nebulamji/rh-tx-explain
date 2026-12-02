@@ -383,3 +383,54 @@ test('liveSignIn: the raw Talk bearer, hashed here, must be a live wallet sign-i
   f.state.owner = BUYER; f.state.fingerprint = FP2;
   assert.equal(await liveSignIn(store, `Bearer ${token}`, 12, f.deps), null, 'sold');
 });
+
+// Review 48e0cca P3-1 and P1-1 (worker side): one control read per turn, the site's deadline, whether a failed turn ran, and
+// only the City's own sentences in a route's error.
+import {turnDeps, brainError, BUDGET_MIN_MS} from './brain.mjs';
+import {MIN_CALL_MS} from './moth.mjs';
+test('one turn reads control once: brainThink, brainFor and liveMoth share it', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  let facts = 0, control = 0;
+  const base = {...f.deps, facts: async c => { facts++; return f.deps.facts(c); }, control: async c => { control++; return f.deps.control(c); }};
+  const r = await brainThink(12, {id: 'msg-1000-abcd', messages: ask, maxTokens: 256}, turnDeps(base), {runtime: true});
+  assert.equal(r.handled, true); assert.equal(facts, 1); assert.equal(control, 1);
+  facts = 0; control = 0;
+  await brainThink(12, {id: 'msg-1001-abcd', messages: ask, maxTokens: 256}, base, {runtime: true});
+  assert.ok(facts > 1, 'without turnDeps each step reads again (the old cost)');
+});
+
+test('the deadline: a turn that can\'t finish in the site\'s budget is refused before anything is reserved or called; a usual budget answers', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const chats = () => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+  assert.ok(BUDGET_MIN_MS < MIN_CALL_MS);
+  const body = {id: 'msg-2000-abcd', messages: ask, maxTokens: 256, budgetMs: 1};
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true}), e => e.status === 503 && /wasn't time left/.test(e.message) && e.ran === 'no' && e.plain === true);
+  assert.equal(chats(), 0); assert.equal((await f.deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_ledger').first()).n, 0, 'nothing reserved');
+  assert.equal((await brainThink(12, {...body, budgetMs: 85_000}, f.deps, {runtime: true})).text, 'Thinking on Moth.', 'the id was freed and a usual budget answers');
+});
+
+test('ran: a refusal before Moth says no; a failure after Moth ran says maybe and keeps the claim', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  f.state.chat.status = 402;
+  await assert.rejects(brainThink(12, {id: 'msg-3000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.ran === 'no' && e.plain === true);
+  f.state.chat.status = 200;
+  const db = f.deps.db, broken = {...db, prepare: sql => (/SET state='done'/.test(sql) ? {bind: () => ({run: async () => { throw Error('D1_ERROR: Network connection lost.'); }})} : db.prepare(sql))};
+  await assert.rejects(brainThink(12, {id: 'msg-3001-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe' && e.status == null && e.plain !== true);
+  await assert.rejects(brainThink(12, {id: 'msg-3001-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409, 'a turn that may have run is never made twice');
+  await assert.rejects(brainThink(12, {id: 'x'}, f.deps, {runtime: true}), e => e.ran === 'no');
+});
+
+test('brainError: the City\'s own sentences as written; a code or D1 error never leaves the worker; 404 stays 404', () => {
+  const own = Object.assign(Error('That message is already being answered.'), {status: 409, plain: true, ran: 'no'});
+  assert.deepEqual(brainError(own, {think: true}), {status: 409, plain: true, body: {error: own.message, custody: false, plain: true, ran: 'no'}});
+  const d1 = Object.assign(Error('D1_ERROR: Network connection lost.'), {ran: 'maybe'});
+  const r = brainError(d1, {think: true});
+  assert.equal(r.status, 500); assert.equal(r.body.plain, false); assert.equal(r.body.ran, 'maybe'); assert.doesNotMatch(r.body.error, /D1|Network/);
+  assert.equal(brainError(Object.assign(Error('Not available.'), {status: 404, plain: true})).status, 404);
+  assert.equal(brainError(Object.assign(Error('x'), {status: 418, plain: true})).status, 400);
+  assert.equal(brainError(Object.assign(Error('boom'), {status: 503})).body.error, 'The City could not finish this just now. Try again.', 'a status without plain is not the City\'s sentence');
+  assert.equal(brainError(own).body.ran, undefined, 'ran only on /think');
+});

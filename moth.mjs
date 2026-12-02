@@ -24,7 +24,7 @@ import {siweText, NEVER} from './siwe-text.mjs';
 import {reserveSpend, settleSpend} from './spend-ledger.mjs';
 
 export const MOTH = Object.freeze({api: 'https://api.runmoth.ai/v1'});
-export const CONNECT_WINDOW_S = 900, READ_WINDOW_S = 600, PRICE_TTL_S = 300, CALL_MS = 60_000, CHECK_MS = 10_000;
+export const CONNECT_WINDOW_S = 900, READ_WINDOW_S = 600, PRICE_TTL_S = 300, CALL_MS = 60_000, CHECK_MS = 10_000, MIN_CALL_MS = 15_000;
 export const MAX_TOKENS = 4096, MIN_TOKENS = 16, BILL_FLOOR_TOKENS = 8192, MAX_PROMPT_CHARS = 60_000, MAX_MESSAGES = 64, SWEEP_LIMIT = 25;
 export const MARGIN_BPS = 1000; // +10% on the reservation
 // A Moth key as the holder copies it from Moth Console. Anything else is refused before it is read further.
@@ -46,7 +46,7 @@ const sec = ms => Math.floor(ms / 1000);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64url = b => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-const fail = (message, status, extra) => Object.assign(Error(message), {status, ...extra});
+const fail = (message, status, extra) => Object.assign(Error(message), {status, plain: true, ...extra}); // plain: the City's own sentence
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 export const keyDigest = async key => hex(await crypto.subtle.digest('SHA-256', enc.encode(String(key))));
 const usd = m => (Math.round(Number(m)) / 1e6).toFixed(Math.round(Number(m)) % 10000 ? 6 : 2);
@@ -284,6 +284,9 @@ export async function mothChat(cat, args, deps) {
   if (Number(over?.n) > 0) throw fail(`A Moth turn for JazzCat #${cat} cost more than the City reserved for it today, so its Moth turns pause until the City's day turns over at 7 PM ET (8 PM during daylight time); nothing was spent.`, 402);
   const price = await mothPrice(model, deps);
   if (!price) throw fail(`Moth's price for "${model}" could not be read, or it is not a chat model Moth lists as available; nothing was spent.`, 503);
+  // The caller's deadline (brainThink budgetMs): refused before anything is reserved or called when Moth can't answer in time.
+  const left = deps.deadline ? deps.deadline - deps.clock() : CALL_MS;
+  if (left < MIN_CALL_MS) throw fail('There wasn\'t time left for Moth to answer this turn; nothing was spent. Try again.', 503, {nothingRan: true});
   const reserved = reserveFor(price, messages, maxTokens), ctl = {holder: live.row.holder, fingerprint: live.row.fingerprint};
   const hold = await reserveSpend(deps.db, {cat, ctl, kind: 'compute', ref, micro: reserved, now});
   if (hold.refused) throw fail(hold.refused + ' Nothing was spent.', 402);
@@ -296,7 +299,7 @@ export async function mothChat(cat, args, deps) {
   let key;
   try { key = await openKey(live.row.sealed, live.row, cfg); } catch (e) { await done(false, 0); throw e; }
   const res = await mothCall(deps, '/chat/completions', {method: 'POST', headers: {'content-type': 'application/json', ...bearer(key)},
-    body: JSON.stringify({model, messages, max_tokens: maxTokens, stream: false})}, CALL_MS);
+    body: JSON.stringify({model, messages, max_tokens: maxTokens, stream: false})}, deps.deadline ? Math.max(1_000, Math.min(CALL_MS, left - 1_000)) : CALL_MS);
   key = null;
   if (res.status === 401) {
     await done(false, 0); await dropKey(deps.db, live.row);
