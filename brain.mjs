@@ -19,7 +19,7 @@ export const BRAIN_SQL = `CREATE TABLE IF NOT EXISTS njc_cat_brain(cat INTEGER P
  epoch TEXT NOT NULL, pool TEXT NOT NULL, model TEXT, at INTEGER NOT NULL)`;
 // A model id as each pool writes it (review 3558216 P3-1): Moth's has no slash (claude-sonnet-5.5, moth.mjs MODEL_ID); Orbio's
 // is provider/model (anthropic/claude-sonnet-5.5). The City pool and the holder's own agent take no model here.
-const ORBIO_MODEL = /^[a-z0-9~-]+\/[a-z0-9.:-]+$/i;
+const ORBIO_MODEL = /^[a-z0-9-]+\/[a-z0-9.:-]+$/i; // no '~' (review c1c8b84 P3-R4: it can't go in the signed text)
 const modelOk = (pool, model) => (pool === 'moth' ? MOTH_MODEL.test(model) : pool === 'orbio' ? ORBIO_MODEL.test(model) && model.length <= 120 : model === null);
 const lower = a => String(a || '').toLowerCase();
 const sec = ms => Math.floor(ms / 1000);
@@ -34,7 +34,8 @@ async function ensure(db) {
   if (!db?.prepare) throw fail('The Cat Brain is not available right now.', 503); // review 3558216 P3-3
   if (ready.has(db)) return;
   await db.prepare(BRAIN_SQL).run(); await db.prepare(LOG_SQL).run(); await db.prepare(LOG_INDEX_SQL).run();
-  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); } catch {} // already there
+  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); }
+  catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; } // already there
   ready.add(db);
 }
 async function loadBrain(db, cat) {

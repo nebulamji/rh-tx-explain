@@ -15,7 +15,9 @@ const KEY = 'moth_' + 'Zq7'.repeat(10) + 'tail', KEY2 = 'moth_' + 'Xy9'.repeat(1
 function d1(db) {
   return {prepare(sql) { const run = args => { const r = db.prepare(sql).run(...args); return {meta: {changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid)}}; };
     return {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
-      first: async () => db.prepare(sql).get() ?? null, all: async () => ({results: db.prepare(sql).all()}), run: async () => run([])}; }};
+      first: async () => db.prepare(sql).get() ?? null, all: async () => ({results: db.prepare(sql).all()}), run: async () => run([]), sql}; },
+    // D1's batch: one transaction, every statement or none.
+    async batch(list) { db.exec('BEGIN'); try { const out = []; for (const q of list) out.push(await q.run()); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } }};
 }
 // Moth's API, with knobs: the key's status, the balance, the chat answer and its charge header, the price list.
 function fixture(t, {now = 1796200000, cap = 5} = {}) {
@@ -230,12 +232,12 @@ test('the status texts: what the holder signs to set the pool and to connect a k
 });
 
 // Review 3558216: its P1, P2 and P3s, each as a test.
-test('P1-1: the reservation bounds the prompt at UTF-8 bytes / 2 and the output at min_output_tokens; a charge above it pauses the Cat', async t => {
+test('P1-1: the reservation bounds the prompt at its UTF-8 bytes and the output at min_output_tokens; a charge above it pauses the Cat', async t => {
   const f = fixture(t, {cap: 5});
   await f.connect();
   const cjk = [{role: 'user', content: '漢字'.repeat(3000)}]; // 6,000 characters, 18,000 UTF-8 bytes
   const p = {inUsd: 15, outUsd: 75, minOut: null};
-  assert.ok(reserveFor(p, cjk, 512) >= Math.ceil((18000 / 2 + 8) * 15 + BILL_FLOOR_TOKENS * 75), 'at least bytes/2 tokens in, the floor out');
+  assert.ok(reserveFor(p, cjk, 512) >= Math.ceil((18000 + 8) * 15 + BILL_FLOOR_TOKENS * 75), 'one token per UTF-8 byte in (a strict bound), the floor out');
   assert.ok(reserveFor({...p, minOut: 20000}, ask, 512) >= 20000 * 75, 'a published min_output_tokens above the floor');
   // Moth charges more than the reservation: recorded as over-cap, and the Cat's next Moth turn waits for the new day.
   f.state.chat.charged = '9000000';
@@ -304,4 +306,21 @@ test('P3s: a reply with a charge header but no text is counted at the header; an
   const before = (await spendToday(f.deps.db, 12, {holder: HOLDER, fingerprint: FP1}, f.at())).other;
   await assert.rejects(mothChat(12, {model: 'claude-haiku-5.5', messages: ask}, f.deps), /answered without a reply/);
   assert.ok((await spendToday(f.deps.db, 12, {holder: HOLDER, fingerprint: FP1}, f.at())).other > before, 'kept at the reservation');
+});
+
+test('review c1c8b84: a disconnect between a connect\'s claim and its save never leaves the older key; the disconnect says what it did', async t => {
+  const f = fixture(t);
+  await f.connect(KEY); f.tick(5);
+  // a connect signed at t1, a disconnect signed later at t2 lands first: the connect is refused and no key stays
+  const t1 = f.at(), digest = await keyDigest(KEY2);
+  const body = {key: KEY2, at: t1, signature: f.sign(HOLDER, connectMessage({cat: 12, fingerprint: FP1, holder: HOLDER, at: t1, digest}))};
+  f.tick(3); const t2 = f.at();
+  const d = await mothDisconnect(12, {at: t2, signature: f.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: t2}))}, f.deps);
+  assert.match(d.next, /^The City deleted its sealed copy\./);
+  await assert.rejects(mothConnect(12, body, f.deps), /newer Moth/);
+  assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM njc_moth_keys').get().n, 0);
+  f.tick(3); const t3 = f.at();
+  const again = await mothDisconnect(12, {at: t3, signature: f.sign(HOLDER, disconnectMessage({cat: 12, holder: HOLDER, at: t3}))}, f.deps);
+  assert.equal(again.deleted, false); assert.match(again.next, /^The City held no key for this Cat\./);
+  await assert.rejects(setBrain(12, {pool: 'orbio', model: 'acme~x/model', at: f.at(), signature: 'x'}, f.deps), /needs a model id/, 'no ~ in a signed text');
 });

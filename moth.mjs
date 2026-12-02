@@ -12,9 +12,9 @@
 //     are kept, and they are shown only to the signer.
 //   - Moth's account read is the whole account's: only balance_usd is kept, and only for the signer.
 // Spending: every call is reserved first against the holder's own signed daily cap for the Cat (spend-ledger.mjs, kind
-// "compute"; no signed cap, no Moth call at all), on an upper bound of its tokens: the prompt at UTF-8 bytes / 2 plus 8 a
-// message (Orbio's bound, orbio.mjs), and the output at the largest of max_tokens, the model's published min_output_tokens
-// and 8,192, at Moth's listed price read within the last 5 minutes, plus 10%. It settles at what Moth
+// "compute"; no signed cap, no Moth call at all), on a strict upper bound of its tokens: the prompt at one token per UTF-8
+// byte plus 8 a message (no tokenizer makes more tokens than bytes; review c1c8b84 P2-R1), and the output at the largest of
+// max_tokens, the model's published min_output_tokens and 8,192, at Moth's listed price read within the last 5 minutes, plus 10%. It settles at what Moth
 // says it charged (moth-charged-micros). Moth has no max_cost, so the reservation bounds each call as far as the price list
 // holds: a charge above it is recorded as an over-cap event (njc_compute_log.over = 1), the price list is read again, and the
 // Cat's next Moth turn is refused until the holder's day turns over. The holder's own cap on the key in Moth Console stays
@@ -92,7 +92,8 @@ const ready = new WeakSet(); // the tables, once per isolate and database (revie
 async function ensure(db) {
   if (ready.has(db)) return;
   await db.prepare(KEYS_SQL).run(); await db.prepare(META_SQL).run(); await db.prepare(LOG_SQL).run(); await db.prepare(LOG_INDEX_SQL).run();
-  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); } catch {} // already there
+  try { await db.prepare('ALTER TABLE njc_compute_log ADD COLUMN over INTEGER').run(); }
+  catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; } // already there; anything else retries next call
   ready.add(db);
 }
 // Newest signature wins across connect AND disconnect (review 3558216 P2-1): the last accepted signed time per Cat. Claimed
@@ -158,13 +159,20 @@ export async function mothConnect(cat, body, deps) {
   if (check.status === 401) throw fail('Moth did not accept that key: it is revoked, expired or mistyped. Nothing was saved.', 400);
   if (!check.ok || check.balance == null) throw fail('Moth could not check the key just now. Nothing was saved; try again shortly.', 503);
   const sealed = await sealKey(key, {cat, fingerprint: ctl.fingerprint}, cfg);
-  if (!(await claimAt(deps.db, cat, t))) throw fail('A newer Moth connect or disconnect is already in place for this Cat. Sign a new connect text.', 409);
-  // Newest signature wins, in the same statement (a replay of an older connect can never overwrite a newer one).
-  const r = await deps.db.prepare(`INSERT INTO njc_moth_keys(cat,holder,fingerprint,epoch,kid,sealed,last4,at) VALUES (?,?,?,?,?,?,?,?)
-    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder, fingerprint=excluded.fingerprint, epoch=excluded.epoch, kid=excluded.kid,
-    sealed=excluded.sealed, last4=excluded.last4, at=excluded.at WHERE excluded.at > njc_moth_keys.at`)
-    .bind(Number(cat), ctl.owner, ctl.fingerprint, ctl.epoch, cfg.kid, sealed, key.slice(-4), t).run();
-  if (r?.meta?.changes !== 1) throw fail('A newer Moth connection is already in place for this Cat. Sign a new connect text.', 409);
+  // The time claim and the save in one batch (review c1c8b84 P3-R2): the key is written only if this signature is the newest
+  // connect or disconnect for the Cat, so a disconnect that lands between them can never leave this key in place.
+  let saved;
+  try {
+    [, saved] = await deps.db.batch([
+      deps.db.prepare(`INSERT INTO njc_moth_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(excluded.v AS INTEGER) > CAST(njc_moth_meta.v AS INTEGER)`)
+        .bind(`at:${Number(cat)}`, String(t)),
+      deps.db.prepare(`INSERT INTO njc_moth_keys(cat,holder,fingerprint,epoch,kid,sealed,last4,at)
+        SELECT ?,?,?,?,?,?,?,? WHERE (SELECT v FROM njc_moth_meta WHERE k=?) = ?
+        ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder, fingerprint=excluded.fingerprint, epoch=excluded.epoch, kid=excluded.kid,
+        sealed=excluded.sealed, last4=excluded.last4, at=excluded.at WHERE excluded.at > njc_moth_keys.at`)
+        .bind(Number(cat), ctl.owner, ctl.fingerprint, ctl.epoch, cfg.kid, sealed, key.slice(-4), t, `at:${Number(cat)}`, String(t))]);
+  } catch { throw fail('The key could not be saved just now. Nothing was kept; sign the connect text again.', 503); }
+  if (saved?.meta?.changes !== 1) throw fail('A newer Moth connect or disconnect is already in place for this Cat. Sign a new connect text.', 409);
   return {schema: 'njc-cat-moth/v1', cat: Number(cat), connected: true, keyEndsWith: key.slice(-4), balanceUsd: usd(check.balance),
     note: 'The City keeps this key sealed and uses it only for this Cat, within its daily cap. It is deleted if control of the Cat changes. Keep a spend cap on the key in Moth Console.'};
 }
@@ -182,7 +190,7 @@ export async function mothDisconnect(cat, body, deps) {
   // Only a key connected before this signature goes (an older disconnect never removes a newer key).
   const row = await loadKey(deps.db, cat), gone = row && Number(row.at) < t ? (await dropKey(deps.db, row), true) : false;
   return {schema: 'njc-cat-moth/v1', cat: Number(cat), connected: false, deleted: gone,
-    next: 'The City deleted its sealed copy. Revoke the key in Moth Console too (console.runmoth.ai/console/keys): the City cannot revoke it at Moth.'};
+    next: (gone ? 'The City deleted its sealed copy. ' : 'The City held no key for this Cat. ') + 'Revoke the key in Moth Console too (console.runmoth.ai/console/keys): the City cannot revoke it at Moth.'};
 }
 
 /** Public: whether a key is connected. Never the key, its last 4, or the account's balance. */
@@ -205,7 +213,7 @@ export async function mothRead(cat, body, deps) {
   return {schema: 'njc-cat-moth/v1', cat: Number(cat), connected: true, keyEndsWith: live.row.last4, balanceUsd: b.balance == null ? null : usd(b.balance)};
 }
 
-// Moth's price list (public GET /v1/models), kept an hour per fetcher. Only chat models that are available.
+// Moth's price list (public GET /v1/models), kept PRICE_TTL_S (5 minutes) per fetcher. Only chat models that are available.
 const prices = new WeakMap();
 export async function mothPrice(model, deps, {fresh = false} = {}) {
   if (typeof model !== 'string' || !MODEL_ID.test(model)) return null;
@@ -225,11 +233,11 @@ export async function mothPrice(model, deps, {fresh = false} = {}) {
   return list.get(model) ?? null;
 }
 
-// What a call may cost at most, in micro-USD: the prompt at an upper bound of its tokens (UTF-8 bytes / 2, plus 8 a message;
-// Orbio's bound) and the output at the larger of max_tokens and the model's min_output_tokens (BILL_FLOOR_TOKENS when Moth
-// lists none; never under 8,192), at the listed price, plus the margin.
+// What a call may cost at most, in micro-USD: the prompt at a strict upper bound of its tokens (one per UTF-8 byte, plus 8 a
+// message) and the output at the largest of max_tokens, the model's min_output_tokens and BILL_FLOOR_TOKENS (8,192), at the
+// listed price, plus the margin.
 export function reserveFor(price, messages, maxTokens) {
-  const bytes = messages.reduce((n, m) => n + enc.encode(m.content).length, 0), inTok = Math.ceil(bytes / 2) + 8 * messages.length;
+  const bytes = messages.reduce((n, m) => n + enc.encode(m.content).length, 0), inTok = bytes + 8 * messages.length;
   const outTok = Math.max(maxTokens, price.minOut ?? 0, BILL_FLOOR_TOKENS); // shell 11:37 PM ET: the largest of the three
   const micro = (inTok * price.inUsd + outTok * price.outUsd); // USD per million tokens × tokens = micro-USD
   return Math.max(1, Math.ceil(micro * (10000 + MARGIN_BPS) / 10000));
@@ -269,7 +277,7 @@ export async function mothChat(cat, args, deps) {
   const day = now - (now % 86400);
   const over = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_log WHERE cat=? AND holder=? AND fingerprint=? AND at>=? AND over=1')
     .bind(Number(cat), lower(live.row.holder), lower(live.row.fingerprint), day).first();
-  if (Number(over?.n) > 0) throw fail(`A Moth turn for JazzCat #${cat} cost more than the City reserved for it today, so its Moth turns pause until 00:00 UTC; nothing was spent.`, 402);
+  if (Number(over?.n) > 0) throw fail(`A Moth turn for JazzCat #${cat} cost more than the City reserved for it today, so its Moth turns pause until the City's day turns over at 7 PM ET (8 PM during daylight time); nothing was spent.`, 402);
   const price = await mothPrice(model, deps);
   if (!price) throw fail(`Moth's price for "${model}" could not be read, or it is not a chat model Moth lists as available; nothing was spent.`, 503);
   const reserved = reserveFor(price, messages, maxTokens), ctl = {holder: live.row.holder, fingerprint: live.row.fingerprint};
