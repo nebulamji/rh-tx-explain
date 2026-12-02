@@ -191,6 +191,16 @@ test('book: a whole book is stored and read in process (bookOf); a gap, a short 
   assert.ok(b.ageMs >= 5000);
   assert.equal((await get(env, 'book')).status, 404, 'never served whole');
 });
+test('book (review-2 9:59 P3): a repeated seq is refused in either book, since the record maps every log to a row; v1 rows past 242 stay ignored', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
+  const v1 = Array.from({length: 242}, (_, i) => blog(i + 1));
+  for (const [bad, why] of [[{v2: [blog(1), blog(2), blog(2)]}, 'v2 seq 2 twice'], [{v2: [blog(1), blog(1)]}, 'v2 seq 1 twice'],
+    [{v1: [...v1, blog(7)]}, 'v1 seq 7 twice'], [{v1: [...v1.slice(1), blog(0), blog(2)]}, 'v1 seq 0 for a missing 1'],
+    [{v1: [...v1.slice(0, 241), blog(241)]}, 'v1 seq 241 twice for a missing 242']])
+    assert.equal((await push(env, 'book', bookSnap(t(9), bad))).status, 400, why);
+  assert.equal((await push(env, 'book', bookSnap(t(5), {v1: [...v1, blog(243), blog(300)]}))).status, 200, 'v1 rows past 242 are still ignored, as the worker does');
+  assert.equal((await push(env, 'book', bookSnap(t(4), {v2: []}))).status, 200, 'an empty v2 is whole');
+});
 
 test('book upToAt (quant 9:02): required; a book whose data trails its push by more than 2 min, or runs ahead of it, is refused; bookOf passes it through', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 5000).toISOString(), ago = s => new Date(Date.parse(at) - s * 1000).toISOString();
