@@ -255,7 +255,7 @@ test('the box\'s holder list (part 3b): HMAC only, only holders with a vault poi
     return r10Route(new Request('https://w.example/r10/box/holders', {method: 'POST', body, headers: {'x-r10-ts': ts, 'x-r10-sig': sig}}), env, new URL('https://w.example/r10/box/holders'), {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000}); };
   const r = await box('{}');
   assert.equal(r.status, 200);
-  assert.deepEqual((await r.json()).holders, [{holder: A, cat: 586, trading: {id: 'tradingaaa01', address: 'TW'}, policy: 'policyaaaa01', multisig: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', created: NOW}]);
+  assert.deepEqual((await r.json()).holders, [{holder: A, cat: 586, trading: {id: 'tradingaaa01', address: null}, policy: 'policyaaaa01', multisig: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', created: NOW}]);
   assert.equal((await box('{}', 'x'.repeat(40))).status, 403, 'only the box');
   const holderGet = await r10Route(new Request('https://w.example/r10/box/holders', {headers: {origin: 'https://newjazzcity.pages.dev'}}), env, new URL('https://w.example/r10/box/holders'), {holderOf: async () => A, controlOf: async () => ({root: A}), now: () => NOW * 1000});
   assert.equal(holderGet.status, 405, 'a holder can\'t list holders'); assert.equal(holderGet.headers.get('access-control-allow-origin'), null);
