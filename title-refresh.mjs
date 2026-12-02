@@ -1,3 +1,4 @@
+import {proxyFetch} from './read-proxy.mjs';
 import {readDeadline} from './read-deadline.mjs';
 import {readCapped} from './agent-title.mjs';
 
@@ -99,7 +100,7 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 const LOG_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com'];
 async function rpcAny(method, params) {
   for (const u of LOG_RPCS) {
-    try { const j = await (await fetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();
+    try { const j = await (await proxyFetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();
       if (j.result !== undefined) return j.result; } catch {}
   }
   throw Error('no RPC answered ' + method);
