@@ -28,6 +28,7 @@ import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJ
 import {jazzBuyV4} from './jazz-v4.mjs';
 import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
 import {goplusGate, rugcheckGate, goplusRefusalText} from './goplus-gate.mjs';
+import {goplusRoute, goplusKv} from './goplus-cache.mjs';
 import {roundTrip} from './roundtrip.mjs';
 import {qproofGate} from './qproof-gate.mjs';
 import {qhooksReferrals} from './qhooks-referrals.mjs';
@@ -2543,7 +2544,8 @@ function onboardingError(error, next, extra = {}) {
 }
 // cat_trade's reads (cat-trade.mjs): the Cat's wallet, its direct holder, whether the holder is a contract, and the wallet's
 // ETH and token balance, all from Robinhood Chain.
-const catTradeDeps = (referrer, compareQuotes = false) => ({referrer, trade: x => qhooksTrade(x, referrer), catWallet,
+// caller: the MCP client's address, for the GoPlus want budget (review-2 5:56 P2: every public path passes it).
+const catTradeDeps = (referrer, compareQuotes = false, caller = null) => ({referrer, trade: x => qhooksTrade(x, referrer, {caller}), catWallet,
   ...(compareQuotes ? {compareQuotes: stoaComparison} : {}),
   ownerOf: async n => { const [o] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
     if (typeof o !== 'string' || o.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.'); return '0x' + o.slice(26); },
@@ -2572,7 +2574,8 @@ function normalizeQhooksInput(a) {
   const side = typeof a.side === 'string' ? a.side.trim().toLowerCase() : a.side;
   return {...a, token: chainId === 4663 && typeof token === 'string' && /^\$?jazz$/i.test(token) ? OFFICIAL_JAZZ : token, trader, side};
 }
-async function qhooksTrade(a, referrer) {
+// ctx.caller (the MCP's client address): GoPlus wants are budgeted per caller (review-2 5:28 P2); internal callers pass none.
+async function qhooksTrade(a, referrer, ctx = {}) {
   const missing = missingTradeFields(a);
   if (missing.length) return onboardingError('Missing trade fields: ' + missing.join(', ') + '.',
     'Send the full token address, buy or sell in side, a positive amountIn in raw units and the trader wallet that will sign.');
@@ -2585,7 +2588,7 @@ async function qhooksTrade(a, referrer) {
   if (gate === 'refuse') return onboardingError('QProof marks this token Danger. No buy plan was prepared.',
     'Check the token and choose a different token for the buy.', {refused: 'qproof', qproof: scrubDeep(qproof)});
   // R1 (KB 12-02): GoPlus as a hard gate on every buy (RugCheck on Solana); fail closed. Sells are never gated.
-  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side});
+  const g = chain === 'solana' ? await rugcheckGate({mint: a.token, side: a.side}) : await goplusGate({chainId, token: a.token, side: a.side}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller, secret: HOLDER_ENV?.INDEX_PUSH_KEY})});
   const safety = g.goplus ?? g.rugcheck ?? null;
   if (g.gate === 'refuse') return onboardingError(chain === 'solana' ? `RugCheck: ${safety?.hard?.length ? safety.hard.join('; ') : safety?.why}. No buy plan was prepared.` : goplusRefusalText(safety),
     'Check the token and choose a different token for the buy.', {refused: chain === 'solana' ? 'rugcheck' : 'goplus', [chain === 'solana' ? 'rugcheck' : 'goplus']: scrubDeep(safety)});
@@ -3240,6 +3243,8 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname.startsWith('/charts/')) return chartsRoute(req, env);
     // The City indexer's snapshots (index lane, 12-02): signed pushes from the box, served from KV with their age. Dark until INDEX_PUSH_KEY.
     if (url.pathname.startsWith('/index/')) return indexRoute(req, env);
+    // R1's GoPlus rows, read on the box and pushed signed (KB 2:47: workers read our caches, never vendor APIs). Dark with index.
+    if (url.pathname.startsWith('/goplus/')) return goplusRoute(req, env);
     if (url.pathname.startsWith('/growth/')) {
       return growthRoute(req, env, {
         isHouse: houseHolder,
@@ -4283,7 +4288,7 @@ async function routeRequest(req, env, ctx) {
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); } }
     // prop_desk_claim (prop-desk.mjs, City Opening): a qualified Cat claims its starting capital; the box pays it on KB's go.
     if (m.method === 'tools/call' && m.params?.name === PROP_DESK_TOOL.name) { count(env, ctx, 'mcp-prop_desk_claim');
-      const d = catTradeDeps(undefined);
+      const d = catTradeDeps(undefined, false, req.headers.get('cf-connecting-ip') || 'unknown');
       try { return ok(await propDeskClaim(m.params.arguments || {}, {env, db: env.QDB, catWallet: d.catWallet, ownerOf: d.ownerOf, signedBy: (account, message, signature) => signedBy('rh', account, message, signature)})); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); } }
     if (m.method === 'tools/call' && m.params?.name === BULL_DEAL_TOOL.name) { count(env, ctx, 'mcp-bull_deal'); try { const r = await bullDealPlan(m.params.arguments || {}, {ref: bullRef(env), origin: url.origin}); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); } catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); } }
@@ -4315,7 +4320,7 @@ async function routeRequest(req, env, ctx) {
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.status === 'refused' ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && MORPHO_TOOLS.some(t => t.name === m.params?.name)) {
-      const name = m.params.name, catDeps = catTradeDeps();
+      const name = m.params.name, catDeps = catTradeDeps(undefined, false, req.headers.get('cf-connecting-ip') || 'unknown');
       try {
         const r = await runMorpho(name, m.params.arguments || {}, {
           rpc: async calls => {
@@ -4346,7 +4351,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method==='tools/call' && m.params?.name===walletPaymentTool.name) {
       try {
-        const plan=await walletPayment(m.params.arguments||{},catTradeDeps());
+        const plan=await walletPayment(m.params.arguments||{},catTradeDeps(undefined, false, req.headers.get('cf-connecting-ip') || 'unknown'));
         count(env,ctx,'mcp-wallet_payment_plan');
         return ok({structuredContent:plan,content:[{type:'text',text:JSON.stringify(plan)}]});
       } catch(error){return ok({isError:true,content:[{type:'text',text:error.message}]});}
@@ -4354,7 +4359,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && explorerTools.some(t=>t.name===m.params?.name)) {
       try {
         const args=m.params.arguments||{};
-        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,marketTokenIdentity,a=>qhooksTrade(a,CITY_WALLET || NJC_TREASURY)):strategyDraft(args);
+        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,marketTokenIdentity,a=>qhooksTrade(a,CITY_WALLET || NJC_TREASURY,{caller: req.headers.get('cf-connecting-ip') || 'unknown'})):strategyDraft(args);
         count(env,ctx,'mcp-'+m.params.name);
         return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
       } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }
@@ -4367,9 +4372,9 @@ async function routeRequest(req, env, ctx) {
         return ok({isError: true, content: [{type: 'text', text: 'This QHooks Solana route can return unchecked signing steps. Use an unsigned-only route on this connection, or opt in to actions to see the QHooks steps.'}]});
       }
       const referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
-      const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer, env.CAT_STOA_QUOTE === '1' && a.compareStoa === true))
+      const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer, env.CAT_STOA_QUOTE === '1' && a.compareStoa === true, req.headers.get('cf-connecting-ip') || 'unknown'))
         : m.params.name === 'qhooks_trade'
-        ? await qhooksTrade(normalizeQhooksInput(a), referrer)
+        ? await qhooksTrade(normalizeQhooksInput(a), referrer, {caller: req.headers.get('cf-connecting-ip') || 'unknown'})
         : await qhooksCall('prepare_launch', {chain: String(a.chain || '4663'), name: a.name, ticker: a.ticker, ...(a.style ? {style: a.style} : {}), ...(referrer ? {referrer} : {})});
       return ok(scrubProse(res));
     }
