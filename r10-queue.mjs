@@ -46,7 +46,12 @@ export async function take(db, k, win, limit) {
   const w = await db.prepare('INSERT INTO njc_r10_rate(k, win, n) VALUES (?,?,1) ON CONFLICT(k, win) DO UPDATE SET n = n + 1 WHERE n < ?').bind(k, win, limit).run();
   return Number(w?.meta?.changes) === 1;
 }
-const ipKey = async ip => 'ip:' + hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(ip || 'none')))).slice(0, 32);
+// The IP is kept only as an HMAC keyed by the worker's R10 secret (shell's P3 on c7f4d70: an unsalted hash of an IPv4 address
+// is brute-forced back in minutes). The key never sits in D1, so the table alone can't be turned back into addresses.
+const ipKey = async (env, ip) => {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('r10-ip|' + env.R10_BOX_KEY), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  return 'ip:' + hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(String(ip || 'none')))).slice(0, 32);
+};
 /// The canary (shell's order #6): only the holders in env R10_HOLDERS (comma-separated addresses, or "*" for every holder)
 /// may use the holder routes. Unset means nobody: fail closed.
 export function holderAllowed(env, holder) {
@@ -258,7 +263,7 @@ async function holderRoutes(req, env, db, path, t, {holderOf, controlOf}) {
     await ensure(db);
     const day = Math.floor(t / 86400), hour = Math.floor(t / 3600);
     if (!await take(db, 'h:' + low(holder), day, LIMITS.holderDay) || !await take(db, 'c:' + cat, day, LIMITS.catDay) ||
-        !await take(db, await ipKey(req.headers.get('cf-connecting-ip')), hour, LIMITS.ipHour))
+        !await take(db, await ipKey(env, req.headers.get('cf-connecting-ip')), hour, LIMITS.ipHour))
       return json({error: 'Too many requests for now. Try again later.'}, 429);
     try { return json(await putRequest(db, holder, cat, b.kind, b.payload, t)); } catch (e) { return json({error: e.message}, 400); }
   }

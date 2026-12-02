@@ -214,6 +214,10 @@ test('limits on POST /r10/request (KB rule 2): per holder a day, per Cat a day, 
   who = B; root = B; assert.equal((await put(900)).status, 429, 'the IP\'s 61st this hour');
   assert.ok(!raw3.prepare('SELECT k FROM njc_r10_rate').all().some(r => r.k.includes('192.0.2.1')), 'no raw IP in the table');
   assert.ok(raw3.prepare('SELECT k FROM njc_r10_rate').all().some(r => /^ip:[0-9a-f]{32}$/.test(r.k)));
+  const {createHash: ch, createHmac: hm} = await import('node:crypto');
+  const ipRows = raw3.prepare("SELECT k FROM njc_r10_rate WHERE k LIKE 'ip:%'").all().map(r => r.k);
+  assert.ok(!ipRows.includes('ip:' + ch('sha256').update('192.0.2.1').digest('hex').slice(0, 32)), 'not a plain hash of the IP (shell P3: brute-forced in minutes)');
+  assert.ok(ipRows.includes('ip:' + hm('sha256', 'r10-ip|' + KEY).update('192.0.2.1').digest('hex').slice(0, 32)), 'an HMAC keyed by the worker secret');
   // atomic: two racing takes for the last place, one wins
   const {db: db4} = fresh(t); await claim(db4, NOW);
   for (let i = 0; i < 29; i++) await take(db4, 'h:x', 1, 30);
