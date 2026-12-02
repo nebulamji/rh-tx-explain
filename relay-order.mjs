@@ -14,7 +14,7 @@ export const ORDER_TYPES = {
   OutputPayment: [['recipient', 'bytes'], ['currency', 'bytes'], ['minimumAmount', 'uint256'], ['expectedAmount', 'uint256']],
   Fee: [['recipientChainId', 'string'], ['recipient', 'bytes'], ['currencyChainId', 'string'], ['currency', 'bytes'], ['amount', 'uint256']],
 };
-const VM = {base: 'evm', robinhood: 'evm', ethereum: 'evm', arbitrum: 'evm', bnb: 'evm', solana: 'svm'}; // Relay's protocol-v2 chain names
+const VM = {base: 'evm', robinhood: 'evm', ethereum: 'evm', arbitrum: 'evm', bnb: 'evm', elysium: 'evm', arc: 'evm', solana: 'svm'}; // Relay's protocol-v2 chain names
 const enc = new TextEncoder(), solEnc = getAddressEncoder();
 const hexBytes = h => { if (!/^0x([0-9a-fA-F]{2})*$/.test(h)) throw new Error('bad hex in order'); return Uint8Array.from(h.slice(2).match(/../g) || [], b => parseInt(b, 16)); };
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');

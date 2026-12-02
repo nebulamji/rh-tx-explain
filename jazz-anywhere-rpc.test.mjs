@@ -119,13 +119,14 @@ test('Base reads have four independent public nodes, so two 429s in one call sti
   assert.deepEqual(n.calls, BASE_RPCS.slice(0, 3));
 });
 
-// demand's 12-03 AM read-back: with two Ethereum nodes, one 429 plus one miss refused the depository read. Every origin
-// chain keeps four independent operators, so two refusals never end a plan.
-test('every origin chain reads through four distinct https operators', () => {
+// demand's 12-03 AM read-back: with two Ethereum nodes, one 429 plus one miss refused the depository read. Every one-step
+// origin keeps four independent operators, so two refusals never end a plan. Elysium and Arc (two-step, Airport slice 2)
+// have three free operators each today (their own node, publicnode, drpc): two refusals and a third node still answers.
+test('every origin chain reads through distinct https operators: four, or three on Elysium and Arc', () => {
   for (const [k, o] of Object.entries(EVM_ORIGINS)) {
     const hosts = o.rpcs.map(u => new URL(u)).filter(u => u.protocol === 'https:').map(u => u.host.split('.').slice(-2).join('.'));
     assert.equal(hosts.length, o.rpcs.length, `${k}: https only`);
-    assert.ok(new Set(hosts).size >= 4, `${k}: four operators, got ${[...new Set(hosts)]}`);
+    assert.ok(new Set(hosts).size >= (o.twoStep ? 3 : 4), `${k}: distinct operators, got ${[...new Set(hosts)]}`);
   }
 });
 
