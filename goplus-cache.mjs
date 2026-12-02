@@ -51,7 +51,8 @@ export function goplusKv(kv, {now = Date.now} = {}) {
       const age = now() - Date.parse(v.checkedAt);
       return age >= -SKEW * 1000 && age <= FRESH_MS ? {row: v.row, checkedAt: v.checkedAt} : null;
     },
-    async want(id, t) { await kv.put(wantKey(id, t), '1', {expirationTtl: 900}).catch(() => {}); },
+    // One KV write per token per 15 minutes at most (shell P3-1): a token already wanted isn't written again.
+    async want(id, t) { if (await kv.get(wantKey(id, t)).catch(() => null)) return; await kv.put(wantKey(id, t), '1', {expirationTtl: 900}).catch(() => {}); },
     async put(id, t, row, checkedAt) {
       const r = trimRow(row);
       if (r) await kv.put(keyOf(id, t), JSON.stringify({checkedAt, row: r}), {expirationTtl: 86400}).catch(() => {});

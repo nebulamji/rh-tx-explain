@@ -82,6 +82,10 @@ test('wanted: a gate miss is listed for the box (signed read only), and a push c
   assert.equal((await wanted(env, {sig: 'cd'.repeat(32)})).status, 403);
   assert.deepEqual((await (await wanted(env)).json()).wanted, [{chainId: 4663, token: QHOOKS}]);
   assert.equal(env.USAGE.m.get(`__ttl:goplus-want:4663:${QHOOKS}`), 900);
+  let puts = 0;
+  const counted = {...env.USAGE, put: async (k, v, o) => { puts++; return env.USAGE.put(k, v, o); }};
+  await goplusGate({chainId: 4663, token: QHOOKS, side: 'buy'}, {cache: goplusKv(counted), fetcher: async () => new Response('busy', {status: 429})});
+  assert.equal(puts, 0, 'a token already wanted is not written again (shell P3-1)');
   await push(env, {v: 1, kind: 'njc-goplus', at: new Date().toISOString(), rows: [rowOf(GOOD)]});
   assert.deepEqual((await (await wanted(env)).json()).wanted, []);
 });
