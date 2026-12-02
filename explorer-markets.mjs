@@ -43,21 +43,25 @@ export async function searchMarkets({query}={},read=fetch) {
 
 const usdg='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 const eth='0x0000000000000000000000000000000000000000';
-export async function paperQuote({budgetUsdg,token},quote,now=Date.now){
+export async function paperQuote({budgetUsdg,token},quote,readToken,now=Date.now){
   strategyDraft({budgetUsdg,days:1,tokens:[token]});
   token=token.toLowerCase();
   if(token===usdg||token===eth)throw Error('Choose a token to buy with the USDG budget.');
   const [whole,fraction='']=budgetUsdg.split('.');
   const raw=String(BigInt(whole)*1000000n+BigInt(fraction.padEnd(6,'0')));
   const started=now();
+  const meta=await readToken(token);
+  if(!meta?.symbol || meta.symbol===token || !Number.isInteger(meta.decimals)||meta.decimals<0||meta.decimals>36||lookalike(meta.symbol,token,meta.name))throw Error('Token identity or decimals could not be verified.');
   async function leg(side,asset,input,output){
     const res=await quote('quote',{chain:'4663',token:asset,side,amountIn:input},8000);
     let q=res?.structuredContent;
     if(!q && !res?.isError)try{q=JSON.parse(res.content[0].text);}catch{}
-    if(res?.isError||(output!==eth&&lookalike(q?.outputSymbol,output))||q?.token?.toLowerCase()!==asset||String(q.chainId)!=='4663'||q.side!==side||q.amountIn!==input||q.outputToken?.toLowerCase()!==output||
-       !/^[1-9][0-9]{0,77}$/.test(q.minOut)||!/^\d{1,78}$/.test(q.amountOut)||BigInt(q.amountOut)<BigInt(q.minOut)||!Number.isInteger(q.outputDecimals)||q.outputDecimals<0||q.outputDecimals>36)
+    const decimals=side==='buy'?meta.decimals:18;
+    const outputAddress=q?.outputToken ?? (side==='buy'?asset:null);
+    if(res?.isError||(output!==eth&&lookalike(q?.outputSymbol,output))||q?.token?.toLowerCase()!==asset||String(q.chainId)!=='4663'||q.side!==side||q.amountIn!==input||outputAddress?.toLowerCase()!==output||
+       !/^[1-9][0-9]{0,77}$/.test(q.minOut)||!/^\d{1,78}$/.test(q.amountOut)||BigInt(q.amountOut)<BigInt(q.minOut)||(q.outputDecimals!=null && q.outputDecimals!==decimals))
       throw Error('No matching two-leg USDG quote. Refresh the market and try again.');
-    return {asset,side,input,output,amountOut:q.amountOut,minOut:q.minOut,decimals:q.outputDecimals,routerFeeBps:q.routerFeeBps??null};
+    return {asset,side,input,output,amountOut:q.amountOut,minOut:q.minOut,decimals,routerFeeBps:q.routerFeeBps??null};
   }
   const conversion=await leg('sell',usdg,raw,eth);
   const buy=await leg('buy',token,conversion.minOut,token);

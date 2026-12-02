@@ -4023,7 +4023,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && explorerTools.some(t=>t.name===m.params?.name)) {
       try {
         const args=m.params.arguments||{};
-        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall):strategyDraft(args);
+        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,token):strategyDraft(args);
         count(env,ctx,'mcp-'+m.params.name);
         return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
       } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }
