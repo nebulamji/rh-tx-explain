@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash, createHmac} from 'node:crypto';
+import {indexRoute} from './index-snapshots.mjs';
+
+const KEY = 'k'.repeat(40);
+const kv = () => { const m = new Map(); return {m, get: async k => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); }}; };
+const sign = (name, body, ts, key = KEY) => createHmac('sha256', key).update(`${ts}|${name}|${createHash('sha256').update(body).digest('hex')}`).digest('hex');
+const push = (env, name, obj, {ts = Math.floor(Date.now() / 1000), sig, now} = {}) => {
+  const body = JSON.stringify(obj);
+  return indexRoute(new Request(`https://w/index/${name}`, {method: 'POST', body, headers: {'x-index-ts': String(ts), 'x-index-sig': sig ?? sign(name, body, ts)}}), env, now ? {now} : {});
+};
+const get = (env, path, now) => indexRoute(new Request(`https://w/index/${path}`), env, now ? {now} : {});
+const snap = (kind, at, extra = {}) => ({v: 1, kind, at, asOfBlock: 1, ...extra});
+
+test('dark without INDEX_PUSH_KEY: every path is 404, nothing stored', async () => {
+  const USAGE = kv();
+  for (const env of [{USAGE}, {USAGE, INDEX_PUSH_KEY: 'short'}]) {
+    assert.equal((await get(env, 'market-jazz')).status, 404);
+    assert.equal((await push(env, 'market-jazz', snap('njc-market', new Date().toISOString()))).status, 404);
+  }
+  assert.equal(USAGE.m.size, 0);
+});
+
+test('a signed push is stored and served with its age; CORS on reads', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY};
+  const at = new Date(Date.now() - 5000).toISOString();
+  const r = await push(env, 'market-jazz', snap('njc-market', at, {price: {usdg: 0.0000891}}));
+  assert.equal(r.status, 200);
+  const g = await get(env, 'market-jazz');
+  assert.equal(g.status, 200);
+  assert.equal(g.headers.get('access-control-allow-origin'), '*');
+  const body = await g.json();
+  assert.equal(body.price.usdg, 0.0000891);
+  assert.ok(body.ageMs >= 5000 && body.ageMs < 60_000);
+  assert.equal((await indexRoute(new Request('https://w/index/market-jazz', {method: 'OPTIONS'}), env)).status, 204);
+});
+
+test('refused: bad signature, another name\'s signature, stale or future timestamp, wrong kind, not JSON, unknown name, older than stored', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, now = Math.floor(Date.now() / 1000), at = new Date().toISOString();
+  assert.equal((await push(env, 'census', snap('njc-census', at), {sig: 'ab'.repeat(32)})).status, 403);
+  const body = JSON.stringify(snap('njc-census', at));
+  assert.equal((await push(env, 'census', snap('njc-census', at), {sig: sign('pulse', body, now)})).status, 403, 'a signature is bound to its name');
+  assert.equal((await push(env, 'census', snap('njc-census', at), {ts: now - 400})).status, 403);
+  assert.equal((await push(env, 'census', snap('njc-census', at), {ts: now + 400})).status, 403);
+  assert.equal((await push(env, 'census', snap('njc-market', at))).status, 400);
+  const nj = 'not json', ts = now;
+  assert.equal((await indexRoute(new Request('https://w/index/census', {method: 'POST', body: nj, headers: {'x-index-ts': String(ts), 'x-index-sig': sign('census', nj, ts)}}), env)).status, 400);
+  assert.equal((await push(env, 'agent-flow', {v: 1})).status, 404, 'agent flow is private and never served here');
+  assert.equal((await push(env, 'census', snap('njc-census', at))).status, 200);
+  assert.equal((await push(env, 'census', snap('njc-census', new Date(Date.parse(at) - 60_000).toISOString()))).status, 409, 'a replayed older push');
+  assert.equal((await push(env, 'census', snap('njc-census', at))).status, 409, 'the same snapshot again');
+});
+
+test('one Cat\'s record out of transparency-cats; a new push replaces the memo', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t0 = Date.now();
+  await push(env, 'transparency-cats', snap('njc-transparency-cats', new Date(t0 - 2000).toISOString(), {records: [
+    {cat: 1, at: new Date(t0 - 2000).toISOString(), wallet: {address: '0x1479be07e26976fd712db34f7bc1b8ac523f806e'}}, {cat: 586, at: new Date(t0 - 2000).toISOString()}]}));
+  const r = await (await get(env, 'transparency/1')).json();
+  assert.equal(r.wallet.address, '0x1479be07e26976fd712db34f7bc1b8ac523f806e');
+  assert.ok(r.ageMs >= 2000);
+  assert.equal((await get(env, 'transparency/2')).status, 404);
+  assert.equal((await get(env, 'transparency/5679')).status, 404);
+  assert.equal((await get(env, 'transparency/01')).status, 404);
+  await push(env, 'transparency-cats', snap('njc-transparency-cats', new Date(t0).toISOString(), {records: [{cat: 2, at: new Date(t0).toISOString()}]}));
+  assert.equal((await get(env, 'transparency/2')).status, 200, 'the push cleared this isolate\'s memo');
+});
