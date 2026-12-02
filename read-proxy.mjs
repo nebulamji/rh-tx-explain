@@ -49,3 +49,27 @@ export const gated = fetcher => (url, init = {}) => {
   let calls = 1; try { const b = JSON.parse(init.body); if (Array.isArray(b)) calls = b.length; } catch {}
   return proxyFetch(url, init, {calls, fetcher});
 };
+
+// Keyed providers (CITY READ LAYER PLAN step 1: Alchemy, Dwellir...): the secret RPC_KEYED holds up to three https URLs,
+// comma separated, key and all. They are tried before the free nodes by every reader that takes this list. A URL with its
+// key is never logged or put in a message: scrub() removes it from any text that might leave this process.
+let KEYED = [], KEYED_SRC = null;
+export function setKeyed(env) {
+  const src = String(env?.RPC_KEYED || '');
+  if (src === KEYED_SRC) return KEYED;
+  KEYED_SRC = src;
+  KEYED = src.split(',').map(s => s.trim()).filter(u => /^https:\/\/[^\s,]+$/.test(u)).slice(0, 3);
+  SECRETS = secretsOf(KEYED);
+  return KEYED;
+}
+export const keyed = () => KEYED;
+// what is redacted: each keyed URL whole, then any path segment or query value of 12+ characters in it (a provider's error
+// can echo the key alone, without the URL)
+let SECRETS = [];
+const secretsOf = list => {
+  const out = [];
+  for (const u of list) { out.push(u); try { const x = new URL(u); out.push(...x.pathname.split('/'), ...[...x.searchParams.values()], x.username, x.password); } catch {} }
+  return [...new Set(out.filter(t => t && t.length >= 12))].sort((a, b) => b.length - a.length);
+};
+export const scrub = text => SECRETS.reduce((t, k) => t.split(k).join('[keyed node]'), String(text ?? ''));
+export const withKeyed = list => (KEYED.length ? [...KEYED, ...list.filter(u => !KEYED.includes(u))] : list);
