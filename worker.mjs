@@ -1,4 +1,7 @@
 import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
+import {swapDestinations} from './network-send-check.mjs';
+import {walletPaymentTool,walletPayment} from './wallet-payment.mjs';
+import {explorerTools,searchMarkets,strategyDraft,paperQuote} from './explorer-markets.mjs';
 import {acceptConnectorCompletion, growthRecord, growthRoute, publicReceipt, receiptShares} from './growth-routes.mjs';
 import {MORPHO_TOOLS, runMorpho} from './morpho.mjs';
 import {readSnapshot, SNAPSHOT_RESPONSE_MS} from './read-snapshot.mjs';
@@ -237,6 +240,11 @@ async function prefetch(addrs) {
     const sy = untrustedMeta(decodeString(sym), 24), nm = untrustedMeta(decodeString(name), 64);
     const m = {symbol: sy.v || a, name: nm.v, decimals: dec && dec !== '0x' ? Number(BigInt(dec)) : null, ...(sy.changed || nm.changed ? {cleaned: true} : {})};
     meta.set(a, m); if (cache && (sym || name)) await cache.put('https://meta.cache/v2/' + a, new Response(JSON.stringify(m), {headers: {'cache-control': 'max-age=86400'}})); }
+}
+async function marketTokenIdentity(a) {
+  const [sy,nm,dec]=await rpcBatch(['0x95d89b41','0x06fdde03','0x313ce567'].map(data=>['eth_call',[{to:a,data},'latest']]),OFFICIAL);
+  if(!/^0x[0-9a-f]{64}$/i.test(dec||''))throw Error('Could not verify token decimals.');
+  return {symbol:decodeString(sy),name:decodeString(nm),decimals:Number(BigInt(dec))};
 }
 async function token(a) { if (!meta.has(a)) await prefetch([a]); return meta.get(a); }
 export function untrustedMeta(raw, max) {
@@ -559,6 +567,8 @@ const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
   description: "Poison check before you pay an address copied from a wallet's history on Robinhood Chain: fake look-alike tokens (USDG with hidden characters) and look-alike counterparties (same first and last characters, different middle), with the real address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', queryParams: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}}}});
 // Send check before a payment: is `to` an address `from` has really paid, a look-alike of one, or new. 0.90 USDG, free for holders.
+function deploymentCheck(q){return q.has('swapToken')||q.has('chain')&&chainIdOf(q.get('chain'))!==4663;}
+function readDeployment(q){return swapDestinations({chain:String(chainIdOf(q.get('chain'))),from:q.get('from'),to:q.get('to'),swapToken:q.get('swapToken')});}
 const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
   description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or new (UNKNOWN), with the full address. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
@@ -2178,7 +2188,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON)); // dark tools: listed only once on
-const mcpToolsAll = () => [NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -2538,8 +2548,8 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
   {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. Free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
-  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
-    inputSchema: {type: 'object', properties: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+    inputSchema: {type: 'object', properties: {chain: {type:'string'}, swapToken:{type:'string',description:'full token address for a network swap destination check'}, from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
   {name: 'income_read', route: 'income-read', price: '0.9', title: 'Income read: who actually paid an agent (outside payers vs own wallets, loans, swaps)', description: 'Paid, 0.90 USDG over x402: every USDG into an agent wallet over N days (max 60) by payer, with its own wallets, loans and swap proceeds split out from outside payers. Each Priors or Longbow (Morpho Blue) loan in the window as a loop: the borrow (and its collateral), every USDG the wallet paid out while it was open, and the repayment that closed it, with txs.',
@@ -2608,7 +2618,7 @@ const PAID_RUN = {
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],
-  'send-check': [(q, ctx) => sendCheckFast(q.get('from'), q.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), r => sendReq(r)],
+  'send-check': [(q,ctx)=>sendCheckFast(q.get('from'),q.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)}), r => sendReq(r)],
   'income-read': [q => incomeRead(q.get('agent'), q.get('days')), r => incomeReq(r)],
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
@@ -3591,7 +3601,12 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/transfer-read' && req.method === 'GET') return paid(req, url, () => transferRead(url.searchParams.get('contract')), transferReq);
     if (url.pathname === '/x402/income-read' && req.method === 'GET') return paid(req, url, () => incomeRead(url.searchParams.get('agent'), url.searchParams.get('days')), incomeReq);
     if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
-    if (url.pathname === '/x402/send-check' && req.method === 'GET') return paid(req, url, () => sendCheckFast(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx)}), sendReq);
+    if(url.pathname==='/x402/send-check' && req.method==='GET'){
+      if(deploymentCheck(url.searchParams)){
+        try{return json(await readDeployment(url.searchParams));}catch(e){return json({error:e.message},503);}
+      }
+      return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)}),sendReq);
+    }
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
@@ -4032,6 +4047,21 @@ async function routeRequest(req, env, ctx) {
         return ok({content: [{type: 'text', text: e.message || 'The Morpho read could not finish. Try again shortly.'}], isError: true});
       }
     }
+    if (m.method==='tools/call' && m.params?.name===walletPaymentTool.name) {
+      try {
+        const plan=await walletPayment(m.params.arguments||{},catTradeDeps());
+        count(env,ctx,'mcp-wallet_payment_plan');
+        return ok({structuredContent:plan,content:[{type:'text',text:JSON.stringify(plan)}]});
+      } catch(error){return ok({isError:true,content:[{type:'text',text:error.message}]});}
+    }
+    if (m.method === 'tools/call' && explorerTools.some(t=>t.name===m.params?.name)) {
+      try {
+        const args=m.params.arguments||{};
+        const data=m.params.name==='city_market_search'?await searchMarkets(args):m.params.name==='city_paper_quote'?await paperQuote(args,qhooksCall,marketTokenIdentity,a=>qhooksTrade(a,CITY_WALLET || NJC_TREASURY)):strategyDraft(args);
+        count(env,ctx,'mcp-'+m.params.name);
+        return ok({structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
+      } catch (error) { return ok({isError:true,content:[{type:'text',text:error.message}]}); }
+    }
     if (m.method === 'tools/call' && QHOOKS_TOOLS.some(t => t.name === m.params?.name)) {
       // The City's referrer is an EVM wallet; QHooks refuses it for Solana ("Invalid referrer"), so Solana plans go
       // without it (the MCP URL still carries ref=newjazzcity). Found by the airport's cold-agent eval, 11-26.
@@ -4091,11 +4121,16 @@ async function routeRequest(req, env, ctx) {
       const q = new URLSearchParams(Object.entries(m.params.arguments || {}).map(([k, v]) => [k, String(v)]));
       q.delete('cat'); // Cat seller scope comes from the MCP URL, not a tool argument.
       if (cat !== '1' || (env.CAT_BOUND_PAYMENT_RAILS === '1' && url.searchParams.get('cat') === '1')) q.set('cat', cat);
+      if(pt.route==='send-check'&&deploymentCheck(q)){
+        // Public contract evidence contains no wallet history. Do not use any payer's guard quota.
+        try{const proof=await readDeployment(q);return ok({content:[{type:'text',text:JSON.stringify(proof)}],structuredContent:proof});}
+        catch(e){return ok({isError:true,content:[{type:'text',text:e.message}]});}
+      }
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
-      if (pt.route === 'send-check' && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
+      if (pt.route === 'send-check' && !deploymentCheck(q) && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).

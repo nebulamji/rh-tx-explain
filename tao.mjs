@@ -224,17 +224,18 @@ const ARRIVALS = [
     ['trade through QHooks', 'qhooks_trade'], ['read ERC-8004 agents and markets', 'market_read']]},
   {id: 'solana', network: 'Solana', caip2: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', role: 'connected', youCan: [
     ['pay for paid reads in USDC over x402', 'any paid tool'], ['take and deliver x402 jobs with a Solana wallet (Ed25519 signatures)', 'take_job, deliver_job'],
+    ['prepare a coin launch for your own Solana wallet', 'pump_launch'],
     ['trade through QHooks: a Jupiter swap prepared for your own Solana wallet', 'qhooks_trade (chain solana)'],
     ['buy $JAZZ in one step with USDC or SOL: one Solana transaction, and the $JAZZ lands at your 0x wallet on Robinhood Chain', 'buy_jazz (from: solana)'],
     ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs']]},
   ...[['bnb', 'BNB Chain', 56], ['eth', 'Ethereum', 1], ['arb', 'Arbitrum', 42161]].map(([id, network, chainId]) => ({id, network, chainId, role: 'connected', youCan: [
+    ['trade a token from your wallet on this network', 'qhooks_trade'],
     ['receive a Cat\'s pay at the account its holder bound', 'cat_legs'], ['read assets and ERC-8004 agents', 'market_read']]})),
   {id: 'hyperliquid', network: 'Hyperliquid', role: 'read', youCan: [['read perps markets: mark, oracle, funding, open interest, top of book', 'market_read (perps)']]},
 ];
 const OUTPOST_ROWS = {
   bittensor: {youCan: [['find Bittensor subnets by what they do, and read each one\'s callable services: URL, method, whether it needs a key, live status', 'tao_subnets, tao_subnet']]},
-  elysium: {youCan: [['trade through QHooks', 'qhooks_trade (chain 99901)'],
-    ['launch a coin on Montra, paired with HYPE: an unsigned plan for your own wallet, sent through Montra\'s RPC', 'montra_launch']]},
+  elysium: {youCan: [['launch a coin on Montra, paired with HYPE: an unsigned plan for your own wallet, sent through Montra\'s RPC', 'montra_launch']]},
   // KB 11-27 12:14Z: $JAZZCAT was a test; the airport lists no City coin on any row.
 
 };
