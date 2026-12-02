@@ -61,7 +61,10 @@ export function roundTripVerdict(r, buyValue) {
 // deps: sellPlan(token, amountRaw, trader) -> a QHooks sell plan; donors: real holders [{address}] (GoPlus' list), tried in
 // order; call(tx, overrides) -> the eth_call's hex result (throws on a node error); codeAt(addr) and gasPrice() reads;
 // probe() -> a fresh address (tests pass a fixed one). origin: who really sends the buy (tx.origin in the real trade).
-export async function roundTrip({chainId, token, buyTx, expectedOut, origin}, {sellPlan, donors = [], call, codeAt = async () => '0x', gasPrice = async () => '0x5f5e100', probe = freshProbe}) {
+// trader (shell's R1 P3, 12-02): the address the router will see as the buyer. The probe runs AT that address (its code put
+// there for this one eth_call), so a token that treats addresses differently sees the real buyer: a Cat wallet is a contract,
+// so even a code-size check can't tell; for a plain wallet the code size is the one tell left. No trader: a fresh address.
+export async function roundTrip({chainId, token, buyTx, expectedOut, origin, trader}, {sellPlan, donors = [], call, codeAt = async () => '0x', gasPrice = async () => '0x5f5e100', probe = freshProbe}) {
   const source = 'New Jazz City round-trip simulation (one eth_call on the live pool; nothing sent)';
   if (Number(chainId) !== 4663 || !buyTx || BigInt(buyTx.value || 0) === 0n || low(buyTx.to) !== ROUTER) return {gate: 'pass', roundTrip: {source, note: 'not simulated (only ETH buys on Robinhood Chain through QHooks\' router are)', warning: 'not checked for sell traps: only GoPlus checked this token'}};
   const half = BigInt(expectedOut || 0) / 2n;
@@ -74,15 +77,18 @@ export async function roundTrip({chainId, token, buyTx, expectedOut, origin}, {s
   if (!sell) return {gate: 'refuse', roundTrip: {source, why: 'no sell could be planned to test it (no holder QHooks would plan a sell for): a hard check, so no buy plan'}};
   let r;
   try {
-    let at = null;
+    let at = isAddr(trader) ? low(trader) : null;
     for (let i = 0; i < 3 && !at; i++) { const p = low(probe()); if (isAddr(p) && (await codeAt(p)) === '0x') at = p; }
     if (!at) throw Error('no fresh probe address');
     const from = isAddr(origin) ? low(origin) : '0x' + 'ee'.repeat(20), gp = await gasPrice();
     if (!/^0x[0-9a-f]+$/i.test(String(gp)) || BigInt(gp) === 0n) throw Error('no live gas price');
     const data = runCalldata({router: ROUTER, buyData: buyTx.data, buyValue: BigInt(buyTx.value), spender: ROUTER, sellData: sell.data, token, weth: WETH});
     // twice the quoted price: the node refuses a gas price under the block's base fee (live 12-02), and it stays realistic
-    r = decodeResult(await call({from, to: at, data, gas: '0x1c9c380', gasPrice: '0x' + (BigInt(gp) * 2n).toString(16)},
-      {[at]: {code: PROBE_CODE, balance: '0x' + (BigInt(buyTx.value) + 10n ** 17n).toString(16)}, [from]: {balance: '0x' + (10n ** 19n).toString(16)}}));
+    // one entry per address: when the trader sends its own buy (a plain wallet), the probe's code and both balances go on it
+    const probeBal = BigInt(buyTx.value) + 10n ** 17n, fromBal = 10n ** 19n;
+    const ov = at === from ? {[at]: {code: PROBE_CODE, balance: '0x' + (probeBal + fromBal).toString(16)}}
+      : {[at]: {code: PROBE_CODE, balance: '0x' + probeBal.toString(16)}, [from]: {balance: '0x' + fromBal.toString(16)}};
+    r = decodeResult(await call({from, to: at, data, gas: '0x1c9c380', gasPrice: '0x' + (BigInt(gp) * 2n).toString(16)}, ov));
   } catch (e) { return {gate: 'refuse', roundTrip: {source, why: 'the round-trip simulation could not run just now: ' + String(e.message).slice(0, 100)}}; }
   const v = roundTripVerdict(r, buyTx.value);
   return {gate: v.gate, roundTrip: {source, ...v}};

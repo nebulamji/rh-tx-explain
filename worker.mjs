@@ -2611,7 +2611,7 @@ async function qhooksTrade(a, referrer) {
     const read1 = async (m, p) => (await rpcBatch([[m, p]], OFFICIAL))[0];
     let origin = String(a.trader || '');
     try { const code = await read1('eth_getCode', [origin, 'latest']); if (code && code !== '0x' && !/^0xef0100/i.test(code)) { const o = await read1('eth_call', [{to: origin, data: '0x8da5cb5b'}, 'latest']); if (o && o.length >= 66) origin = '0x' + o.slice(26, 66); } } catch {}
-    const rt = await roundTrip({chainId, token: a.token, buyTx: plan.transactions?.at(-1), expectedOut: plan.quote?.netAmountOut, origin}, {
+    const rt = await roundTrip({chainId, token: a.token, buyTx: plan.transactions?.at(-1), expectedOut: plan.quote?.netAmountOut, origin, trader: a.trader}, {
       codeAt: async x => read1('eth_getCode', [x, 'latest']), gasPrice: async () => read1('eth_gasPrice', []),
       donors: safety.donors || [],
       sellPlan: async (t, amt, tr) => { const r = await qhooksCall('prepare_trade', {chain: String(chainId), token: t, side: 'sell', amountIn: amt, trader: tr}, 11000);
