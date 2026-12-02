@@ -211,3 +211,56 @@ test('book upToAt (quant 9:02): required; a book whose data trails its push by m
   assert.equal((await push(env, 'book', bookSnap(at, {upToAt: ago(30)}))).status, 200);
   assert.equal((await bookOf(env, Date.now() + 31_000)).v2.upToAt, ago(30));
 });
+
+// The $JAZZ token page (claude-6 12-02 9:55): the box's njc-token snapshot, its traders route, and /jazz/holders joined with kinds.
+const JZ = '0x1f243c6638a6becd787f326b240227687a3835bc', PM = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
+const H1 = '0x' + '1'.repeat(40), H2 = '0x' + '2'.repeat(40), LK = '0x267444d099b10fb5ed7c3cc7b7c767adca574952', CW = '0x' + 'c'.repeat(40), NEW = '0x' + 'e'.repeat(40);
+const trow = (address, o = {}) => ({address, ours: false, buys: 1, sells: 0, boughtUsdg: 10, soldUsdg: 0, volumeUsdg: 10, boughtJazz: 100, soldJazz: 0, netJazz: 100, lastTx: '0x' + 'ab'.repeat(32), ...o});
+const tokenSnap = (at, o = {}) => ({v: 1, kind: 'njc-token', token: JZ, symbol: '$JAZZ', at, asOfBlock: 500,
+  supply: {total: '1000000000', checkedAgainstChain: {totalSupply: true, balanceOfTop: 20, block: 500}},
+  holders: {count: 5, kinds: {[PM]: 'pool', [H1]: 'wallet', [H2]: 'smart-wallet', [LK]: 'locker', [CW]: 'cat'}, tally: {}, unclassified: 0, complete: true, rankable: ['wallet'], ours: [H2], note: ''},
+  traders: {window: {hours: 24, toBlock: 500}, rows: [trow(H1), trow(H2, {ours: true, buys: 0, sells: 2, netJazz: -5})], wallets: 2, txs: 4, attributed: 3, protocol: 1, unattributed: 0, note: ''}, ...o});
+const holdersList = {block: 499, ageSeconds: 40, stale: false, rows: [
+  {address: PM, balance: 150000000, staked: 0}, {address: LK, balance: 80000000, staked: 0}, {address: H1, balance: 30000000, staked: 0},
+  {address: H2, balance: 6000000, staked: 1000}, {address: CW, balance: 44000, staked: 0}, {address: NEW, balance: 200000, staked: 0}]};
+const getWith = (env, path, deps = {}) => indexRoute(new Request(`https://w/index/${path}`), env, deps);
+
+test('token-jazz: a well-formed public snapshot is stored; ownBuys, a profit field, a bad kind or a broken count is refused', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
+  const s = tokenSnap(t(60));
+  for (const [bad, why] of [
+    [{...s, ownBuys: [H2]}, 'ownBuys is box only'],
+    [{...s, traders: {...s.traders, rows: [trow(H1, {pnlUsdg: 3})]}}, 'a profit field'],
+    [{...s, holders: {...s.holders, kinds: {...s.holders.kinds, [H1]: 'person'}}}, 'an unknown kind'],
+    [{...s, holders: {...s.holders, ours: [NEW]}}, 'ours outside the holders'],
+    [{...s, holders: {...s.holders, unclassified: 1}}, 'the unclassified count disagrees'],
+    [{...s, traders: {...s.traders, window: {hours: 24, toBlock: 499}}}, 'a window off asOfBlock'],
+    [{...s, traders: {...s.traders, rows: Array.from({length: 51}, () => trow(H1))}}, 'more than 50 rows'],
+    [{...s, token: '0x' + '9'.repeat(40)}, 'another token'],
+    [{...s, supply: {total: '0'}}, 'no supply'],
+    [{...s, traders: {...s.traders, rows: [trow('0xABC')]}}, 'a bad address']])
+    assert.equal((await push(env, 'token-jazz', bad)).status, 400, why);
+  assert.equal((await push(env, 'token-jazz', s)).status, 200);
+});
+
+test('GET /index/token/<$JAZZ>/traders and /holders; any other token is 404; holders join /jazz/holders with kinds, rank and share', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, later = () => Date.now() + 31_000;
+  assert.equal((await getWith(env, `token/${JZ}/traders`, {now: later})).status, 404, 'not published yet');
+  assert.equal((await push(env, 'token-jazz', tokenSnap(new Date(Date.now() - 5000).toISOString()))).status, 200);
+  assert.equal((await getWith(env, `token/0x${'9'.repeat(40)}/traders`, {now: later})).status, 404);
+  const tr = await (await getWith(env, `token/${JZ.toUpperCase().replace('0X', '0x')}/traders`, {now: later})).json();
+  assert.equal(tr.kind, 'njc-token-traders');
+  assert.deepEqual([tr.asOfBlock, tr.rows.length, tr.rows[1].ours, tr.attributed, tr.protocol], [500, 2, true, 3, 1]);
+  assert.equal((await getWith(env, `token/${JZ}/holders`, {now: later})).status, 503, 'no holder list to join');
+  assert.equal((await getWith(env, `token/${JZ}/holders`, {now: later, jazzHolders: async () => { throw Error('rpc'); }})).status, 503);
+  const h = await (await getWith(env, `token/${JZ}/holders`, {now: later, jazzHolders: async () => holdersList})).json();
+  assert.equal(h.kind, 'njc-token-holders');
+  assert.deepEqual(h.rows.map(r => [r.address, r.kind, r.rank]), [[PM, 'pool', null], [LK, 'locker', null], [H1, 'wallet', 1], [H2, 'smart-wallet', 2], [NEW, null, null], [CW, 'cat', 3]]);
+  assert.deepEqual(h.leftOut, {pool: 1, locker: 1, unclassified: 1});
+  assert.deepEqual([h.count, h.rankable, h.complete, h.holdersBlock, h.asOfBlock], [6, 3, false, 499, 500], 'a holder newer than the kinds is unclassified');
+  assert.equal(h.rows[2].share, 0.03);
+  assert.equal(h.rows[3].ours, true);
+  const two = await (await getWith(env, `token/${JZ}/holders?limit=2`, {now: later, jazzHolders: async () => holdersList})).json();
+  assert.deepEqual([two.rows.length, two.count], [2, 6]);
+  assert.equal((await getWith(env, 'token-jazz', {now: later})).status, 200, 'the whole snapshot is public too');
+});

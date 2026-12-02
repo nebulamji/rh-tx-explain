@@ -13,9 +13,9 @@
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
 // airport-prices: group-lab's box feeder (jc-jobs airport/prices.mjs), served shaped at GET /feeds/prices (feeds.mjs).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices', 'book']);
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices', 'book', 'token-jazz']);
 const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
-  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices', book: 'njc-book'};
+  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices', book: 'njc-book', 'token-jazz': 'njc-token'};
 const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
@@ -83,6 +83,41 @@ export function seasonOk(v) {
   return Object.entries(v.holders).every(([h, x]) => /^0x[0-9a-f]{40}$/.test(h) && x?.holder === h && pts(x.capped_total) && lanesOk(x.lanes) && Array.isArray(x.acts));
 }
 const MAX_BODY = 4 * 1024 * 1024, SKEW = 300, MEMO_MS = 30_000;
+// The $JAZZ token page (claude-6 12-02 9:55; the box's token.mjs, kind njc-token): who traded in 24 h, and what each $JAZZ holder
+// is, read from its code on the box (a person's wallet, a Cat's wallet, a smart wallet, a Safe; or a pool, locker, vault, curve,
+// burn or other contract). Refused unless every field has its shape: no ownBuys (box only), no profit field, ≤ 50 trader rows.
+export const TOKEN_JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+const TOKEN_KINDS = new Set(['wallet', 'cat', 'smart-wallet', 'safe', 'pool', 'locker', 'vault', 'curve', 'burn', 'contract']);
+export const TOKEN_RANKABLE = new Set(['wallet', 'cat', 'smart-wallet', 'safe']);
+const fin = x => typeof x === 'number' && Number.isFinite(x), nonneg = x => fin(x) && x >= 0, cnt = x => Number.isSafeInteger(x) && x >= 0;
+export function tokenOk(v) {
+  if (v?.token !== TOKEN_JAZZ || !Number.isSafeInteger(v.asOfBlock) || v.asOfBlock <= 0 || 'ownBuys' in v) return false;
+  if (!/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/.test(v.supply?.total ?? '') || !(Number(v.supply.total) > 0)) return false;
+  const h = v.holders, t = v.traders;
+  if (!h || !h.kinds || typeof h.kinds !== 'object' || Array.isArray(h.kinds) || !Array.isArray(h.ours)) return false;
+  const ks = Object.entries(h.kinds);
+  if (ks.length > 20000 || !ks.every(([a, k]) => A40.test(a) && (k === null || TOKEN_KINDS.has(k)))) return false;
+  if (!h.ours.every(a => A40.test(a) && a in h.kinds) || h.unclassified !== ks.filter(([, k]) => k === null).length || h.complete !== (h.unclassified === 0)) return false;
+  if (!t || t.window?.hours !== 24 || t.window?.toBlock !== v.asOfBlock || !Array.isArray(t.rows) || t.rows.length > 50) return false;
+  if (!['txs', 'wallets', 'attributed', 'protocol', 'unattributed'].every(k => cnt(t[k]))) return false;
+  return t.rows.every(r => r && A40.test(r.address) && typeof r.ours === 'boolean' && cnt(r.buys) && cnt(r.sells) && fin(r.netJazz)
+    && ['boughtUsdg', 'soldUsdg', 'volumeUsdg', 'boughtJazz', 'soldJazz'].every(k => nonneg(r[k])) && (r.lastTx === null || H64.test(r.lastTx))
+    && !Object.keys(r).some(k => /profit|pnl|return/i.test(k)));
+}
+// GET /index/token/<$JAZZ>/holders: the City's one holder list (/jazz/holders: stake counted as held; the curve, vaults, zero and
+// burn addresses left out), each row with its kind from the index, its share of supply, whether it ranks, and ours. Rank is among
+// rankable rows only; the rest are counted in leftOut by kind, so a page can say what it leaves out.
+function tokenHolders(v, r, limit) {
+  const supply = Number(v.supply.total), ours = new Set(v.holders.ours);
+  const rows = r.rows.map(x => {
+    const a = String(x.address).toLowerCase(), kind = v.holders.kinds[a] ?? null, bal = Number(x.balance);
+    return {address: a, balance: bal, staked: Number(x.staked ?? 0), share: Math.round((bal / supply) * 1e8) / 1e8, kind, rankable: TOKEN_RANKABLE.has(kind), ours: ours.has(a)};
+  }).sort((a, b) => b.balance - a.balance || (a.address < b.address ? -1 : 1));
+  let n = 0; const leftOut = {};
+  for (const x of rows) { if (x.rankable) x.rank = ++n; else { x.rank = null; const k = x.kind ?? 'unclassified'; leftOut[k] = (leftOut[k] ?? 0) + 1; } }
+  return {count: rows.length, rankable: n, leftOut, complete: rows.every(x => x.kind !== null), rows: rows.slice(0, limit)};
+}
+
 const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type'};
 const out = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json', ...cors, ...extra}});
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -115,7 +150,7 @@ export async function verifyPush(env, name, ts, sig, body, now = Date.now()) {
 // box needs no Cloudflare token. Only pools ChartsLive lists as backfillable (BACKFILL_POOLS) are taken. Never served here.
 export const BACKFILL_POOLS = new Set(['0xfa8639235a1e5e83447a1debb8f334e6132be1f6fa3b32602fc15ea47e9366a3']);   // the $JAZZ v4 pool
 
-export async function indexRoute(req, env, {now = Date.now} = {}) {
+export async function indexRoute(req, env, {now = Date.now, jazzHolders} = {}) {
   if (!open(env)) return out({error: 'not found'}, 404);
   const url = new URL(req.url), rest = url.pathname.slice('/index/'.length);
   const bf = /^charts-backfill\/(0x[0-9a-f]{64})$/.exec(rest);
@@ -147,6 +182,21 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
     return r ? out(r, 200, {'cache-control': 'public, max-age=30'}) : out({error: 'not published yet'}, 404);
   }
   if (rest === 'usdg' && req.method === 'GET') return out({error: 'read one wallet: /index/usdg/<0x…>'}, 404);
+  const tk = /^token\/(0x[0-9a-fA-F]{40})\/(holders|traders)$/.exec(rest);
+  if (tk && req.method === 'GET') {
+    if (tk[1].toLowerCase() !== TOKEN_JAZZ) return out({error: 'only $JAZZ is indexed for now'}, 404);
+    const v = await read(env, 'token-jazz', now());
+    if (!v) return out({error: 'not published yet'}, 404);
+    const head = {v: 1, token: TOKEN_JAZZ, symbol: '$JAZZ', at: v.at, ageMs: Math.max(0, now() - Date.parse(v.at)), asOfBlock: v.asOfBlock};
+    if (tk[2] === 'traders') return out({...head, kind: 'njc-token-traders', ...v.traders}, 200, {'cache-control': 'public, max-age=30'});
+    const r = jazzHolders ? await jazzHolders().catch(() => null) : null;
+    if (!Array.isArray(r?.rows)) return out({error: 'the holder list could not be read right now. Try again in a minute.'}, 503);
+    const lim = Number(url.searchParams.get('limit') ?? 100), limit = Number.isSafeInteger(lim) && lim >= 1 ? Math.min(lim, 500) : 100;
+    return out({...head, kind: 'njc-token-holders', supply: v.supply.total, holdersBlock: r.block ?? null, holdersAgeSeconds: r.ageSeconds ?? null, stale: !!r.stale,
+      ...tokenHolders(v, r, limit), rankableKinds: [...TOKEN_RANKABLE],
+      note: 'rows are /jazz/holders (stake counted as held). kind is read from each address\'s code on the box; rank counts rankable rows only (people\'s wallets, Cat wallets, smart wallets, Safes). share = balance / total supply.'},
+      200, {'cache-control': 'public, max-age=30'});
+  }
   if (rest === 'book' && req.method === 'GET') return out({error: 'not found'}, 404);   // read in process (bookOf), never served whole
   if (!NAMES.has(rest)) return out({error: 'not found'}, 404);
   if (req.method === 'GET') {
@@ -170,6 +220,7 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if (rest === 'season' && !seasonOk(snap)) return out({error: 'not a public njc-season v1 snapshot'}, 400);
   if (rest === 'usdg' && !usdgOk(snap)) return out({error: 'not an njc-usdg v1 snapshot'}, 400);
   if (rest === 'book' && !bookOk(snap)) return out({error: 'not a whole njc-book v1 snapshot'}, 400);
+  if (rest === 'token-jazz' && !tokenOk(snap)) return out({error: 'not a public njc-token v1 snapshot'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) {
     const p = JSON.parse(prev);
