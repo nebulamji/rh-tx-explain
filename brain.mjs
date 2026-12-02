@@ -10,7 +10,7 @@
 // own callers until the next slice moves them here.
 import {siweText, NEVER} from './siwe-text.mjs';
 import {spendToday, spendView} from './spend-ledger.mjs';
-import {LOG_SQL, LOG_INDEX_SQL, MODEL_ID as MOTH_MODEL, connectMessage as mothConnectMessage, disconnectMessage as mothDisconnectMessage, mothChat, mothStatus, readMessage as mothReadMessage} from './moth.mjs';
+import {LOG_SQL, LOG_INDEX_SQL, MODEL_ID as MOTH_MODEL, MIN_CALL_MS, connectMessage as mothConnectMessage, disconnectMessage as mothDisconnectMessage, mothChat, mothStatus, readMessage as mothReadMessage} from './moth.mjs';
 
 export const POOLS = Object.freeze(['city', 'orbio', 'moth', 'own']);
 export const LABEL = Object.freeze({city: 'the City model, on its free allowance and then my $JAZZ', orbio: 'my own Orbio balance', moth: 'my own Moth key', own: 'my own agent'});
@@ -154,7 +154,8 @@ export const BUDGET_MIN_MS = 5_000, BUDGET_MAX_MS = 120_000;
  * (a code or D1 error's text never leaves the worker; it goes to the log); for /think, whether the turn may have run. */
 export function brainError(e, {think = false} = {}) {
   const plain = e?.plain === true && typeof e?.message === 'string';
-  const status = [400, 401, 402, 403, 404, 409, 429, 502, 503].includes(e?.status) ? e.status : plain ? 400 : 500;
+  // A status counts only on the City's own sentence (review 5ad7d01 P3-3): a statused error that isn't plain is a 500.
+  const status = plain && [400, 401, 402, 403, 404, 409, 429, 502, 503].includes(e?.status) ? e.status : plain ? 400 : 500;
   return {status, plain, body: {error: plain ? e.message : 'The City could not finish this just now. Try again.', custody: false, plain, ...(think ? {ran: e?.ran === 'no' ? 'no' : 'maybe'} : {})}};
 }
 export async function brainThink(cat, body, deps, opts = {}) {
@@ -163,8 +164,11 @@ export async function brainThink(cat, body, deps, opts = {}) {
   try { return await thinkTurn(cat, body, deps, opts, stage); }
   catch (e) { if (e && typeof e === 'object' && e.ran == null) e.ran = stage.ran; throw e; }
 }
-async function thinkTurn(cat, body, deps, {runtime = false, session = undefined} = {}, stage) {
-  const budget = Number(body?.budgetMs), deadline = Number.isFinite(budget) && budget > 0 ? deps.clock() + Math.min(BUDGET_MAX_MS, Math.max(BUDGET_MIN_MS, budget)) : null;
+async function thinkTurn(cat, body, deps, {runtime = false, session = undefined, started = null} = {}, stage) {
+  // started: when the route took the request, before the sign-in's control read (review 5ad7d01 P3-1), so the site's budget
+  // covers the whole turn.
+  const t0 = Number.isFinite(started) ? started : deps.clock();
+  const budget = Number(body?.budgetMs), deadline = Number.isFinite(budget) && budget > 0 ? t0 + Math.min(BUDGET_MAX_MS, Math.max(BUDGET_MIN_MS, budget)) : null;
   if (!runtime) throw fail('Not available.', 404);
   const id = String(body?.id ?? '');
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw fail('id is the Talk message id.', 400);
@@ -175,6 +179,8 @@ async function thinkTurn(cat, body, deps, {runtime = false, session = undefined}
   const row = await loadBrain(deps.db, cat), ctl = await controlNow(cat, deps);
   if (!row || row.pool !== 'moth' || lower(row.holder) !== ctl.owner || lower(row.fingerprint) !== ctl.fingerprint) return {handled: false, pool: row?.pool || 'city'};
   if (session && (session.holder !== ctl.owner || session.fingerprint !== ctl.fingerprint)) throw fail('Sign in again with the wallet that holds this Cat.', 401);
+  // Too little time left: refused before the claim and the price read (review 5ad7d01 P3-4).
+  if (deadline && deadline - deps.clock() < MIN_CALL_MS) throw fail('There wasn\'t time left for Moth to answer this turn; nothing was spent. Try again.', 503, {nothingRan: true});
   const holder = ctl.owner, now = sec(deps.clock());
   await deps.db.prepare(THINK_SQL).run();
   await deps.db.prepare('DELETE FROM njc_brain_think WHERE at<?').bind(now - THINK_KEEP_S).run();
@@ -190,7 +196,8 @@ async function thinkTurn(cat, body, deps, {runtime = false, session = undefined}
   catch (e) {
     // Nothing ran (a refusal before Moth, or one Moth said ran nothing): the id may be used again. Anything that may have run
     // keeps its claim, so a retry can never make a second Moth call.
-    const none = e?.nothingRan || [400, 401, 402, 403, 409, 503].includes(e?.status) && !/If it ran/.test(String(e?.message));
+    // Only the City's own refusals (plain) count by status (review 5ad7d01 P3-3).
+    const none = e?.nothingRan || e?.plain === true && [400, 401, 402, 403, 409, 503].includes(e?.status) && !/If it ran/.test(String(e?.message));
     if (e && typeof e === 'object') e.ran = none ? 'no' : 'maybe';
     if (none) await deps.db.prepare("DELETE FROM njc_brain_think WHERE holder=? AND id=? AND state='running'").bind(holder, id).run();
     throw e;

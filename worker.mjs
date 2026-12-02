@@ -3537,9 +3537,10 @@ async function routeRequest(req, env, ctx) {
           const auth = req.headers.get('authorization') || '', paired = typeof env?.PAIR?.get === 'function';
           const runtime = paired ? isRuntime(req, env) || (!!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET)
             : !!env?.BRAIN_RUNTIME_SECRET && auth === 'Bearer ' + env.BRAIN_RUNTIME_SECRET;
+          const started = typeof deps.clock === 'function' ? deps.clock() : Date.now(); // the site's budget counts from here
           const turn = turnDeps(deps); // control read once for the whole turn (review 48e0cca P3-1)
           const session = paired && runtime ? await liveSignIn(env.PAIR, req.headers.get('x-njc-session'), c[1], turn).catch(() => null) : undefined;
-          return out(await brainThink(c[1], body, turn, {runtime, session}));
+          return out(await brainThink(c[1], body, turn, {runtime, session, started}));
         }
         return out({error: 'GET /cat/N/brain[?pool=&model=&mothDigest=&mothRead=1&mothDisconnect=1] · POST /cat/N/brain {pool, model?, at, signature} · POST /cat/N/brain/moth {key, at, signature} · POST /cat/N/brain/moth/disconnect {at, signature} · POST /cat/N/brain/moth/read {at, signature} · GET /cat/N/brain/log'}, 405);
       } catch (e) {

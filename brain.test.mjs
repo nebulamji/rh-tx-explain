@@ -433,4 +433,36 @@ test('brainError: the City\'s own sentences as written; a code or D1 error never
   assert.equal(brainError(Object.assign(Error('x'), {status: 418, plain: true})).status, 400);
   assert.equal(brainError(Object.assign(Error('boom'), {status: 503})).body.error, 'The City could not finish this just now. Try again.', 'a status without plain is not the City\'s sentence');
   assert.equal(brainError(own).body.ran, undefined, 'ran only on /think');
+  assert.equal(brainError(Object.assign(Error('D1 said 400'), {status: 400})).status, 500, 'a status without plain is never passed on (review 5ad7d01 P3-3)');
+});
+
+// Review 5ad7d01 P3-1..P3-4.
+test('the budget counts from when the route took the request; too little left is refused before the claim', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const chats = () => f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length;
+  const body = {id: 'msg-4000-abcd', messages: ask, budgetMs: 80_000};
+  await assert.rejects(brainThink(12, body, f.deps, {runtime: true, started: f.state.clock - 70_000}), e => /wasn't time left/.test(e.message) && e.ran === 'no');
+  assert.equal(chats(), 0);
+  assert.equal(await f.deps.db.prepare('SELECT COUNT(*) AS n FROM njc_brain_think').first().then(r => r.n).catch(() => 0), 0, 'no claim was made');
+  assert.equal((await brainThink(12, body, f.deps, {runtime: true, started: f.state.clock})).text, 'Thinking on Moth.');
+});
+
+test('the call\'s cap is read right before the call: slow writes that eat the budget refuse it and release the reservation', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, slow = {...db, prepare: sql => { const q = db.prepare(sql); if (!/INSERT INTO njc_compute_ledger/.test(sql)) return q;
+    return {...q, bind: (...a) => { const b = q.bind(...a); return {...b, run: async () => { f.state.clock += 70_000; return b.run(); }}; }}; }};
+  await assert.rejects(brainThink(12, {id: 'msg-5000-abcd', messages: ask, budgetMs: 80_000}, {...f.deps, db: slow}, {runtime: true}), e => /wasn't time left/.test(e.message) && e.ran === 'no');
+  assert.equal(f.state.calls.filter(c => c.url.endsWith('/chat/completions')).length, 0);
+  const row = await db.prepare('SELECT ok, cost FROM njc_compute_ledger ORDER BY seq DESC LIMIT 1').first();
+  assert.equal(row.ok, 0); assert.equal(row.cost, 0, 'the reservation is released, nothing counted');
+});
+
+test('a statused error that isn\'t the City\'s own sentence never frees the claim (review 5ad7d01 P3-3)', async t => {
+  const f = fixture(t);
+  await f.connect(); await f.setPool('moth', 'claude-haiku-5.5');
+  const db = f.deps.db, broken = {...db, prepare: sql => (/SET state='done'/.test(sql) ? {bind: () => ({run: async () => { throw Object.assign(Error('D1 says no'), {status: 400}); }})} : db.prepare(sql))};
+  await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, {...f.deps, db: broken}, {runtime: true}), e => e.ran === 'maybe');
+  await assert.rejects(brainThink(12, {id: 'msg-6000-abcd', messages: ask}, f.deps, {runtime: true}), e => e.status === 409, 'never a second Moth call');
 });
