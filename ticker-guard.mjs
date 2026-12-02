@@ -3,12 +3,15 @@
 // a leading W, trailing digits, digits standing for letters (JA2Z, U5DG, QH00KS), look-alike letters. A name may not claim
 // to be official, New Jazz City or $JAZZ ("JazzCat #N's coin" is fine). Pure.
 import {skeleton} from './lookalike.mjs';
+import {CONFUSABLE_ASCII} from './confusables-ascii.mjs';   // Unicode confusables.txt, generated (review-2 1:38 grid)
 
 // review-2 1:26 AM ET (on addr-lookalike): NFKC alone keeps precomposed letters (Á, ö, ō) and skeleton() then drops them, so
 // "Néw Jázz Cíty" would read NEWJZZCITY. Fold first: NFD with the combining marks removed, then the common look-alikes NFD
-// doesn't decompose (Ø, Ł, Đ, dotless ı, small capitals, θ, Χ), then the skeleton.
+// doesn't decompose, from Unicode's confusables.txt (1,818 letters and digits) plus a few by hand, then the skeleton.
 const EXTRA = new Map([[0xd8, 'O'], [0xf8, 'O'], [0x110, 'D'], [0x111, 'D'], [0xd0, 'D'], [0x141, 'L'], [0x142, 'L'], [0x131, 'I'], [0x237, 'J'], [0x3b8, 'O'], [0x275, 'O'], [0x398, 'O'], [0x1d00, 'A'], [0x1d04, 'C'], [0x1d05, 'D'], [0x1d07, 'E'], [0x1d0a, 'J'], [0x1d0b, 'K'], [0x1d0d, 'M'], [0x1d0f, 'O'], [0x1d18, 'P'], [0x1d1b, 'T'], [0x1d1c, 'U'], [0x1d20, 'V'], [0x1d21, 'W'], [0x1d22, 'Z'], [0x299, 'B'], [0x262, 'G'], [0x29c, 'H'], [0x26a, 'I'], [0x29f, 'L'], [0x274, 'N'], [0x280, 'R'], [0x28f, 'Y'], [0x3a7, 'X'], [0x3c7, 'X'], [0x1e9e, 'SS'], [0xdf, 'SS'], [0x127, 'H'], [0x126, 'H'], [0x167, 'T'], [0x166, 'T'], [0x180, 'B'], [0x24b, 'Q']].map(([c, v]) => [String.fromCodePoint(c), v]));
-const fold = s => skeleton([...String(s ?? '').normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '')].map(c => EXTRA.get(c) ?? c).join(''));
+const ascii = s => [...s].map(c => CONFUSABLE_ASCII.get(c) ?? EXTRA.get(c) ?? c).join('');
+// the table first (NFKC rewrites some look-alikes, e.g. ϲ to ς), then NFKC, NFD with every mark removed, the table again
+const fold = s => skeleton(ascii(ascii(String(s ?? '')).normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '')));
 
 // Official and partner tickers on the chains the City launches on, and the chains' own coins.
 export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'BTC', 'WBTC', 'CBBTC',
@@ -40,11 +43,18 @@ export function copycatRefusal({symbol, name, description}) {
   for (const [what, v] of [['name', name], ['description', description]]) {
     if (typeof v === 'string' && (HIDDEN.test(v) || (what === 'name' && /[\n\t]/.test(v)))) return `the ${what} carries a hidden or control character: type it plainly (what you type is exactly what goes on chain).`;
   }
+  // a symbol is plain A-Z and 0-9 (any other letter could be a look-alike of one; review-2's 1:38 grid): refused here too,
+  // not only by each tool's own format check
+  if (typeof symbol === 'string' && !/^\$?[A-Za-z0-9]{1,16}$/.test(symbol.trim())) return 'a symbol is 1-16 plain letters (A-Z) or digits: other characters can disguise an existing ticker.';
   const hit = [...tickerKeys(symbol)].map(k => RESERVED_KEYS.get(k)).find(Boolean);
   if (hit) return `${String(symbol).slice(0, 16)} reads as ${hit === 'JAZZ' ? '$JAZZ' : hit}, an existing token's ticker: pick a symbol of the Cat's own.`;
   const key = fold(name).replace(/[^A-Z0-9$]/g, '');
   const spaced = String(name ?? '').normalize('NFKC').split(/\s+/).map(fold).join(' ');   // word by word, so "$JAZZ Cat" keeps its edge
-  const claim = NAME_CLAIMS.some(c => key.replace(/\$/g, '').includes(c)) || /\$\s*JAZZ\b/.test(spaced)
+  // compared collapsed: digits read as letters (N3w Jazz City, 0fficial, J4zz) and I/L/1 as one letter (Officia₁, review-2's
+  // 1:38 grid), on both the name and the claims
+  const collapse = k => [...k.replace(/\$/g, '')].map(c => (c === 'L' || c === '1' ? 'I' : DIGIT_AS[c] ?? c)).join('');
+  const keyC = collapse(key), spacedL = [...spaced].map(c => DIGIT_AS[c] ?? c).join('');
+  const claim = NAME_CLAIMS.some(c => keyC.includes(collapse(c))) || /\$\s*JAZZ\b/.test(spaced) || /\$\s*JAZZ\b/.test(spacedL)
     || [...tickerKeys(String(name ?? ''))].some(k => RESERVED_KEYS.has(k));
   if (claim) return 'the name claims to be official, New Jazz City or an existing token: name it as the Cat\'s own coin (e.g. "JazzCat #5\'s coin").';
   return null;

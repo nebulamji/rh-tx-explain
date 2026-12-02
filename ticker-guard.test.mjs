@@ -73,3 +73,11 @@ test('precomposed and non-decomposing look-alikes are folded first (review-2 1:2
   for (const nm of ["Néw Jázz Cíty", "JÀZZ", "New Jãzz City", "New Jazz Cıty", "ᴊAZZ", "JᴀZZ", "QHØØKS", "Offıcial Coin", "USDɢ", "ᴜSDG"]) assert.ok(copycatRefusal({symbol: 'MEOW', name: nm}), nm);
   for (const nm of ["Café Cat", "Señor Whiskers", "Ølstue Cat"]) assert.equal(copycatRefusal({symbol: 'MEOW', name: nm}), null, nm);
 });
+
+test('review-2 1:38 grid: non-ASCII symbols and digit-for-letter names', () => {
+  for (const sym of ['W' + String.fromCodePoint(0x246) + 'TH', String.fromCodePoint(0x2a0) + 'HOOKS', String.fromCodePoint(0x1ab) + 'EXEL', 'J' + String.fromCodePoint(0x391) + 'ZZ', 'MEOW' + String.fromCodePoint(0x200b)])
+    assert.ok(copycatRefusal({symbol: sym, name: 'Cat Coin'}), sym);
+  for (const nm of ['0fficial Cat', 'N3w Jazz City', 'New J4zz City', 'New Jazz C1ty', 'Dep4rtment of Jazz', 'The $J4ZZ Cat'])
+    assert.ok(copycatRefusal({symbol: 'MEOW', name: nm}), nm);
+  for (const nm of ['Cat 589', 'Agent 007 Cat', 'Whiskers 2', 'Bebop 4 Life']) assert.equal(copycatRefusal({symbol: 'MEOW', name: nm}), null, nm);
+});
