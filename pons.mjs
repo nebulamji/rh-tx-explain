@@ -68,8 +68,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   if (fee == null || !econ || econ.length < 66) return refuse('The launch factory did not answer.', 'unavailable');
   if (pairName !== 'ETH' && approved === false)
     return refuse(`The launch factory has not approved ${pairName === 'JAZZ' ? '$JAZZ' : pairName} as a pair token (its factory answers PairTokenNotApproved). Pair with ETH or USDG today; ${pairName === 'JAZZ' ? '$JAZZ' : pairName} opens once the factory approves it.`, 'pair-not-approved');
-  const data = sel(LAUNCH) + encode({tuple: [PARAMS, 'uint', 'address']},
-    [[name, symbol, logo, description, socials, feeTo, taxBps, 0, econ.slice(2, 66), salt], 0, pair]);
+  const data = launchData({name, symbol, logo, description, socials, feeTo, taxBps, econ, salt, pair});
   // A Tokenbound (ERC-6551) wallet launches through execute(), sent by its owner: the factory then records the Cat's wallet as the deployer.
   const isCatWallet = !!(code && code.length > 2 && owner && !/^0x0{40}$/.test(owner));
   const tx = isCatWallet
@@ -97,6 +96,10 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
     notes: ['No opening buy is included; buy after launch if you want to.', 'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'New Jazz City never signs or holds funds.'],
     ...(warnings.length ? {warnings} : {}),
     execution: false, custody: false};
+}
+// launchToken calldata (no 0x): the params tuple (buyback off), config 0, the pair. Also used by cat-coin.mjs.
+export function launchData({name, symbol, logo, description, socials, feeTo, taxBps, econ, salt, pair}) {
+  return sel(LAUNCH) + encode({tuple: [PARAMS, 'uint', 'address']}, [[name, symbol, logo, description, socials, feeTo, taxBps, 0, econ.slice(2, 66), salt], 0, pair]);
 }
 // execute(address to, uint256 value, bytes data, uint8 operation) with the factory call inside.
 function execData(fee, inner) {
