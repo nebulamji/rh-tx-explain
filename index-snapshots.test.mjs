@@ -114,7 +114,7 @@ test('season: anyone gets rank, scoring holder, Cat and points (no acts, no slic
   assert.equal((await get(env, 'season/0x123')).status, 404);
 });
 
-test('season push refused: a private field, a board over 10 or out of order, a bad holder slice, an asOfBlock not newer (A7)', async () => {
+test('season push refused: a private field, a board over 10 or out of order, a bad holder slice, an older asOfBlock (A7)', async () => {
   const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, t = s => new Date(Date.now() - s * 1000).toISOString();
   const bad = [
     season(t(50), 10, {holders: {[HA]: {holder: HA, total: 0, capped_total: 0, lanes: L(), acts: [{lane: 'trade', points: 0, why_zero: 'churn'}]}}}),
@@ -126,8 +126,9 @@ test('season push refused: a private field, a board over 10 or out of order, a b
   ];
   for (const b of bad) assert.equal((await push(env, 'season', b)).status, 400, JSON.stringify(b).slice(0, 120));
   assert.equal((await push(env, 'season', season(t(40), 200))).status, 200);
-  const r = await push(env, 'season', season(t(30), 200));
-  assert.equal(r.status, 409, 'a newer at with the same asOfBlock is refused');
-  assert.equal((await push(env, 'season', season(t(20), 150))).status, 409);
+  assert.equal((await push(env, 'season', season(t(30), 200))).status, 200, 'same asOfBlock, newer at: a correction after the close lands');
+  assert.equal((await push(env, 'season', season(t(25), 200))).status, 200);
+  assert.equal((await push(env, 'season', season(t(26), 200))).status, 409, 'an older at is still refused');
+  assert.equal((await push(env, 'season', season(t(20), 150))).status, 409, 'an older asOfBlock is refused (A7)');
   assert.equal((await push(env, 'season', season(t(10), 201))).status, 200);
 });

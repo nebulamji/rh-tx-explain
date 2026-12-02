@@ -17,7 +17,7 @@ const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_pr
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
 // The Season snapshot (KB P0-B): the box's public copy only. It is refused if it carries a private field (why_zero, cluster),
-// a board longer than 10, or an asOfBlock not newer than the stored one (shell A7: a replay can't roll points back).
+// a board longer than 10, or an asOfBlock older than the stored one (shell A7: a replay can't roll points back).
 export function seasonOk(v) {
   if (!Number.isSafeInteger(v?.asOfBlock) || v.asOfBlock <= 0 || !v.season || typeof v.season.name !== 'string') return false;
   if (!Array.isArray(v.board) || v.board.length > 10 || !v.holders || typeof v.holders !== 'object' || Array.isArray(v.holders)) return false;
@@ -110,7 +110,9 @@ export async function indexRoute(req, env, {now = Date.now} = {}) {
   if (prev) {
     const p = JSON.parse(prev);
     if (Date.parse(p.at) >= Date.parse(snap.at)) return out({error: 'older than the stored snapshot', storedAt: p.at}, 409);
-    if (rest === 'season' && Number(p.asOfBlock) >= snap.asOfBlock) return out({error: 'asOfBlock not newer than the stored snapshot', storedAsOf: p.asOfBlock}, 409);
+    // older asOfBlock refused (A7); an equal one passes when at is newer: after the close the block freezes, and a correction
+    // from the pre-payout review must still land
+    if (rest === 'season' && Number(p.asOfBlock) > snap.asOfBlock) return out({error: 'asOfBlock older than the stored snapshot', storedAsOf: p.asOfBlock}, 409);
   }
   await env.USAGE.put('index:' + rest, body);
   memo.delete(rest);
