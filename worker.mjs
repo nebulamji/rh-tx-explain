@@ -229,6 +229,8 @@ export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
 // - a cool-off after the proxy answers busy (429 or 5xx), 10 s doubling to 60 s, while the other nodes alone are tried.
 export {READ_PROXY, PROXY_BUDGET, proxyStats, proxyStateReset, setKeyed} from './read-proxy.mjs';
 export async function rpcBatchRaw(calls, base = RPCS) {
+  // drpc's free tier refuses a batch of more than 3 (12-03,  stake plans failed on it): larger batches skip it.
+  if (calls.length > 3 && base.some(u => !/drpc\.org/.test(u))) base = base.filter(u => !/drpc\.org/.test(u));
   // keyed providers first (RPC_KEYED); a keyed node that refuses a wide log range hands it on instead of ending the read
   // A keyed node that fails drops out of this read at once (and rests, if the failure was the node's); a drop is not counted
   // as an attempt or in the backoff, so the free nodes always get all of theirs (review 8fe2d90 P2-1, e9e5cf7 P3)
