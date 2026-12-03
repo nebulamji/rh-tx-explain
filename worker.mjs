@@ -101,6 +101,7 @@ import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {autoportfolio, AUTOPORTFOLIO_TOOL} from './zolva.mjs';
+import {bindZolva, catZolva, loadZolva, saveZolva, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL} from './mint-plan.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
@@ -2308,7 +2309,7 @@ const RUN_TOOL = {name: 'run_tool', title: 'Run any New Jazz City tool by name',
 const EVERYDAY = ['njc_self', 'cat_self', 'market_entry', 'send_check', 'poison_check', 'agent_title', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'holder_pass', 'buy_jazz', 'qhooks_trade', 'find_tool', 'run_tool'];
 // Plain connections can read and return unsigned transaction plans. Keep state-changing workflows and
 // signing-message workflows behind the existing action opt-in.
-export const ACTIONS = Object.freeze({cat_name: true, award_job: true, cat_bind_leg: true, cat_bind_upoch: true,
+export const ACTIONS = Object.freeze({cat_name: true, award_job: true, cat_bind_leg: true, cat_bind_upoch: true, cat_zolva: true,
   cat_orbio_ask: true, cat_orbio_tool: true, cat_orbio: true, cat_sets: true, cat_texel: true,
   take_job: false, deliver_job: false, post_job: false, enter_job: false, job_funded: false, relay_enter: false,
   relay_cancel: false, cat_call_post: false, cat_calls_grant: false, call_group: false, relay_message: false});
@@ -2438,7 +2439,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -4432,6 +4433,21 @@ async function routeRequest(req, env, ctx) {
       const result = await mintJazzCats(m.params.arguments || {}, {caller: req.headers.get('cf-connecting-ip')});
       count(env, ctx, 'mcp-mint_jazzcats');
       return ok({content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(result.error ? {isError: true} : {})});
+    }
+    if (m.method === 'tools/call' && m.params?.name === CAT_ZOLVA_TOOL.name) {
+      // A Cat's autoportfolio: its holder's own Zolva agent, tied with a rename code plus the holder's signature.
+      const a = m.params.arguments || {};
+      let r;
+      try {
+        const facts = await catFacts(String(a.cat ?? ''));
+        if (a.action === 'bind') {
+          const b = await bindZolva(a, facts);
+          if (b.row) { await saveZolva(env.QDB, b.row); r = {bound: true, ...(await catZolva(facts, {row: b.row}))}; }
+          else r = {...b, cat: Number(facts.cat), holder: facts.owner, ownershipEpoch: String(facts.epoch)};
+        } else r = await catZolva(facts, {row: await loadZolva(env.QDB, facts.cat)});
+      } catch (e) { r = {error: e.message}; }
+      count(env, ctx, 'mcp-' + CAT_ZOLVA_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === AUTOPORTFOLIO_TOOL.name) {
       let r;
