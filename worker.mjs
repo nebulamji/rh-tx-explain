@@ -99,6 +99,7 @@ import {upochRead, upochPlan, UPOCH_READ, UPOCH_PLAN} from './upoch.mjs';
 import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-upoch.mjs';
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
+import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL} from './mint-plan.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
@@ -2436,7 +2437,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, FLOOR_TRADE_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, FLOOR_TRADE_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -4430,6 +4431,12 @@ async function routeRequest(req, env, ctx) {
       const result = await mintJazzCats(m.params.arguments || {}, {caller: req.headers.get('cf-connecting-ip')});
       count(env, ctx, 'mcp-mint_jazzcats');
       return ok({content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(result.error ? {isError: true} : {})});
+    }
+    if (m.method === 'tools/call' && m.params?.name === GPU_RENT_TOOL.name) {
+      let r;
+      try { r = await gpuRent(m.params.arguments || {}, {catWallet, rpc: async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0]}); } catch (e) { r = {error: e.message}; }
+      count(env, ctx, 'mcp-' + GPU_RENT_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === FLOOR_TRADE_TOOL.name) {
       let r;
