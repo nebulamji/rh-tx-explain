@@ -82,9 +82,18 @@ async function tokenInfo(rpc, list) {
 // unstake, claim and exit always are, so no existing staker is ever stuck. The contracts themselves stay permissionless.
 export const NEW_STAKING_OPEN = false;
 export const STAKEKIT_NEW_CLOSED = 'StakeKit is not preparing new setups or new stakes for now. Status, harvest, unstake, claim and exit are always prepared; the contracts themselves are permissionless.';
+// Integration partners (KB 12-03): a new setup for a partner's own coin is prepared when the wallet that signs holds the
+// partner tier of $JAZZ (an access tier, read live). New $JAZZ stakes stay closed (NEW_STAKING_OPEN); exits always open.
+export const PARTNER_TIER_JAZZ = 1_000_000n * 10n ** 18n;
+export const STAKEKIT_PARTNER_ONLY = 'New setups are open to integration partners: the wallet that signs (from) holds the partner tier, 1,000,000 $JAZZ or more. Status, harvest, unstake, claim and exit stay open to everyone.';
+export async function partnerTier(rpc, from) {
+  const [r] = await rpc([call(JAZZ_TOKEN, '0x70a08231' + low(from).slice(2).padStart(64, '0'))]).catch(() => [null]);
+  return typeof r === 'string' && /^0x[0-9a-f]+$/i.test(r) && BigInt(r) >= PARTNER_TIER_JAZZ;
+}
 export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, bringer, open = NEW_STAKING_OPEN}) {
-  if (!open) throw Error(STAKEKIT_NEW_CLOSED);
   if (!isAddr(coin) || !isAddr(from)) throw Error('coin and from must be 0x addresses.');
+  if (low(coin) === JAZZ_TOKEN) throw Error(STAKEKIT_NEW_CLOSED);
+  if (!open && !(await partnerTier(rpc, from))) throw Error(STAKEKIT_PARTNER_ONLY);
   const bps = Number(holderBps);
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
   const to = isAddr(payee) ? payee : from, lp = await findLaunchpad(rpc, coin);

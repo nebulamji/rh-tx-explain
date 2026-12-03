@@ -1,6 +1,6 @@
 // StakeKit reads and unsigned transactions, shaped on the live factory (0xec87…90f5) and SIRIUS's Pons record as read 2026-11-24.
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED, JAZZ_FEE_NOTE, COIN_VAULT_NOTE, COIN_NOT_BOUND} from './stakekit.mjs';
+import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT, STAKEKIT_V2, STAKEKIT_V3, STAKE_ROUTER, CITY_WALLET, PONS_FACTORY, RIPPLES_HOOKS, FOBO_HOOK, JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT, JAZZ_STAKING_CLOSED, STAKEKIT_NEW_CLOSED, JAZZ_FEE_NOTE, COIN_VAULT_NOTE, COIN_NOT_BOUND, STAKEKIT_PARTNER_ONLY} from './stakekit.mjs';
 const u = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).toLowerCase().padStart(64, '0');
 const str = s => '0x' + u(32) + u(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 const COIN = '0x3b4a0048a00787a644932cd648faa043410c163e', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -138,7 +138,10 @@ test('the retired timed vault still lets anyone harvest and members leave or cla
 });
 test('new setups and new stakes are not prepared for any coin by default, before any read; status, harvest, unstake, claim and exit still are', async () => {
   const noRpc = async () => { throw Error('no read should happen'); };
-  await assert.rejects(stakeKitSetup({rpc: noRpc, coin: COIN, from: CREATOR, holderBps: 2500}), e => e.message === STAKEKIT_NEW_CLOSED);
+  // 12-03: a new setup for a partner coin needs the partner tier (1M $JAZZ on the signer); a failed or short read refuses it.
+  await assert.rejects(stakeKitSetup({rpc: noRpc, coin: COIN, from: CREATOR, holderBps: 2500}), e => e.message === STAKEKIT_PARTNER_ONLY);
+  await assert.rejects(stakeKitSetup({rpc: async () => ['0x' + (10n ** 18n).toString(16).padStart(64, '0')], coin: COIN, from: CREATOR, holderBps: 2500}), e => e.message === STAKEKIT_PARTNER_ONLY);
+  await assert.rejects(stakeKitSetup({rpc: noRpc, coin: '0x1f243c6638a6becd787f326b240227687a3835bc', from: CREATOR, holderBps: 2500}), e => e.message === STAKEKIT_NEW_CLOSED);
   await assert.rejects(stakeKitTx({rpc: noRpc, action: 'stake', from: CREATOR, vault: VAULT, amount: '1000'}), e => e.message === STAKEKIT_NEW_CLOSED);
   const h = await stakeKitTx({rpc: noRpc, action: 'harvest', from: OTHER, splitter: SPLITTER});
   assert.equal(h.transactions[0].data, '0x4641257d');
