@@ -101,7 +101,7 @@ import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {autoportfolio, AUTOPORTFOLIO_TOOL} from './zolva.mjs';
-import {bindZolva, catZolva, loadZolva, saveZolva, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
+import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL} from './mint-plan.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
@@ -4444,7 +4444,12 @@ async function routeRequest(req, env, ctx) {
           const b = await bindZolva(a, facts);
           if (b.row) { await saveZolva(env.QDB, b.row); r = {bound: true, ...(await catZolva(facts, {row: b.row}))}; }
           else r = {...b, cat: Number(facts.cat), holder: facts.owner, ownershipEpoch: String(facts.epoch)};
-        } else r = await catZolva(facts, {row: await loadZolva(env.QDB, facts.cat)});
+        } else if (a.action === 'link') {
+          if (!/^[0-9a-f-]{36}$/i.test(String(a.agentId || ''))) throw Error('agentId is your Zolva agent id');
+          r = {cat: Number(facts.cat), catWallet: facts.rhWallet, tx: {from: facts.owner, ...setLinkCall(facts.rhWallet, String(a.agentId).toLowerCase())},
+            steps: ['Send tx from the wallet that holds the Cat: the Cat\'s own wallet names your Zolva agent on Palisec\'s AgentLinks (a little gas, no funds move).',
+              `On zolvaagent.app, set the agent\'s Palisec account to ${facts.rhWallet}.`, 'Then cat_zolva action "read" shows it linked.']};
+        } else r = await catZolva(facts, {row: await loadZolva(env.QDB, facts.cat), rpc: async (mm, pp) => (await rpcBatch([[mm, pp]], OFFICIAL))[0]});
       } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + CAT_ZOLVA_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
