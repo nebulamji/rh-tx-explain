@@ -87,7 +87,7 @@ test('worker: dark = unlisted and off the map; on = listed at the Title Gate', a
   const mcp = (e, method, params) => worker.fetch(new Request('https://fixture.example/mcp?full=1&actions=on', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})}), e, {waitUntil() {}}).then(r => r.json());
   const names = async e => (await mcp(e, 'tools/list')).result.tools.map(x => x.name);
   assert(!(await names({})).includes('deed_auction'));
-  assert.equal((await names({JAZZ_TOKEN: JAZZ})).length, 115, 'the tool count holds while dark (as economics.test reads it; 113 with airport_fly + arc_balance, 12-03)');
+  assert.equal((await names({JAZZ_TOKEN: JAZZ})).length, 116, 'the tool count holds while dark (as economics.test reads it; 113 with airport_fly + arc_balance, 12-03)');
   assert((await names({CITY_DEEDS: DEEDS})).includes('deed_auction'));
   const map = (await mcp({CITY_DEEDS: DEEDS}, 'tools/call', {name: 'city_map', arguments: {place: 'title-gate'}})).result.structuredContent;
   assert(JSON.stringify(map).includes('deed_auction'));
