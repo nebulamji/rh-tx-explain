@@ -97,7 +97,7 @@ export async function refreshTitles(env, {call = publicCall, read = ids => readC
 // handoff of a new agent to its first holder; anything else is a change of hands.
 export const REGISTRARS = new Set(["0x103040545ac5031a11e8c03dd11324c7333a13c7", "0x3c7d246e1a2eaaa6a6002cf503315152068f055e", "0x4e48859094f1b746682ceed90b1388e16933eb14", "0x62d304d1df6b102c43470a4b27f53bc4c009575c", "0x830a8b346acae3f16c396be3725267b075fc08b3", "0xafe3f3ad96710fdad753a6c8641011f8fcb904e6", "0xdc7a139c58701faac4b1c0b209989f1230ae5489", "0xe6942c8bf6cdb60dcc9d105265a0fd1297b61d38"]);
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', MAX_SPAN = 200000, HANDOFF_BLOCKS = 100;
-const LOG_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com'];
+const LOG_RPCS = ['https://4663.rpc.thirdweb.com', 'https://rpc.mainnet.chain.robinhood.com'];
 async function rpcAny(method, params) {
   for (const u of LOG_RPCS) {
     try { const j = await (await proxyFetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();

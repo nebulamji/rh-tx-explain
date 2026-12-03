@@ -6,7 +6,7 @@
 import {proxyFetch} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
-const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc';
+const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 const RPC_ALT = 'https://rpc.mainnet.chain.robinhood.com';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';

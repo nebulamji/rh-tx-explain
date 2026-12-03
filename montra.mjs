@@ -125,7 +125,7 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
 // that exists on Robinhood Chain but has no code on Elysium (every JazzCat's own ERC-6551 wallet today) could never claim, so
 // it is refused; so is an address on the City's poisoner blocklist. A contract on Elysium is allowed with a warning: it must
 // make the claim call itself. Delegated EOAs (EIP-7702 code 0xef0100…) count as wallets. Unanswered reads only warn.
-const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
+const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const isContract = c => typeof c === 'string' && c.length > 2 && !c.toLowerCase().startsWith('0xef0100');
 async function rhBatch(fetcher, calls) {
   const got = calls.map(() => null);

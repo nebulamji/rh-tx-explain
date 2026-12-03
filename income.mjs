@@ -4,7 +4,7 @@ import {proxyFetch, withKeyed, scrub, keyed, keyedFailed, keyedOk, KEYED_LIMITS}
 // (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
 // Also each Priors or Longbow (Morpho Blue) loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
+const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 const RPC_ALT = 'https://rpc.mainnet.chain.robinhood.com';
 const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18', REG6551 = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';

@@ -10,7 +10,7 @@ import {fakeToken} from './fake-tokens.mjs';
 import {skeleton} from './lookalike.mjs';
 import {paperEvents} from './autoportfolio-read.mjs';
 import {decisionsRead, decisionsOpen, decisionsPage} from './cat-decisions.mjs';
-const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc'];
+const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 // Read budgets, in JSON-RPC calls (a batch of n costs n), refilled every second up to a burst. The read proxy serves every
 // worker read (Cat records, cat_self), so this object may use only a slice of it: live d7b4c4a sent its 3-second tick,
 // catch-up and naming there with no cap and saturated it ("upstream busy" on every worker read). The official RPC is the
