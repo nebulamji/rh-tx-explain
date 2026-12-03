@@ -3287,6 +3287,19 @@ function openapi(origin) {
 }
 const json = (o, s = 200) => new Response(JSON.stringify(o), {status: s, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*'}});
 
+// The City backup brain (laptop 12-03): the same answer shape as orbioAsk (njc-cat-orbio-ask/v1), from Workers AI.
+async function cityBrainAsk(env, cat, body, cause) {
+  const msgs = Array.isArray(body?.messages) ? body.messages.filter(m => m && ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string').slice(-30) : [];
+  if (!msgs.length) throw cause;
+  const max = Math.min(Math.max(Number(body?.max_tokens) || 600, 64), 1200);
+  const r = await env.AI.run(CAT_MODEL, {messages: msgs.map(m => ({role: m.role, content: m.content.slice(0, 8000)})), max_tokens: max, temperature: 0.6})
+    .catch(() => null);
+  const answer = typeof r?.response === 'string' ? r.response.trim() : '';
+  if (!answer) throw cause;
+  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: CAT_MODEL, answer, usage: r?.usage ?? null, via: 'city-brain',
+    note: 'Answered on the City backup brain because the Cat\'s Orbio call failed; nothing was charged to the holder.'};
+}
+
 // ---- Break the Cat: the guard (4663 calls it once per paid attempt; it only decides, it never moves money) ----
 // The Cat's instructions live in the CAT_GUARD_PROMPT secret, not here. Stateless and temperature 0: the same message
 // always gets the same answer, so skill decides. Auth: Bearer CAT_GUARD_SECRET, shared with agents4663's /api/cat.
@@ -3693,7 +3706,13 @@ async function routeRequest(req, env, ctx) {
         if (c[2] === '/disconnect' && req.method === 'GET') return out(await orbioDisconnectText(c[1], deps));
         // The runtime may say what a call is for (body.as, one of RUNTIME_VIAS), so the Cat's record shows it.
         const rt = isRuntime(req, env) ? (RUNTIME_VIAS.includes(body?.as) ? body.as : true) : false;
-        if (c[2] === '/ask' && req.method === 'POST') return out(await orbioAsk(c[1], body, deps, {runtime: rt}));
+        if (c[2] === '/ask' && req.method === 'POST') {
+          // The City's own backup brain (laptop 12-03): when the Cat's Orbio call fails for a City runtime turn (Orbio down,
+          // the chain read refused, no connection), the Cat still answers on the City's Workers AI model, at no cost to the
+          // holder. Holder-signed asks never fall back: they asked for their own Orbio balance.
+          try { return out(await orbioAsk(c[1], body, deps, {runtime: rt})); }
+          catch (e) { if (!rt || !env.AI) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
+        }
         if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: rt}));
         if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
         if (c[2] === '/budget' && req.method === 'POST') return out(await orbioBudget(c[1], body, deps));
