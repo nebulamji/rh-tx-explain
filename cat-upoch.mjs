@@ -11,7 +11,7 @@ import {sel, encode} from './montra.mjs';
 import {UPOCH} from './upoch.mjs';
 import {signedBy} from './legs.mjs';
 
-export const GUIDE = 'https://newjazzcity.pages.dev/guide/upoch/';
+export const GUIDE = 'https://newjazzcity.pages.dev/upoch/';
 export const MAX_SCAN = 400;              // newest workflows read per call (24 exist on 12-03)
 const WINDOW_MS = 15 * 60 * 1000;         // a signature is good for 15 minutes after its "At"
 const lower = a => String(a || '').toLowerCase();
