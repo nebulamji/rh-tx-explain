@@ -40,15 +40,16 @@ function decodeWorkflow(raw) {
 const countOf = raw => { const w = words(raw); return w ? num(w[0]) : null; };
 const listLen = raw => { const w = words(raw); return w && w.length >= 2 ? num(w[1]) : null; };
 
-/** Every Upoch agent (workflow) owned by `owner`, newest first, with what the chain shows about its seatbelt. */
+/** Every Upoch agent (workflow) owned by `owner` (one address or a list), newest first, with what the chain shows about its seatbelt. */
 export async function upochAgentsOf(owner, rpc) {
+  const owners = new Set([].concat(owner).filter(isAddr).map(lower));
   const [rawCount] = await rpc([call('workflowCount()', [], [])]);
   const count = countOf(rawCount);
   if (count == null) throw Error('Upoch did not answer on Robinhood Chain; try again shortly.');
   const ids = [];
   for (let id = count; id >= 1 && ids.length < MAX_SCAN; id--) ids.push(id);
   const raws = ids.length ? await rpc(ids.map(id => call('getWorkflow(uint256)', ['uint'], [id]))) : [];
-  const mine = ids.map((id, i) => ({id, wf: decodeWorkflow(raws[i])})).filter(x => x.wf && lower(x.wf.owner) === lower(owner));
+  const mine = ids.map((id, i) => ({id, wf: decodeWorkflow(raws[i])})).filter(x => x.wf && owners.has(lower(x.wf.owner)));
   if (!mine.length) return [];
   const extra = await rpc(mine.flatMap(({id}) => [call('getGuardians(uint256)', ['uint'], [id]), call('rollbackCount(uint256)', ['uint'], [id])]));
   return mine.map(({id, wf}, i) => describe(id, wf, listLen(extra[2 * i]), countOf(extra[2 * i + 1])));
@@ -59,7 +60,6 @@ function describe(id, wf, guardians, rollbacks) {
     page: `https://upoch.tech/app/agents/${id}`,
     seatbelt: {
       registered: true,
-      ownedByHolderWallet: true,
       checkpoint: wf.checkpoints > 0,
       rollback: rollbacks > 0,
       guardian: guardians > 0,
@@ -99,7 +99,11 @@ export async function bindUpoch(args, facts, {rpc, now = Date.now(), verify = (a
 /** The read: the tie (valid only for the current holder and epoch, and while the holder still owns the Upoch agent),
  * plus every Upoch agent the holder owns. */
 export async function catUpoch(facts, {rpc, row = null} = {}) {
-  const agents = isAddr(facts?.owner) ? await upochAgentsOf(facts.owner, rpc) : [];
+  // An Upoch agent owned by the Cat's own wallet (ERC-6551) is the Cat's by construction and moves with it on a sale:
+  // no tie is needed. One owned by the holder is the holder's until they tie it.
+  const all = await upochAgentsOf([facts?.owner, facts?.rhWallet], rpc);
+  const own = isAddr(facts?.rhWallet) ? all.filter(a => lower(a.owner) === lower(facts.rhWallet)) : [];
+  const agents = all.filter(a => lower(a.owner) === lower(facts?.owner));
   let tied = null, stale = null;
   if (row) {
     const agent = agents.find(a => a.workflow === Number(row.workflow));
@@ -109,9 +113,10 @@ export async function catUpoch(facts, {rpc, row = null} = {}) {
     else tied = {...agent, tiedAt: Number(row.at)};
   }
   return {schema: 'njc-cat-upoch/v1', cat: Number(facts.cat), holder: lower(facts.owner), ownershipEpoch: String(facts.epoch),
-    tied, ...(stale ? {stale} : {}),
+    own, tied, ...(stale ? {stale} : {}),
     holderAgents: agents.filter(a => !tied || a.workflow !== tied.workflow),
-    note: tied ? `Upoch agent ${tied.workflow} is tied to JazzCat #${facts.cat} by its holder. It ends if the Cat changes hands.`
+    note: own.length ? `JazzCat #${facts.cat} owns Upoch agent ${own.map(a => a.workflow).join(', ')} through its own wallet: it moves with the Cat if it is sold.`
+      : tied ? `Upoch agent ${tied.workflow} is tied to JazzCat #${facts.cat} by its holder. It ends if the Cat changes hands.`
       : agents.length ? 'These Upoch agents belong to this Cat\'s holder. None is tied to this Cat until the holder ties one (cat_bind_upoch).'
       : 'This Cat\'s holder owns no Upoch agent yet.',
     guide: GUIDE, rule: 'The City holds no Upoch key. Checkpoints, rules, guardians and recovery stay with the agent\'s owner.'};

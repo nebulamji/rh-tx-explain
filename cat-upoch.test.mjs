@@ -33,6 +33,7 @@ test('lists the holder\'s Upoch agents with what the chain shows, never as the C
   const [x] = r.holderAgents;
   assert.equal(x.workflow, 2); assert.equal(x.name, 'JazzCat'); assert.equal(x.checkpoints, 3);
   assert.deepEqual([x.seatbelt.checkpoint, x.seatbelt.rollback, x.seatbelt.guardian], [true, false, false]);
+  assert.deepEqual(r.own, []);
   assert.equal(x.ownerSteps.length, 3);
   assert.match(r.note, /belong to this Cat's holder\. None is tied/);
 });
@@ -76,4 +77,12 @@ test('live: the holder\'s Upoch agent #22 reads from Robinhood Chain', {skip: !p
   const agents = await upochAgentsOf(HOLDER, rpc);
   const a22 = agents.find(x => x.workflow === 22);
   assert.ok(a22); assert.equal(a22.name, 'JazzCat'); assert.ok(a22.checkpoints >= 3);
+});
+
+test('an Upoch agent owned by the Cat\'s own wallet is the Cat\'s, with no tie', async () => {
+  const CATWALLET = '0x' + '22'.repeat(20);
+  const r = await catUpoch({...facts, rhWallet: CATWALLET}, {rpc: chain({...flows, 4: [CATWALLET, 1, 'JazzCat #589']})});
+  assert.deepEqual(r.own.map(a => a.workflow), [4]);
+  assert.match(r.note, /owns Upoch agent 4 through its own wallet/);
+  assert.deepEqual(r.holderAgents.map(a => a.workflow), [2]);
 });
