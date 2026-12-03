@@ -22,7 +22,7 @@ const refuse = (error, code = 'bad-input') => ({schema: 'njc-pons-launch/v1', st
 
 // The worker's Robinhood Chain order (11-27: the official node refused the Worker's batch): the official node with a user
 // agent, the City's read proxy, then a public node. An answer one node failed to give is asked of the next.
-export const RH_RPCS = [RH_RPC, 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
+export const RH_RPCS = [RH_RPC, 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 async function rpc(fetcher, calls) {
   let got = calls.map(() => null), lastErr = null;
   for (const u of RH_RPCS) {

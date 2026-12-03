@@ -4,7 +4,7 @@ import {checkQhooksPlan} from './trade-guard.mjs';
 export const JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 export const USDG='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const FACTORY='0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
-const RPCS=['https://njc-read-proxy.vercel.app/api/rpc','https://robinhood-rpc.publicnode.com'];
+const RPCS=['https://robinhood-rpc.publicnode.com','https://4663.rpc.thirdweb.com','https://rpc.mainnet.chain.robinhood.com'];
 const hostFetch=gated((...a)=>globalThis.fetch(...a));   // the proxy behind the shared gate (read-proxy.mjs)
 const U256=(1n<<256n)-1n, BPS=10000n;
 const address=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
@@ -83,7 +83,7 @@ export function parseETH(v) {
   return n;
 }
 /** USDG per ETH from the v3 pool's slot0 (sqrtPriceX96 of USDG-atoms per WETH-wei). */
-export const PRICE_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://4663.rpc.thirdweb.com', 'https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com'];
+export const PRICE_RPCS = ['https://4663.rpc.thirdweb.com', 'https://robinhood-rpc.publicnode.com', 'https://rpc.mainnet.chain.robinhood.com'];
 export async function ethUsdg({fetcher = hostFetch, rpcs = PRICE_RPCS} = {}) {
   let last;
   for (const source of rpcs) { try {
