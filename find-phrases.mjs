@@ -95,6 +95,10 @@ export const PHRASES = [
     note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
   {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
     note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  // Stock tokens: is the price live, is the market open, is it halted (stock_live: calendar, halts, feed age, 24/7 drift).
+  {id: 'stock-live', re: /\b((stock tokens?|tokeni[sz]ed stocks?)\b.{0,40}\b(live|stale|frozen|open|closed|halt\w*)|(is|are) (the )?(us )?(stock )?markets? (open|closed|shut)|(price|feed|oracle) (is |still )?(live|stale|frozen)|(is|was) .{1,12} halted|trading halts?)\b/i,
+    tools: ['stock_live', 'halt_check', 'market_read'],
+    note: 'stock_live answers live, stale, closed, halted or unknown for a Robinhood Chain stock token, free: the NYSE calendar, the exchanges\' halt lists, the Chainlink 24/5 feed and the 24/7 perp\'s move since its last update.'},
   {id: 'gas', re: /\bgas( station)?\b/i, tools: ['city_map'],
     note: 'The City\'s gas station isn\'t open to Cats yet: today a Cat\'s wallet pays its own gas, and unsigned plans are sent by its holder.'},
 ];
