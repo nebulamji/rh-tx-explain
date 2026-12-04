@@ -152,7 +152,7 @@ test('Cat #1, read live and replayed: Tokenbound V3, EntryPoint v0.6 live, the h
   assert.equal(g['0xd4fc2c3a3c5ab9a665a7de281587442b906852e9']?.effectiveNow, false, 'guard v1, granted by an earlier holder: not effective');
 });
 
-test('through the worker: wallet_pq_check is listed read-only at the Guard Post, found by a plain ask, and GET /cat/N/pq caches 5 minutes', async t => {
+test('through the worker: wallet_pq_check is listed read-only at the Guard Post, found by a plain ask, and GET /cat/N/pq caches 5 minutes; granted signers from D1, never a log read', async t => {
   const m = new Map(FIX.answers.map(([c, r]) => [JSON.stringify(c), r]));
   t.mock.method(globalThis, 'fetch', async (url, init) => { const calls = JSON.parse(init.body);
     return Response.json((Array.isArray(calls) ? calls : [calls]).map(x => ({jsonrpc: '2.0', id: x.id, ...(m.has(JSON.stringify([x.method, x.params])) ? {result: m.get(JSON.stringify([x.method, x.params]))} : {error: {code: -32000, message: 'not recorded'}})}))); });
@@ -162,6 +162,21 @@ test('through the worker: wallet_pq_check is listed read-only at the Guard Post,
   assert.equal((await mcp('tools/call', {name: 'find_tool', arguments: {query: 'is my cat\'s wallet quantum safe?'}})).structuredContent.tools[0].name, 'wallet_pq_check');
   const called = await mcp('tools/call', {name: 'wallet_pq_check', arguments: {cat: 1}});
   assert.equal(called.structuredContent.verdict.category, 'old_key_moves_funds'); assert.equal(called._meta['njc/place'].id, 'guard-post');
+  assert.equal(called.structuredContent.grantedSigners, null, 'no D1 in this env: unread, and the verdict still answers');
+  assert.equal(called.structuredContent.grantedSignersUnread, 'Granted signers: couldn\'t read right now.');
+  // with the sweep's record in D1 (Cat #1's four PermissionUpdated events), each candidate confirmed with the recorded eth_calls
+  const {PERM_SQL} = await import('./cat-permissions.mjs'), {DatabaseSync} = await import('node:sqlite'), {d1} = await import('./test-d1.mjs');
+  const QDB = d1(new DatabaseSync(':memory:')), W1 = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', G1 = '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', G2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49';
+  for (const x of PERM_SQL) await QDB.prepare(x).run();
+  await QDB.prepare('INSERT INTO njc_cat_permission_sweep VALUES (?,?,?)').bind(W1, 1, 130_176_688).run();
+  for (const [i, [owner, caller, on, block]] of [['0xb7e507034618e122aef4a032d1678453b3c9f60b', G1, 1, 121156745], ['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', G1, 1, 122879940],
+    ['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', G1, 0, 126639306], ['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', G2, 1, 126639306]].entries())
+    await QDB.prepare('INSERT INTO njc_cat_permissions VALUES (?,?,?,?,?,?,?,?)').bind(W1, 1, owner, caller, on, block, i, '0x' + String(i).padStart(64, '0')).run();
+  const methods = []; const recorded = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => { for (const x of [JSON.parse(init.body)].flat()) methods.push(x.method); return recorded(url, init); });
+  const withDb = (await (await worker.fetch(new Request('https://w.example/mcp?full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'wallet_pq_check', arguments: {cat: 1}}})}), {QDB}, {waitUntil() {}})).json()).result.structuredContent;
+  assert.deepEqual(withDb.grantedSigners.map(g => [g.signer, g.name, g.effectiveNow]), [[G1, 'City guard v1', false], [G2, 'City guard v2', true]]);
+  assert.equal(withDb.grantsReadThrough, 130_176_688); assert.ok(!methods.includes('eth_getLogs'), 'no log reads from the worker');
   const res = await worker.fetch(new Request('https://w.example/cat/1/pq'), {}, {waitUntil() {}});
   assert.equal(res.status, 200); assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
   assert.equal((await res.json()).verdict.category, 'old_key_moves_funds');
@@ -197,4 +212,24 @@ test('granted signers: a City guard named and unable to sign, a granted key that
   assert.ok(c.log.every(b => b.length <= 6), 'batches of at most 6');
   // grants: false skips it (a census reads them in bulk)
   assert.equal((await pqCheck({wallet: w}, {rpc: c.rpc, grants: false})).grantedSigners, undefined);
+});
+
+test('granted signers from the host\'s record (the worker\'s D1): confirmed live with one eth_call each, no log reads; anything unreadable leaves the verdict standing and says so', async () => {
+  const w = catWalletAddress(21), KEY = '0x' + 'cc'.repeat(20), GONE = '0x' + '60'.repeat(20);
+  const c = chain({...base({owners: {[NFT + ':21']: EOA}, nonces: {[EOA]: 4}}), code: {...base().code, [w]: proxyCode({tokenId: 21}), [GUARD2]: '0x6080'},
+    perms: {[w + ':' + EOA + ':' + GUARD2]: true, [w + ':' + EOA + ':' + KEY]: true}});
+  const record = async wallet => (assert.equal(wallet, w), {through: 129_000_000, candidates: [{owner: EOA, caller: GUARD2}, {owner: EOA, caller: KEY}, {owner: EOA, caller: GONE}]});
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc, knownSigners: CITY, grants: record});
+  assert.deepEqual(r.grantedSigners.map(g => [g.signer, g.type, g.effectiveNow]), [[GUARD2, 'contract', true], [KEY, 'key', true]], 'GONE: the chain says no longer granted');
+  assert.equal(r.grantsReadThrough, 129_000_000); assert.ok(r.notes.some(n => /recorded up to block 129000000 \(read every 10 minutes\)/.test(n)));
+  assert.match(r.grantedKeys, /^1 granted key can also sign/);
+  assert.ok(!c.log.flat().some(x => Array.isArray(x) && x[0] === 'eth_getLogs') && !c.log.some(b => b.some(([m]) => m === 'eth_getLogs' || m === 'eth_blockNumber')), 'no log reads');
+  const unreadOk = (x, re) => { assert.equal(x.verdict.category, 'old_key_moves_funds', 'the verdict stands'); assert.equal(x.grantedSigners, null); assert.match(x.grantedSignersUnread, re); assert.ok(x.notes.some(n => re.test(n))); };
+  // the host has no record of this wallet / the record can't be read / the confirming call fails / it takes too long
+  unreadOk(await pqCheck({wallet: w}, {rpc: c.rpc, grants: async () => ({unread: 'Granted signers: not read for this wallet.'})}), /^Granted signers: not read for this wallet\.$/);
+  unreadOk(await pqCheck({wallet: w}, {rpc: c.rpc, grants: async () => { throw Error('D1 down'); }}), /^Granted signers: couldn't read right now\.$/);
+  const flaky = async calls => { if (calls.some(([, p]) => String(p?.[0]?.data || '').startsWith('0x1f9838b5'))) throw Error('429'); return c.rpc(calls); };
+  unreadOk(await pqCheck({wallet: w}, {rpc: flaky, grants: record}), /^Granted signers: couldn't read right now\.$/);
+  const t0 = Date.now(), slow = await pqCheck({wallet: w}, {rpc: c.rpc, grants: () => new Promise(() => {}), grantsTimeoutMs: 50});
+  unreadOk(slow, /couldn't read right now/); assert.ok(Date.now() - t0 < 2000);
 });

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 import {catApprovals, revokeSteps, CITY_GUARDS, unpermitData} from './cat-approvals.mjs';
+import {PERM_SQL} from './cat-permissions.mjs';
 import {keccak_256} from '@noble/hashes/sha3';
 
 const W = '0x' + 'c4'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', NFT = '0x' + 'aa'.repeat(20), THIEF = '0x' + 'de'.repeat(20), ROUTER = '0xcaf681a66d020601342297493863e78c959e5cb2';
@@ -18,12 +19,11 @@ async function db(rows, held) {
   if (held) await d.prepare('INSERT INTO njc_cat_held VALUES (?,?,?)').bind(7, held, '0x' + '11'.repeat(20)).run();
   return d;
 }
-// The chain for the permission read too: the Cat's owner (ownerOf on JazzCats), its code and nonce, the wallet's PermissionUpdated
-// logs (grants), permissions(owner, caller), and a test isValidSignature on each grantee (none answer: no ERC-1271).
+// The chain for the permission read too: the Cat's owner (ownerOf on JazzCats), its code and nonce, permissions(owner, caller)
+// (true for the live grants), and a test isValidSignature on each grantee (none answer: no ERC-1271). Logs are never read here.
 const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', HOLDER = '0x' + '11'.repeat(20), PU = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5';
 const rpc = (live, grants = []) => async calls => calls.map(([m, p]) => {
-  if (m === 'eth_blockNumber') return '0x' + (130_000_000).toString(16);
-  if (m === 'eth_getLogs') return grants.filter(g => g.block >= Number(p[0].fromBlock) && g.block <= Number(p[0].toBlock)).map(g => ({address: W, data: '0x' + g.owner.slice(2).padStart(64, '0') + g.caller.slice(2).padStart(64, '0') + hex(g.on ? 1 : 0).slice(2)}));
+  if (m === 'eth_blockNumber' || m === 'eth_getLogs') throw Error('the worker never reads logs for permissions');
   if (m === 'eth_getCode') return p[0] === HOLDER ? '0x' : '0x6080';
   if (m === 'eth_getTransactionCount') return '0x5';
   const {to, data} = p[0];
@@ -62,11 +62,26 @@ test('revoke: one unsigned step per open approval, through the Cat wallet, from 
   assert.ok(steps[1].data.includes('a22cb465'));
 });
 
-test('Tokenbound permissions: a City guard the holder granted counts as open (never "0 open" while one is live); an earlier holder\'s does not', async () => {
+// The sweep's record in D1 (cat-permissions.mjs): PermissionUpdated events for W, and W swept up to `through` (null: not swept).
+async function withGrants(d, grants, through = 129_999_999) {
+  for (const x of PERM_SQL) await d.prepare(x).run();
+  if (through != null) await d.prepare('INSERT INTO njc_cat_permission_sweep VALUES (?,?,?)').bind(W, 7, through).run();
+  for (const [i, g] of grants.entries()) await d.prepare('INSERT INTO njc_cat_permissions VALUES (?,?,?,?,?,?,?,?)').bind(W, 7, g.owner, g.caller, g.on ? 1 : 0, g.block, 0, '0x' + String(i).padStart(64, '0')).run();
+  return d;
+}
+const watch = (inner, seen) => async calls => { seen.push(...calls.map(([m]) => m)); return inner(calls); };
+
+test('Tokenbound permissions from D1, each confirmed live: a City guard the holder granted counts as open (never "0 open" while one is live); an earlier holder\'s does not; no log reads', async () => {
   const GUARD2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', GUARD1 = '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', EARLIER = '0x' + 'b7'.repeat(20);
-  const r = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0), [
-    {owner: HOLDER, caller: GUARD2, on: true, block: 126_000_000}, {owner: EARLIER, caller: GUARD1, on: true, block: 121_000_000}])});
+  const grants = [{owner: EARLIER, caller: GUARD1, on: true, block: 121_000_000}, {owner: HOLDER, caller: GUARD1, on: true, block: 122_000_000},
+    {owner: HOLDER, caller: GUARD1, on: false, block: 126_000_000}, {owner: HOLDER, caller: GUARD2, on: true, block: 126_000_000}], seen = [];
+  const live = grants.filter(g => !(g.owner === HOLDER && g.caller === GUARD1));
+  const r = await catApprovals({db: await withGrants(await db([], null), grants), cat: 7, wallet: W, rpc: watch(rpc(() => hex(0), live), seen)});
   assert.equal(r.approvalsOpen, 0); assert.equal(r.permissionsLive, 1); assert.equal(r.open, 1, 'never 0 open while a permission is live');
+  assert.equal(r.permissionsReadThrough, 129_999_999);
+  assert.deepEqual(r.permissions.map(p => p.signer).sort(), [GUARD1, GUARD2].sort(), 'the revoked pair (latest event: off) is not a candidate');
+  assert.ok(!seen.includes('eth_getLogs') && !seen.includes('eth_blockNumber'), 'no log reads from the worker');
+  assert.equal(seen.filter(m => m === 'eth_call').length >= 2, true);
   const g2 = r.permissions.find(p => p.signer === GUARD2), g1 = r.permissions.find(p => p.signer === GUARD1);
   assert.deepEqual([g2.name, g2.effectiveNow, g2.type, g2.erc1271Test], ['City guard v2', true, 'contract', 'reverted']);
   assert.equal(g2.can, 'A City guard this wallet\'s holder granted: a contract that acts only within its own rules and can\'t sign for the wallet.');
@@ -78,10 +93,23 @@ test('Tokenbound permissions: a City guard the holder granted counts as open (ne
   assert.equal(un.length, 1); assert.equal(un[0].to, W); assert.equal(un[0].from, HOLDER); assert.equal(un[0].data, unpermitData(GUARD2));
   assert.equal(unpermitData(GUARD2).slice(0, 10), '0x' + Buffer.from(keccak_256(new TextEncoder().encode('setPermissions(address[],bool[])'))).toString('hex').slice(0, 8));
   assert.match(un[0].what, /City guard v2 \(what it does for this Cat stops/);
-  // no permissions at all: 0 open, as before
-  const none = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0))});
-  assert.deepEqual([none.open, none.permissionsLive, none.permissions], [0, 0, []]);
-  // the chain not answering the permission read: an error, never a 0
-  const down = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: async calls => { if (calls.some(([m]) => m === 'eth_getLogs' || m === 'eth_blockNumber')) throw Error('down'); return rpc(() => hex(0))(calls); }});
-  assert.match(down.error, /permission check/);
+  // a candidate D1 still lists but the chain says is no longer granted (revoked since the sweep read): not listed
+  const gone = await catApprovals({db: await withGrants(await db([], null), grants), cat: 7, wallet: W, rpc: rpc(() => hex(0), [])});
+  assert.deepEqual([gone.open, gone.permissionsLive, gone.permissions], [0, 0, []]);
+  // swept, no grants at all: 0 open, and not even an owner read
+  const quiet = [], none = await catApprovals({db: await withGrants(await db([], null), []), cat: 7, wallet: W, rpc: watch(rpc(() => hex(0)), quiet)});
+  assert.deepEqual([none.open, none.permissionsLive, none.permissions], [0, 0, []]); assert.deepEqual(quiet, []);
+});
+
+test('permissions that can\'t be read never fail cat_approvals: it answers with the approvals and says so plainly', async () => {
+  const approval = [{token: USDG, spender: THIEF, kind: 'erc20', block: 100, tx: '0x01'}], open = (to, data) => to === USDG ? hex(5_000_000) : hex(0);
+  const check = (r, re) => { assert.equal(r.error, undefined); assert.equal(r.open, 1); assert.equal(r.approvalsOpen, 1); assert.equal(r.permissions, null); assert.equal(r.permissionsLive, null);
+    assert.match(r.permissionsUnread, re); assert.match(r.openCounts, /open approvals only/); };
+  // the migration not applied yet (no tables)
+  check(await catApprovals({db: await db(approval, null), cat: 7, wallet: W, rpc: rpc(open)}), /^Granted signers: couldn't read right now\.$/);
+  // the wallet not swept yet
+  check(await catApprovals({db: await withGrants(await db(approval, null), [], null), cat: 7, wallet: W, rpc: rpc(open)}), /^Granted signers: not read for this wallet\./);
+  // the confirming eth_call not answering
+  const d = await withGrants(await db(approval, null), [{owner: HOLDER, caller: THIEF, on: true, block: 126_000_000}]);
+  check(await catApprovals({db: d, cat: 7, wallet: W, rpc: async calls => { if (calls.some(([, p]) => String(p?.[0]?.data || '').startsWith('0x1f9838b5'))) throw Error('down'); return rpc(open)(calls); }}), /couldn't read right now/);
 });

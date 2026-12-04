@@ -109,6 +109,8 @@ import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} 
 import {zolvaRecord} from './zolva-record.mjs';
 import {catApprovals, revokeSteps, CITY_GUARDS} from './cat-approvals.mjs';
 import {pqCheck, WALLET_PQ_TOOL} from './pq-check.mjs';
+import {permissionCandidates} from './cat-permissions.mjs';
+const PQ_GRANTS_MS = 8000; // wallet_pq_check: granted signers (D1 + one eth_call each) may take this long; past it the verdict answers without them
 import {zolvaSubject, fetchZolvaAgentFile, AGENT_CERT_PRICE_MICRO} from './zolva-cert.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL, mintPlan, MINT_PLAN_TOOL} from './mint-plan.mjs';
 import {mintJobsRoute, mintJobPay} from './mint-queue.mjs';
@@ -3861,7 +3863,7 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     // A Cat's wallet, quantum readiness (pq-check.mjs, KB 12-04): who signs for it and whether the old key alone moves funds.
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/pq$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-pq');
-      const p = await pqCheck({cat: Number(c[1])}, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, logsFrom: 115_000_000}).catch(() => ({error: 'Could not read the wallet right now. Try again in a moment.'}));
+      const p = await pqCheck({cat: Number(c[1])}, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, grants: w => permissionCandidates(env.QDB, w), grantsTimeoutMs: PQ_GRANTS_MS}).catch(() => ({error: 'Could not read the wallet right now. Try again in a moment.'}));
       const r = json(p, p.error ? 503 : 200); r.headers.set('cache-control', p.error ? 'no-store' : 'public, max-age=300'); r.headers.set('access-control-allow-origin', '*'); return r; } }
     // Open approvals on the Cat's wallet (cat-approvals.mjs, 12-04): what an earlier holder can still move. Check before buying.
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/approvals$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-approvals');
@@ -4548,7 +4550,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === WALLET_PQ_TOOL.name) {
       // KB 12-04 "quantum… ship open source for free": a token-bound wallet's quantum readiness (pq-check.mjs), read-only.
       let r;
-      try { const a = m.params.arguments || {}; r = await pqCheck(a, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, logsFrom: a.cat != null ? 115_000_000 : 0}); } catch (e) { r = {error: e.status === 400 ? e.message : 'Could not read the wallet right now. Try again in a moment.'}; }
+      try { const a = m.params.arguments || {}; r = await pqCheck(a, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, grants: w => permissionCandidates(env.QDB, w), grantsTimeoutMs: PQ_GRANTS_MS}); } catch (e) { r = {error: e.status === 400 ? e.message : 'Could not read the wallet right now. Try again in a moment.'}; }
       count(env, ctx, 'mcp-' + WALLET_PQ_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }

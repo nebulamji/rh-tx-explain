@@ -78,6 +78,7 @@ const addrOf = w => isHex(w) && w.length === 66 ? '0x' + lower(w).slice(26) : nu
 export const ownerType = code => !isHex(code) || code === '0x' ? {type: 'eoa'} : /^0xef0100[0-9a-f]{40}$/i.test(code) ? {type: 'eip7702', delegate: '0x' + lower(code).slice(8)} : {type: 'contract', codeBytes: (code.length - 2) / 2};
 
 const PERMISSION_UPDATED = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5', PERMISSIONS = '0x1f9838b5', MAGIC_1271 = '0x1626ba7e';
+export const GRANTS_UNREAD = 'Granted signers: couldn\'t read right now.';
 // isValidSignature(bytes32, bytes) on a test hash and a 65-byte zero signature: what an ERC-1271 contract answers to a signature.
 const TEST_1271 = MAGIC_1271 + 'ab'.repeat(32) + word(64) + word(65) + '00'.repeat(96);
 
@@ -91,10 +92,16 @@ export async function readGrants(wallet, {rpc, rootOwner = null, logsFrom = 0, s
   for (let i = 0; i < calls.length; i += 6) for (const logs of await rpc(calls.slice(i, i + 6))) for (const l of logs || []) {
     const d = String(l.data || '').slice(2).match(/.{64}/g) || []; if (d.length !== 3) continue;
     latest.set('0x' + d[0].slice(24) + ':0x' + d[1].slice(24), BigInt('0x' + d[2]) === 1n); }
-  const candidates = [...latest].filter(([, on]) => on).map(([k]) => k.split(':')), out = [];
+  return confirmGrants(wallet, [...latest].filter(([, on]) => on).map(([k]) => { const [owner, caller] = k.split(':'); return {owner, caller}; }), {rpc, rootOwner});
+}
+/// Candidate grants [{owner, caller}] (from logs, or a host's own record of them) confirmed live, one cheap eth_call each:
+/// permissions(owner, caller) on the wallet, in batches of 6. A call that doesn't answer throws: never read as "not granted".
+export async function confirmGrants(wallet, candidates, {rpc, rootOwner = null}) {
+  const out = [];
   for (let i = 0; i < candidates.length; i += 6) { const part = candidates.slice(i, i + 6);
-    const got = await rpc(part.map(([o, c]) => ['eth_call', [{to: wallet, data: PERMISSIONS + aw(o) + aw(c)}, 'latest']]));
-    part.forEach(([o, c], k) => { if (isHex(got[k]) && got[k].length > 2 && BigInt(got[k]) === 1n) out.push({signer: c, grantedBy: o, effectiveNow: !!rootOwner && o === lower(rootOwner)}); }); }
+    const got = await rpc(part.map(({owner, caller}) => ['eth_call', [{to: wallet, data: PERMISSIONS + aw(owner) + aw(caller)}, 'latest']]));
+    part.forEach(({owner, caller}, k) => { if (!isHex(got[k]) || got[k].length <= 2) throw Error('the permission read did not answer');
+      if (BigInt(got[k]) === 1n) out.push({signer: lower(caller), grantedBy: lower(owner), effectiveNow: !!rootOwner && lower(owner) === lower(rootOwner)}); }); }
   return out;
 }
 
@@ -125,9 +132,13 @@ export async function describeSigners(grants, {rpc, knownSigners = {}}) {
 
 /// a: {wallet} or {cat}. rpc(calls) -> each call's result, null for a reverted call (batches of at most 6 here). cache: a Map the
 /// caller may keep across checks (implementation and EntryPoint code lookups). chainId: the chain `rpc` reads (default 4663).
-/// grants: read the granted signers (default true; a census that reads them in bulk passes false). knownSigners: names the
-/// host knows for granted signers. logsFrom: the first block to look for grants from.
-export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), grants = true, knownSigners = {}, logsFrom = 0} = {}) {
+/// grants: how to find the granted signers. true (the default) reads the wallet's own PermissionUpdated logs; a function
+/// wallet -> {candidates: [{owner, caller}], through} | {unread: reason} takes them from the host's own record instead (the worker
+/// reads them from D1: wide log reads from Cloudflare time out); false skips them (a census reads them in bulk). Each candidate is
+/// confirmed live. Granted signers that can't be read never fail the check: the verdict stands and the report says so.
+/// grantsTimeoutMs: how long the granted-signer read may take. knownSigners: names the host knows. logsFrom: the first block for
+/// the log read.
+export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), grants = true, knownSigners = {}, logsFrom = 0, grantsTimeoutMs = 0} = {}) {
   let wallet, expected = null;
   if (a.cat != null) {
     const n = Number(a.cat); if (!Number.isSafeInteger(n) || n < 1 || n > 5678) throw Object.assign(Error('cat is a JazzCat number, 1 to 5678'), {status: 400});
@@ -166,10 +177,21 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), g
   const t = ownerType(ownerCode);
   report.owner = {path, root: owner, rootType: t.type, ...(t.delegate ? {delegate: t.delegate} : {}), ...(t.codeBytes ? {codeBytes: t.codeBytes} : {})};
   if (grants && deployed) {
-    const g = await describeSigners(await readGrants(wallet, {rpc, rootOwner: owner, logsFrom}), {rpc, knownSigners});
-    report.grantedSigners = g;
-    const keys = g.filter(x => x.effectiveNow && x.type === 'key').length;
-    if (keys) report.grantedKeys = `${keys} granted key${keys === 1 ? '' : 's'} can also sign for this wallet, like the owner.`;
+    const read = async () => {
+      let list, through = null;
+      if (typeof grants === 'function') { const got = await grants(wallet);
+        if (!got || got.unread || !Array.isArray(got.candidates)) throw Object.assign(Error(got?.unread || GRANTS_UNREAD), {unread: true});
+        through = got.through ?? null; list = await confirmGrants(wallet, got.candidates, {rpc, rootOwner: owner}); }
+      else list = await readGrants(wallet, {rpc, rootOwner: owner, logsFrom});
+      return {g: await describeSigners(list, {rpc, knownSigners}), through}; };
+    let timer;
+    try {
+      const {g, through} = await (grantsTimeoutMs > 0 ? Promise.race([read(), new Promise((_, no) => { timer = setTimeout(() => no(Error('timeout')), grantsTimeoutMs); })]) : read());
+      report.grantedSigners = g; if (through != null) report.grantsReadThrough = through;
+      const keys = g.filter(x => x.effectiveNow && x.type === 'key').length;
+      if (keys) report.grantedKeys = `${keys} granted key${keys === 1 ? '' : 's'} can also sign for this wallet, like the owner.`;
+    } catch (e) { report.grantedSigners = null; report.grantedSignersUnread = e.unread ? e.message : GRANTS_UNREAD; }
+    finally { clearTimeout(timer); }
   }
   if (t.type === 'contract') return finish(report, {category: 'owner_contract_checks'});
   const sent = isHex(nonce) ? Number(BigInt(nonce)) : null;
@@ -206,6 +228,8 @@ function finish(report, {category, extra = [], path, crossChain}) {
   report.today = TODAY;
   if (['old_key_moves_funds', 'old_key_signs_only'].includes(category)) report.after8141 = AFTER_8141;
   report.notes = [...extra, ...(report.deployed === false && report.cat != null ? ['Not deployed yet: this is the wallet the JazzCat will have once it is created, with the same rules.'] : []),
+    ...(report.grantedSignersUnread ? [report.grantedSignersUnread] : []),
+    ...(report.grantsReadThrough != null ? [`Granted signers as recorded up to block ${report.grantsReadThrough} (read every 10 minutes); one granted since isn't listed yet.`] : []),
     'Same chain only.'];
   return report;
 }

@@ -8,14 +8,14 @@ import {LABELS, QHOOKS_ROUTER, GUARD, JOB_BOARD} from './wallet-actions.mjs';
 import {executeCalldata} from './cat-trade.mjs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
-import {readGrants, describeSigners, walkOwner, JAZZCATS} from './pq-check.mjs';
+import {confirmGrants, describeSigners, walkOwner, JAZZCATS, GRANTS_UNREAD} from './pq-check.mjs';
+import {permissionCandidates} from './cat-permissions.mjs';
 
 // The City's own guard contracts, which holders grant on their Cat wallets (Tokenbound setPermissions). None has an ERC-1271
 // selector in its bytecode, so none can sign for a wallet; each acts only through its own call rules (KB 12-04).
 const GUARD_SAYS = {kind: 'a City guard', says: 'a contract that acts only within its own rules and can\'t sign for the wallet'};
 export const CITY_GUARDS = {'0xd4fc2c3a3c5ab9a665a7de281587442b906852e9': {name: 'City guard v1', ...GUARD_SAYS}, '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49': {name: 'City guard v2', ...GUARD_SAYS},
   '0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378': {name: 'City TradeBridge guard', ...GUARD_SAYS}};
-const CAT_WALLETS_FROM = 115_000_000; // no JazzCat wallet existed before this block (the first was created at 115,882,228)
 
 export const SPENDERS = {...LABELS, [QHOOKS_ROUTER]: 'qHooks fee router', [GUARD]: 'CatWalletGuard (City grants)', [JOB_BOARD]: 'City job board',
   '0xcaf681a66d020601342297493863e78c959e5cb2': 'Uniswap SwapRouter02', '0x000000000022d473030f116ddee9f6b43ac78ba3': 'Uniswap Permit2',
@@ -28,23 +28,31 @@ const units = (raw, d) => { const s = raw.toString().padStart(d + 1, '0'); retur
 
 /// Tokenbound permissions on the Cat's wallet (setPermissions): every signer a root owner granted that is still granted, effective
 /// only while its granter holds the Cat (AccountV3 keys a grant by the root owner who made it), each named and described
-/// (pq-check: a key, or a contract with or without ERC-1271).
-export async function catPermissions({cat, wallet, rpc}) {
+/// (pq-check: a key, or a contract with or without ERC-1271). The candidates come from D1 (the box sweep records every
+/// PermissionUpdated; cat-permissions.mjs), each confirmed live with one eth_call: no log reads here. Throws {unread} when D1 has
+/// no record of the wallet. Returns {through, permissions}.
+export async function catPermissions({db, cat, wallet, rpc}) {
+  const got = await permissionCandidates(db, low(wallet));
+  if (got.unread) throw Object.assign(Error(got.unread), {unread: true});
+  if (!got.candidates.length) return {through: got.through, permissions: []};
   const {owner} = await walkOwner({chainId: JAZZCATS.chainId, tokenContract: JAZZCATS.tokenContract, tokenId: BigInt(cat)}, {rpc, implementation: JAZZCATS.implementation});
-  const grants = await readGrants(low(wallet), {rpc, rootOwner: owner, logsFrom: CAT_WALLETS_FROM});
-  return describeSigners(grants, {rpc, knownSigners: CITY_GUARDS});
+  const grants = await confirmGrants(low(wallet), got.candidates, {rpc, rootOwner: owner});
+  return {through: got.through, permissions: await describeSigners(grants, {rpc, knownSigners: CITY_GUARDS})};
 }
 const PERMISSIONS_NOTE = 'A permission (Tokenbound setPermissions) lets the signer it names call this wallet, and a key it names can also sign for it. It counts only while the holder who granted it holds the Cat. For which signatures the wallet accepts, ask wallet_pq_check.';
 
-/// db: D1; rpc(calls) -> eth_call results. {error} when the tables or the chain can't be read; never a guess. open counts the
-/// open approvals and the permissions that are live now, so it is never 0 while either is.
+/// db: D1; rpc(calls) -> eth_call results. {error} when the approval tables or the chain can't be read; never a guess. open counts
+/// the open approvals and the permissions that are live now, so it is never 0 while either is. Permissions that can't be read
+/// don't fail the read: the approvals stand, and it says plainly that open counts approvals only this time.
 export async function catApprovals({db, cat, wallet, rpc}) {
   const read = await approvalsOnly({db, cat, wallet, rpc});
   if (read.error) return read;
-  let permissions;
-  try { permissions = await catPermissions({cat, wallet, rpc}); } catch { return {...read, error: 'Robinhood Chain did not answer the permission check; try again'}; }
-  const live = permissions.filter(p => p.effectiveNow).length;
-  return {...read, open: read.open + live, approvalsOpen: read.open, permissionsLive: live, permissions, permissionsNote: PERMISSIONS_NOTE, signatures: 'wallet_pq_check'};
+  let p;
+  try { p = await catPermissions({db, cat, wallet, rpc}); }
+  catch (e) { return {...read, approvalsOpen: read.open, permissionsLive: null, permissions: null, permissionsUnread: e.unread ? e.message : GRANTS_UNREAD,
+    openCounts: 'open approvals only: the granted signers couldn\'t be read this time', permissionsNote: PERMISSIONS_NOTE, signatures: 'wallet_pq_check'}; }
+  const live = p.permissions.filter(x => x.effectiveNow).length;
+  return {...read, open: read.open + live, approvalsOpen: read.open, permissionsLive: live, permissions: p.permissions, permissionsReadThrough: p.through, permissionsNote: PERMISSIONS_NOTE, signatures: 'wallet_pq_check'};
 }
 
 async function approvalsOnly({db, cat, wallet, rpc}) {
