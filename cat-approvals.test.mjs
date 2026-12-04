@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {catApprovals} from './cat-approvals.mjs';
+import {catApprovals, revokeSteps} from './cat-approvals.mjs';
 
 const W = '0x' + 'c4'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', NFT = '0x' + 'aa'.repeat(20), THIEF = '0x' + 'de'.repeat(20), ROUTER = '0xcaf681a66d020601342297493863e78c959e5cb2';
 const hex = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
@@ -37,4 +37,14 @@ test('unlimited, the latest approval per pair wins, no rows, unreadable tables',
   assert.equal(r.approvals[0].spenderIs, 'Uniswap SwapRouter02');
   assert.equal((await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0))})).open, 0);
   assert.match((await catApprovals({db: d1(new DatabaseSync(':memory:')), cat: 7, wallet: W, rpc: rpc(() => hex(0))})).error, /not read/);
+});
+
+test('revoke: one unsigned step per open approval, through the Cat wallet, from the holder', async () => {
+  const d = await db([{token: USDG, spender: THIEF, kind: 'erc20', block: 100, tx: '0x01'}, {token: NFT, spender: THIEF, kind: 'all', block: 120, tx: '0x03'}], 200);
+  const read = await catApprovals({db: d, cat: 7, wallet: W, rpc: rpc(() => hex(1))});
+  const steps = revokeSteps(read, {owner: '0x' + '48'.repeat(20), rhWallet: W});
+  assert.equal(steps.length, 2);
+  for (const s of steps) { assert.equal(s.to, W); assert.ok(s.data.startsWith('0x51945447')); }
+  assert.ok(steps[0].data.includes('095ea7b3') && steps[0].data.includes(THIEF.slice(2)));
+  assert.ok(steps[1].data.includes('a22cb465'));
 });

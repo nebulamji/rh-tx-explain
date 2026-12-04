@@ -5,6 +5,7 @@
 // Cat last changed hands to njc_cat_held. This read re-checks each one live (allowance, isApprovedForAll, getApproved), lists
 // only what is still open, and says which were set before the current holder took the Cat.
 import {LABELS, QHOOKS_ROUTER, GUARD, JOB_BOARD} from './wallet-actions.mjs';
+import {executeCalldata} from './cat-trade.mjs';
 
 export const SPENDERS = {...LABELS, [QHOOKS_ROUTER]: 'qHooks fee router', [GUARD]: 'CatWalletGuard (City grants)', [JOB_BOARD]: 'City job board',
   '0xcaf681a66d020601342297493863e78c959e5cb2': 'Uniswap SwapRouter02', '0x000000000022d473030f116ddee9f6b43ac78ba3': 'Uniswap Permit2',
@@ -54,4 +55,15 @@ export async function catApprovals({db, cat, wallet, rpc}) {
   });
   return {...base, open: out.filter(a => a.status !== 'unread').length, setBeforeThisHolder: out.filter(a => a.setBeforeThisHolder).length,
     ...(held ? {holderSinceBlock: Number(held.since_block)} : {}), ...(all.length > MAX ? {checked: `the newest ${MAX} of ${all.length}`} : {}), approvals: out};
+}
+
+// Revoke (12-04): unsigned steps that close every open approval the read lists, sent by the holder through the Cat's wallet
+// (execute): approve(spender, 0) for a token, setApprovalForAll(operator, false) for a collection, approve(0x0, id) for one
+// NFT. The City prepares them; it holds nothing and signs nothing. facts: {cat, owner, rhWallet} from the live read.
+export function revokeSteps(read, facts) {
+  const holder = low(facts.owner), wallet = low(facts.rhWallet), step = (to, data, what) => ({chainId: 4663, from: holder, to: wallet, value: '0', data: executeCalldata(to, 0n, data), what});
+  return (read.approvals || []).filter(a => a.status !== 'unread').map(a => a.kind === 'erc20'
+    ? step(a.token, '0x095ea7b3' + aw(a.spender) + word(0), `set ${a.symbol || a.token}'s allowance for ${a.spenderIs || a.spender} to 0`)
+    : a.kind === 'all' ? step(a.token, '0xa22cb465' + aw(a.spender) + word(0), `stop ${a.spenderIs || a.spender} moving the wallet's ${a.symbol || 'NFTs'}`)
+    : step(a.token, '0x095ea7b3' + aw('0x0000000000000000000000000000000000000000') + word(String(a.covers).replace(/\D/g, '') || 0), `clear the approval on ${a.symbol || 'the NFT'} ${a.covers}`));
 }
