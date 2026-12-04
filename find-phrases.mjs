@@ -95,6 +95,10 @@ export const PHRASES = [
     note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
   {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
     note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  // A Cat buys or sells a stock token from its own wallet (cat_stock_trade, KB 12-04).
+  {id: 'cat-stock-trade', re: /\b(buy|sell|trade)\b.{0,40}\b(stocks?|stock tokens?|shares?|NVDA|TSLA|SPY|AAPL|QQQ|MSTR|GOOGL|META|AMZN|PLTR|TSM|GME|AMC|MU)\b/i,
+    tools: ['cat_stock_trade', 'stock_live', 'autoportfolio'],
+    note: 'cat_stock_trade plans a buy or sell of a Robinhood Chain stock token from a Cat\'s own wallet on its Uniswap USDG pool, after stock_live says the price is live; the holder sends the steps.'},
   // Stock tokens: is the price live, is the market open, is it halted (stock_live: calendar, halts, feed age, 24/7 drift).
   {id: 'stock-live', re: /\b((stock tokens?|tokeni[sz]ed stocks?)\b.{0,40}\b(live|stale|frozen|open|closed|halt\w*)|(is|are) (the )?(us )?(stock )?markets? (open|closed|shut)|(price|feed|oracle) (is |still )?(live|stale|frozen)|(is|was) .{1,12} halted|trading halts?)\b/i,
     tools: ['stock_live', 'halt_check', 'market_read'],
