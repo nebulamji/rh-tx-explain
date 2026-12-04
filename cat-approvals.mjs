@@ -9,7 +9,7 @@ import {LABELS, QHOOKS_ROUTER, GUARD, JOB_BOARD} from './wallet-actions.mjs';
 export const SPENDERS = {...LABELS, [QHOOKS_ROUTER]: 'qHooks fee router', [GUARD]: 'CatWalletGuard (City grants)', [JOB_BOARD]: 'City job board',
   '0xcaf681a66d020601342297493863e78c959e5cb2': 'Uniswap SwapRouter02', '0x000000000022d473030f116ddee9f6b43ac78ba3': 'Uniswap Permit2',
   '0xea3e54770d126c114be3f092a250c12f7585baf9': 'Latens staking', '0x338363c90595b8a35539c5f232108cb4090f0d8e': 'JazzFeeFlow'};
-const MAX = 30, BATCH = 20, UNLIMITED = 2n ** 255n;
+const MAX = 30, BATCH = 6, UNLIMITED = 2n ** 255n;
 const low = a => String(a || '').toLowerCase(), aw = a => low(a).replace(/^0x/, '').padStart(64, '0'), word = v => BigInt(v).toString(16).padStart(64, '0');
 const str = h => { try { const b = String(h).slice(2); if (b.length < 128) return null; const n = Number(BigInt('0x' + b.slice(64, 128)));
   const s = new TextDecoder().decode(Uint8Array.from(b.slice(128, 128 + n * 2).match(/../g) || [], x => parseInt(x, 16))); return /^[\x20-\x7e]{1,16}$/.test(s) ? s : null; } catch { return null; } };
@@ -36,7 +36,9 @@ export async function catApprovals({db, cat, wallet, rpc}) {
       : ['eth_call', [{to: r.token, data: '0x081812fc' + word(r.token_id)}, 'latest']]),
     ...tokens.flatMap(t => [['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: t, data: '0x313ce567'}, 'latest']]])];
   let res = [];
-  try { for (let i = 0; i < calls.length; i += BATCH) res.push(...await rpc(calls.slice(i, i + BATCH))); } catch { return {...base, error: 'Robinhood Chain did not answer the live check; try again'}; }
+  const chunk = async part => { for (let t = 0; ; t++) { try { const r = await rpc(part); if (Array.isArray(r) && r.length === part.length) return r; throw Error('short'); }
+    catch (e) { if (t >= 2) throw e; await new Promise(ok => setTimeout(ok, 400 * (t + 1))); } } };
+  try { for (let i = 0; i < calls.length; i += BATCH) res.push(...await chunk(calls.slice(i, i + BATCH))); } catch { return {...base, error: 'Robinhood Chain did not answer the live check; try again'}; }
   const meta = new Map(tokens.map((t, k) => [t, [res[list.length + 2 * k], res[list.length + 2 * k + 1]]]));
   const out = [];
   list.forEach((r, i) => {
