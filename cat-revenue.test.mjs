@@ -79,3 +79,20 @@ test('worker: GET /city/cat-revenue is public; POST …/orbio-claim is the house
     assert.match(llms, /\/city\/cat-revenue: what Cat activity earns New Jazz City/);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('mint jobs (City 20): the City\'s settled part of the mint fee is a JazzFeeFlow inflow on the City\'s revenue read; nothing before any job', async () => {
+  const {MINT_SQL, JAZZ_FEE_FLOW} = await import('./mint-queue.mjs');
+  const sqlite = new DatabaseSync(':memory:'), db = d1(sqlite);
+  assert.deepEqual((await catRevenue(db, {now: 1795800000000})).mintJobs.settled.usdg, '0.00', 'no mint tables yet');
+  for (const s of MINT_SQL) sqlite.exec(s);
+  const ins = (job, part, payTo, micro, status, tx = null) => sqlite.prepare(`INSERT INTO njc_mint_pay(job,part,payer,nonce,value_micro,pay_to,valid_before,auth,status,tx,updated_at) VALUES(?,?,?,?,?,?,0,'{}',?,?,1795800000000)`)
+    .run(job, part, A, `nonce-${job}-${part}`, micro, payTo, status, tx);
+  sqlite.prepare(`INSERT INTO njc_mint_jobs(id,nft,start_time,end_time,cat,payer,pay_to,fee_micro,payment,price_wei,count,nfts,status,created_at,updated_at) VALUES('j1',?,1,2,7,?,?,6000000,'settled','0',3,3,'sent',1,1)`).run(B, A, B);
+  ins('j1', 0, B, 4_800_000, 'settled', TX1); ins('j1', 1, JAZZ_FEE_FLOW, 1_200_000, 'settled', TX2);
+  sqlite.prepare(`INSERT INTO njc_mint_jobs(id,nft,start_time,end_time,cat,payer,pay_to,fee_micro,payment,price_wei,count,nfts,status,created_at,updated_at) VALUES('j2',?,1,2,7,?,?,2000000,'authorized','0',1,1,'queued',1,1)`).run(B, A, B);
+  ins('j2', 1, JAZZ_FEE_FLOW, 400_000, 'authorized');
+  const v = (await catRevenue(db, {now: 1795800000000})).mintJobs;
+  assert.deepEqual([v.settled.usdg, v.settled.wallets, v.settled.jobs, v.settled.to, v.settled.toName], ['1.20', 3, 1, FEE_FLOW, 'JazzFeeFlow (buyback & burn)']);
+  assert.deepEqual(v.perWallet, {city: '0.40', cat: '1.60'}); assert.deepEqual(v.settled.payments.map(p => [p.job, p.cat, p.usdg, p.tx]), [['j1', 7, '1.20', TX2]]);
+  assert.match(v.flow, /The other 1\.60 USDG a wallet is the hired Cat's job pay, on its record/);
+});

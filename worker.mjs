@@ -71,7 +71,7 @@ import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicPla
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {CAT_GRAPH_TOOL, catGraph} from './cat-graph.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend,HOUSE_HOLDERS} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {lastPlaceOf} from './cat-activity.mjs'; // Enter your Cat (KB 11-28): where the Cat last acted, for the map
 import {flagHolding} from './fake-tokens.mjs';
@@ -111,7 +111,7 @@ import {catApprovals, revokeSteps, CITY_GUARDS} from './cat-approvals.mjs';
 import {pqCheck, WALLET_PQ_TOOL} from './pq-check.mjs';
 import {zolvaSubject, fetchZolvaAgentFile, AGENT_CERT_PRICE_MICRO} from './zolva-cert.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL, mintPlan, MINT_PLAN_TOOL} from './mint-plan.mjs';
-import {mintJobsRoute} from './mint-queue.mjs';
+import {mintJobsRoute, mintJobPay} from './mint-queue.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
@@ -1644,6 +1644,7 @@ async function recordParts(n, env) {
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
   const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
   const approvalsOf = () => env?.QDB?.prepare ? catApprovals({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => ({error: 'not read'})) : Promise.resolve(null); // open approvals on the Cat's wallet (cat-approvals.mjs, 12-04)
+  const mintOf = () => env?.QDB?.prepare ? mintJobPay(env.QDB, {cat: n, wallet, house: HOUSE_HOLDERS}).catch(() => null) : Promise.resolve(undefined); // job pay from mint jobs (mint-queue.mjs, City 20)
   const zolvaOf = () => zolvaRecord(wallet, {rpc: (m, p) => rpcBatch([[m, p]], OFFICIAL).then(r => r[0])}).catch(() => ({error: 'Zolva did not answer right now.'})); // the Cat's Zolva agent (zolva-record.mjs, KB 12-04)
   // The receipts come first so the income read can tell the City's own (customer-zero) job payouts from outside pay.
   // A failed receipts read is unknown, not "none" (Codex #226): the income read then carries a flag saying so.
@@ -1651,10 +1652,10 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf())]);
-  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals], title) => {
+  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
+  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals, mintJobs], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
-    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
+    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues, mintJobs}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;

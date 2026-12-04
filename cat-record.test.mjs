@@ -120,3 +120,13 @@ test('a job audit appears on the Cat record before the job is paid', () => {
   assert.equal(item.winner.signature, undefined);
   assert.equal(r.cityJobs.released, 0);
 });
+
+test('mint jobs (City 20): the Cat\'s settled part shows as job pay, 1.60 USDG a wallet; left out when not read, an error when the read failed', () => {
+  const mintJobs = {kind: 'job pay', rule: 'Hire a Cat to mint: 1.60 USDG a wallet minted, paid into this Cat\'s own wallet when the mints are sent (the other 0.40 goes to JazzFeeFlow)',
+    jobs: 1, wallets: 3, usdg: '4.80', payments: [{job: 'ab'.repeat(16), nft: '0x' + 'aa'.repeat(20), pay: '4.80 USDG', wallets: 3, tx: TX, at: '2026-12-05T00:00:00.000Z'}]};
+  const r = catRecord({cat: '7', wallet: W, rows: [], income: {payers: []}, title: null, mintJobs});
+  assert.equal(r.mintJobs.kind, 'job pay'); assert.equal(r.mintJobs.usdg, '4.80'); assert.equal(r.mintJobs.wallets, 3); assert.match(r.mintJobs.source, /^njc_mint_pay: mint jobs this Cat was hired for/);
+  assert.equal(r.mintJobs.payments[0].tx, TX);
+  assert.equal('mintJobs' in catRecord({cat: '7', wallet: W, rows: [], income: {payers: []}, title: null}), false, 'not read: left out, as before');
+  assert.deepEqual(catRecord({cat: '7', wallet: W, rows: [], income: {payers: []}, title: null, mintJobs: null}).mintJobs, {error: 'not read'});
+});

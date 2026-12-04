@@ -92,10 +92,14 @@ export const VIEM_AUTH = {authorization: {from: '0xf39Fd6e51aad88F6F4ce6aB882727
   validBefore: '1796414445', nonce: '0xabababababababababababababababababababababababababababababababab'},
   signature: '0xe83215ee98f1da4a5967609c57664c7a173dd708dff00f281281253cc996a8ca001146bc99a271e49c6185b11a4f19bb08dd3ad190d78290a93201d6ad5e6a031b'};
 // X-PAYMENT for several chunks: base64 JSON of an array of standard payloads, one per chunk, in order.
+// values: amounts to `to`, or [payee, amount] pairs (City 20's two parts: splitValues).
 export function xPayments(k, {to, values, startTime = START, seed = 'chunk', validBefore = startTime + 3600}) {
-  const parts = values.map((value, i) => xPayment(k, {to, value, startTime, nonceSeed: seed + i, validBefore}));
+  const parts = values.map((v, i) => Array.isArray(v) ? xPayment(k, {to: v[0], value: v[1], startTime, nonceSeed: seed + i, validBefore}) : xPayment(k, {to, value: v, startTime, nonceSeed: seed + i, validBefore}));
   return {parts, header: btoa(JSON.stringify(parts.map(p => ({x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature: p.signature, authorization: p.authorization}}))))};
 }
+// City 20: each chunk's two payments in X-PAYMENT order, the Cat's part (1.60 USDG a wallet) then the City's (0.40, to JazzFeeFlow).
+export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
+export const splitValues = (catWallet, wallets) => wallets.flatMap(n => [[catWallet, n * 1_600_000], [JAZZ_FEE_FLOW, n * 400_000]]);
 // An EIP-191 personal_sign signature (r ‖ s ‖ v, v 27 or 28), as a wallet signs a message.
 export function signMessage(k, text) {
   const msg = utf8ToBytes(text), digest = keccak_256(new Uint8Array([...utf8ToBytes('\x19Ethereum Signed Message:\n' + msg.length), ...msg]));

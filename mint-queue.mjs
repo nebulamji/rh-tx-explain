@@ -11,15 +11,16 @@
 // JazzCats is always refused. Signed transactions are never shown publicly before the open: anyone holding one could send it
 // early, where it reverts and spends the wallet's nonce.
 //
-// Payment, on fire (KB 12-04): 2 USDG per wallet, to the hired Cat's wallet, from the buyer's main wallet, as signed USDG
-// transfer authorizations (EIP-3009 TransferWithAuthorization), one per chunk of up to 50 wallets (the facilitator settles at most
-// 100 USDG at a time), handed over x402-style (402, then X-PAYMENT). Each is checked here (signature, receiver, amount, time
-// window; then one read for the balance and unused nonces), stored with the job and never shown publicly. The box sender settles
-// each chunk at the open, as soon as the sends return, through the City's facilitator (the same /verify and /settle the worker's
-// x402Charge makes). A chunk is charged unless the City failed one of its mints (never fired, sends refused after the retry, the
-// network's gas moving past a limit this queue checked): the buyer's own wallets (nonce used, unfunded, swept) and mints sent
-// that reverted are charged. A payer whose fee could not be collected is refused future jobs. A whole job can be cancelled by
-// its payer until 15 s before the open; part of a job cannot.
+// Payment, on fire (KB 12-04): 2 USDG per wallet from the buyer's main wallet, split "City 20" (KB 12-04): 1.60 to the hired
+// Cat's wallet (its job pay) and 0.40 to JazzFeeFlow (which buys back and burns $JAZZ). Signed USDG transfer authorizations
+// (EIP-3009 TransferWithAuthorization), two per chunk of up to 50 wallets, the Cat's part (at most 80 USDG) then the City's (at
+// most 20; the facilitator settles at most 100 USDG at a time), handed over x402-style (402, then X-PAYMENT). Each is checked here
+// (signature, payee, amount, time window; then one read for the balance and unused nonces), stored with the job and never shown
+// publicly. The box sender settles each chunk's parts at the open, as soon as the sends return, through the City's facilitator
+// (the same /verify and /settle the worker's x402Charge makes). A chunk (both its parts) is charged unless the City failed one of
+// its mints (never fired, sends refused after the retry, the network's gas moving past a limit this queue checked): the buyer's
+// own wallets (nonce used, unfunded, swept) and mints sent that reverted are charged. A payer whose fee could not be collected
+// (either part) is refused future jobs. A whole job can be cancelled by its payer until 15 s before the open; part of a job cannot.
 import {keccak_256} from '@noble/hashes/sha3';
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex, hexToBytes, utf8ToBytes} from '@noble/hashes/utils';
@@ -171,8 +172,15 @@ export async function checkMintJob(body = {}, {rpc}) {
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 export const MINT_FACILITATOR = 'https://x402.t0ll.xyz'; // the City's facilitator on Robinhood Chain: worker.mjs FACILITATOR
 export const MINT_FEE_MICRO = 2_000_000; // KB 12-04: 2 USDG per wallet, fixed
-// The facilitator settles at most 100 USDG at a time (it answered amount_over_limit above that, 12-04), so the fee is one
-// authorization per chunk of at most 50 wallets (KB 12-04), each verified, stored and settled on its own.
+// City 20 (KB 12-04): each wallet's 2 USDG splits 1.60 to the hired Cat's wallet and 0.40 to JazzFeeFlow, the ownerless contract
+// that sells what it holds for $JAZZ at auction and burns it. FEE_PARTS is also the order of a chunk's payments in X-PAYMENT.
+export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
+export const CAT_PART_MICRO = 1_600_000, CITY_PART_MICRO = 400_000;
+export const FEE_PARTS = [['cat', CAT_PART_MICRO], ['city', CITY_PART_MICRO]];
+export const partPayee = (to, catWallet) => to === 'city' ? JAZZ_FEE_FLOW : String(catWallet).toLowerCase();
+const PART_NAME = {cat: 'the Cat\'s part', city: 'the City\'s part'};
+// The facilitator settles at most 100 USDG at a time (it answered amount_over_limit above that, 12-04), so the fee is paid per
+// chunk of at most 50 wallets (KB 12-04): two authorizations a chunk (80 and 20 USDG at most), each verified, stored and settled.
 export const FACILITATOR_CEILING_MICRO = 100_000_000, CHUNK_WALLETS = 50;
 export const PAY_WINDOW_S = 3600; // an authorization stays good at least an hour past the open, so the sender can settle it
 export const CANCEL_CLOSES_S = 15; // a whole job can be cancelled until 15 s before the open
@@ -190,25 +198,36 @@ export const feeChunks = count => { const out = [];
   return out; };
 export const chunkOf = i => Math.floor(i / CHUNK_WALLETS);
 // A stored authorization's part: chunk × 10 + its slot in the chunk (a re-signed job's chunk can hold the authorizations it
-// carried and one more for what it still owed), so a chunk's authorizations settle together.
+// carried and one more for each part it still owed), so a chunk's authorizations settle together. Which part one pays is its
+// payee: JazzFeeFlow is the City's part, the Cat's wallet the Cat's.
 export const PART_SLOTS = 10, chunkOfPart = part => Math.floor(part / PART_SLOTS);
+export const partOfPayee = payTo => String(payTo).toLowerCase() === JAZZ_FEE_FLOW ? 'city' : 'cat';
+/// A job's fee parts, flat, in X-PAYMENT order (chunk, then the Cat's part before the City's): {chunk, first, last, wallets, to,
+/// payTo, micro, carriedMicro, owe}. carried: Map of `${chunk}:${to}` -> the micro an earlier job's authorizations carry into it.
+export const feeParts = (chunks, {catWallet, carried = new Map()}) => chunks.flatMap(c => FEE_PARTS.map(([to, share]) => {
+  const micro = c.wallets * share, carriedMicro = carried.get(c.chunk + ':' + to) || 0;
+  return {chunk: c.chunk, first: c.first, last: c.last, wallets: c.wallets, to, payTo: partPayee(to, catWallet), micro, carriedMicro, owe: micro - carriedMicro}; }));
 
-/// The 402 for a job (the buyer's page reads this shape, KB 12-04): accepts[0] holds the shared terms (x402 version 1, exact,
-/// robinhood, USDG with its EIP-712 name and version, the Cat's wallet, good until an hour after the open; maxAmountRequired the
-/// total asked), and `chunks` lists EVERY chunk in wallet order as {index, wallets, maxAmountRequired, carried}: what it still
-/// owes, and whether an earlier job's authorization carries into it (a chunk fully covered owes '0'). X-PAYMENT carries one
-/// payload per chunk that owes more than 0, in index order. chunks: [{chunk, first, last, wallets, owe, carriedMicro}].
-/// (The v2 call, {micro} for a whole job, still works: it is read as that many wallets at 2 USDG, in chunks.)
-export function paymentOffer({chunks, micro, catWallet, startTime, now = Date.now(), resource, carriedMicro = 0, replaces = null}) {
-  if (!chunks) chunks = feeChunks(Math.round(micro / MINT_FEE_MICRO)).map(c => ({...c, owe: c.micro}));
-  const total = chunks.reduce((s, c) => s + c.owe, 0);
+/// The 402 for a job (the buyer's page reads this shape, KB 12-04 "City 20"): accepts[0] holds the shared terms (x402 version 1,
+/// exact, robinhood, USDG with its EIP-712 name and version, the Cat's wallet, good until an hour after the open; maxAmountRequired
+/// the total asked); split names the two payees and their share a wallet; chunks lists EVERY chunk in wallet order as {index,
+/// wallets, first, last, parts: [{to: 'cat', payTo, maxAmountRequired, carried}, {to: 'city', ...}]}: what each part still owes,
+/// and whether an earlier job's authorization carries into it (a part fully covered owes '0'). X-PAYMENT carries one payload per
+/// part that owes more than 0, by chunk index, the Cat's part before the City's. parts: feeParts(...).
+/// (The v2 call, {micro} for a whole job, still works: it is read as that many wallets at 2 USDG, split, in chunks.)
+export function paymentOffer({parts, chunks, micro, catWallet, startTime, now = Date.now(), resource, carriedMicro = 0, replaces = null}) {
+  if (!parts) parts = feeParts(chunks || feeChunks(Math.round(micro / MINT_FEE_MICRO)), {catWallet});
+  const total = parts.reduce((s, x) => s + x.owe, 0), byChunk = new Map();
+  for (const x of parts) byChunk.set(x.chunk, [...(byChunk.get(x.chunk) || []), x]);
   const accepts = [{scheme: 'exact', network: 'robinhood', maxAmountRequired: String(total), resource,
-    description: 'Hire a Cat to mint: 2 USDG a wallet, in one payment per chunk of up to 50 wallets. You pay only for mints we send; if we fail to send, you pay nothing.',
-    mimeType: 'application/json', payTo: catWallet, maxTimeoutSeconds: Math.max(1, startTime + PAY_WINDOW_S - Math.floor(now / 1000)), asset: USDG_CHECKSUM,
+    description: 'Hire a Cat to mint: 2 USDG a wallet, 1.60 to the Cat you hire and 0.40 to the City\'s $JAZZ buyback and burn (JazzFeeFlow), paid in two parts per chunk of up to 50 wallets. You pay only for mints we send; if we fail to send, you pay nothing.',
+    mimeType: 'application/json', payTo: String(catWallet).toLowerCase(), maxTimeoutSeconds: Math.max(1, startTime + PAY_WINDOW_S - Math.floor(now / 1000)), asset: USDG_CHECKSUM,
     extra: {name: 'Global Dollar', version: '1'}}];
   return {x402Version: 1, error: 'Payment required', code: 'PAYMENT_REQUIRED', accepts,
-    chunks: chunks.map(c => ({index: c.chunk, wallets: c.wallets, maxAmountRequired: String(c.owe), carried: (c.carriedMicro || 0) > 0, first: c.first + 1, last: c.last + 1})),
-    note: `One USDG authorization per chunk of up to ${CHUNK_WALLETS} wallets that still owes (the facilitator settles at most ${FACILITATOR_CEILING_MICRO / 1e6} USDG at a time). Send them as X-PAYMENT: base64 of a JSON array of payloads, one per chunk whose maxAmountRequired is more than 0, in index order.`,
+    split: {cat: {payTo: partPayee('cat', catWallet), perWalletMicro: String(CAT_PART_MICRO)}, city: {payTo: JAZZ_FEE_FLOW, perWalletMicro: String(CITY_PART_MICRO)}},
+    chunks: [...byChunk].map(([index, xs]) => ({index, wallets: xs[0].wallets, first: xs[0].first + 1, last: xs[0].last + 1,
+      parts: xs.map(x => ({to: x.to, payTo: x.payTo, maxAmountRequired: String(x.owe), carried: (x.carriedMicro || 0) > 0}))})),
+    note: `Two USDG authorizations per chunk of up to ${CHUNK_WALLETS} wallets: the Cat's part (${CAT_PART_MICRO / 1e6} a wallet, to the Cat's wallet) and the City's part (${CITY_PART_MICRO / 1e6} a wallet, to JazzFeeFlow), each under the facilitator's ${FACILITATOR_CEILING_MICRO / 1e6} USDG limit. Send them as X-PAYMENT: base64 of a JSON array of payloads, one per part whose maxAmountRequired is more than 0, by chunk index, the Cat's part before the City's.`,
     ...(replaces ? {replaces, carriedUsdg: carriedMicro / 1e6} : {})};
 }
 
@@ -235,40 +254,44 @@ export function messageSigner(text, signature) {
 export const cancelText = id => `New Jazz City mint job cancel ${id} on Robinhood Chain (4663)`; // the buyer's page signs this exact text
 
 /// The X-PAYMENT header: base64 JSON of an array of standard payloads {x402Version, scheme: 'exact', network: 'robinhood' |
-/// 'eip155:4663', payload: {signature, authorization}}, one per chunk in order (a single payload is taken as an array of one).
+/// 'eip155:4663', payload: {signature, authorization}}, one per owed part in order (a single payload is taken as an array of one).
 export function readPaymentHeader(header) {
   let p; try { p = JSON.parse(decodeURIComponent(escape(atob(String(header))))); } catch { throw fail('BAD_PAYMENT', 'The X-PAYMENT header is not base64 JSON.'); }
   const list = Array.isArray(p) ? p : [p];
-  if (!list.length || list.length > Math.ceil(MAX_WALLETS / CHUNK_WALLETS) || list.some(x => !x || typeof x !== 'object' || x.scheme !== 'exact' || !['robinhood', 'eip155:4663'].includes(x.network) ||
+  if (!list.length || list.length > Math.ceil(MAX_WALLETS / CHUNK_WALLETS) * FEE_PARTS.length || list.some(x => !x || typeof x !== 'object' || x.scheme !== 'exact' || !['robinhood', 'eip155:4663'].includes(x.network) ||
     !x.payload?.authorization || typeof x.payload.signature !== 'string'))
-    throw fail('BAD_PAYMENT', 'X-PAYMENT is a list of exact USDG payments on Robinhood Chain: [{x402Version, scheme: "exact", network: "robinhood", payload: {signature, authorization}}, ...], one per chunk.');
+    throw fail('BAD_PAYMENT', 'X-PAYMENT is a list of exact USDG payments on Robinhood Chain: [{x402Version, scheme: "exact", network: "robinhood", payload: {signature, authorization}}, ...], one per part owed, by chunk, the Cat\'s part before the City\'s.');
   return list.map(x => ({authorization: x.payload.authorization, signature: x.payload.signature}));
 }
 
 const UINT = /^\d{1,78}$/;
-/// One chunk's authorization: from the payer, to the Cat's wallet, exactly the chunk's amount, valid from no later than the open
-/// until at least an hour after it, a 32-byte nonce, signed by the payer. Returns it exactly as signed, with its signature.
-export function checkAuthorizationTerms({authorization: a = {}, signature}, {payer, catWallet, micro, startTime, at = ''}) {
+/// One part's authorization: from the payer, to the part's payee (the Cat's wallet, or JazzFeeFlow for the City's part), exactly
+/// the part's amount, valid from no later than the open until at least an hour after it, a 32-byte nonce, signed by the payer.
+/// Returns it exactly as signed, with its signature.
+export function checkAuthorizationTerms({authorization: a = {}, signature}, {payer, payTo, catWallet, to = 'cat', micro, startTime, at = ''}) {
+  payTo = String(payTo ?? catWallet).toLowerCase();
   const auth = {from: String(a.from ?? '').toLowerCase(), to: String(a.to ?? '').toLowerCase(), value: String(a.value ?? ''), validAfter: String(a.validAfter ?? ''),
     validBefore: String(a.validBefore ?? ''), nonce: String(a.nonce ?? '').toLowerCase()};
   if (auth.from !== payer) throw fail('BAD_PAYMENT', `${at}the payment is from ${auth.from || 'nobody'}, not the paying wallet ${payer}.`);
-  if (auth.to !== String(catWallet).toLowerCase()) throw fail('BAD_PAYMENT', `${at}the payment pays ${auth.to || 'nobody'}; the Cat's wallet is ${String(catWallet).toLowerCase()}.`);
+  if (auth.to !== payTo) throw fail('BAD_PAYMENT', to === 'city' ? `${at}the payment pays ${auth.to || 'nobody'}; the City's part goes to JazzFeeFlow ${payTo}.`
+    : `${at}the payment pays ${auth.to || 'nobody'}; the Cat's wallet is ${payTo}.`);
   if (![auth.value, auth.validAfter, auth.validBefore].every(x => UINT.test(x))) throw fail('BAD_PAYMENT', `${at}value, validAfter and validBefore are whole numbers.`);
-  if (BigInt(auth.value) !== BigInt(micro)) throw fail('BAD_PAYMENT', `${at}the payment is ${Number(BigInt(auth.value)) / 1e6} USDG; this asks for ${micro / 1e6} USDG.`);
+  if (BigInt(auth.value) !== BigInt(micro)) throw fail('BAD_PAYMENT', `${at}the payment is ${Number(BigInt(auth.value)) / 1e6} USDG; ${to === 'city' ? 'the City\'s part' : 'the Cat\'s part'} asks for ${micro / 1e6} USDG.`);
   if (BigInt(auth.validAfter) > BigInt(startTime)) throw fail('BAD_PAYMENT', `${at}validAfter must be no later than the open (${startTime}).`);
   if (BigInt(auth.validBefore) < BigInt(startTime + PAY_WINDOW_S)) throw fail('BAD_PAYMENT', `${at}validBefore must be at least ${startTime + PAY_WINDOW_S}, an hour after the open.`);
   if (!/^0x[0-9a-f]{64}$/.test(auth.nonce)) throw fail('BAD_PAYMENT', `${at}the nonce is 32 random bytes.`);
   if (authorizationSigner(auth, signature) !== payer) throw fail('BAD_PAYMENT', `${at}the payment signature is not the paying wallet's.`);
   return {authorization: {from: String(a.from), to: String(a.to), value: auth.value, validAfter: auth.validAfter, validBefore: auth.validBefore, nonce: String(a.nonce)}, signature: String(signature)};
 }
-/// Each chunk's authorization (in the order of `chunks`, each for its `owe`), then one read: the payer's USDG balance covers them
-/// all and no nonce is used.
-export async function checkAuthorizations(parts, {payer, catWallet, chunks, startTime, rpc, reservedMicro = 0}) {
-  if (parts.length !== chunks.length) throw fail('BAD_PAYMENT', `Send ${chunks.length} payment${chunks.length === 1 ? '' : 's'}, one per chunk listed in the 402, in order; ${parts.length} came.`);
-  const ok = parts.map((p, i) => checkAuthorizationTerms(p, {payer, catWallet, micro: chunks[i].owe, startTime, at: chunks.length > 1 ? `payment ${i + 1} (wallets ${chunks[i].first + 1}-${chunks[i].last + 1}): ` : ''}));
+/// Each owed part's authorization (in the order of `owed`: by chunk, the Cat's part before the City's, each to its payTo for its
+/// `owe`), then one read: the payer's USDG balance covers them all and no nonce is used.
+export async function checkAuthorizations(payments, {payer, owed, startTime, rpc, reservedMicro = 0}) {
+  if (payments.length !== owed.length) throw fail('BAD_PAYMENT', `Send ${owed.length} payment${owed.length === 1 ? '' : 's'}, one per part the 402 lists as owing more than 0, by chunk, the Cat's part before the City's; ${payments.length} came.`);
+  const ok = payments.map((p, i) => checkAuthorizationTerms(p, {payer, payTo: owed[i].payTo, to: owed[i].to, micro: owed[i].owe, startTime,
+    at: `payment ${i + 1} (wallets ${owed[i].first + 1}-${owed[i].last + 1}, ${PART_NAME[owed[i].to]}): `}));
   const nonces = ok.map(p => p.authorization.nonce.toLowerCase());
   if (new Set(nonces).size !== nonces.length) throw fail('BAD_PAYMENT', 'Each payment needs its own random nonce.');
-  const total = chunks.reduce((s, c) => s + c.owe, 0);
+  const total = owed.reduce((s, c) => s + c.owe, 0);
   const [bal, ...states] = await rpc([['eth_call', [{to: USDG, data: '0x70a08231' + aw(payer)}, 'latest']], ...nonces.map(n => ['eth_call', [{to: USDG, data: '0xe94a0102' + aw(payer) + n.slice(2)}, 'latest']])]);
   if (typeof bal !== 'string' || bal.length < 3) throw fail('MINT_UNAVAILABLE', 'Could not read the paying wallet\'s USDG balance. Try again in a moment.');
   // The balance must cover this job and the payer's other waiting jobs (reservedMicro), so one wallet can't promise the same USDG twice.
@@ -334,6 +357,7 @@ const sameSecret = (got, want) => { if (!want || typeof got !== 'string') return
 export const OPEN_CAP = 500; // wallets per drop open, across every waiting job (KB 12-04)
 export const CLOSES_S = 90; // jobs and replacements close 90 s before the open: the sender fetches a job about a minute before it
 export const PARTIAL_CANCEL = 'Cancelling part of a job doesn\'t lower the fee; cancel the whole job to pay nothing.';
+const MAX_PAY_ROWS = Math.ceil(MAX_WALLETS / CHUNK_WALLETS) * PART_SLOTS; // every authorization a job can hold
 
 /// /mint/jobs (POST: a job, or with `replaces` a re-signed job taking an earlier one's place), /mint/jobs/{id} (GET, status only),
 /// /mint/jobs/{id}/cancel (POST, the payer's signature); /mint/jobs/due, /mint/jobs/queued and /mint/jobs/report (the box,
@@ -358,11 +382,11 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
     const existing = await db.prepare('SELECT status, payment FROM njc_mint_jobs WHERE id=?').bind(id).first();
     if (existing) return json({job: id, status: existing.status, existing: true, payment: {status: existing.payment}, check: `${url.origin}/mint/jobs/${id}`});
     // A replacement (re-signed mints, KB 12-04): only the original payer, only a waiting job for the same drop. Its wallets are freed
-    // for the new job. A chunk's authorizations carry over when they pay the same Cat, last an hour past the open and add up to no
-    // more than the chunk's fee (an authorization moves its full amount); the chunk then owes the rest, and a chunk fully covered
-    // owes 0 and keeps its old authorization live.
+    // for the new job. Per part (City 20: the Cat's, the City's), a chunk's authorizations carry over when they pay that part's payee
+    // (the same Cat's wallet; JazzFeeFlow), last an hour past the open and add up to no more than the part's fee (an authorization
+    // moves its full amount); the part then owes the rest, and a part fully covered owes 0 and keeps its old authorization live.
     const chunks = feeChunks(job.count);
-    let old = null; const carry = new Map(), voids = [];
+    let old = null; const carry = new Map(), voids = []; // carry: `${chunk}:${to}` -> the old job's rows
     if (body.replaces != null) {
       if (!/^[0-9a-f]{32}$/.test(String(body.replaces))) return json({code: 'BAD_INPUT', error: 'replaces is the id of the job these mints replace.'}, 400);
       old = await db.prepare('SELECT id,nft,start_time,payer,status FROM njc_mint_jobs WHERE id=?').bind(body.replaces).first();
@@ -371,13 +395,19 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       if (old.status !== 'queued') return json({code: 'NOT_QUEUED', error: `The job to replace is ${old.status}; only a waiting job can be replaced.`}, 409);
       if (old.nft !== job.nft) return json({code: 'BAD_INPUT', error: 'A replacement mints the same collection as the job it replaces.'}, 400);
       const {results: parts} = await db.prepare(`SELECT part,value_micro,valid_before,pay_to FROM njc_mint_pay WHERE job=? AND status='authorized' ORDER BY part`).bind(old.id).all();
-      const byChunk = new Map();
+      const byPart = new Map();
       for (const p of parts) {
-        if (p.pay_to !== payTo) voids.push([p, 'it pays another Cat\'s wallet than the replacement']);
+        const to = p.pay_to === JAZZ_FEE_FLOW ? 'city' : p.pay_to === payTo ? 'cat' : null;
+        if (!to) voids.push([p, 'it pays another Cat\'s wallet than the replacement']);
         else if (p.valid_before < job.startTime + PAY_WINDOW_S) voids.push([p, 'it ends before an hour after the replacement\'s open']);
-        else byChunk.set(chunkOfPart(p.part), [...(byChunk.get(chunkOfPart(p.part)) || []), p]); }
-      for (const [c, rows] of byChunk) { const sum = rows.reduce((s, p) => s + Number(p.value_micro), 0);
-        if (!chunks[c] || sum > chunks[c].micro) voids.push(...rows.map(p => [p, 'it is more than that chunk of the replacement owes'])); else carry.set(c, rows); }
+        else { const key = chunkOfPart(p.part) + ':' + to; byPart.set(key, [...(byPart.get(key) || []), p]); } }
+      for (const [key, rows] of byPart) { const [c, to] = key.split(':'), sum = rows.reduce((s, p) => s + Number(p.value_micro), 0), share = to === 'city' ? CITY_PART_MICRO : CAT_PART_MICRO;
+        if (!chunks[Number(c)] || sum > chunks[Number(c)].wallets * share) voids.push(...rows.map(p => [p, `it is more than ${PART_NAME[to]} of that chunk of the replacement owes`]));
+        else carry.set(key, rows); }
+      // A chunk's authorizations share PART_SLOTS part numbers: one that would need more (carried plus new) starts over, signed fresh.
+      for (const c of chunks) { const keys = FEE_PARTS.map(([to]) => c.chunk + ':' + to), held = keys.flatMap(k => carry.get(k) || []);
+        const fresh = FEE_PARTS.filter(([to, share]) => c.wallets * share > (carry.get(c.chunk + ':' + to) || []).reduce((s, p) => s + Number(p.value_micro), 0)).length;
+        if (held.length + fresh > PART_SLOTS) for (const k of keys) { voids.push(...(carry.get(k) || []).map(p => [p, 'too many authorizations would carry into that chunk; it is signed fresh'])); carry.delete(k); } }
     }
     // One open, at most OPEN_CAP wallets across every waiting job (the official node's window holds about 500 sends): this job's
     // wallets on top of those already waiting for the same drop's open (the job it replaces not counted).
@@ -387,16 +417,16 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
     if (already + txs.length > OPEN_CAP) return json({code: 'OPEN_FULL', error: already >= OPEN_CAP
       ? `This drop's open is full: ${already} wallets are already waiting to mint it with New Jazz City (at most ${OPEN_CAP}).`
       : `This drop's open has room for ${OPEN_CAP - already} more wallets with New Jazz City (${already} of ${OPEN_CAP} are waiting); this job has ${txs.length}. Send ${OPEN_CAP - already} or fewer.`}, 409);
-    const all = chunks.map(c => { const carriedMicro = (carry.get(c.chunk) || []).reduce((s, p) => s + Number(p.value_micro), 0); return {...c, carriedMicro, owe: c.micro - carriedMicro}; });
-    const carriedMicro = all.reduce((s, c) => s + c.carriedMicro, 0), owed = all.filter(c => c.owe > 0);
+    const all = feeParts(chunks, {catWallet: payTo, carried: new Map([...carry].map(([k, rows]) => [k, rows.reduce((s, p) => s + Number(p.value_micro), 0)]))});
+    const carriedMicro = all.reduce((s, x) => s + x.carriedMicro, 0), owed = all.filter(x => x.owe > 0);
     let paid = [];
     if (owed.length) {
       const header = req.headers.get('x-payment');
-      const offer = paymentOffer({chunks: all, catWallet: payTo, startTime: job.startTime, now: now(), resource: url.origin + '/mint/jobs', carriedMicro, replaces: old?.id || null});
+      const offer = paymentOffer({parts: all, catWallet: payTo, startTime: job.startTime, now: now(), resource: url.origin + '/mint/jobs', carriedMicro, replaces: old?.id || null});
       if (!header) return json(offer, 402, {'payment-required': b64(offer)});
       const reserved = await db.prepare(`SELECT COALESCE(SUM(p.value_micro), 0) AS n FROM njc_mint_pay p JOIN njc_mint_jobs j ON j.id=p.job
         WHERE p.payer=? AND p.status='authorized' AND j.status='queued' AND j.id<>?`).bind(job.payer, old?.id || '').first();
-      try { paid = await checkAuthorizations(readPaymentHeader(header), {payer: job.payer, catWallet: payTo, chunks: owed, startTime: job.startTime, rpc, reservedMicro: Number(reserved?.n || 0)}); }
+      try { paid = await checkAuthorizations(readPaymentHeader(header), {payer: job.payer, owed, startTime: job.startTime, rpc, reservedMicro: Number(reserved?.n || 0)}); }
       catch (e) { const code = typeof e.code === 'string' ? e.code : 'MINT_UNAVAILABLE';
         return code === 'MINT_UNAVAILABLE' ? json({code, error: 'Could not check the payment right now. Try again in a moment.'}, 503) : json({...offer, code, error: e.message}, 402, {'payment-required': b64({...offer, error: e.message})}); }
       const used = await db.prepare(`SELECT job FROM njc_mint_pay WHERE payer=? AND nonce IN (${paid.map(() => '?').join(',')}) LIMIT 1`)
@@ -409,26 +439,32 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       const hit = await db.prepare(`SELECT t.sender FROM njc_mint_txs t JOIN njc_mint_jobs j ON j.id=t.job WHERE j.status='queued' AND t.status IN ('queued','resign_needed')
         AND t.job<>? AND t.sender IN (${part.map(() => '?').join(',')}) LIMIT 1`).bind(old?.id || '', ...part.map(t => t.sender)).first();
       if (hit) return json({code: 'DUPLICATE_SENDER', error: `The wallet ${hit.sender} is already waiting in another job.`}, 409); }
+    // Part numbers: per chunk, the carried authorizations first (the Cat's, then the City's), then one for each part still owed.
+    const moves = [], slotOf = new Map();
+    for (const c of chunks) { let k = 0;
+      for (const [to] of FEE_PARTS) for (const p of carry.get(c.chunk + ':' + to) || []) moves.push([p, c.chunk * PART_SLOTS + k++]);
+      for (const x of owed) if (x.chunk === c.chunk) slotOf.set(x.chunk + ':' + x.to, c.chunk * PART_SLOTS + k++); }
     const at = now(), stmts = [];
     if (old) {
       // The old job is never sent or settled: its rows are freed first (a re-signed mint may repeat an unchanged one, so its hash
       // is released too), its carried chunks move to the new job (never settled under the old one), the rest are void.
       stmts.push(db.prepare(`UPDATE njc_mint_jobs SET status='replaced', payment=?, note=?, updated_at=? WHERE id=?`).bind(carry.size ? 'moved to ' + id : 'void', 'replaced by ' + id, at, old.id),
         db.prepare(`UPDATE njc_mint_txs SET status='replaced', hash=hash || ':replaced' WHERE job=?`).bind(old.id),
-        ...[...carry].flatMap(([c, rows]) => rows.map((p, k) => db.prepare('UPDATE njc_mint_pay SET job=?, part=?, updated_at=? WHERE job=? AND part=?').bind(id, c * PART_SLOTS + k, at, old.id, p.part))),
+        ...moves.map(([p, part]) => db.prepare('UPDATE njc_mint_pay SET job=?, part=?, updated_at=? WHERE job=? AND part=?').bind(id, part, at, old.id, p.part)),
         ...voids.map(([p, why]) => db.prepare(`UPDATE njc_mint_pay SET status='void', error=?, updated_at=? WHERE job=? AND part=?`).bind(why, at, old.id, p.part)));
     }
     stmts.push(db.prepare(`INSERT INTO njc_mint_jobs(id,nft,start_time,end_time,cat,payer,pay_to,fee_micro,payment,price_wei,count,nfts,status,note,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,'authorized',?,?,?,'queued',?,?,?)`).bind(id, job.nft, job.startTime, job.endTime, job.cat, job.payer, payTo, job.count * MINT_FEE_MICRO, job.priceWei,
       job.count, job.nfts, old ? `replaces ${old.id}` : null, at, at), ...txInserts(db, id, txs),
       ...paid.map((p, k) => db.prepare(`INSERT INTO njc_mint_pay(job,part,payer,nonce,value_micro,pay_to,valid_before,auth,status,updated_at) VALUES(?,?,?,?,?,?,?,?,'authorized',?)`)
-        .bind(id, owed[k].chunk * PART_SLOTS + (carry.get(owed[k].chunk)?.length || 0), job.payer, String(p.authorization.nonce).toLowerCase(), owed[k].owe, payTo, Number(p.authorization.validBefore), JSON.stringify(p), at)));
+        .bind(id, slotOf.get(owed[k].chunk + ':' + owed[k].to), job.payer, String(p.authorization.nonce).toLowerCase(), owed[k].owe, owed[k].payTo, Number(p.authorization.validBefore), JSON.stringify(p), at)));
     // One transaction: a signed mint already stored in another job (its hash is unique) refuses the whole job, nothing half-written.
     try { await many(db, stmts); }
     catch (e) { if (/UNIQUE/i.test(String(e?.message))) return json({code: 'DUPLICATE_TX', error: 'One of these signed mints is already stored in another job. Sign it again.'}, 409); throw e; }
     return json({job: id, status: 'queued', mints: job.count, nfts: job.nfts, startTime: job.startTime, startsAt: inET(job.startTime), ...(old ? {replaces: old.id} : {}),
-      payment: {status: 'authorized', usdg: job.count * MINT_FEE_MICRO / 1e6, to: payTo, chunks: chunks.length, ...(carriedMicro ? {carriedUsdg: carriedMicro / 1e6} : {}),
-        settles: 'per chunk of up to 50 wallets, at the open. You pay only for mints we send; if we fail to send, you pay nothing.'},
+      payment: {status: 'authorized', usdg: job.count * MINT_FEE_MICRO / 1e6, to: payTo, chunks: chunks.length,
+        split: {cat: {to: payTo, usdg: job.count * CAT_PART_MICRO / 1e6}, city: {to: JAZZ_FEE_FLOW, usdg: job.count * CITY_PART_MICRO / 1e6}}, ...(carriedMicro ? {carriedUsdg: carriedMicro / 1e6} : {}),
+        settles: 'per chunk of up to 50 wallets, both parts together, at the open. You pay only for mints we send; if we fail to send, you pay nothing.'},
       check: `${url.origin}/mint/jobs/${id}`, cancel: {url: `${url.origin}/mint/jobs/${id}/cancel`, sign: cancelText(id), note: PARTIAL_CANCEL},
       note: 'Keep each wallet unused until the open: its mint is signed at nonce 0. Check the job now and then: if it says resign_needed, sign the mints again and send them with replaces set to this job.'}, 201);
   }
@@ -460,7 +496,7 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       // A job status (firing, sent, done, aborted), per-mint statuses with their fee reason (charge or waive), payment results per
       // chunk, and whether the payer goes on the refusal list (a fee that could not be collected).
       if (!/^[0-9a-f]{32}$/.test(String(b?.job)) || (b.status != null && !JOB_STATUS.has(b.status))) return json({error: 'job, and optionally status (firing, sent, done or aborted)'}, 400);
-      const rows = Array.isArray(b.txs) ? b.txs.slice(0, MAX_WALLETS) : [], pays = Array.isArray(b.payment) ? b.payment.slice(0, 10) : [];
+      const rows = Array.isArray(b.txs) ? b.txs.slice(0, MAX_WALLETS) : [], pays = Array.isArray(b.payment) ? b.payment.slice(0, MAX_PAY_ROWS) : [];
       if (rows.some(x => !/^0x[0-9a-f]{64}$/.test(String(x?.hash)) || !TX_STATUS.has(x?.status) || (x.fee != null && !/^(charge|waive):/.test(String(x.fee))))) return json({error: 'each tx is {hash, status, error?, block?, fee?: "charge: …" | "waive: …"}'}, 400);
       if (pays.some(x => !Number.isSafeInteger(x?.part) || !PAY_STATUS.has(x?.status) || (x.tx != null && !/^0x[0-9a-f]{64}$/i.test(String(x.tx))))) return json({error: 'each payment is {part, status: settled|failed|void|waived, tx?, error?, refuse?}'}, 400);
       // A job moves only along its own path, so a report can never revive a cancelled or replaced job: firing only from queued;
@@ -479,8 +515,10 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       const refuse = pays.find(x => x.refuse === true);
       if (refuse) stmts.push(db.prepare(`INSERT OR IGNORE INTO njc_mint_refused(payer,reason,job,at) SELECT payer, ?, ?, ? FROM njc_mint_jobs WHERE id=?`)
         .bind('an earlier job\'s fee from it could not be collected (' + String(refuse.error || 'refused').slice(0, 120) + ').', b.job, at, b.job));
+      // A part that failed beside one that settled (City 20: the Cat's settled, the City's not, or the other way) is 'partly collected'.
       if (pays.length) stmts.push(db.prepare(`UPDATE njc_mint_jobs SET payment=CASE
         WHEN NOT EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status<>'settled') THEN 'settled'
+        WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='failed') AND EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='settled') THEN 'partly collected'
         WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='failed') THEN 'not collected'
         WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='settled') THEN 'partly settled'
         WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='waived') THEN 'waived' ELSE 'void' END, updated_at=?2 WHERE id=?1`).bind(b.job, at));
@@ -520,14 +558,49 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
     const {results: fees} = await db.prepare(`SELECT substr(fee, 1, instr(fee, ':') - 1) AS kind, COUNT(*) AS n FROM njc_mint_txs WHERE job=? AND fee IS NOT NULL GROUP BY kind`).bind(m[1]).all();
     const {results: attention} = await db.prepare(`SELECT sender,status,error,fee FROM njc_mint_txs WHERE job=? AND (status IN ('resign_needed','skipped','failed','reverted') OR error IS NOT NULL OR fee LIKE 'waive:%') ORDER BY i LIMIT 500`).bind(m[1]).all();
     // One spelling for the buyer's page: a waiting job any of whose mints must be signed again is status resign_needed, with the reason.
+    const {results: payRows} = await db.prepare('SELECT pay_to, status, SUM(value_micro) AS micro FROM njc_mint_pay WHERE job=? GROUP BY pay_to, status').bind(m[1]).all();
+    const paidParts = {}; for (const r of payRows || []) { const to = partOfPayee(r.pay_to); (paidParts[to] ||= {to: r.pay_to})[r.status] = Number(r.micro) / 1e6; }
     const resign = j.status === 'queued' ? attention.filter(x => x.status === 'resign_needed') : [];
     const reason = resign.length ? `${resign.length} of ${j.count} mints need signing again: ${resign[0].error || 'the network moved since they were signed.'}` : null;
     // The status only: never a signed transaction or a payment signature, before or after the open.
     return json({job: j.id, nftContract: j.nft, startTime: j.start_time, startsAt: inET(j.start_time), cat: j.cat, mints: j.count, nfts: j.nfts,
-      status: resign.length ? 'resign_needed' : j.status, ...(reason ? {reason} : {}), payment: j.payment, ...(j.note ? {note: j.note} : {}),
+      status: resign.length ? 'resign_needed' : j.status, ...(reason ? {reason} : {}), payment: j.payment, ...(Object.keys(paidParts).length ? {feeParts: paidParts} : {}), ...(j.note ? {note: j.note} : {}),
       txs: Object.fromEntries(results.map(x => [x.status, Number(x.n)])), ...(fees.length ? {fee: Object.fromEntries(fees.map(x => [x.kind === 'charge' ? 'charged' : 'waived', Number(x.n)]))} : {}),
       ...(attention.length ? {attention: attention.map(x => ({wallet: x.sender, status: x.status, reason: x.error, ...(x.fee ? {fee: x.fee} : {})}))} : {}),
       ...(j.status === 'queued' ? {cancel: {sign: cancelText(j.id), until: j.start_time - CANCEL_CLOSES_S, note: PARTIAL_CANCEL}} : {})});
   }
   return json({error: 'Not found'}, 404);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Where the fee shows (City 20, KB 12-04). Settled parts only: an authorization not yet settled (or waived, void, failed) is
+// never pay. Tables made lazily (ensure) may not exist yet on a database that never took a job: that reads as none.
+const noTable = e => /no such table/i.test(String(e?.message || e));
+const usdgText = micro => (micro / 1e6).toFixed(2);
+
+/// The hired Cat's job pay from mint jobs, for its record: every settled authorization that paid this Cat's wallet (1.60 USDG a
+/// wallet minted), with its job and transaction. house: payer wallets that are the City's own (their jobs are listed apart, never
+/// as pay). db: D1.
+export async function mintJobPay(db, {cat, wallet, house = []}) {
+  let rows = [];
+  try { rows = (await db.prepare(`SELECT p.job, p.value_micro, p.tx, p.updated_at, j.nft, j.payer FROM njc_mint_pay p JOIN njc_mint_jobs j ON j.id=p.job
+    WHERE j.cat=? AND p.status='settled' AND p.pay_to=? ORDER BY p.updated_at, p.job, p.part`).bind(Number(cat), String(wallet).toLowerCase()).all()).results || []; }
+  catch (e) { if (!noTable(e)) throw e; }
+  const own = new Set(house.map(a => String(a).toLowerCase())), outside = rows.filter(r => !own.has(r.payer)), cz = rows.filter(r => own.has(r.payer));
+  const sum = rs => rs.reduce((s, r) => s + Number(r.value_micro), 0), view = rs => rs.slice(-50).map(r => ({job: r.job, nft: r.nft, pay: `${usdgText(Number(r.value_micro))} USDG`,
+    wallets: Math.round(Number(r.value_micro) / CAT_PART_MICRO), tx: r.tx || null, at: r.updated_at ? new Date(Number(r.updated_at)).toISOString() : null}));
+  return {kind: 'job pay', rule: `Hire a Cat to mint: ${usdgText(CAT_PART_MICRO)} USDG a wallet minted, paid into this Cat's own wallet when the mints are sent (the other ${usdgText(CITY_PART_MICRO)} goes to JazzFeeFlow)`,
+    jobs: new Set(outside.map(r => r.job)).size, wallets: Math.round(sum(outside) / CAT_PART_MICRO), usdg: usdgText(sum(outside)), payments: view(outside),
+    ...(cz.length ? {customerZero: {jobs: new Set(cz.map(r => r.job)).size, usdg: usdgText(sum(cz)), payments: view(cz), note: 'Jobs New Jazz City paid for itself: never counted as pay.'}} : {})};
+}
+
+/// The City's part of the mint fee, for the City's revenue read: every settled authorization to JazzFeeFlow. db: D1.
+export async function mintCityFees(db) {
+  let rows = [];
+  try { rows = (await db.prepare(`SELECT p.job, p.value_micro, p.tx, p.updated_at, j.cat FROM njc_mint_pay p JOIN njc_mint_jobs j ON j.id=p.job
+    WHERE p.status='settled' AND p.pay_to=? ORDER BY p.updated_at, p.job, p.part`).bind(JAZZ_FEE_FLOW).all()).results || []; }
+  catch (e) { if (!noTable(e)) throw e; }
+  const micro = rows.reduce((s, r) => s + Number(r.value_micro), 0);
+  return {micro, usdg: usdgText(micro), jobs: new Set(rows.map(r => r.job)).size, wallets: Math.round(micro / CITY_PART_MICRO),
+    payments: rows.slice(-50).map(r => ({job: r.job, cat: r.cat, usdg: usdgText(Number(r.value_micro)), tx: r.tx || null, at: r.updated_at ? new Date(Number(r.updated_at)).toISOString() : null}))};
 }

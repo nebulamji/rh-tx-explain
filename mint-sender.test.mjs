@@ -274,6 +274,10 @@ test('the fee per chunk: a chunk of up to 50 wallets is settled unless one of it
   assert.deepEqual(d.map(x => [x.part, x.chunk, x.settle]), [[0, 0, true], [10, 1, false], [20, 2, true], [21, 2, true]], 'a re-signed chunk\'s carried part and top-up go together');
   assert.match(d[1].reason, /1 of 50 mints in wallets 51-100 were the City's to send and weren't \(the send failed after the retry\)/);
   assert.deepEqual(chunkDecisions(fees, []), []);
+  // City 20: a chunk's two parts (the Cat's, the City's), and a re-signed chunk's carried parts and top-ups, all follow the chunk
+  const split = chunkDecisions(fees, [{part: 0}, {part: 1}, {part: 10}, {part: 11}, {part: 20}, {part: 21}, {part: 22}, {part: 23}]);
+  assert.deepEqual(split.map(x => [x.part, x.settle]), [[0, true], [1, true], [10, false], [11, false], [20, true], [21, true], [22, true], [23, true]]);
+  assert.equal(split[2].reason, split[3].reason, 'both parts waived for the same reason');
 });
 
 test('settlement: /verify then /settle at the City\'s facilitator for each stored authorization; never settles one that fails verify', async () => {
@@ -296,6 +300,14 @@ test('settlement: /verify then /settle at the City\'s facilitator for each store
   const down = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}], {fetcher: async () => { throw Error('fetch failed: insufficient sockets'); }});
   assert.equal(down[0].status, 'failed'); assert.equal(down[0].refuse, undefined, 'the facilitator unreachable: never the payer\'s fault');
   assert.deepEqual(await settlePayments('ab'.repeat(16), [], {fetcher}), []);
+  // City 20: the City's part settles to JazzFeeFlow (its authorization's to), the Cat's to the Cat's wallet; one failing (the payer's
+  // balance short after the first) is recorded and refuses the payer, the other stays settled
+  const FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e', seen = [];
+  const two = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}, {part: 1, authorization: {...VIEM_AUTH.authorization, to: FLOW, nonce: '0x' + 'ee'.repeat(32)}, signature: VIEM_AUTH.signature}],
+    {fetcher: async (url, init) => { const b = JSON.parse(init.body); seen.push([url.slice(-6), b.paymentRequirements.payTo]);
+      return url.endsWith('/verify') ? Response.json(b.paymentRequirements.payTo === FLOW ? {isValid: false, invalidReason: 'insufficient_funds'} : {isValid: true}) : Response.json({success: true, transaction: '0x' + '7b'.repeat(32)}); }});
+  assert.deepEqual(two, [{part: 0, status: 'settled', tx: '0x' + '7b'.repeat(32)}, {part: 1, status: 'failed', error: 'verify: insufficient_funds', refuse: true}]);
+  assert.deepEqual(seen, [['verify', VIEM_AUTH.authorization.to], ['settle', VIEM_AUTH.authorization.to], ['verify', FLOW]]);
   // over the facilitator's 100 USDG ceiling: not sent to it (it answers amount_over_limit), recorded for the direct path
   const n = calls.length, big = await settlePayments('ab'.repeat(16), [{part: 0, authorization: {...VIEM_AUTH.authorization, value: '1000000000'}, signature: VIEM_AUTH.signature}], {fetcher});
   assert.equal(big[0].status, 'failed'); assert.match(big[0].error, /100 USDG ceiling/); assert.equal(calls.length, n);
