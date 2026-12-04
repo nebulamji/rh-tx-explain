@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 // Mint sender (KB 12-04, "hire a Cat to mint"). The buyer's browser signed one SeaDrop mintPublic per fresh wallet and the
-// worker stored the signed transactions (mint-queue.mjs). This polls the worker for jobs opening within a minute, checks each
-// stage again on chain (start, price, fee recipient, one simulated mint at the start; wallets still at nonce 0 and funded),
-// syncs to the chain's clock, and fires every signed mint the moment the stage opens: JSON-RPC batches of 100 on five kept-open
-// connections, a refused (429) batch retried once after 150 ms. Then it reads the receipts and reports minted or reverted to the
-// worker. It never holds a key: it only ever has signed transactions.
+// worker stored the signed transactions (mint-queue.mjs). This polls the worker for jobs opening within a minute and, for each:
+//   - about a minute before: every wallet's nonce and balance and every signed mint simulated at the start; a wallet whose
+//     nonce is used, or whose mint would revert, is dropped with its reason;
+//   - 10 s before: writes the mint-open lock (/srv/njc/run/mint-open.lock, until 20 s after the open), so the box's other
+//     RPC-heavy timers stay off the official node;
+//   - about 8 s before: the stage again (start, price, fee recipient, one simulated mint); a moved stage aborts the job;
+//   - at the open, by the chain's clock: every signed mint, JSON-RPC batches of 100 on five kept-open connections, a refused
+//     (429) batch retried once after 150 ms;
+//   - then, only if every one of the job's mints was accepted by the node, settles the buyer's USDG payment authorization
+//     through the City's facilitator (fewer: "partial, fee waived"); reads the receipts and reports minted or reverted.
+// It never holds a key: it only ever has signed transactions and signed payment authorizations.
 //
 // It runs on the box as /srv/njc/jobs/wire/mint-sender.mjs, a launcher that imports this file from the worker checkout.
 // Usage:
@@ -15,16 +21,17 @@
 //   NJC_WORKER_URL      default https://njc-tx-explain.departmentofjazz.workers.dev
 //   RH_RPC              default https://rpc.mainnet.chain.robinhood.com
 //   MINT_SENDER_LOG     default /srv/njc/state/mint-sender.jsonl (every send, hash and error)
+//   MINT_OPEN_LOCK      default /srv/njc/run/mint-open.lock
 // No systemd unit or timer: run by hand until KB says otherwise.
 import https from 'node:https';
-import {readFileSync, appendFileSync} from 'node:fs';
-import {fireAll, pollReceipts, waitForStart, checkBeforeFire, sweep, simulate, noSend} from '../mint-sender.mjs';
+import {readFileSync, appendFileSync, writeFileSync, renameSync, unlinkSync} from 'node:fs';
+import {fireAll, pollReceipts, waitForStart, checkBeforeFire, checkWallets, prefireDecisions, feeDecision, settlePayments, simulate, noSend, writeLock, clearLock, MINT_OPEN_LOCK} from '../mint-sender.mjs';
 import {decodeMintTx} from '../mint-queue.mjs';
 import {readDrop, dropRefusal, inET, ethText} from '../mint-plan.mjs';
 
 const RPC = new URL(process.env.RH_RPC || 'https://rpc.mainnet.chain.robinhood.com');
 const WORKER = process.env.NJC_WORKER_URL || 'https://njc-tx-explain.departmentofjazz.workers.dev';
-const LOG = process.env.MINT_SENDER_LOG || '/srv/njc/state/mint-sender.jsonl';
+const LOG = process.env.MINT_SENDER_LOG || '/srv/njc/state/mint-sender.jsonl', LOCK = process.env.MINT_OPEN_LOCK || MINT_OPEN_LOCK;
 // The official node refuses requests without a browser-like User-Agent.
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const args = process.argv.slice(2), DRY = args.includes('--dry'), ONCE = args.includes('--once');
@@ -70,53 +77,74 @@ async function dry(job) {
   const r = await readDrop(job.nftContract, {rpc, probe: txs[0].from});
   const no = dropRefusal(r, 1);
   const time = r.drop && r.now < r.drop.startTime ? r.drop.startTime : null;
-  const sims = await simulate(txs, {call, time});
+  const sims = await simulate(txs, {call, time}), verdicts = await checkWallets(txs, {rpc, call, time});
   console.log(JSON.stringify({dry: true, sent: 0, nftContract: job.nftContract, startTime: job.startTime, startsAt: inET(job.startTime),
     stage: r.drop ? {mintPriceEth: ethText(r.drop.mintPrice), startTime: r.drop.startTime, open: r.now >= r.drop.startTime, maxPerWallet: r.drop.maxPerWallet} : null,
     refusal: no, simulatedAt: time ? 'the stage start (block-time override)' : 'now',
     txs: txs.map((t, i) => ({from: t.from, hash: t.hash, chainId: Number(t.chainId), nonce: Number(t.nonce), to: t.to, valueWei: t.value.toString(),
-      gas: t.gas.toString(), maxFeePerGas: t.maxFeePerGas.toString(), simulation: sims[i].ok ? 'ok' : (sims[i].unknown ? 'refused by the node: ' : 'reverts: ') + sims[i].reason}))}, null, 2));
+      gas: t.gas.toString(), maxFeePerGas: t.maxFeePerGas.toString(), simulation: sims[i].ok ? 'ok' : (sims[i].unknown ? 'refused by the node: ' : 'reverts: ') + sims[i].reason,
+      wallet: verdicts.get(t.hash).kind, ...(verdicts.get(t.hash).reason ? {reason: verdicts.get(t.hash).reason} : {}),
+      prefire: prefireDecisions(new Map([[t.hash, verdicts.get(t.hash)]])).get(t.hash)?.skip ? 'dropped' : 'sent'}))}, null, 2));
 }
 
 // One open: every due job with the same start fires together, so the batches share the window instead of racing each other.
 async function runGroup(startTime, jobs) {
-  // About a minute before: each wallet's nonce and balance, so the seconds before the open stay quiet.
-  const flags = new Map();
-  for (const job of jobs) { try { for (const [h, f] of await sweep(job.txs.map(t => decodeMintTx(t.raw)), {rpc})) flags.set(h, f); } catch {} }
+  // About a minute before: the pre-fire simulation. Every wallet's nonce and balance and every signed mint simulated at the
+  // start; a used nonce or a reverting mint is dropped with its reason now, while the seconds before the open stay quiet.
+  const drop = new Map();
+  for (const job of jobs) {
+    job.txs = job.txs.filter(t => t.status !== 'skipped'); // wallets the re-simulation already found used
+    try { const txs = job.txs.map(t => decodeMintTx(t.raw)), decisions = prefireDecisions(await checkWallets(txs, {rpc, call, time: startTime}));
+      for (const [h, d] of decisions) drop.set(h, d);
+      log({job: job.id, prefire: txs.length, dropped: [...decisions.values()].filter(d => d.skip).length}); }
+    catch (e) { log({job: job.id, prefire: 'could not run', why: e.message}); }
+  }
+  // 10 s before: the lock, so the box's other RPC-heavy timers stay off the official node until 20 s after the open.
+  const lock = {until: startTime * 1000 + 20_000, startTime};
+  await sleep(startTime * 1000 - 10_000 - Date.now());
+  try { writeLock(LOCK, lock, {writeFile: writeFileSync, rename: renameSync}); } catch (e) { log({lock: 'not written', why: e.message}); }
   // About 8 s before: the stage again (start, price, fee recipient, one simulated mint), retried until 3 s before if reads fail.
   await sleep(startTime * 1000 - 8000 - Date.now());
   const live = [];
   for (const job of jobs) {
     const pf = await checkBeforeFire(job, {rpc, call, until: startTime * 1000 - 3000});
-    if (pf.abort) { log({job: job.id, aborted: pf.abort}); await report({job: job.id, status: 'aborted', note: pf.abort}); continue; }
+    if (pf.abort) { log({job: job.id, aborted: pf.abort}); await report({job: job.id, status: 'aborted', note: pf.abort, payment: (job.payment || []).map(p => ({part: p.part, status: 'void'}))}); continue; }
     log({job: job.id, recheck: pf.rechecked ? 'ok' : 'could not read the chain; firing the mints checked when stored', ...(pf.why && !pf.rechecked ? {why: pf.why} : {}), ...(pf.warning ? {warning: pf.warning} : {}),
-      txs: pf.txs.length, skipped: pf.txs.filter(t => flags.get(t.hash)?.skip).length, unfunded: pf.txs.filter(t => flags.get(t.hash) && !flags.get(t.hash).skip).length, startsAt: inET(startTime)});
+      txs: pf.txs.length, dropped: pf.txs.filter(t => drop.get(t.hash)?.skip).length, startsAt: inET(startTime)});
     live.push({job, pf});
   }
-  if (!live.length) return;
-  for (const {job, pf} of live) await report({job: job.id, status: 'firing', ...(pf.warning ? {note: pf.warning} : {})});
-  const sends = live.flatMap(({job, pf}) => pf.txs.map((t, i) => ({job: job.id, raw: job.txs[i].raw, hash: t.hash, skip: flags.get(t.hash)?.skip ? flags.get(t.hash).note : null})));
-  const go = sends.filter(s => !s.skip);
-  // The chain's clock; if it cannot be read at all, fire 2 s after the start by the box's clock (never earlier).
-  const sync = await waitForStart({startTime, latest, warm}).catch(async e => { log({startTime, clock: e.message, fallback: 'box clock + 2 s'});
-    await sleep(startTime * 1000 + 2000 - Date.now()); return {fireAt: startTime * 1000 + 2000, offsetMs: null}; });
-  const fired = await fireAll(go.map(s => s.raw), {post});
-  log({startTime, fired: go.length, ok: fired.filter(f => f.sent).length, offsetMs: sync.offsetMs, lateMs: Date.now() - sync.fireAt});
-  fired.forEach((f, i) => log({job: go[i].job, hash: f.hash, sent: f.sent, ...(f.error ? {error: f.error} : {})}));
-  const byHash = new Map(fired.map(f => [f.hash, f]));
-  for (const {job} of live) {
-    const mine = sends.filter(s => s.job === job.id);
-    await report({job: job.id, status: 'sent', txs: mine.map(s => s.skip ? {hash: s.hash, status: 'skipped', error: s.skip}
-      : byHash.get(s.hash).sent ? {hash: s.hash, status: 'sent'} : {hash: s.hash, status: 'failed', error: byHash.get(s.hash).error})});
+  if (live.length) {
+    for (const {job, pf} of live) await report({job: job.id, status: 'firing', ...(pf.warning ? {note: pf.warning} : {})});
+    const sends = live.flatMap(({job, pf}) => pf.txs.map((t, i) => ({job: job.id, raw: job.txs[i].raw, hash: t.hash, drop: drop.get(t.hash)?.skip ? drop.get(t.hash) : null})));
+    const go = sends.filter(s => !s.drop);
+    // The chain's clock; if it cannot be read at all, fire 2 s after the start by the box's clock (never earlier).
+    const sync = await waitForStart({startTime, latest, warm}).catch(async e => { log({startTime, clock: e.message, fallback: 'box clock + 2 s'});
+      await sleep(startTime * 1000 + 2000 - Date.now()); return {fireAt: startTime * 1000 + 2000, offsetMs: null}; });
+    const fired = await fireAll(go.map(s => s.raw), {post});
+    log({startTime, fired: go.length, ok: fired.filter(f => f.sent).length, offsetMs: sync.offsetMs, lateMs: Date.now() - sync.fireAt});
+    fired.forEach((f, i) => log({job: go[i].job, hash: f.hash, sent: f.sent, ...(f.error ? {error: f.error} : {})}));
+    const byHash = new Map(fired.map(f => [f.hash, f]));
+    for (const {job} of live) {
+      const mine = sends.filter(s => s.job === job.id), accepted = mine.filter(s => byHash.get(s.hash)?.sent).length;
+      // Pay on fire: settled only if every one of the job's mints was accepted by the node (feeDecision); otherwise waived.
+      const fee = feeDecision({count: job.count ?? mine.length, accepted, payment: job.payment || []});
+      const payment = fee.settle ? await settlePayments(job.id, job.payment) : (job.payment || []).map(p => ({part: p.part, status: fee.status, error: fee.reason}));
+      log({job: job.id, payment});
+      await report({job: job.id, status: 'sent', payment, txs: mine.map(s => s.drop ? {hash: s.hash, status: s.drop.status, error: s.drop.reason}
+        : byHash.get(s.hash).sent ? {hash: s.hash, status: 'sent'} : {hash: s.hash, status: 'failed', error: byHash.get(s.hash).error})});
+    }
+    const receipts = await pollReceipts(fired.filter(f => f.sent).map(f => f.hash), {post});
+    for (const {job} of live) {
+      const mine = sends.filter(s => s.job === job.id && receipts.has(s.hash)), rows = mine.map(s => ({hash: s.hash, ...receipts.get(s.hash)}));
+      const n = k => rows.filter(x => x.status === k).length;
+      log({job: job.id, minted: n('minted'), reverted: n('reverted'), pending: n('pending')});
+      await report({job: job.id, status: 'done', note: `${n('minted')} minted, ${n('reverted')} reverted, ${n('pending')} pending`,
+        txs: rows.map(x => ({hash: x.hash, status: x.status, ...(x.block ? {block: x.block} : {})}))});
+    }
   }
-  const receipts = await pollReceipts(fired.filter(f => f.sent).map(f => f.hash), {post});
-  for (const {job} of live) {
-    const mine = sends.filter(s => s.job === job.id && receipts.has(s.hash)), rows = mine.map(s => ({hash: s.hash, ...receipts.get(s.hash)}));
-    const n = k => rows.filter(x => x.status === k).length;
-    log({job: job.id, minted: n('minted'), reverted: n('reverted'), pending: n('pending')});
-    await report({job: job.id, status: 'done', note: `${n('minted')} minted, ${n('reverted')} reverted, ${n('pending')} pending`,
-      txs: rows.map(x => ({hash: x.hash, status: x.status, ...(x.block ? {block: x.block} : {})}))});
-  }
+  // The lock lasts until 20 s after the open, then goes (only if it is still this open's lock).
+  await sleep(lock.until - Date.now());
+  clearLock(LOCK, lock, {readFile: readFileSync, unlink: unlinkSync});
 }
 
 if (jobFile) {

@@ -1,6 +1,7 @@
-// The box mint sender's core (KB 12-04, "hire a Cat to mint"); the command is /srv/njc/jobs/wire/mint-sender.mjs. Everything
-// here runs over an injected transport, so the batching, the 429 retry, the clock sync and the receipt reads are tested with a
-// fake RPC (mint-sender.test.mjs). Not imported by the worker.
+// The box mint sender's core (KB 12-04, "hire a Cat to mint"); the commands are scripts/mint-sender.mjs (at the open) and
+// scripts/mint-resim.mjs (every few minutes before it). Everything here runs over an injected transport, so the batching, the
+// 429 retry, the clock sync, the wallet checks, the settlement and the receipt reads are tested with a fake RPC
+// (mint-sender.test.mjs). Not imported by the worker.
 //
 // Measured from the box against the official RPC (12-04): five parallel JSON-RPC batches of 100 eth_sendRawTransaction each,
 // 500 sends, took 373 ms; more requests in the same window are refused with 429. So the sender fires batches of 100 on kept-open
@@ -8,7 +9,7 @@
 // second before the open so the window is spent on the mints.
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {decodeMintTx, readMintPublic, mintTxProblem} from './mint-queue.mjs';
+import {decodeMintTx, readMintPublic, mintTxProblem, settlementRequest, MINT_FEE_MICRO, FACILITATOR_CEILING_MICRO} from './mint-queue.mjs';
 import {readDrop, dropRefusal, inET} from './mint-plan.mjs';
 
 export const BATCH = 100, RETRY_429_MS = 150;
@@ -145,17 +146,128 @@ export async function checkBeforeFire(job, {rpc, call, until, now = Date.now, sl
   try { return {txs: job.txs.map(t => decodeMintTx(t.raw)), rechecked: false, why}; } catch (e) { return {abort: 'a signed transaction no longer decodes: ' + e.message}; }
 }
 
-/// Each wallet's nonce and balance, read when the job is fetched (about a minute before the open), so the seconds before it stay
-/// quiet. A wallet whose nonce is no longer 0 can never land its mint and is skipped; an unfunded one is only flagged (it may be
-/// funded before the open, and the node refuses it at no cost if not). Batches of 50 wallets, 100 calls, the size measured on
-/// the official node. A failed read leaves those wallets unflagged. Returns Map hash -> {skip, note}.
-export async function sweep(txs, {rpc, size = 50}) {
-  const flags = new Map();
+/// Each wallet as it stands: its nonce on chain (eth_call ignores nonces, so it is read on its own), its balance, and its signed
+/// mint simulated with its own gas limit from its own wallet (a balance override, and the block time set to the stage start
+/// when it hasn't opened). Batches of 50 wallets (100 calls) and 100 simulations a request, the sizes measured on the official
+/// node. A failed read leaves those wallets 'unknown'. Returns Map hash -> {kind, reason}, kind one of:
+///   ok, used (nonce no longer 0: it can never land), unfunded (needs ETH), gas (signed with too little gas for now),
+///   revert (the mint itself would revert), unknown (the node gave no verdict).
+export async function checkWallets(txs, {rpc, call, time, size = 50}) {
+  const out = new Map(txs.map(t => [t.hash, {kind: 'unknown', reason: 'not read'}]));
   for (const part of chunk(txs, size)) {
     let got; try { got = await rpc(part.flatMap(t => [['eth_getTransactionCount', [t.from, 'latest']], ['eth_getBalance', [t.from, 'latest']]])); } catch { continue; }
-    part.forEach((t, k) => { const nonce = got[2 * k], bal = got[2 * k + 1];
-      if (nonce != null && BigInt(nonce) !== 0n) flags.set(t.hash, {skip: true, note: 'the wallet already used its nonce 0'});
-      else if (bal != null && BigInt(bal) < t.value + t.gas * t.maxFeePerGas) flags.set(t.hash, {skip: false, note: 'the wallet was not funded a minute before the open'}); });
+    part.forEach((t, k) => { const nonce = got[2 * k], bal = got[2 * k + 1], need = t.value + t.gas * t.maxFeePerGas;
+      if (nonce != null && BigInt(nonce) !== 0n) out.set(t.hash, {kind: 'used', reason: 'This wallet already sent another transaction, so its signed mint can never land. Use a fresh wallet.'});
+      else if (bal != null && BigInt(bal) < need) out.set(t.hash, {kind: 'unfunded', reason: `Not funded yet: it needs ${Number(need) / 1e18} ETH (the mint price plus its gas cap) before the open.`, needWei: need.toString()});
+      else if (nonce != null && bal != null) out.set(t.hash, {kind: 'ok'}); });
   }
-  return flags;
+  const sims = await simulate(txs, {call, time}).catch(() => []);
+  sims.forEach((r, i) => { const t = txs[i], was = out.get(t.hash);
+    if (was.kind === 'used') return;
+    const v = r.ok ? null : /intrinsic gas too low/i.test(r.reason || '') ? {kind: 'gas', reason: 'Signed with too little gas for the network\'s current data cost. Plan again and sign this mint again with the new gas limit.'}
+      : r.unknown ? {kind: 'unknown', reason: r.reason} : {kind: 'revert', reason: plainRevert(r.reason)};
+    if (v) out.set(t.hash, v.kind === 'unknown' && was.kind !== 'unknown' ? was : v); });
+  return out;
+}
+const plainRevert = reason => /IncorrectPayment/.test(reason) ? 'The mint price changed. Plan again and sign this mint again at the new price.'
+  : /MaxMintedPerWallet/.test(reason) ? 'This wallet can\'t mint that many: it already minted here or the per-wallet limit dropped. Use a fresh wallet or a smaller quantity.'
+  : /MaxSupply|MaxTokenSupplyForStage/.test(reason) ? 'The collection would be minted out before this mint.'
+  : /FeeRecipient/.test(reason) ? 'The drop changed its allowed fee recipients. Plan again and sign this mint again.'
+  : /NotActive/.test(reason) ? 'The stage is not open at its start time any more (the drop changed). Plan again.'
+  : 'The mint would revert: ' + String(reason).slice(0, 120);
+
+/// The pre-fire decision, made when the job is fetched (about a minute before the open): wallets whose mint can never land
+/// (nonce used) or would revert and spend gas are dropped, with the reason; a mint the node would refuse for gas, or a wallet
+/// not funded yet, is still sent (a refusal costs nothing, and the gas or the funding may change before the open).
+/// Returns Map hash -> {skip, status?, reason}.
+export function prefireDecisions(verdicts) {
+  const out = new Map();
+  for (const [h, v] of verdicts) {
+    if (v.kind === 'used') out.set(h, {skip: true, status: 'skipped', reason: v.reason});
+    else if (v.kind === 'revert') out.set(h, {skip: true, status: 'failed', reason: 'Not sent: ' + v.reason});
+    else if (v.kind === 'gas' || v.kind === 'unfunded') out.set(h, {skip: false, reason: v.reason});
+  }
+  return out;
+}
+
+/// The re-simulation's updates for one queued job: resign_needed (with the plain reason) for a mint that would revert or was
+/// signed with too little gas; queued again once it passes; skipped for a wallet whose nonce is used; a wallet not funded yet
+/// stays queued with that note. A wallet the node gave no verdict on is left as it is.
+/// job: {nftContract, startTime, txs: [{raw, hash, status}]}; returns [{hash, status, error}] for the worker's report.
+export async function resimulate(job, {rpc, call, now = Date.now}) {
+  const live = job.txs.filter(t => t.status !== 'skipped').map(t => { try { return decodeMintTx(t.raw); } catch { return null; } }).filter(Boolean);
+  if (!live.length) return [];
+  const time = Math.floor(now() / 1000) < job.startTime ? job.startTime : null;
+  const verdicts = await checkWallets(live, {rpc, call, time});
+  const updates = [];
+  for (const t of live) { const v = verdicts.get(t.hash);
+    if (v.kind === 'unknown') continue;
+    updates.push(v.kind === 'used' ? {hash: t.hash, status: 'skipped', error: v.reason} : v.kind === 'gas' || v.kind === 'revert' ? {hash: t.hash, status: 'resign_needed', error: v.reason}
+      : {hash: t.hash, status: 'queued', error: v.kind === 'unfunded' ? v.reason : null}); }
+  return updates;
+}
+
+/// Pay on fire (KB 12-04): the fee is 2 USDG per mint the node accepted at the open; a mint refused before inclusion (stale gas,
+/// a nonce already used because the buyer swept or cancelled) counts as not sent. A USDG authorization moves exactly the amount
+/// signed (EIP-3009 has no partial settle), so the job's authorizations are settled only when every one of its `count` mints
+/// was accepted and they add up to exactly count × 2 USDG. Otherwise nothing is settled: "partial, fee waived" in v1, "void"
+/// when nothing went out. Charging for part of a job is a later decision.
+export function feeDecision({count, accepted, payment = []}) {
+  const authorized = payment.reduce((s, p) => s + BigInt(p.authorization?.value ?? p.valueMicro ?? 0), 0n), due = BigInt(count) * BigInt(MINT_FEE_MICRO);
+  if (!payment.length) return {settle: false, status: 'void', reason: 'no payment stored'};
+  if (accepted === 0) return {settle: false, status: 'void', reason: 'no mint was sent, so nothing is charged'};
+  if (accepted < count) return {settle: false, status: 'waived', reason: `partial, fee waived: ${accepted} of ${count} mints were sent`};
+  if (authorized !== due) return {settle: false, status: 'waived', reason: `fee waived: ${Number(authorized) / 1e6} USDG authorized for ${count} mints (${Number(due) / 1e6} USDG due); an authorization can only move its full amount`};
+  return {settle: true};
+}
+
+/// Settles a job's stored payment authorizations through the City's facilitator, the same /verify then /settle the worker's
+/// x402Charge makes. Call it only when feeDecision says settle. An authorization over the facilitator's 100 USDG ceiling is not
+/// sent to it (it would be refused); it is recorded as needing the direct path. fetcher(url, init) -> Response.
+/// Returns [{part, status: settled|failed, tx?, error?}].
+export async function settlePayments(job, payment, {fetcher = fetch, timeoutMs = 15000} = {}) {
+  const out = [];
+  for (const p of payment || []) {
+    if (BigInt(p.authorization.value) > BigInt(FACILITATOR_CEILING_MICRO)) {
+      out.push({part: p.part, status: 'failed', error: `over the facilitator's ${FACILITATOR_CEILING_MICRO / 1e6} USDG ceiling: only the direct transferWithAuthorization path (a funded relayer, not wired) can settle it`}); continue; }
+    const req = settlementRequest(p, {job});
+    const call = (url) => fetcher(url, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(req.body), redirect: 'manual', signal: AbortSignal.timeout(timeoutMs)})
+      .then(r => r.json()).catch(e => ({error: String(e?.message || e)}));
+    const v = await call(req.verify);
+    if (v?.isValid !== true) { out.push({part: p.part, status: 'failed', error: 'verify: ' + String(v?.invalidReason || v?.error || 'not valid').slice(0, 160)}); continue; }
+    const st = await call(req.settle);
+    out.push(st?.success === true && /^0x[0-9a-f]{64}$/i.test(st.transaction || '') ? {part: p.part, status: 'settled', tx: st.transaction}
+      : {part: p.part, status: 'failed', error: 'settle: ' + String(st?.errorReason || st?.error || 'not settled').slice(0, 160)});
+  }
+  return out;
+}
+
+// The mint-open lock: from 10 s before an open to 20 s after it, the box's other RPC-heavy timers stay off the official node so
+// its request window is spent on the mints. The lock holds {until}; a lock past its until is ignored, so a sender that dies
+// can't freeze the box's timers. Written to a temp file then renamed, so a timer never reads half a lock.
+export const MINT_OPEN_LOCK = '/srv/njc/run/mint-open.lock';
+export function lockActive(path, {readFile, now = Date.now}) { try { return JSON.parse(readFile(path, 'utf8')).until > now(); } catch { return false; } }
+export function writeLock(path, {until, startTime}, {writeFile, rename}) { const tmp = path + '.' + process.pid + '.tmp'; writeFile(tmp, JSON.stringify({until, startTime, pid: process.pid})); rename(tmp, path); }
+export function clearLock(path, {until}, {readFile, unlink}) { try { if (JSON.parse(readFile(path, 'utf8')).until === until) unlink(path); } catch {} }
+
+// The guard the box's RPC-heavy timer scripts carry at their top (scripts/mint-lock-guard.mjs installs it): run as a timer's
+// own script with a live mint-open lock, it exits quietly without touching the RPC; an expired or unreadable lock is ignored.
+// It acts only when its file is the script being run (Node's main module, Python's __main__), never when another module or a
+// test imports it. MINT_OPEN_LOCK moves the lock (tests). One per language; the mark makes installing idempotent.
+export const LOCK_GUARD_MARK = 'mint-open lock (mint sender, 12-04)';
+export const LOCK_GUARDS = {
+  js: `try { const {readFileSync: mlr, realpathSync: mlp} = await import('node:fs'), {pathToFileURL: mlu} = await import('node:url'); if (mlu(mlp(process.argv[1])).href === import.meta.url && JSON.parse(mlr(process.env.MINT_OPEN_LOCK || '${MINT_OPEN_LOCK}', 'utf8')).until > Date.now()) process.exit(0); } catch {} // ${LOCK_GUARD_MARK}: a mint open is firing, stay off the RPC`,
+  py: [`# ${LOCK_GUARD_MARK}: a mint open is firing, stay off the RPC`, 'try:', '    import json as _mlj, os as _mlo, time as _mlt',
+    `    if __name__ == "__main__" and _mlj.load(open(_mlo.environ.get("MINT_OPEN_LOCK", "${MINT_OPEN_LOCK}")))["until"] > _mlt.time() * 1000: raise SystemExit(0)`,
+    'except (OSError, ValueError, KeyError, TypeError): pass'].join('\n'),
+  sh: `/usr/bin/node -e 'try{process.exit(JSON.parse(require("fs").readFileSync(process.env.MINT_OPEN_LOCK||"${MINT_OPEN_LOCK}","utf8")).until>Date.now()?0:1)}catch{process.exit(1)}' 2>/dev/null && exit 0 # ${LOCK_GUARD_MARK}: a mint open is firing, stay off the RPC`,
+};
+/// The script `src` with the guard for `lang` (js, py, sh) put after its shebang (and Python's encoding or __future__ lines), or
+/// null when it already has one.
+export function withGuard(src, lang) {
+  if (src.includes(LOCK_GUARD_MARK)) return null;
+  const lines = src.split('\n'); let at = 0;
+  if (lines[0]?.startsWith('#!')) at = 1;
+  if (lang === 'py') while (at < lines.length && /^#.*coding[:=]|^from __future__ import/.test(lines[at])) at++;
+  return [...lines.slice(0, at), LOCK_GUARDS[lang], ...lines.slice(at)].join('\n');
 }

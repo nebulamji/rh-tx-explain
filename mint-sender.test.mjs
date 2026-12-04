@@ -5,9 +5,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, sweep, simulate, txHash, revertReason} from './mint-sender.mjs';
+import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, feeDecision, settlePayments, simulate, txHash, revertReason,
+  lockActive, writeLock, clearLock, withGuard, LOCK_GUARDS, LOCK_GUARD_MARK} from './mint-sender.mjs';
+import {mkdtempSync, writeFileSync, readFileSync, renameSync, unlinkSync, existsSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {USDG_CHECKSUM} from './mint-queue.mjs';
 import {decodeMintTx} from './mint-queue.mjs';
-import {fakeChain, signTx, key, addressOf, NFT, START, PRICE} from './mint-fixture.mjs';
+import {fakeChain, signTx, key, addressOf, NFT, START, PRICE, VIEM_AUTH} from './mint-fixture.mjs';
 
 const fakeRaws = n => Array.from({length: n}, (_, i) => '0x02' + i.toString(16).padStart(6, '0'));
 // A fake node: answers each eth_sendRawTransaction with its hash; `plan` can make a request answer 429 or an error.
@@ -135,17 +141,137 @@ test('a failed read near the open is retried, and if the chain never answers in 
   assert.match((await checkBeforeFire(job, {rpc: moved.rpc, call: callOf(moved), until: 3000, now: () => 0, sleep: async () => {}})).abort, /start moved/);
 });
 
-test('sweep: a wallet past nonce 0 is skipped, an unfunded one only flagged; 50 wallets (100 calls) a request', async () => {
+// A chain where wallet i of preJob() is set up by `who`: ok, used nonce, unfunded, too little gas, or a reverting mint.
+function walletsChain(who) {
   const {ks, raws} = preJob(), txs = raws.map(decodeMintTx), need = txs[0].value + txs[0].gas * txs[0].maxFeePerGas;
-  const c = fakeChain({nonces: {[addressOf(ks[1])]: 1}, balances: {[addressOf(ks[0])]: need, [addressOf(ks[1])]: need, [addressOf(ks[2])]: 1n}});
-  const flags = await sweep(txs, {rpc: c.rpc});
-  assert.equal(flags.has(txs[0].hash), false);
-  assert.deepEqual(flags.get(txs[1].hash), {skip: true, note: 'the wallet already used its nonce 0'});
-  assert.equal(flags.get(txs[2].hash).skip, false);
-  const sizes = []; const many = Array.from({length: 120}, () => txs[0]);
-  await sweep(many, {rpc: async calls => { sizes.push(calls.length); return calls.map(() => '0x0'); }});
+  const c = fakeChain({balances: Object.fromEntries(ks.map((k, i) => [addressOf(k), who[i] === 'unfunded' ? 1n : need])), nonces: Object.fromEntries(ks.map((k, i) => [addressOf(k), who[i] === 'used' ? 1 : 0]))});
+  const call = async batch => batch.map(x => { const i = txs.findIndex(t => t.from === x.params[0].from);
+    if (who[i] === 'gas') return {jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'err: intrinsic gas too low (supplied gas 172494)'}};
+    if (who[i] === 'revert') return {jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0x0d35e921'}};
+    if (who[i] === 'down') return {jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'rate limited'}};
+    return {jsonrpc: '2.0', id: x.id, result: '0x'}; });
+  return {c, txs, call};
+}
+
+test('wallet checks: a used nonce, an unfunded wallet, too little gas and a reverting mint each get a plain reason; 100 calls a request', async () => {
+  const {c, txs, call} = walletsChain(['used', 'gas', 'revert']);
+  const v = await checkWallets(txs, {rpc: c.rpc, call, time: START});
+  assert.equal(v.get(txs[0].hash).kind, 'used'); assert.match(v.get(txs[0].hash).reason, /already sent another transaction/);
+  assert.equal(v.get(txs[1].hash).kind, 'gas'); assert.match(v.get(txs[1].hash).reason, /too little gas/);
+  assert.equal(v.get(txs[2].hash).kind, 'revert'); assert.match(v.get(txs[2].hash).reason, /price changed/);
+  const u = walletsChain(['ok', 'unfunded', 'down']), vu = await checkWallets(u.txs, {rpc: u.c.rpc, call: u.call, time: START});
+  assert.equal(vu.get(u.txs[0].hash).kind, 'ok'); assert.equal(vu.get(u.txs[1].hash).kind, 'unfunded'); assert.match(vu.get(u.txs[1].hash).reason, /Not funded yet/);
+  assert.equal(vu.get(u.txs[2].hash).kind, 'ok', 'no verdict from the simulation keeps what the reads said');
+  const sizes = []; const many = Array.from({length: 120}, () => u.txs[0]);
+  await checkWallets(many, {rpc: async calls => { sizes.push(calls.length); return calls.map(() => '0x0'); }, call: async b => b.map(x => ({jsonrpc: '2.0', id: x.id, result: '0x'})), time: START});
   assert.deepEqual(sizes, [100, 100, 40]);
-  assert.equal((await sweep(txs, {rpc: async () => { throw Error('down'); }})).size, 0, 'a failed read flags nothing');
+  const failed = await checkWallets(u.txs, {rpc: async () => { throw Error('down'); }, call: async () => { throw Error('down'); }, time: START});
+  assert.ok([...failed.values()].every(x => x.kind === 'unknown'), 'a failed read decides nothing');
+});
+
+test('pre-fire: a used nonce or a reverting mint is dropped with its reason; too little gas or no funding is still sent', async () => {
+  const {c, txs, call} = walletsChain(['used', 'revert', 'gas']);
+  const d = prefireDecisions(await checkWallets(txs, {rpc: c.rpc, call, time: START}));
+  assert.deepEqual([d.get(txs[0].hash).skip, d.get(txs[0].hash).status], [true, 'skipped']);
+  assert.deepEqual([d.get(txs[1].hash).skip, d.get(txs[1].hash).status], [true, 'failed']); assert.match(d.get(txs[1].hash).reason, /^Not sent: /);
+  assert.equal(d.get(txs[2].hash).skip, false);
+  assert.equal(prefireDecisions(new Map([['0x1', {kind: 'ok'}], ['0x2', {kind: 'unknown', reason: 'x'}]])).size, 0);
+});
+
+test('re-simulation: resign_needed with the reason, queued again when it passes, skipped when the nonce is used, untouched when unknown', async () => {
+  const {c, txs, call} = walletsChain(['used', 'gas', 'revert']);
+  const job = {nftContract: NFT, startTime: START, txs: txs.map((t, i) => ({raw: preJob().raws[i], hash: t.hash, status: 'queued'}))};
+  const up = await resimulate(job, {rpc: c.rpc, call, now: () => (START - 600) * 1000});
+  assert.deepEqual(up.map(u => u.status), ['skipped', 'resign_needed', 'resign_needed']);
+  assert.match(up[1].error, /too little gas/); assert.match(up[2].error, /price changed/);
+  const sims = []; const okCall = async batch => { sims.push(...batch); return batch.map(x => ({jsonrpc: '2.0', id: x.id, result: '0x'})); };
+  const ok = walletsChain(['ok', 'unfunded', 'down']), job2 = {nftContract: NFT, startTime: START, txs: ok.txs.map((t, i) => ({raw: preJob().raws[i], hash: t.hash, status: 'resign_needed'}))};
+  const up2 = await resimulate(job2, {rpc: ok.c.rpc, call: ok.call, now: () => (START - 600) * 1000});
+  assert.deepEqual(up2.map(u => [u.status, u.error === null]), [['queued', true], ['queued', false], ['queued', true]]);
+  await resimulate(job2, {rpc: ok.c.rpc, call: okCall, now: () => (START - 600) * 1000});
+  assert.deepEqual(sims[0].params[3], {time: '0x' + START.toString(16)}, 'simulated at the stage start, with its own gas limit');
+  assert.equal(sims[0].params[0].gas, '0x' + ok.txs[0].gas.toString(16));
+  const skipped = {...job2, txs: job2.txs.map(t => ({...t, status: 'skipped'}))};
+  assert.deepEqual(await resimulate(skipped, {rpc: ok.c.rpc, call: ok.call}), [], 'a used wallet is not checked again');
+});
+
+test('the fee: settled only when every mint of the job was accepted and the authorizations are exactly 2 USDG a mint; otherwise waived', () => {
+  const pay = micro => [{part: 0, authorization: {value: String(micro)}}];
+  assert.deepEqual(feeDecision({count: 3, accepted: 3, payment: pay(6_000_000)}), {settle: true});
+  assert.deepEqual(feeDecision({count: 3, accepted: 2, payment: pay(6_000_000)}), {settle: false, status: 'waived', reason: 'partial, fee waived: 2 of 3 mints were sent'});
+  assert.deepEqual(feeDecision({count: 3, accepted: 0, payment: pay(6_000_000)}), {settle: false, status: 'void', reason: 'no mint was sent, so nothing is charged'});
+  assert.equal(feeDecision({count: 3, accepted: 3, payment: pay(8_000_000)}).status, 'waived', 'a carried authorization bigger than the fee is never settled');
+  assert.equal(feeDecision({count: 4, accepted: 4, payment: [...pay(6_000_000), {part: 1, authorization: {value: '2000000'}}]}).settle, true, 'carried + difference');
+  assert.equal(feeDecision({count: 3, accepted: 3, payment: []}).status, 'void');
+});
+
+test('settlement: /verify then /settle at the City\'s facilitator for each stored authorization; never settles one that fails verify', async () => {
+  const calls = [];
+  const fetcher = async (url, init) => { const body = JSON.parse(init.body); calls.push([url, body]);
+    const nonce = body.paymentPayload.payload.authorization.nonce;
+    if (url.endsWith('/verify')) return Response.json(nonce.endsWith('ab') ? {isValid: true} : {isValid: false, invalidReason: 'insufficient_funds'});
+    return Response.json({success: true, transaction: '0x' + '7a'.repeat(32), payer: VIEM_AUTH.authorization.from}); };
+  const bad = {authorization: {...VIEM_AUTH.authorization, nonce: '0x' + 'cd'.repeat(32)}, signature: VIEM_AUTH.signature};
+  const out = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}, {part: 1, ...bad}], {fetcher});
+  assert.deepEqual(out, [{part: 0, status: 'settled', tx: '0x' + '7a'.repeat(32)}, {part: 1, status: 'failed', error: 'verify: insufficient_funds'}]);
+  assert.deepEqual(calls.map(([u]) => u), ['https://x402.t0ll.xyz/verify', 'https://x402.t0ll.xyz/settle', 'https://x402.t0ll.xyz/verify']);
+  const [, body] = calls[1];
+  assert.equal(body.x402Version, 1); assert.deepEqual(body.paymentPayload, {x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature: VIEM_AUTH.signature, authorization: VIEM_AUTH.authorization}});
+  assert.equal(body.paymentRequirements.asset, USDG_CHECKSUM); assert.equal(body.paymentRequirements.payTo, VIEM_AUTH.authorization.to);
+  const refused = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}], {fetcher: async url => url.endsWith('/verify') ? Response.json({isValid: true}) : Response.json({success: false, errorReason: 'authorization expired'})});
+  assert.deepEqual(refused, [{part: 0, status: 'failed', error: 'settle: authorization expired'}]);
+  assert.deepEqual(await settlePayments('ab'.repeat(16), [], {fetcher}), []);
+  // over the facilitator's 100 USDG ceiling: not sent to it (it answers amount_over_limit), recorded for the direct path
+  const n = calls.length, big = await settlePayments('ab'.repeat(16), [{part: 0, authorization: {...VIEM_AUTH.authorization, value: '1000000000'}, signature: VIEM_AUTH.signature}], {fetcher});
+  assert.equal(big[0].status, 'failed'); assert.match(big[0].error, /100 USDG ceiling/); assert.equal(calls.length, n);
+});
+
+test('the mint-open lock: written whole (temp then rename), honored only until its until, cleared only by its own open', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mint-lock-')), path = join(dir, 'mint-open.lock'), fs = {readFile: readFileSync, writeFile: writeFileSync, rename: renameSync, unlink: unlinkSync};
+  try {
+    assert.equal(lockActive(path, {readFile: readFileSync}), false, 'no lock');
+    const ops = []; writeLock(path, {until: 5000, startTime: 3}, {writeFile: (p, d) => { ops.push(['write', p]); writeFileSync(p, d); }, rename: (a, b) => { ops.push(['rename', a, b]); renameSync(a, b); }});
+    assert.equal(ops[0][1].endsWith('.tmp'), true); assert.deepEqual(ops[1].slice(2), [path]);
+    assert.equal(lockActive(path, {readFile: readFileSync, now: () => 4999}), true); assert.equal(lockActive(path, {readFile: readFileSync, now: () => 5000}), false, 'expired: ignored');
+    clearLock(path, {until: 9999}, fs); assert.ok(existsSync(path), 'another open\'s lock stays');
+    clearLock(path, {until: 5000}, fs); assert.ok(!existsSync(path));
+    writeFileSync(path, 'not json'); assert.equal(lockActive(path, {readFile: readFileSync}), false, 'unreadable: ignored');
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('the guard lines the box timers carry: with a live lock they exit 0 before doing anything; otherwise the script runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mint-guard-')), lock = join(dir, 'mint-open.lock');
+  const files = {js: [join(dir, 't.mjs'), `#!/usr/bin/env node\n${LOCK_GUARDS.js}\nconsole.log('ran');\n`, 'node'],
+    py: [join(dir, 't.py'), `#!/usr/bin/env python3\n${LOCK_GUARDS.py}\nprint('ran')\n`, 'python3'],
+    sh: [join(dir, 't.sh'), `#!/bin/bash\nset -euo pipefail\n${LOCK_GUARDS.sh}\necho ran\n`, 'bash']};
+  try {
+    for (const [lang, [file, src, bin]] of Object.entries(files)) {
+      writeFileSync(file, src); assert.ok(src.includes(LOCK_GUARD_MARK), lang);
+      const run = () => spawnSync(bin, [file], {env: {...process.env, MINT_OPEN_LOCK: lock}, encoding: 'utf8'});
+      rmSync(lock, {force: true});
+      let r = run(); assert.equal(r.status, 0, lang + ' ' + r.stderr); assert.equal(r.stdout.trim(), 'ran', lang + ': no lock, it runs');
+      writeFileSync(lock, JSON.stringify({until: Date.now() + 60_000}));
+      r = run(); assert.equal(r.status, 0, lang + ' ' + r.stderr); assert.equal(r.stdout.trim(), '', lang + ': a live lock, it exits quietly');
+      writeFileSync(lock, JSON.stringify({until: Date.now() - 1}));
+      r = run(); assert.equal(r.stdout.trim(), 'ran', lang + ': an expired lock is ignored');
+      writeFileSync(lock, '{'); r = run(); assert.equal(r.stdout.trim(), 'ran', lang + ': a broken lock is ignored');
+    }
+    // imported by another module or a test, the guard does nothing: only the script being run exits
+    writeFileSync(lock, JSON.stringify({until: Date.now() + 60_000}));
+    writeFileSync(join(dir, 'imp.mjs'), `import './t.mjs';\nconsole.log('importer ran');\n`);
+    let r = spawnSync('node', [join(dir, 'imp.mjs')], {env: {...process.env, MINT_OPEN_LOCK: lock}, encoding: 'utf8'});
+    assert.deepEqual(r.stdout.trim().split('\n'), ['ran', 'importer ran']);
+    r = spawnSync('python3', ['-c', `import sys; sys.path.insert(0, ${JSON.stringify(dir)}); import t; print('importer ran')`], {env: {...process.env, MINT_OPEN_LOCK: lock}, encoding: 'utf8'});
+    assert.deepEqual(r.stdout.trim().split('\n'), ['ran', 'importer ran']);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('installing the guard: after the shebang (and Python\'s __future__ lines), once', () => {
+  assert.equal(withGuard('#!/usr/bin/env node\nimport x from "y";\n', 'js'), `#!/usr/bin/env node\n${LOCK_GUARDS.js}\nimport x from "y";\n`);
+  assert.equal(withGuard('// no shebang\n', 'js'), `${LOCK_GUARDS.js}\n// no shebang\n`);
+  assert.equal(withGuard('#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nfrom __future__ import annotations\nimport os\n', 'py'),
+    `#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n${LOCK_GUARDS.py}\nimport os\n`);
+  assert.equal(withGuard(withGuard('#!/bin/bash\necho hi\n', 'sh'), 'sh'), null, 'already guarded: left alone');
 });
 
 test('simulate: each mint from its own wallet with a balance override, at the stage start when given', async () => {
