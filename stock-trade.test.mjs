@@ -31,7 +31,7 @@ test('buy: fee to JazzFeeFlow, exact approval, swap at the best tier, minOut 1% 
 });
 test('refusals: not live, a pushed pool, no balance, a symbol nobody lists, bad input', async () => {
   await assert.rejects(catStockTrade({cat: 589, side: 'buy', token: NVDA, amount: '10'}, {facts, rpc: chain().rpc, stockLive: live({verdict: 'halted', live: false, why: 'on the halt list'})}), /halted/);
-  await assert.rejects(catStockTrade({cat: 589, side: 'buy', token: NVDA, amount: '10'}, {facts, rpc: chain({out500: 50_000_000_000_000_000n, out3000: 1n}).rpc, stockLive: live()}), /from Chainlink's/);
+  await assert.rejects(catStockTrade({cat: 589, side: 'buy', token: NVDA, amount: '10'}, {facts, rpc: chain({out500: 50_000_000_000_000_000n, out3000: 1n}).rpc, stockLive: live()}), /from the stock's/);
   await assert.rejects(catStockTrade({cat: 589, side: 'buy', token: NVDA, amount: '100'}, {facts, rpc: chain().rpc, stockLive: live()}), /holds 50 USDG/);
   await assert.rejects(catStockTrade({cat: 589, side: 'buy', token: 'ZZZZ', amount: '1'}, {facts, rpc: chain().rpc, stockLive: live(), resolve: async () => null}), /not a stock token we can find/);
   await assert.rejects(catStockTrade({cat: 589, side: 'hold', token: NVDA, amount: '1'}, {facts, rpc: chain().rpc, stockLive: live()}), /side is buy or sell/);
@@ -40,6 +40,7 @@ test('refusals: not live, a pushed pool, no balance, a symbol nobody lists, bad 
 test('sell: stock tokens in, USDG out, the fee in the stock token; a symbol resolves to its address', async () => {
   const c = chain({nvda: E, out500: 14_300_000n, out3000: 14_200_000n});
   const r = await catStockTrade({cat: 589, side: 'sell', token: 'nvda', amount: '0.1'}, {facts, rpc: c.rpc, stockLive: live(), resolve: async s => (assert.equal(s, 'nvda'), NVDA)});
-  assert.equal(r.side, 'sell'); assert.equal(r.quote.out, '14.3'); assert.equal(r.routeFee.amount, '0.0001');
-  assert.ok(r.steps[0].data.includes(NVDA.slice(2)), 'the fee goes in the stock token');
+  assert.equal(r.side, 'sell'); assert.equal(r.quote.out, '14.3'); assert.equal(r.quote.minOut, '14.157'); assert.equal(r.routeFee.amount, '0.014157'); assert.equal(r.routeFee.asset, 'USDG');
+  assert.equal(r.steps.length, 3); assert.ok(r.steps[0].data.includes('095ea7b3') && r.steps[0].data.includes(NVDA.slice(2)), 'approve the stock token first');
+  assert.ok(r.steps[2].data.includes(USDG.slice(2)) && r.steps[2].data.includes('a9059cbb') && r.steps[2].data.includes(FEE_FLOW.slice(2)), 'the fee is USDG from the proceeds, after the swap');
 });

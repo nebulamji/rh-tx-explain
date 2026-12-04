@@ -6,7 +6,8 @@
 //     exchange halts, Chainlink 24/5 feed age, 24/7 drift); anything else is refused, never guessed;
 //   - the quote is within 3% of Chainlink's price for that stock, so a thin or pushed pool is refused;
 //   - the Cat's wallet holds what it spends.
-// The City's route fee (0.10% of what goes in) is sent to JazzFeeFlow, which sells it for $JAZZ and burns the $JAZZ. Unsigned:
+// The City's route fee (0.10%) is paid in USDG to JazzFeeFlow, which sells it for $JAZZ and burns the $JAZZ: on a buy from the
+// USDG going in, on a sell from the USDG coming out (after the swap, from the guaranteed minimum). Unsigned:
 // the holder sends each step through the Cat's wallet (execute), so the tokens stay in the Cat's wallet and go with it if sold.
 import {executeCalldata} from './cat-trade.mjs';
 import {check as stockLiveCheck} from './stock-live/check.mjs';
@@ -27,7 +28,7 @@ export function parseUnits(text, d) {
 }
 
 export const CAT_STOCK_TRADE_TOOL = {name: 'cat_stock_trade', title: 'Buy or sell a stock token from your Cat\'s wallet (Robinhood Chain)',
-  description: 'For a JazzCat\'s own wallet: buy a Robinhood Chain stock token (NVDA, TSLA, SPY…) with USDG, or sell it back to USDG, on its Uniswap USDG pool (the route Zolva\'s live agents use). Checks first: a genuine Robinhood stock token, its price live (market hours, halts, feed age), the quote within 3% of Chainlink\'s price, and the Cat\'s balance. Returns the steps for the holder to send through the Cat\'s wallet, with the minimum it accepts; the City never holds the tokens. The City\'s route fee is 0.10%, sent to JazzFeeFlow to buy back and burn $JAZZ.',
+  description: 'For a JazzCat\'s own wallet: buy a Robinhood Chain stock token (NVDA, TSLA, SPY…) with USDG, or sell it back to USDG, on its Uniswap USDG pool (the route Zolva\'s live agents use). Checks first: a genuine Robinhood stock token, its price live (market hours, halts, feed age), the quote within 3% of Chainlink\'s price, and the Cat\'s balance. Returns the steps for the holder to send through the Cat\'s wallet, with the minimum it accepts; the City never holds the tokens. The City\'s route fee is 0.10% in USDG, sent to JazzFeeFlow to buy back and burn $JAZZ.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['cat', 'side', 'token', 'amount'], properties: {
     cat: {type: 'integer', minimum: 1, maximum: 5678},
     side: {type: 'string', enum: ['buy', 'sell']},
@@ -53,7 +54,9 @@ export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockL
     input = await resolve(input) || ''; if (!input) throw fail(`${a.token} is not a stock token we can find on Robinhood Chain; give its 0x address`); }
   const live = await stockLive(input);
   if (!live?.live) throw fail(`not trading it now: ${live?.verdict || 'unknown'}: ${live?.why || 'the stock check did not answer'}`);
-  const token = low(live.token?.address || ''), price = Number(live.feed?.price);
+  // Price reference: Chainlink's 24/5 price rolled forward by the 24/7 perp's move since its update (stock_live's fair now), or
+  // Chainlink's own when there is no perp. Overnight the pools are thin, so this is what keeps a fill near the stock.
+  const fair = Number(live.perp?.fair), token = low(live.token?.address || ''), price = fair > 0 ? fair : Number(live.feed?.price);
   if (!/^0x[0-9a-f]{40}$/.test(token) || !live.token?.verified) throw fail(`give the stock token's 0x address on Robinhood Chain (the check read ${live.symbol} by symbol only)`);
   if (!(price > 0)) throw fail('Chainlink\'s price for this stock could not be read; nothing planned');
   const wallet = low(facts.rhWallet), holder = low(facts.owner);
@@ -62,7 +65,7 @@ export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockL
   if (typeof dec !== 'string' || dec.length < 3) throw fail('the token\'s decimals could not be read; nothing planned');
   const d = Number(BigInt(dec));
   const tin = a.side === 'buy' ? USDG : token, tout = a.side === 'buy' ? token : USDG, din = a.side === 'buy' ? 6 : d, dout = a.side === 'buy' ? d : 6;
-  const amount = parseUnits(a.amount, din), fee = amount * BigInt(ROUTE_FEE_BPS) / 10_000n, swapIn = amount - fee;
+  const amount = parseUnits(a.amount, din), buyFee = a.side === 'buy' ? amount * BigInt(ROUTE_FEE_BPS) / 10_000n : 0n, swapIn = amount - buyFee;
   const live3 = TIERS.filter((_, i) => typeof pools[i] === 'string' && BigInt(pools[i] || '0x0') !== 0n);
   if (!live3.length) throw fail(`${live.symbol} has no Uniswap v3 USDG pool on Robinhood Chain`);
   const [bal, ...quotes] = await rpc([['eth_call', [{to: tin, data: '0x70a08231' + aw(wallet)}, 'latest']],
@@ -74,18 +77,21 @@ export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockL
   // price per share the quote implies, against Chainlink's
   const usdgSide = Number(a.side === 'buy' ? swapIn : best.out) / 1e6, shares = Number(a.side === 'buy' ? best.out : swapIn) / 10 ** d;
   const quoted = usdgSide / shares, gapBps = Math.round(Math.abs(quoted / price - 1) * 10_000);
-  if (gapBps > MAX_GAP_BPS) throw fail(`the pool's price ($${quoted.toFixed(2)}) is ${(gapBps / 100).toFixed(2)}% from Chainlink's ($${price.toFixed(2)}); refused`);
-  const minOut = best.out * BigInt(10_000 - slip) / 10_000n;
+  if (gapBps > MAX_GAP_BPS) throw fail(`the pool's price ($${quoted.toFixed(2)}) is ${(gapBps / 100).toFixed(2)}% from the stock's ($${price.toFixed(2)}); refused`);
+  const minOut = best.out * BigInt(10_000 - slip) / 10_000n, fee = a.side === 'buy' ? buyFee : minOut * BigInt(ROUTE_FEE_BPS) / 10_000n;
   const step = (to, data, what) => ({chainId: 4663, from: holder, to: wallet, value: '0', data: executeCalldata(to, 0n, data), what});
+  const feeStep = fee > 0n ? [step(USDG, '0xa9059cbb' + aw(FEE_FLOW) + word(fee), `send the City's route fee, ${units(fee, 6)} USDG, to JazzFeeFlow (it buys back and burns $JAZZ)`)] : [];
   const steps = [
-    ...(fee > 0n ? [step(tin, '0xa9059cbb' + aw(FEE_FLOW) + word(fee), `send the City's route fee, ${units(fee, din)} ${a.side === 'buy' ? 'USDG' : live.symbol}, to JazzFeeFlow (it buys back and burns $JAZZ)`)] : []),
+    ...(a.side === 'buy' ? feeStep : []),
     step(tin, '0x095ea7b3' + aw(SWAP_ROUTER_02) + word(swapIn), `let Uniswap's SwapRouter02 take exactly ${units(swapIn, din)} from the Cat's wallet`),
     step(SWAP_ROUTER_02, '0x04e45aaf' + aw(tin) + aw(tout) + word(best.fee) + aw(wallet) + word(swapIn) + word(minOut) + word(0),
-      `${a.side} ${live.symbol}: ${units(swapIn, din)} in, at least ${units(minOut, dout)} out, into the Cat's wallet`)];
+      `${a.side} ${live.symbol}: ${units(swapIn, din)} in, at least ${units(minOut, dout)} out, into the Cat's wallet`),
+    ...(a.side === 'sell' ? feeStep : [])];
   return {schema: 'njc-cat-stock-trade/v1', cat: `JazzCat #${facts.cat}`, catWallet: wallet, side: a.side, symbol: live.symbol, token,
     stockLive: {verdict: live.verdict, why: live.why}, pool: {fee: best.fee, router: SWAP_ROUTER_02},
-    quote: {in: units(swapIn, din), out: units(best.out, dout), minOut: units(minOut, dout), pricePerShare: Number(quoted.toFixed(4)), chainlink: price, gapPct: gapBps / 100},
-    routeFee: {bps: ROUTE_FEE_BPS, amount: units(fee, din), to: FEE_FLOW}, steps,
+    quote: {in: units(swapIn, din), out: units(best.out, dout), minOut: units(minOut, dout), pricePerShare: Number(quoted.toFixed(4)),
+      reference: {price: Number(price.toFixed(4)), from: fair > 0 ? 'Chainlink 24/5, rolled forward by the 24/7 perp' : 'Chainlink 24/5'}, gapPct: gapBps / 100},
+    routeFee: {bps: ROUTE_FEE_BPS, amount: units(fee, 6), asset: 'USDG', to: FEE_FLOW}, steps,
     next: 'The holder sends each step in order from the wallet that holds the Cat (each runs through the Cat\'s wallet). The swap step reverts if the pool pays less than minOut. Quotes move: plan again if a minute has passed.',
     note: 'A plan, not advice. Stock tokens follow the stock; a closed or halted market is refused.'};
 }
