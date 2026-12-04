@@ -99,6 +99,9 @@ export const PHRASES = [
     note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
   {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
     note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
+  // Quantum readiness of a token-bound wallet (wallet_pq_check, KB 12-04).
+  {id: 'pq-check', re: /\b(post[- ]?quantum|quantum|pq[- ]?(check|safe|ready|readiness))\b/i, tools: ['wallet_pq_check'],
+    note: 'wallet_pq_check reads a token-bound wallet (or a JazzCat\'s, by number): which code it runs, who signs for it, whether that owner\'s public key is already on chain, and whether a signature from that old key alone can move its funds. Free and read-only.'},
   // A Cat buys or sells a stock token from its own wallet (cat_stock_trade, KB 12-04).
   {id: 'cat-stock-trade', re: /\b(buy|sell|trade)\b.{0,40}\b(stocks?|stock tokens?|shares?|NVDA|TSLA|SPY|AAPL|QQQ|MSTR|GOOGL|META|AMZN|PLTR|TSM|GME|AMC|MU)\b/i,
     tools: ['cat_stock_trade', 'stock_live', 'autoportfolio'],

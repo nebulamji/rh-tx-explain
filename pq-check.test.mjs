@@ -1,0 +1,154 @@
+// pq-check (wallet_pq_check, /cat/N/pq): a token-bound wallet's quantum readiness, read from the chain through a fake RPC: an
+// EOA owner, an EIP-7702 owner, a Safe owner, a nested ERC-6551 owner (walked only when it is the same implementation from the
+// same registry, as AccountV3 walks), no EntryPoint, an unknown implementation, a wallet not deployed yet, a token on another
+// chain, an address that isn't token-bound; and Cat #1 replayed from a live read (fixtures/pq-cat1.json).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {pqCheck, erc6551Address, catWalletAddress, readProxy, KNOWN_IMPLEMENTATIONS, TODAY} from './pq-check.mjs';
+import worker from './worker.mjs';
+
+const V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec', PROXY = '0x55266d75d1a14e4572138116af39863ed6596e7f', EP = '0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789';
+const NFT = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', OTHER_NFT = '0x' + '77'.repeat(20);
+const word = v => BigInt(v).toString(16).padStart(64, '0'), aw = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+const proxyCode = ({implementation = V3, salt = 0, chainId = 4663, tokenContract = NFT, tokenId}) =>
+  '0x363d3d373d3d3d363d73' + implementation.slice(2) + '5af43d82803e903d91602b57fd5bf3' + word(salt) + word(chainId) + aw(tokenContract) + word(tokenId);
+const SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
+
+/// A fake chain: code, owners of (contract, id), nonces, the ERC-1967 slot and entryPoint() per address. rpc(calls) answers each
+/// call (null for a revert) and counts batches.
+function chain({code = {}, owners = {}, nonces = {}, slots = {}, entryPoints = {}} = {}) {
+  const log = [];
+  const answer = ([m, p]) => {
+    if (m === 'eth_getCode') return code[p[0]] ?? '0x';
+    if (m === 'eth_getTransactionCount') return '0x' + (nonces[p[0]] ?? 0).toString(16);
+    if (m === 'eth_getStorageAt') return p[1] === SLOT ? '0x' + aw(slots[p[0]] ?? '0x0') : '0x' + word(0);
+    if (m === 'eth_call') { const {to, data} = p[0];
+      if (data === '0xfc0c546a') { const c = readProxy(code[to]); return c ? '0x' + word(c.chainId) + aw(c.tokenContract) + word(c.tokenId) : null; }
+      if (data === '0xb0d691fe') return entryPoints[to] !== undefined ? '0x' + aw(entryPoints[to]) : (code[to] && readProxy(code[to])?.implementation === V3) || to === V3 ? '0x' + aw(EP) : null;
+      if (data.startsWith('0x6352211e')) { const o = owners[to + ':' + BigInt('0x' + data.slice(10))]; return o ? '0x' + aw(o) : null; }
+      return null; }
+    throw Error('fake chain: ' + m);
+  };
+  return {log, rpc: async calls => { log.push(calls); return calls.map(answer); }};
+}
+const base = (over = {}) => ({code: {[V3]: '0x60806040' + '00'.repeat(100), [EP]: '0x6080'}, ...over});
+const EOA = '0x' + 'e0'.repeat(20);
+
+test('an EOA owner whose key has sent transactions: the old key moves funds, and its public key is on chain', async () => {
+  const w = catWalletAddress(7), cc = chain({...base({owners: {[NFT + ':7']: EOA}, nonces: {[EOA]: 3}}), code: {...base().code, [w]: proxyCode({tokenId: 7})}});
+  const r = await pqCheck({cat: 7}, {rpc: cc.rpc});
+  assert.equal(r.wallet, w); assert.equal(r.deployed, true);
+  assert.equal(r.verdict.category, 'old_key_moves_funds'); assert.match(r.verdict.says, /a user operation signed by that key alone can move the wallet's funds/);
+  assert.equal(r.account.implementation.name, 'Tokenbound AccountV3Upgradable'); assert.deepEqual(r.account.entryPoint, {address: EP, name: 'ERC-4337 EntryPoint v0.6', live: true});
+  assert.deepEqual(r.owner, {path: [{token: {chainId: 4663, contract: NFT, tokenId: '7'}, owner: EOA}], root: EOA, rootType: 'eoa'});
+  assert.equal(r.keyExposure.publicKeyExposed, true); assert.equal(r.keyExposure.nonce, 3);
+  assert.equal(r.today, TODAY); assert.match(r.after8141, /EIP-8141 \(proposed\)/); assert.doesNotMatch(JSON.stringify(r), /\b(soon|years|imminent|Q-day|break(s)? ECDSA by)\b/i, 'no predictions');
+  assert.ok(cc.log.every(b => b.length <= 6), 'batches of at most 6');
+  // the same key with nonce 0: not shown to be exposed, said carefully
+  const fresh = chain({...base({owners: {[NFT + ':7']: EOA}}), code: {...base().code, [w]: proxyCode({tokenId: 7})}});
+  const f = await pqCheck({cat: 7}, {rpc: fresh.rpc});
+  assert.equal(f.keyExposure.publicKeyExposed, false); assert.match(f.keyExposure.says, /not proof its public key was never shown: off-chain signatures/);
+});
+
+test('an EIP-7702 owner is still a key: its old ECDSA key moves funds through the wallet', async () => {
+  const w = catWalletAddress(8), delegate = '0x' + 'd7'.repeat(20);
+  const c = chain({...base({owners: {[NFT + ':8']: EOA}, nonces: {[EOA]: 1}}), code: {...base().code, [w]: proxyCode({tokenId: 8}), [EOA]: '0xef0100' + delegate.slice(2)}});
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc});
+  assert.equal(r.verdict.category, 'old_key_moves_funds'); assert.equal(r.owner.rootType, 'eip7702'); assert.equal(r.owner.delegate, delegate);
+  assert.equal(r.keyExposure.publicKeyExposed, true);
+});
+
+test('a Safe (contract) owner: the wallet asks the owner contract; no key exposure to report', async () => {
+  const w = catWalletAddress(9), safe = '0x' + '5a'.repeat(20);
+  const c = chain({...base({owners: {[NFT + ':9']: safe}}), code: {...base().code, [w]: proxyCode({tokenId: 9}), [safe]: '0x608060405273' + 'ab'.repeat(200)}});
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc});
+  assert.equal(r.verdict.category, 'owner_contract_checks'); assert.equal(r.owner.rootType, 'contract'); assert.equal(r.keyExposure, undefined); assert.equal(r.after8141, undefined);
+  assert.match(r.verdict.says, /asks the owner contract to check the signature \(ERC-1271\)/);
+});
+
+test('a nested owner is walked only when it is an ERC-6551 account of the same implementation from the same registry', async () => {
+  // Cat 10's wallet is owned by the wallet of token 3 of another collection (same implementation), which an EOA owns
+  const w = catWalletAddress(10), parent = erc6551Address({implementation: V3, chainId: 4663, tokenContract: OTHER_NFT, tokenId: 3n});
+  const c = chain({...base({owners: {[NFT + ':10']: parent, [OTHER_NFT + ':3']: EOA}, nonces: {[EOA]: 2}}),
+    code: {...base().code, [w]: proxyCode({tokenId: 10}), [parent]: proxyCode({tokenContract: OTHER_NFT, tokenId: 3}), [OTHER_NFT]: '0x6080'}});
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc});
+  assert.equal(r.verdict.category, 'old_key_moves_funds'); assert.equal(r.owner.root, EOA);
+  assert.deepEqual(r.owner.path.map(p => [p.token.contract, p.token.tokenId, p.owner]), [[NFT, '10', parent], [OTHER_NFT, '3', EOA]]);
+  // a 6551 owner of another implementation is not walked (AccountV3's isERC6551Account): it is a contract owner
+  const otherImpl = '0x' + '1b'.repeat(20), parent2 = erc6551Address({implementation: otherImpl, chainId: 4663, tokenContract: OTHER_NFT, tokenId: 3n});
+  const c2 = chain({...base({owners: {[NFT + ':10']: parent2, [OTHER_NFT + ':3']: EOA}}),
+    code: {...base().code, [w]: proxyCode({tokenId: 10}), [parent2]: proxyCode({implementation: otherImpl, tokenContract: OTHER_NFT, tokenId: 3}), [otherImpl]: '0x6080', [OTHER_NFT]: '0x6080'}});
+  assert.equal((await pqCheck({wallet: w}, {rpc: c2.rpc})).verdict.category, 'owner_contract_checks');
+  // the same code at an address the registry didn't make (CREATE2 doesn't match) is not walked either
+  const fake = '0x' + 'fa'.repeat(20);
+  const c3 = chain({...base({owners: {[NFT + ':10']: fake, [OTHER_NFT + ':3']: EOA}}), code: {...base().code, [w]: proxyCode({tokenId: 10}), [fake]: proxyCode({tokenContract: OTHER_NFT, tokenId: 3})}});
+  assert.equal((await pqCheck({wallet: w}, {rpc: c3.rpc})).verdict.category, 'owner_contract_checks');
+});
+
+test('no EntryPoint: the old key signs, but can\'t send a user operation on its own', async () => {
+  const w = catWalletAddress(11), deadEp = '0x' + 'de'.repeat(20);
+  const c = chain({...base({owners: {[NFT + ':11']: EOA}, nonces: {[EOA]: 1}, entryPoints: {[catWalletAddress(11)]: deadEp}}), code: {...base().code, [w]: proxyCode({tokenId: 11})}});
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc});
+  assert.equal(r.verdict.category, 'old_key_signs_only'); assert.equal(r.account.entryPoint.live, false);
+  assert.match(r.verdict.says, /can still authorize transfers in protocols that take contract signatures/, 'never reads as "can\'t move funds"');
+});
+
+test('an unknown implementation, an AccountProxy followed through its ERC-1967 slot, and an address that isn\'t token-bound', async () => {
+  const strange = '0x' + '5e'.repeat(20), w = erc6551Address({implementation: strange, chainId: 4663, tokenContract: NFT, tokenId: 12n});
+  const c = chain(base({code: {...base().code, [w]: proxyCode({implementation: strange, tokenId: 12}), [strange]: '0x6080'}, owners: {[NFT + ':12']: EOA}}));
+  const r = await pqCheck({wallet: w}, {rpc: c.rpc});
+  assert.equal(r.verdict.category, 'unknown_implementation'); assert.equal(r.account.implementation.name, 'unknown'); assert.equal(r.owner, undefined);
+  // Tokenbound's AccountProxy: the code that runs is in the account's ERC-1967 slot
+  const wp = erc6551Address({implementation: PROXY, chainId: 4663, tokenContract: NFT, tokenId: 13n});
+  const cp = chain(base({code: {...base().code, [wp]: proxyCode({implementation: PROXY, tokenId: 13}), [PROXY]: '0x6080'}, slots: {[wp]: V3}, owners: {[NFT + ':13']: EOA}, entryPoints: {[wp]: EP}}));
+  const rp = await pqCheck({wallet: wp}, {rpc: cp.rpc});
+  assert.equal(rp.account.target, PROXY); assert.equal(rp.account.implementation.address, V3); assert.equal(rp.account.erc1967Slot, V3); assert.equal(rp.verdict.category, 'old_key_moves_funds');
+  const empty = chain(base({code: {...base().code, [wp]: proxyCode({implementation: PROXY, tokenId: 13}), [PROXY]: '0x6080'}}));
+  assert.equal((await pqCheck({wallet: wp}, {rpc: empty.rpc})).verdict.category, 'unknown_implementation', 'a proxy with nothing in its slot');
+  const eoa = await pqCheck({wallet: EOA}, {rpc: chain(base()).rpc});
+  assert.equal(eoa.verdict.category, 'not_token_bound'); assert.match(eoa.notes[0], /No code at this address/);
+  assert.ok(KNOWN_IMPLEMENTATIONS[V3].ecdsa);
+});
+
+test('a JazzCat wallet not deployed yet is checked as it will be; a token on another chain has no owner here', async () => {
+  const c = chain(base({owners: {[NFT + ':5000']: EOA}, nonces: {[EOA]: 9}}));
+  const r = await pqCheck({cat: 5000}, {rpc: c.rpc});
+  assert.equal(r.deployed, false); assert.equal(r.account.implementation.address, V3); assert.equal(r.account.entryPoint.live, true, 'entryPoint() read from the implementation');
+  assert.equal(r.verdict.category, 'old_key_moves_funds'); assert.match(r.notes.join(' '), /Not deployed yet/);
+  const w = erc6551Address({implementation: V3, chainId: 1, tokenContract: NFT, tokenId: 14n});
+  const x = chain(base({code: {...base().code, [w]: proxyCode({chainId: 1, tokenId: 14})}}));
+  const xr = await pqCheck({wallet: w}, {rpc: x.rpc});
+  assert.equal(xr.verdict.category, 'no_owner_on_this_chain'); assert.equal(xr.owner.crossChain, true); assert.match(xr.verdict.says, /no key on this chain signs for the wallet/);
+  await assert.rejects(pqCheck({cat: 0}, {rpc: c.rpc}), /cat is a JazzCat number/); await assert.rejects(pqCheck({wallet: 'nope'}, {rpc: c.rpc}), /wallet is a 0x address/);
+});
+
+// Cat #1, read live 12-04 and replayed: every call answered from the recorded answers (the owner's nonce is as it was then).
+const FIX = JSON.parse(readFileSync(new URL('./fixtures/pq-cat1.json', import.meta.url), 'utf8'));
+const replay = () => { const m = new Map(FIX.answers.map(([c, r]) => [JSON.stringify(c), r]));
+  return async calls => calls.map(c => { const k = JSON.stringify(c); if (!m.has(k)) throw Error('not recorded: ' + k); return m.get(k); }); };
+
+test('Cat #1, read live and replayed: Tokenbound V3, EntryPoint v0.6 live, the house key the owner, its public key on chain', async () => {
+  const r = await pqCheck({cat: 1}, {rpc: replay()});
+  assert.deepEqual(r, FIX.expected);
+  assert.equal(r.wallet, '0x1479be07e26976fd712db34f7bc1b8ac523f806e'); assert.equal(r.verdict.category, 'old_key_moves_funds');
+  assert.equal(r.owner.root, '0xff122dfec6029510aa36996ec6f5a67c84d75bdb'); assert.equal(r.keyExposure.publicKeyExposed, true);
+});
+
+test('through the worker: wallet_pq_check is listed read-only at the Guard Post, found by a plain ask, and GET /cat/N/pq caches 5 minutes', async t => {
+  const m = new Map(FIX.answers.map(([c, r]) => [JSON.stringify(c), r]));
+  t.mock.method(globalThis, 'fetch', async (url, init) => { const calls = JSON.parse(init.body);
+    return Response.json((Array.isArray(calls) ? calls : [calls]).map(x => ({jsonrpc: '2.0', id: x.id, ...(m.has(JSON.stringify([x.method, x.params])) ? {result: m.get(JSON.stringify([x.method, x.params]))} : {error: {code: -32000, message: 'not recorded'}})}))); });
+  const mcp = async (method, params) => (await (await worker.fetch(new Request('https://w.example/mcp?full=1', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})}), {}, {waitUntil() {}})).json()).result;
+  const tool = (await mcp('tools/list', {})).tools.find(x => x.name === 'wallet_pq_check');
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.equal((await mcp('tools/call', {name: 'find_tool', arguments: {query: 'is my cat\'s wallet quantum safe?'}})).structuredContent.tools[0].name, 'wallet_pq_check');
+  const called = await mcp('tools/call', {name: 'wallet_pq_check', arguments: {cat: 1}});
+  assert.equal(called.structuredContent.verdict.category, 'old_key_moves_funds'); assert.equal(called._meta['njc/place'].id, 'guard-post');
+  const res = await worker.fetch(new Request('https://w.example/cat/1/pq'), {}, {waitUntil() {}});
+  assert.equal(res.status, 200); assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+  assert.equal((await res.json()).verdict.category, 'old_key_moves_funds');
+  t.mock.method(globalThis, 'fetch', async () => { throw Error('down'); });
+  const bad = await worker.fetch(new Request('https://w.example/cat/2/pq'), {}, {waitUntil() {}});
+  assert.equal(bad.headers.get('cache-control'), 'no-store'); assert.ok((await bad.json()).error);
+});
