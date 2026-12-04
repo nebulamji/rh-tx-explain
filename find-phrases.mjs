@@ -60,6 +60,10 @@ export const PHRASES = [
   {id: 'mint-jazzcats', re: /\bmint\b.*\bjazz\s?cats?\b|\bjazz\s?cats?\b.*\bmint\b/i,
     tools: ['mint_jazzcats'],
     note: 'Prepare a mint from your own wallet on Robinhood Chain. The plan checks the live stage and price. You sign and send from your wallet.'},
+  // A public mint from many fresh wallets (mint_plan, KB 12-04). After mint-jazzcats, so a JazzCats mint stays on its own tool.
+  {id: 'mint-many-wallets', re: /\bmint\w*\b.{0,60}\b(from|with|across|using|on)\b.{0,20}\b(\d+|many|multiple|several|fresh|burner)\b.{0,15}\bwallets?\b|\b(\d+|many|multiple|several|burner)\s+wallets?\b.{0,40}\bmint|\bhire\b.{0,20}\bcat\b.{0,20}\bmint|\bseadrop\b|\bmint (bot|service)\b/i,
+    unless: /\bjazz\s?cats?\b/i, tools: ['mint_plan'],
+    note: 'mint_plan plans a public OpenSea SeaDrop mint on Robinhood Chain from up to 500 fresh wallets: each wallet\'s exact transaction, the ETH each needs and one funding transaction from the main wallet. The wallets are made and signed in the buyer\'s own browser; New Jazz City never holds their keys.'},
   {id: 'buy-cat', re: /\b(buy|get|purchase|own)( a| an| my| one| some)? (jazz ?cats?|cats?)\b(?! call)/i, unless: /\b(calls?|intel|history)\b/i,
     tools: ['cat_self', 'agent_title'],
     note: 'Before you buy a JazzCat, read its title: https://newjazzcity.pages.dev/title/cat/<number> (what comes with the Cat, what ends at the sale, ' +

@@ -109,7 +109,8 @@ import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} 
 import {zolvaRecord} from './zolva-record.mjs';
 import {catApprovals, revokeSteps} from './cat-approvals.mjs';
 import {zolvaSubject, fetchZolvaAgentFile, AGENT_CERT_PRICE_MICRO} from './zolva-cert.mjs';
-import {mintJazzCats, MINT_JAZZCATS_TOOL} from './mint-plan.mjs';
+import {mintJazzCats, MINT_JAZZCATS_TOOL, mintPlan, MINT_PLAN_TOOL} from './mint-plan.mjs';
+import {mintJobsRoute} from './mint-queue.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
@@ -2467,7 +2468,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, MINT_PLAN_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -3236,6 +3237,7 @@ function llmsTxt(origin) {
     `- pump_launch({creator, mint, name, symbol, metadataUri, devBuySol?}): an unsigned coin launch on pump.fun (Solana). PumpPortal builds the create transaction; New Jazz City checks it (two signers: your wallet and the new mint; it calls the pump program). You sign with both and send.`,
     `- pons_launch({deployer, name, symbol, logo, pair?, creatorFeeRecipient?, creatorTaxBps?}): an unsigned coin launch on Robinhood Chain, paired with ETH or USDG ($JAZZ requires launch-factory approval as a pair). A JazzCat's own ERC-6551 wallet can be the deployer: the plan is its execute(), sent by its owner. Read live and simulated.`,
     `- mint_jazzcats({wallet, qty}): prepare an unsigned JazzCats mint on Robinhood Chain, with live stage price and limit. Sign and send from your own wallet. GET https://newjazzcity.pages.dev/api/mint-plan?wallet=0x…&qty=1.`,
+    `- mint_plan({nftContract, quantityPerWallet, wallets, mainWallet?}): a first-come public mint on an OpenSea SeaDrop drop on Robinhood Chain from up to 500 fresh wallets: each wallet's exact mintPublic transaction (value, gas, fee cap, nonce 0), the ETH each needs, and one Multicall3 funding transaction from the main wallet. Read-only; the wallets are made and signed in your own browser. Public stages only; JazzCats refused.`,
     `- upoch_read({workflowId?, sequence?}): free Upoch workflow and checkpoint reads on Robinhood Chain. Call with no arguments for the docs and public API links.`,
     `- upoch_plan({action, from, workflowId?, ...}): get an unsigned plan to register a workflow, record a checkpoint, pause or unpause. Your wallet signs and sends it.`,
     `- GET /coins/{slug}.json and /coins/{slug}.jpg: the metadata document and picture New Jazz City's own coins point at.`, ``,
@@ -3434,6 +3436,8 @@ async function routeRequest(req, env, ctx) {
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
     if (url.pathname === '/cat/guard' && req.method === 'POST') return catGuard(req, env);
+    // KB 12-04 "hire a Cat to mint": signed public mints stored for the box sender (mint-queue.mjs). Dark until MINT_JOBS = on.
+    if (url.pathname === '/mint/jobs' || url.pathname.startsWith('/mint/jobs/')) return mintJobsRoute(req, env, {rpc: calls => rpcBatch(calls, OFFICIAL), catWallet: n => catWallet(String(n))});
     if (req.method === 'GET' && url.pathname === '/') {
       const tx = url.searchParams.get('tx');
       if (tx) { count(env, ctx, 'explain'); try { const r = await explain(tx); return json({...r, next: NEXT(url.origin, r)}); } catch (e) { return json({error: e.message}, 400); } }
@@ -4493,6 +4497,13 @@ async function routeRequest(req, env, ctx) {
       const result = await mintJazzCats(m.params.arguments || {}, {caller: req.headers.get('cf-connecting-ip')});
       count(env, ctx, 'mcp-mint_jazzcats');
       return ok({content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(result.error ? {isError: true} : {})});
+    }
+    if (m.method === 'tools/call' && m.params?.name === MINT_PLAN_TOOL.name) {
+      // KB 12-04 "hire a Cat to mint": a public SeaDrop mint from many fresh wallets (mint-plan.mjs). Read-only, unsigned.
+      let r;
+      try { r = await mintPlan(m.params.arguments || {}, {rpc: calls => rpcBatch(calls, OFFICIAL)}); } catch (e) { r = {error: e.message}; }
+      count(env, ctx, 'mcp-' + MINT_PLAN_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_ZOLVA_TOOL.name) {
       // A Cat's autoportfolio: its holder's own Zolva agent, tied with a rename code plus the holder's signature.
