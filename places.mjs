@@ -35,6 +35,8 @@ export function placeFor(facts = {}) {
   if (facts.received?.some(r => /bull/i.test(r.fromIs || ''))) return 'bull-square';
   if (facts.received?.some(r => /qhooks/i.test(r.fromIs || ''))) return 'city-jobs';
   if (facts.acted?.some(a => a.targetIs === 'City job board')) return 'city-jobs'; // an entered Cat's job work through its grant
+  if (facts.received?.some(r => r.job != null) || facts.deliveries?.length || facts.took?.length) return 'city-jobs'; // outside job boards (KB 12-04)
+  if (facts.links?.length) return 'market-desk'; // the Cat's Zolva trading agent
   return 'bank-of-music'; // approvals and payments from the Cat's own wallet
 }
 export function checkPlace(place) {

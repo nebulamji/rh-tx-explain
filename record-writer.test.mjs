@@ -44,7 +44,7 @@ test('a Bull release into the Cat wallet is written: kind and place from the rec
   c.calls.length = 0;
   const acts = await walletActions({db, cat: 7, wallet: A, rpc: c.rpc});
   assert.equal(acts.length, 1); assert.equal(acts[0].verified, true); assert.equal(acts[0].verifiedWhen, 'written'); assert.equal(acts[0].place, 'bull-square');
-  assert.deepEqual(c.calls, ['eth_getLogs'], 'a row verified when written is not re-fetched on every read');
+  assert.ok(c.calls.length && c.calls.every(m => m === 'eth_getLogs'), 'a row verified when written is not re-fetched on every read (only the on-chain searches run)');
 });
 test('dust from a stranger, a reverted tx and a bad hash are refused, and nothing is written', async () => {
   const db = fresh(), c = chain();

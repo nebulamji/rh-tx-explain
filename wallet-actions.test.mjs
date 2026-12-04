@@ -59,7 +59,7 @@ test('a qHooks trade from the Cat\'s wallet that nobody recorded is found on cha
   const byTx = {[H('b')]: R.sell, [H('c')]: R.buy};
   const seen = [];
   const acts = await walletActions({db, cat: 3, wallet: W, rpc: async calls => calls.map(([m, p]) => { seen.push(m);
-    if (m === 'eth_getLogs') { assert.equal(p[0].topics[1], '0x' + W.slice(2).toLowerCase().padStart(64, '0')); return [{transactionHash: H('b')}, {transactionHash: H('c')}]; }
+    if (m === 'eth_getLogs') { if (p[0].address !== QHOOKS_ROUTER) return []; assert.equal(p[0].topics[1], '0x' + W.slice(2).toLowerCase().padStart(64, '0')); return [{transactionHash: H('b')}, {transactionHash: H('c')}]; }
     return byTx[p[0]] || null; })});
   assert.equal(acts.discovery, 'read'); assert.equal(acts.length, 2, 'the recorded hash is not listed twice');
   const found = acts.find(a => a.tx === H('c')); assert.ok(found.verified); assert.match(found.note, /Found on chain/); assert.equal(found.trades.length, 1);

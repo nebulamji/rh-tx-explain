@@ -53,6 +53,17 @@ export function stableUnits(v, inCompute = false) {
     ? {...out, compute: {...out.compute, amounts: ORBIO_NOTE}} : out;
 }
 
+// Work on other projects' job boards (KB 12-04): pay the board's own contract sent into the Cat's wallet, verified on chain
+// (wallet-actions OUTSIDE_BOARDS). Listed in the board's token; never added to USDG income above.
+export function outsideWorkOf(acts) {
+  if (!acts) return {error: 'not read'};
+  const ok = acts.filter(a => a.verified), paid = ok.flatMap(a => (a.received || []).filter(r => r.job != null).map(r => ({...r, tx: a.tx, at: a.at})));
+  const byToken = {}; for (const p of paid) byToken[p.symbol] = Math.round(((byToken[p.symbol] || 0) + Number(p.amount)) * 1e6) / 1e6;
+  return {source: 'other projects\' on-chain job boards (Tokyo Futuro): jobs this Cat\'s own wallet took and delivered, and the pay each board\'s contract sent into it, read from the boards\' own events and checked on chain',
+    jobsPaid: paid.length, byToken, delivered: ok.reduce((n, a) => n + (a.deliveries?.length || 0), 0), taken: ok.reduce((n, a) => n + (a.took?.length || 0), 0),
+    jobs: paid.slice(-50).map(p => ({board: p.fromIs, job: p.job, pay: `${p.amount} ${p.symbol}`, bondBack: p.bondBack ? `${p.bondBack.amount} ${p.bondBack.symbol}` : null, tx: p.tx, at: p.at || null})),
+    note: 'Paid in the board\'s own token, listed as paid; not converted to USDG or counted in chain income.'};
+}
 export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, jobAudits = [], compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {
   // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
   const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
@@ -118,8 +129,10 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       trust: agent.trust ? {...agent.trust, scoresRegistration: regOf(agent.trust.source)} : null,
       credit: agent.credit ? {...agent.credit, scoresRegistration: regOf(agent.credit.source)} : null,
       note: 'Where a source scores an earlier registration of this Cat\'s agent, it says so in scoresRegistration; it is the same Cat.'} : null,
-    walletActions: walletActions ? {source: 'transactions from this Cat\'s own Robinhood Chain wallet, sent by its holder through the wallet: house-recorded hashes plus every qHooks trade the wallet made since 2026-11-27 (found from the router\'s Swap events), each re-verified on chain at read (qHooks Swap and Referral events, Approval, Transfer); only what the chain shows is listed',
-      count: walletActions.length, verified: walletActions.filter(a => a.verified).length, ...(walletActions.discovery === 'unavailable' ? {discovery: 'the on-chain trade search did not answer this time; house-recorded rows only'} : {}), actions: [...walletActions]} : {error: 'not read'},
+    walletActions: walletActions ? {source: 'transactions from this Cat\'s own Robinhood Chain wallet, sent by its holder through the wallet: house-recorded hashes plus every qHooks trade the wallet made since 2026-11-27 (found from the router\'s Swap events), every job it took, delivered or was paid for on an outside job board, and its Zolva agent link (found from those contracts\' own events), each verified on chain (qHooks Swap and Referral events, Approval, Transfer, the boards\' Accepted, Submitted and Paid); only what the chain shows is listed',
+      count: walletActions.length, verified: walletActions.filter(a => a.verified).length, ...(walletActions.discovery === 'unavailable' ? {discovery: 'the on-chain search did not answer this time; house-recorded rows only'} : {}),
+      ...(walletActions.waiting ? {waiting: `${walletActions.waiting} more found on chain; they are checked and added over the next reads`} : {}), actions: [...walletActions]} : {error: 'not read'},
+    outsideWork: outsideWorkOf(walletActions),
     ...(rheilon === undefined ? {} : {rheilon: rheilonSection(rheilon)}), // partner products the Cat uses as a customer
     ...(works === undefined ? {} : {works: works ? {source: 'njc_texel_works: pieces this Cat made on Texel (texel.run), each paid by its holder\'s own wallet in USDG on Robinhood Chain', ...works} : {error: 'not read'}}),
     ...(dues === undefined ? {} : {dues: dues ? {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days, paid in $JAZZ, sent to JazzFeeFlow and burned. A Cat takes new work in the round only while its days are paid', ...dues} : {error: 'not read'}}),
