@@ -13,6 +13,7 @@ import {HOUSE_HOLDERS} from './orbio.mjs';
 import {APP_FEE_BPS, BPS, MICRO, usd} from './orbio-budget.mjs';
 import {FEE_FLOW} from './jazz-burns.mjs';
 import {duesTotals, RULE as DUES_RULE} from './city-dues.mjs';
+import {mintCityFees, CAT_PART_MICRO, CITY_PART_MICRO} from './mint-queue.mjs';
 
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const ORBIO_CLAIM_MIN = 10 * MICRO; // Orbio pays a claim from $10 of earnings
@@ -88,8 +89,18 @@ export async function duesView(db, nowS) {
     flow: 'Paid in $JAZZ straight to JazzFeeFlow, whose burnHeld() burns it (anyone can call it; the flywheel keeper does). The house pays no one\'s dues.'};
 }
 
+// City 20 (KB 12-04): the City's part of the mint fee ("Hire a Cat to mint", mint-queue.mjs): 0.40 USDG of each wallet's 2 USDG,
+// settled at the open straight into JazzFeeFlow. The other 1.60 is the hired Cat's job pay, shown on its record.
+export async function mintFeeView(db) {
+  const f = await mintCityFees(db);
+  return {what: 'New Jazz City\'s part of the mint fee: when a holder hires a Cat to mint, each wallet pays 2 USDG, 0.40 of it to JazzFeeFlow.',
+    perWallet: {city: (CITY_PART_MICRO / 1e6).toFixed(2), cat: (CAT_PART_MICRO / 1e6).toFixed(2)},
+    settled: {usdg: f.usdg, wallets: f.wallets, jobs: f.jobs, to: FEE_FLOW, toName: 'JazzFeeFlow (buyback & burn)', payments: f.payments},
+    flow: 'Settled at the open, when the mints are sent, straight into JazzFeeFlow, which sells its fee basket for $JAZZ at auction and burns the $JAZZ. The other 1.60 USDG a wallet is the hired Cat\'s job pay, on its record. A mint the City failed to send is not charged.'};
+}
+
 export async function catRevenue(db, {now = Date.now()} = {}) {
   return {schema: 'njc-cat-revenue/v1', observedAt: new Date(now).toISOString(),
     note: 'What Cat activity earns New Jazz City. Revenue for the City, never a payout to holders.',
-    orbioAppFee: await orbioFeeView(db), roundDues: await duesView(db, Math.floor(now / 1000))};
+    orbioAppFee: await orbioFeeView(db), roundDues: await duesView(db, Math.floor(now / 1000)), mintJobs: await mintFeeView(db)};
 }

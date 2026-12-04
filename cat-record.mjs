@@ -14,6 +14,8 @@
 //   works:      every piece the Cat made on Texel (texel.mjs worksLedger): paid by its holder, fingerprinted, checked on
 //               chain and proven (texel-proof/1), in order, hashed into one head
 //   dues:       the City round's dues (city-dues.mjs): Cat Calls ON days paid in $JAZZ to JazzFeeFlow, burned
+//   mintJobs:   job pay from mint jobs the Cat was hired for (mint-queue.mjs mintJobPay, City 20): 1.60 USDG a wallet minted,
+//               settled into the Cat's own wallet at the open
 // A token counts in USDG only at what a pool could pay; a negotiated mark is shown, never added to a total.
 import {rheilonSection} from './rheilon.mjs';
 import {lastPlaceOf, dailyOf, dailyGaps} from './cat-activity.mjs';
@@ -64,7 +66,7 @@ export function outsideWorkOf(acts) {
     jobs: paid.slice(-50).map(p => ({board: p.fromIs, job: p.job, pay: `${p.amount} ${p.symbol}`, bondBack: p.bondBack ? `${p.bondBack.amount} ${p.bondBack.symbol}` : null, tx: p.tx, at: p.at || null})),
     note: 'Paid in the board\'s own token, listed as paid; not converted to USDG or counted in chain income.'};
 }
-export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, jobAudits = [], compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, at = new Date().toISOString()}) {
+export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inKind = [], cityJobs = null, jobAudits = [], compute = null, walletActions = null, rheilon = undefined, works = undefined, dues = undefined, mintJobs = undefined, at = new Date().toISOString()}) {
   // Customer zero (tg-4d 11-27): the receipts mark jobs New Jazz City posted itself; only outside posters' jobs count as work.
   const czJobs = (cityJobs || []).filter(r => r.customerZero === true), outsideJobs = (cityJobs || []).filter(r => r.customerZero !== true);
   const byAsset = js => js.reduce((o, r) => ({...o, [r.asset || 'USDG']: Math.round(((o[r.asset || 'USDG'] || 0) + Number(r.pay || 0)) * 1e6) / 1e6}), {});
@@ -135,6 +137,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     outsideWork: outsideWorkOf(walletActions),
     ...(rheilon === undefined ? {} : {rheilon: rheilonSection(rheilon)}), // partner products the Cat uses as a customer
     ...(works === undefined ? {} : {works: works ? {source: 'njc_texel_works: pieces this Cat made on Texel (texel.run), each paid by its holder\'s own wallet in USDG on Robinhood Chain', ...works} : {error: 'not read'}}),
+    ...(mintJobs === undefined ? {} : {mintJobs: mintJobs ? {source: 'njc_mint_pay: mint jobs this Cat was hired for (Hire a Cat to mint), each settled payment into this Cat\'s own Robinhood Chain wallet', ...mintJobs} : {error: 'not read'}}),
     ...(dues === undefined ? {} : {dues: dues ? {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days, paid in $JAZZ, sent to JazzFeeFlow and burned. A Cat takes new work in the round only while its days are paid', ...dues} : {error: 'not read'}}),
     compute: compute ? {source: 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through New Jazz City\'s Orbio app', ...compute} : {error: 'not read'},
     flow: {order: 'paid -> settled -> spent',
