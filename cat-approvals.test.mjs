@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {catApprovals, revokeSteps} from './cat-approvals.mjs';
+import {catApprovals, revokeSteps, CITY_GUARDS} from './cat-approvals.mjs';
 
 const W = '0x' + 'c4'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', NFT = '0x' + 'aa'.repeat(20), THIEF = '0x' + 'de'.repeat(20), ROUTER = '0xcaf681a66d020601342297493863e78c959e5cb2';
 const hex = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
@@ -17,7 +17,19 @@ async function db(rows, held) {
   if (held) await d.prepare('INSERT INTO njc_cat_held VALUES (?,?,?)').bind(7, held, '0x' + '11'.repeat(20)).run();
   return d;
 }
-const rpc = live => async calls => calls.map(([, [{to, data}]]) => data.startsWith('0x95d89b41') ? strw(to === USDG ? 'USDG' : 'CATS') : data.startsWith('0x313ce567') ? hex(to === USDG ? 6 : 0) : live(to, data));
+// The chain for the permission read too: the Cat's owner (ownerOf on JazzCats), its code and nonce, the wallet's PermissionUpdated
+// logs (grants), permissions(owner, caller), and a test isValidSignature on each grantee (none answer: no ERC-1271).
+const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', HOLDER = '0x' + '11'.repeat(20), PU = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5';
+const rpc = (live, grants = []) => async calls => calls.map(([m, p]) => {
+  if (m === 'eth_blockNumber') return '0x' + (130_000_000).toString(16);
+  if (m === 'eth_getLogs') return grants.filter(g => g.block >= Number(p[0].fromBlock) && g.block <= Number(p[0].toBlock)).map(g => ({address: W, data: '0x' + g.owner.slice(2).padStart(64, '0') + g.caller.slice(2).padStart(64, '0') + hex(g.on ? 1 : 0).slice(2)}));
+  if (m === 'eth_getCode') return p[0] === HOLDER ? '0x' : '0x6080';
+  if (m === 'eth_getTransactionCount') return '0x5';
+  const {to, data} = p[0];
+  if (to === JAZZCATS && data.startsWith('0x6352211e')) return '0x' + HOLDER.slice(2).padStart(64, '0');
+  if (data.startsWith('0x1f9838b5')) return hex(grants.some(g => g.on && data.includes(g.owner.slice(2)) && data.includes(g.caller.slice(2))) ? 1 : 0);
+  if (data.startsWith('0x1626ba7e')) return null;
+  return data.startsWith('0x95d89b41') ? strw(to === USDG ? 'USDG' : 'CATS') : data.startsWith('0x313ce567') ? hex(to === USDG ? 6 : 0) : live(to, data); });
 
 test('a seller\'s leftover USDG approval and operator approval are flagged; a used-up approval is not listed', async () => {
   const d = await db([
@@ -47,4 +59,23 @@ test('revoke: one unsigned step per open approval, through the Cat wallet, from 
   for (const s of steps) { assert.equal(s.to, W); assert.ok(s.data.startsWith('0x51945447')); }
   assert.ok(steps[0].data.includes('095ea7b3') && steps[0].data.includes(THIEF.slice(2)));
   assert.ok(steps[1].data.includes('a22cb465'));
+});
+
+test('Tokenbound permissions: a City guard the holder granted counts as open (never "0 open" while one is live); an earlier holder\'s does not', async () => {
+  const GUARD2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', GUARD1 = '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', EARLIER = '0x' + 'b7'.repeat(20);
+  const r = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0), [
+    {owner: HOLDER, caller: GUARD2, on: true, block: 126_000_000}, {owner: EARLIER, caller: GUARD1, on: true, block: 121_000_000}])});
+  assert.equal(r.approvalsOpen, 0); assert.equal(r.permissionsLive, 1); assert.equal(r.open, 1, 'never 0 open while a permission is live');
+  const g2 = r.permissions.find(p => p.signer === GUARD2), g1 = r.permissions.find(p => p.signer === GUARD1);
+  assert.deepEqual([g2.name, g2.effectiveNow, g2.type, g2.erc1271], ['City guard v2', true, 'contract', 'none']);
+  assert.match(g2.can, /can't sign for the wallet \(no ERC-1271\)/);
+  assert.equal(g1.effectiveNow, false); assert.match(g1.can, /^Not in force now/);
+  assert.match(r.permissionsNote, /wallet_pq_check/); assert.equal(r.signatures, 'wallet_pq_check');
+  assert.equal(CITY_GUARDS['0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378'], 'City TradeBridge guard');
+  // no permissions at all: 0 open, as before
+  const none = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0))});
+  assert.deepEqual([none.open, none.permissionsLive, none.permissions], [0, 0, []]);
+  // the chain not answering the permission read: an error, never a 0
+  const down = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: async calls => { if (calls.some(([m]) => m === 'eth_getLogs' || m === 'eth_blockNumber')) throw Error('down'); return rpc(() => hex(0))(calls); }});
+  assert.match(down.error, /permission check/);
 });

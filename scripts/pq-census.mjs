@@ -9,7 +9,8 @@
 // on the box (the mint-open lock) the census waits.
 // Usage: node scripts/pq-census.mjs [--state /srv/njc/state/approvals-sweep.json] [--limit N]
 import {readFileSync} from 'node:fs';
-import {pqCheck} from '../pq-check.mjs';
+import {pqCheck, describeSigners} from '../pq-check.mjs';
+import {CITY_GUARDS} from '../cat-approvals.mjs';
 
 const RPC = process.env.RH_RPC || 'https://rpc.mainnet.chain.robinhood.com', LOCK = process.env.MINT_OPEN_LOCK || '/srv/njc/run/mint-open.lock';
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'; // the official node wants one
@@ -37,7 +38,7 @@ async function rpc(calls) {
 const wallets = Object.entries(JSON.parse(readFileSync(STATE, 'utf8')).wallets || {}).map(([w, v]) => ({wallet: w, cat: v.cat})).sort((a, b) => a.cat - b.cat).slice(0, LIMIT);
 const cache = new Map(), rows = [], errors = [];
 for (const {wallet, cat} of wallets) {
-  try { const r = await pqCheck({wallet}, {rpc, cache}); rows.push({cat, wallet, category: r.verdict.category, root: r.owner?.root || null, rootType: r.owner?.rootType || null,
+  try { const r = await pqCheck({wallet}, {rpc, cache, grants: false}); rows.push({cat, wallet, category: r.verdict.category, root: r.owner?.root || null, rootType: r.owner?.rootType || null,
     exposed: r.keyExposure?.publicKeyExposed ?? null, implementation: r.account?.implementation?.name || null, entryPointLive: r.account?.entryPoint?.live ?? null}); }
   catch (e) { errors.push({cat, wallet, error: e.message}); }
 }
@@ -56,6 +57,8 @@ for (const k of grants.keys()) { const [wallet, owner, caller] = k.split(':');
   const [on] = await rpc([['eth_call', [{to: wallet, data: PERMISSIONS + owner.slice(2).padStart(64, '0') + caller.slice(2).padStart(64, '0')}, 'latest']]]);
   // Tokenbound keys a grant by the root owner who made it: it signs only while that owner is the wallet's root owner again.
   if (on && BigInt(on) === 1n) live.push({wallet, owner, caller, effectiveNow: rows.find(r => r.wallet === wallet)?.root === owner}); }
+// what each still-granted signer is: a key, or a contract with or without ERC-1271 (a real isValidSignature call), named if known
+const described = await describeSigners(live.map(g => ({signer: g.caller, grantedBy: g.owner, effectiveNow: g.effectiveNow, wallet: g.wallet})), {rpc, knownSigners: CITY_GUARDS});
 const tally = list => list.reduce((m, k) => (m[k] = (m[k] || 0) + 1, m), {});
 const owners = new Map(); for (const r of rows) if (r.root && !owners.has(r.root)) owners.set(r.root, r);
 const keyOwners = [...owners.values()].filter(r => r.rootType === 'eoa' || r.rootType === 'eip7702');
@@ -65,7 +68,8 @@ const out = {schema: 'njc-pq-census/v1', at: new Date().toISOString(), chainId: 
   keyOwners: {count: keyOwners.length, publicKeyExposed: keyOwners.filter(r => r.exposed === true).length, notSeen: keyOwners.filter(r => r.exposed === false).length},
   walletsWithExposedKeyOwner: rows.filter(r => r.exposed === true).length,
   grantedSigners: {scannedFrom: Number.isFinite(first) ? first : null, to: head, events: grants.size, live: live.length, effectiveNow: live.filter(g => g.effectiveNow).length,
-    wallets: new Set(live.filter(g => g.effectiveNow).map(g => g.wallet)).size, list: live},
+    wallets: new Set(live.filter(g => g.effectiveNow).map(g => g.wallet)).size, keysEffective: described.filter(d => d.effectiveNow && d.type === 'key').length,
+    erc1271: tally(described.filter(d => d.type === 'contract').map(d => d.erc1271)), list: described},
   requests, retries,
   notes: ['Read-only. publicKeyExposed: the owner key has sent a transaction on Robinhood Chain (nonce > 0); a key that has not may still have shown its public key off chain or on another chain.',
     'grantedSigners: further signers a root owner granted (Tokenbound setPermissions), still granted now; each can sign for its wallet like the owner.']};

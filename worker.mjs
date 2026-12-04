@@ -107,7 +107,7 @@ import {catStockTrade, CAT_STOCK_TRADE_TOOL} from './stock-trade.mjs';
 import {autoportfolio, AUTOPORTFOLIO_TOOL} from './zolva.mjs';
 import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
 import {zolvaRecord} from './zolva-record.mjs';
-import {catApprovals, revokeSteps} from './cat-approvals.mjs';
+import {catApprovals, revokeSteps, CITY_GUARDS} from './cat-approvals.mjs';
 import {pqCheck, WALLET_PQ_TOOL} from './pq-check.mjs';
 import {zolvaSubject, fetchZolvaAgentFile, AGENT_CERT_PRICE_MICRO} from './zolva-cert.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL, mintPlan, MINT_PLAN_TOOL} from './mint-plan.mjs';
@@ -2614,7 +2614,7 @@ const stockFetch = (url, init) => (init?.method === 'POST' && /^https:\/\/(rpc\.
   : fetch(url, init);
 const stockLiveRead = t => stockLive(t, {fetch: stockFetch});
 const CAT_APPROVALS_TOOL = {name: 'cat_approvals', title: 'Open approvals on a Cat\'s wallet (check before you buy a Cat)',
-  description: 'Free. Every token or collection approval a JazzCat\'s own wallet gave that is still open, checked live on Robinhood Chain: the token, who it names, how much it covers (unlimited, an amount, or every token of a collection), and whether an earlier holder set it. An approval stays after a sale, so whoever it names can still move the Cat\'s tokens. Check it before buying a Cat. With revoke: true it also returns the unsigned steps that close every open one, for the holder to send through the Cat\'s wallet.',
+  description: 'Free. Every token or collection approval a JazzCat\'s own wallet gave that is still open, checked live on Robinhood Chain: the token, who it names, how much it covers (unlimited, an amount, or every token of a collection), and whether an earlier holder set it. An approval stays after a sale, so whoever it names can still move the Cat\'s tokens. Check it before buying a Cat. With revoke: true it also returns the unsigned steps that close every open one, for the holder to send through the Cat\'s wallet. It also lists the Tokenbound permissions live on the wallet (signers a holder granted, such as the City\'s guards); for which signatures the wallet accepts, use wallet_pq_check.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['cat'], properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, revoke: {type: 'boolean', description: 'also return the steps that close every open approval'}}}};
 const STOCK_LIVE_TOOL = {name: 'stock_live', title: 'Is this stock token\'s price live? (market hours, halts, feed age, 24/7 drift)',
   description: 'Free. For a Robinhood Chain stock token (its 0x address) or its symbol (TSLA): live, stale, closed, halted or unknown, with the reason in plain words. Reads the NYSE calendar (holidays, early closes, session hours), the exchanges\' own halt lists (NYSE and Nasdaq Trader), the Chainlink 24/5 feed on Robinhood Chain (last update, heartbeat, 0.5% trigger) and how far the 24/7 perp has moved since that update. It fails closed: anything it cannot read is unknown, never live. Check it before any stock-token trade.',
@@ -3860,7 +3860,7 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
     // A Cat's wallet, quantum readiness (pq-check.mjs, KB 12-04): who signs for it and whether the old key alone moves funds.
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/pq$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-pq');
-      const p = await pqCheck({cat: Number(c[1])}, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => ({error: 'Could not read the wallet right now. Try again in a moment.'}));
+      const p = await pqCheck({cat: Number(c[1])}, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, logsFrom: 115_000_000}).catch(() => ({error: 'Could not read the wallet right now. Try again in a moment.'}));
       const r = json(p, p.error ? 503 : 200); r.headers.set('cache-control', p.error ? 'no-store' : 'public, max-age=300'); r.headers.set('access-control-allow-origin', '*'); return r; } }
     // Open approvals on the Cat's wallet (cat-approvals.mjs, 12-04): what an earlier holder can still move. Check before buying.
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/approvals$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-approvals');
@@ -4547,7 +4547,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === WALLET_PQ_TOOL.name) {
       // KB 12-04 "quantum… ship open source for free": a token-bound wallet's quantum readiness (pq-check.mjs), read-only.
       let r;
-      try { r = await pqCheck(m.params.arguments || {}, {rpc: calls => rpcBatch(calls, OFFICIAL)}); } catch (e) { r = {error: e.status === 400 ? e.message : 'Could not read the wallet right now. Try again in a moment.'}; }
+      try { const a = m.params.arguments || {}; r = await pqCheck(a, {rpc: calls => rpcBatch(calls, OFFICIAL), knownSigners: CITY_GUARDS, logsFrom: a.cat != null ? 115_000_000 : 0}); } catch (e) { r = {error: e.status === 400 ? e.message : 'Could not read the wallet right now. Try again in a moment.'}; }
       count(env, ctx, 'mcp-' + WALLET_PQ_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }

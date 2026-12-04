@@ -21,9 +21,13 @@
 //   unknown_implementation the wallet's code is not one this check knows.
 // and two for wallets outside those: not_token_bound (no ERC-6551 account at the address) and no_owner_on_this_chain (the
 // NFT has no owner this chain can read, so no key here signs for the wallet).
-// Limits: same chain only; signers the root owner granted a permission (Tokenbound setPermissions) are further keys this
-// check does not list; nonce 0 means no transaction was sent, not that the key was never shown (off-chain signatures, such
-// as permits, listings or sign-in messages, reveal it too).
+//   5. Granted signers (Tokenbound setPermissions): every PermissionUpdated the wallet emitted, each still-granted signer
+//      confirmed live with permissions(owner, signer) (a grant counts only while the owner who made it is the root owner),
+//      then what it is: a key (it can sign for the wallet and call it, like the owner) or a contract, and for a contract a
+//      real ERC-1271 call (isValidSignature on a test hash and signature): no answer means it can't vouch for signatures and
+//      acts only through its own calls into the wallet.
+// Limits: same chain only; nonce 0 means no transaction was sent, not that the key was never shown (off-chain signatures,
+// such as permits, listings or sign-in messages, reveal it too).
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes, utf8ToBytes} from '@noble/hashes/utils';
 
@@ -38,8 +42,8 @@ export const KNOWN_IMPLEMENTATIONS = {
     source: 'Sourcify exact match on Ethereum and Base, src/AccountProxy.sol: an ERC-1967 proxy; the code that runs is the implementation in the account\'s ERC-1967 slot'},
 };
 export const ENTRY_POINTS = {'0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789': 'ERC-4337 EntryPoint v0.6', '0x0000000071727de22e5e9d8baf0edac6f37da032': 'ERC-4337 EntryPoint v0.7'};
-export const TODAY = 'Hold the NFT in a contract wallet such as a Safe; the wallet\'s funds then follow that contract\'s own checks.';
-const AFTER_8141 = 'If the owner\'s account later switches to another signature scheme (for example under the proposed EIP-8141), this wallet would still accept the old key, because it checks an ECDSA signature against the owner\'s address itself.';
+export const TODAY = 'No step fully closes this today. Holding the NFT in a contract wallet moves the question to that wallet\'s own signers: it helps only if that wallet\'s check doesn\'t accept ECDSA keys.';
+const AFTER_8141 = 'Proposals that let an account switch to quantum-safe signing (for example EIP-8141, with EIP-7851) turn off the old key for transactions, but EIP-7851 itself notes that contracts which check ECDSA signatures directly will still accept them until a separate change restricts ecrecover. This wallet checks signatures that way.';
 const SAYS = {
   old_key_moves_funds: 'The wallet accepts an ECDSA signature from its owner\'s key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet\'s funds (anyone can submit it to the EntryPoint; its gas comes from the wallet\'s own ETH or its deposit there).',
   old_key_signs_only: 'The wallet accepts ECDSA signatures from its owner\'s key (ERC-1271), but has no live EntryPoint, so that key alone can\'t send a user operation from it. Signatures it accepts can still authorize transfers in protocols that take contract signatures (for example a marketplace order or a Permit2 transfer).',
@@ -72,9 +76,52 @@ export function readProxy(code) {
 const addrOf = w => isHex(w) && w.length === 66 ? '0x' + lower(w).slice(26) : null;
 export const ownerType = code => !isHex(code) || code === '0x' ? {type: 'eoa'} : /^0xef0100[0-9a-f]{40}$/i.test(code) ? {type: 'eip7702', delegate: '0x' + lower(code).slice(8)} : {type: 'contract', codeBytes: (code.length - 2) / 2};
 
+const PERMISSION_UPDATED = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5', PERMISSIONS = '0x1f9838b5', MAGIC_1271 = '0x1626ba7e';
+// isValidSignature(bytes32, bytes) on a test hash and a 65-byte zero signature: what an ERC-1271 contract answers to a signature.
+const TEST_1271 = MAGIC_1271 + 'ab'.repeat(32) + word(64) + word(65) + '00'.repeat(96);
+
+/// The signers a wallet's root owners granted (Tokenbound setPermissions), from the wallet's own PermissionUpdated events
+/// (10M-block windows, as the official node allows for one address and one topic; batches of 6), each still-granted one confirmed
+/// live, effective only when its granter is `rootOwner`. Returns [{signer, grantedBy, effectiveNow}].
+export async function readGrants(wallet, {rpc, rootOwner = null, logsFrom = 0, span = 10_000_000}) {
+  const [head] = await rpc([['eth_blockNumber', []]]), to = Number(BigInt(head || '0x0')), calls = [];
+  for (let from = logsFrom; from <= to; from += span) calls.push(['eth_getLogs', [{address: wallet, topics: [PERMISSION_UPDATED], fromBlock: '0x' + from.toString(16), toBlock: '0x' + Math.min(to, from + span - 1).toString(16)}]]);
+  const latest = new Map();
+  for (let i = 0; i < calls.length; i += 6) for (const logs of await rpc(calls.slice(i, i + 6))) for (const l of logs || []) {
+    const d = String(l.data || '').slice(2).match(/.{64}/g) || []; if (d.length !== 3) continue;
+    latest.set('0x' + d[0].slice(24) + ':0x' + d[1].slice(24), BigInt('0x' + d[2]) === 1n); }
+  const candidates = [...latest].filter(([, on]) => on).map(([k]) => k.split(':')), out = [];
+  for (let i = 0; i < candidates.length; i += 6) { const part = candidates.slice(i, i + 6);
+    const got = await rpc(part.map(([o, c]) => ['eth_call', [{to: wallet, data: PERMISSIONS + aw(o) + aw(c)}, 'latest']]));
+    part.forEach(([o, c], k) => { if (isHex(got[k]) && got[k].length > 2 && BigInt(got[k]) === 1n) out.push({signer: c, grantedBy: o, effectiveNow: !!rootOwner && o === lower(rootOwner)}); }); }
+  return out;
+}
+
+/// What each granted signer is and can do: a key, or a contract with or without ERC-1271 (a real isValidSignature call).
+/// knownSigners: {address: name} the host knows (a City's own guards, for example).
+export async function describeSigners(grants, {rpc, knownSigners = {}}) {
+  const out = [];
+  for (let i = 0; i < grants.length; i += 3) { const part = grants.slice(i, i + 3);
+    const got = await rpc(part.flatMap(g => [['eth_getCode', [g.signer, 'latest']], ['eth_call', [{to: g.signer, data: TEST_1271}, 'latest']]]));
+    part.forEach((g, k) => {
+      const t = ownerType(got[2 * k]), answer = got[2 * k + 1], name = knownSigners[g.signer] || null;
+      const erc1271 = t.type !== 'contract' ? null : isHex(answer) && answer.length >= 10 ? (answer.slice(0, 10).toLowerCase() === MAGIC_1271 ? 'accepts a test signature' : 'implemented') : 'none';
+      const can = t.type !== 'contract' ? 'A key: it can sign for this wallet (its ECDSA signature is accepted like the owner\'s) and call it.'
+        : erc1271 === 'accepts a test signature' ? 'A contract that accepted a test signature (ERC-1271): it can vouch for signatures for this wallet, apparently any. Check it.'
+        : erc1271 === 'implemented' ? 'A contract with ERC-1271: it can call this wallet within its own rules, and vouch for signatures under its own checks.'
+        : name ? `${name}, which ${g.effectiveNow === false ? 'an earlier holder' : 'this wallet\'s holder'} granted: a contract that acts only within its own rules and can't sign for the wallet (no ERC-1271).`
+        : 'A contract without ERC-1271: it can call this wallet within its own rules, but can\'t sign for it.';
+      const inForce = g.effectiveNow === false ? 'Not in force now: an earlier holder granted it, and it counts again only if that holder holds the NFT again. ' : '';
+      out.push({...g, type: t.type === 'contract' ? 'contract' : 'key', ...(name ? {name} : {}), ...(erc1271 ? {erc1271} : {}), can: inForce + can});
+    }); }
+  return out;
+}
+
 /// a: {wallet} or {cat}. rpc(calls) -> each call's result, null for a reverted call (batches of at most 6 here). cache: a Map the
 /// caller may keep across checks (implementation and EntryPoint code lookups). chainId: the chain `rpc` reads (default 4663).
-export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map()} = {}) {
+/// grants: read the granted signers (default true; a census that reads them in bulk passes false). knownSigners: names the
+/// host knows for granted signers. logsFrom: the first block to look for grants from.
+export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), grants = true, knownSigners = {}, logsFrom = 0} = {}) {
   let wallet, expected = null;
   if (a.cat != null) {
     const n = Number(a.cat); if (!Number.isSafeInteger(n) || n < 1 || n > 5678) throw Object.assign(Error('cat is a JazzCat number, 1 to 5678'), {status: 400});
@@ -108,23 +155,16 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map()} =
   const epCode = ep ? await memo('code:' + ep, ['eth_getCode', [ep, 'latest']]) : null;
   report.account.entryPoint = ep ? {address: ep, name: ENTRY_POINTS[ep] || 'unknown', live: isHex(epCode) && epCode.length > 2} : null;
   if (!known || known.proxy || !isHex(implCode) || implCode.length <= 2) return finish(report, {category: 'unknown_implementation'});
-  // Who signs: ownerOf, then up while the owner is an ERC-6551 account of the same implementation from the same registry.
-  const path = []; let cur = {chainId: proxy.chainId, tokenContract: proxy.tokenContract, tokenId: proxy.tokenId}, owner = null, ownerCode = null, nonce = null;
-  for (let depth = 0; depth < 8; depth++) {
-    owner = null;
-    if (cur.chainId === chainId) {
-      const [tc] = cur.tokenContract === JAZZCATS.tokenContract && chainId === 4663 ? ['0x1'] : await rpc([['eth_getCode', [cur.tokenContract, 'latest']]]);
-      if (isHex(tc) && tc.length > 2) owner = addrOf((await rpc([['eth_call', [{to: cur.tokenContract, data: OWNER_OF + word(cur.tokenId)}, 'latest']]]))[0]);
-    }
-    path.push({token: {chainId: cur.chainId, contract: cur.tokenContract, tokenId: cur.tokenId.toString()}, owner});
-    if (!owner || owner === '0x' + '0'.repeat(40)) return finish(report, {category: 'no_owner_on_this_chain', path, crossChain: cur.chainId !== chainId});
-    [ownerCode, nonce] = await rpc([['eth_getCode', [owner, 'latest']], ['eth_getTransactionCount', [owner, 'latest']]]);
-    const up = (ownerCode || '').length === 2 + 346 ? readProxy(ownerCode) : null;
-    if (up && up.implementation === impl && known.walks && erc6551Address({...up, registry: ERC6551_REGISTRY}) === owner) { cur = up; continue; }
-    break;
-  }
+  const {path, owner, ownerCode, nonce, crossChain} = await walkOwner(proxy, {rpc, chainId, implementation: impl, walks: known.walks});
+  if (!owner) return finish(report, {category: 'no_owner_on_this_chain', path, crossChain});
   const t = ownerType(ownerCode);
   report.owner = {path, root: owner, rootType: t.type, ...(t.delegate ? {delegate: t.delegate} : {}), ...(t.codeBytes ? {codeBytes: t.codeBytes} : {})};
+  if (grants && deployed) {
+    const g = await describeSigners(await readGrants(wallet, {rpc, rootOwner: owner, logsFrom}), {rpc, knownSigners});
+    report.grantedSigners = g;
+    const keys = g.filter(x => x.effectiveNow && x.type === 'key').length;
+    if (keys) report.grantedKeys = `${keys} granted key${keys === 1 ? '' : 's'} can also sign for this wallet, like the owner.`;
+  }
   if (t.type === 'contract') return finish(report, {category: 'owner_contract_checks'});
   const sent = isHex(nonce) ? Number(BigInt(nonce)) : null;
   report.keyExposure = {nonce: sent, publicKeyExposed: sent == null ? null : sent > 0,
@@ -133,13 +173,34 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map()} =
   return finish(report, {category: report.account.entryPoint?.live ? 'old_key_moves_funds' : 'old_key_signs_only'});
 }
 
+/// Who signs, by AccountV3's own rule: ownerOf (same chain only; a token contract without code or an ownerOf that reverts gives
+/// none), then up while the owner is an ERC-6551 account of the same implementation from the same registry (its address
+/// recomputed with CREATE2). token: {chainId, tokenContract, tokenId}. Returns {path, owner (null if none), ownerCode, nonce}.
+export async function walkOwner(token, {rpc, chainId = 4663, implementation, walks = true}) {
+  const path = []; let cur = {chainId: token.chainId, tokenContract: lower(token.tokenContract), tokenId: BigInt(token.tokenId)}, owner = null, ownerCode = null, nonce = null;
+  for (let depth = 0; depth < 8; depth++) {
+    owner = null;
+    if (cur.chainId === chainId) {
+      const [tc] = cur.tokenContract === JAZZCATS.tokenContract && chainId === 4663 ? ['0x1'] : await rpc([['eth_getCode', [cur.tokenContract, 'latest']]]);
+      if (isHex(tc) && tc.length > 2) owner = addrOf((await rpc([['eth_call', [{to: cur.tokenContract, data: OWNER_OF + word(cur.tokenId)}, 'latest']]]))[0]);
+    }
+    path.push({token: {chainId: cur.chainId, contract: cur.tokenContract, tokenId: cur.tokenId.toString()}, owner});
+    if (!owner || owner === '0x' + '0'.repeat(40)) return {path, owner: null, crossChain: cur.chainId !== chainId};
+    [ownerCode, nonce] = await rpc([['eth_getCode', [owner, 'latest']], ['eth_getTransactionCount', [owner, 'latest']]]);
+    const up = (ownerCode || '').length === 2 + 346 ? readProxy(ownerCode) : null;
+    if (up && up.implementation === implementation && walks && erc6551Address({...up, registry: ERC6551_REGISTRY}) === owner) { cur = up; continue; }
+    break;
+  }
+  return {path, owner, ownerCode, nonce};
+}
+
 function finish(report, {category, extra = [], path, crossChain}) {
   if (path) report.owner = {path, root: null, rootType: null, ...(crossChain ? {crossChain: true} : {})};
   report.verdict = {category, says: SAYS[category]};
   report.today = TODAY;
   if (['old_key_moves_funds', 'old_key_signs_only'].includes(category)) report.after8141 = AFTER_8141;
   report.notes = [...extra, ...(report.deployed === false && report.cat != null ? ['Not deployed yet: this is the wallet the JazzCat will have once it is created, with the same rules.'] : []),
-    'Same chain only. Signers the root owner granted a permission (Tokenbound setPermissions) are further keys this check does not list.'];
+    'Same chain only.'];
   return report;
 }
 
