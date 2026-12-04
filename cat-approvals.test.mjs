@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {catApprovals, revokeSteps, CITY_GUARDS} from './cat-approvals.mjs';
+import {catApprovals, revokeSteps, CITY_GUARDS, unpermitData} from './cat-approvals.mjs';
+import {keccak_256} from '@noble/hashes/sha3';
 
 const W = '0x' + 'c4'.repeat(20), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', NFT = '0x' + 'aa'.repeat(20), THIEF = '0x' + 'de'.repeat(20), ROUTER = '0xcaf681a66d020601342297493863e78c959e5cb2';
 const hex = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
@@ -67,11 +68,16 @@ test('Tokenbound permissions: a City guard the holder granted counts as open (ne
     {owner: HOLDER, caller: GUARD2, on: true, block: 126_000_000}, {owner: EARLIER, caller: GUARD1, on: true, block: 121_000_000}])});
   assert.equal(r.approvalsOpen, 0); assert.equal(r.permissionsLive, 1); assert.equal(r.open, 1, 'never 0 open while a permission is live');
   const g2 = r.permissions.find(p => p.signer === GUARD2), g1 = r.permissions.find(p => p.signer === GUARD1);
-  assert.deepEqual([g2.name, g2.effectiveNow, g2.type, g2.erc1271], ['City guard v2', true, 'contract', 'none']);
-  assert.match(g2.can, /can't sign for the wallet \(no ERC-1271\)/);
+  assert.deepEqual([g2.name, g2.effectiveNow, g2.type, g2.erc1271Test], ['City guard v2', true, 'contract', 'reverted']);
+  assert.equal(g2.can, 'A City guard this wallet\'s holder granted: a contract that acts only within its own rules and can\'t sign for the wallet.');
   assert.equal(g1.effectiveNow, false); assert.match(g1.can, /^Not in force now/);
   assert.match(r.permissionsNote, /wallet_pq_check/); assert.equal(r.signatures, 'wallet_pq_check');
-  assert.equal(CITY_GUARDS['0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378'], 'City TradeBridge guard');
+  assert.equal(CITY_GUARDS['0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378'].name, 'City TradeBridge guard');
+  // revoke: the live permission gets the holder's own setPermissions([guard], [false]) call to the wallet; the earlier holder's none
+  const steps = revokeSteps(r, {owner: HOLDER, rhWallet: W}), un = steps.filter(s => s.data.startsWith(unpermitData(GUARD2).slice(0, 10)));
+  assert.equal(un.length, 1); assert.equal(un[0].to, W); assert.equal(un[0].from, HOLDER); assert.equal(un[0].data, unpermitData(GUARD2));
+  assert.equal(unpermitData(GUARD2).slice(0, 10), '0x' + Buffer.from(keccak_256(new TextEncoder().encode('setPermissions(address[],bool[])'))).toString('hex').slice(0, 8));
+  assert.match(un[0].what, /City guard v2 \(what it does for this Cat stops/);
   // no permissions at all: 0 open, as before
   const none = await catApprovals({db: await db([], null), cat: 7, wallet: W, rpc: rpc(() => hex(0))});
   assert.deepEqual([none.open, none.permissionsLive, none.permissions], [0, 0, []]);

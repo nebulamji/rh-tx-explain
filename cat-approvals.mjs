@@ -6,12 +6,15 @@
 // only what is still open, and says which were set before the current holder took the Cat.
 import {LABELS, QHOOKS_ROUTER, GUARD, JOB_BOARD} from './wallet-actions.mjs';
 import {executeCalldata} from './cat-trade.mjs';
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {readGrants, describeSigners, walkOwner, JAZZCATS} from './pq-check.mjs';
 
-// The City's own guard contracts, which holders grant on their Cat wallets (Tokenbound setPermissions). None has ERC-1271, so
-// none can sign for a wallet; each acts only through its own call rules (KB 12-04, read from their bytecode and checked live).
-export const CITY_GUARDS = {'0xd4fc2c3a3c5ab9a665a7de281587442b906852e9': 'City guard v1', '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49': 'City guard v2',
-  '0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378': 'City TradeBridge guard'};
+// The City's own guard contracts, which holders grant on their Cat wallets (Tokenbound setPermissions). None has an ERC-1271
+// selector in its bytecode, so none can sign for a wallet; each acts only through its own call rules (KB 12-04).
+const GUARD_SAYS = {kind: 'a City guard', says: 'a contract that acts only within its own rules and can\'t sign for the wallet'};
+export const CITY_GUARDS = {'0xd4fc2c3a3c5ab9a665a7de281587442b906852e9': {name: 'City guard v1', ...GUARD_SAYS}, '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49': {name: 'City guard v2', ...GUARD_SAYS},
+  '0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378': {name: 'City TradeBridge guard', ...GUARD_SAYS}};
 const CAT_WALLETS_FROM = 115_000_000; // no JazzCat wallet existed before this block (the first was created at 115,882,228)
 
 export const SPENDERS = {...LABELS, [QHOOKS_ROUTER]: 'qHooks fee router', [GUARD]: 'CatWalletGuard (City grants)', [JOB_BOARD]: 'City job board',
@@ -87,8 +90,17 @@ async function approvalsOnly({db, cat, wallet, rpc}) {
 // Revoke (12-04): unsigned steps that close every open approval the read lists, sent by the holder through the Cat's wallet
 // (execute): approve(spender, 0) for a token, setApprovalForAll(operator, false) for a collection, approve(0x0, id) for one
 // NFT. The City prepares them; it holds nothing and signs nothing. facts: {cat, owner, rhWallet} from the live read.
+// setPermissions(address[] callers, bool[] permissions) on the wallet itself, from its root owner: one signer set to false.
+const SET_PERMISSIONS = '0x' + bytesToHex(keccak_256(utf8ToBytes('setPermissions(address[],bool[])'))).slice(0, 8);
+export const unpermitData = signer => SET_PERMISSIONS + word(64) + word(128) + word(1) + aw(signer) + word(1) + word(0);
 export function revokeSteps(read, facts) {
   const holder = low(facts.owner), wallet = low(facts.rhWallet), step = (to, data, what) => ({chainId: 4663, from: holder, to: wallet, value: '0', data: executeCalldata(to, 0n, data), what});
+  // A live permission is removed by the holder's own call to the wallet (Tokenbound checks the caller is the root owner).
+  const unpermit = (read.permissions || []).filter(p => p.effectiveNow).map(p => ({chainId: 4663, from: holder, to: wallet, value: '0', data: unpermitData(p.signer),
+    what: `remove the permission this wallet's holder granted ${p.name || p.signer}` + (p.name ? ' (what it does for this Cat stops until it is granted again)' : '')}));
+  return [...approvalSteps(read, step), ...unpermit];
+}
+function approvalSteps(read, step) {
   return (read.approvals || []).filter(a => a.status !== 'unread').map(a => a.kind === 'erc20'
     ? step(a.token, '0x095ea7b3' + aw(a.spender) + word(0), `set ${a.symbol || a.token}'s allowance for ${a.spenderIs || a.spender} to 0`)
     : a.kind === 'all' ? step(a.token, '0xa22cb465' + aw(a.spender) + word(0), `stop ${a.spenderIs || a.spender} moving the wallet's ${a.symbol || 'NFTs'}`)

@@ -327,8 +327,8 @@
     "effectiveNow": false,
     "type": "contract",
     "name": "City guard v1",
-    "erc1271": "none",
-    "can": "Not in force now: an earlier holder granted it, and it counts again only if that holder holds the NFT again. City guard v1, which an earlier holder granted: a contract that acts only within its own rules and can't sign for the wallet (no ERC-1271)."
+    "erc1271Test": "reverted",
+    "can": "Not in force now: it counts again only if that holder holds the NFT again. A City guard an earlier holder granted: a contract that acts only within its own rules and can't sign for the wallet."
    },
    {
     "signer": "0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49",
@@ -336,8 +336,8 @@
     "effectiveNow": true,
     "type": "contract",
     "name": "City guard v2",
-    "erc1271": "none",
-    "can": "City guard v2, which this wallet's holder granted: a contract that acts only within its own rules and can't sign for the wallet (no ERC-1271)."
+    "erc1271Test": "reverted",
+    "can": "A City guard this wallet's holder granted: a contract that acts only within its own rules and can't sign for the wallet."
    }
   ],
   "keyExposure": {

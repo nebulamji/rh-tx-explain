@@ -75,8 +75,9 @@ test('a Safe (contract) owner: the wallet asks the owner contract; no key exposu
   const c = chain({...base({owners: {[NFT + ':9']: safe}}), code: {...base().code, [w]: proxyCode({tokenId: 9}), [safe]: '0x608060405273' + 'ab'.repeat(200)}});
   const r = await pqCheck({wallet: w}, {rpc: c.rpc});
   assert.equal(r.verdict.category, 'owner_contract_checks'); assert.equal(r.owner.rootType, 'contract'); assert.equal(r.keyExposure, undefined); assert.equal(r.after8141, undefined);
-  assert.match(r.verdict.says, /asks the owner contract to check the signature \(ERC-1271\)/);
-  assert.match(r.verdict.says, /For a Safe, that means its owners' signatures, so their keys are what matters/, 'a Safe is not presented as quantum-safe');
+  assert.match(r.verdict.says, /the wallet asks it to check a signature \(ERC-1271\)/);
+  assert.match(r.verdict.says, /the question moves to that contract's own signers/); assert.match(r.verdict.says, /those owners are usually ECDSA keys, so their keys are what matters/);
+  assert.doesNotMatch(r.verdict.says, /can't stand in/, 'a contract owner is not presented as closing the question');
 });
 
 test('a nested owner is walked only when it is an ERC-6551 account of the same implementation from the same registry', async () => {
@@ -147,7 +148,7 @@ test('Cat #1, read live and replayed: Tokenbound V3, EntryPoint v0.6 live, the h
   assert.equal(r.owner.root, '0xff122dfec6029510aa36996ec6f5a67c84d75bdb'); assert.equal(r.keyExposure.publicKeyExposed, true);
   const g = Object.fromEntries(r.grantedSigners.map(x => [x.signer, x]));
   assert.equal(g['0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49'].name, 'City guard v2'); assert.equal(g['0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49'].effectiveNow, true);
-  assert.equal(g['0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49'].erc1271, 'none', 'a real isValidSignature call: no ERC-1271');
+  assert.equal(g['0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49'].erc1271Test, 'reverted', 'a real isValidSignature call: no answer');
   assert.equal(g['0xd4fc2c3a3c5ab9a665a7de281587442b906852e9']?.effectiveNow, false, 'guard v1, granted by an earlier holder: not effective');
 });
 
@@ -170,26 +171,28 @@ test('through the worker: wallet_pq_check is listed read-only at the Guard Post,
 });
 
 const GUARD2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', TRADEBRIDGE = '0xe3655432a5a5f5de6e95b2cd704c2cb5359f6378';
-const CITY = {[GUARD2]: 'City guard v2', [TRADEBRIDGE]: 'City TradeBridge guard'};
-test('granted signers: a City guard named and unable to sign, a granted key that can, an ERC-1271 contract, an old holder\'s grant, a revoked one', async () => {
-  const w = catWalletAddress(20), OLD = '0x' + '01'.repeat(20), KEY = '0x' + 'cc'.repeat(20), C1271 = '0x' + '12'.repeat(20), ANY = '0x' + '99'.repeat(20), GONE = '0x' + '60'.repeat(20);
+const CITY = {[GUARD2]: CITY_GUARDS[GUARD2], [TRADEBRIDGE]: CITY_GUARDS[TRADEBRIDGE]};
+test('granted signers: a City guard named and unable to sign, a granted key that can, an ERC-1271 contract, one that reverts (no claim), an old holder\'s grant, a revoked one', async () => {
+  const w = catWalletAddress(20), OLD = '0x' + '01'.repeat(20), KEY = '0x' + 'cc'.repeat(20), C1271 = '0x' + '12'.repeat(20), ANY = '0x' + '99'.repeat(20), GONE = '0x' + '60'.repeat(20), SAFE = '0x' + '5a'.repeat(20);
   const c = chain({...base({owners: {[NFT + ':20']: EOA}, nonces: {[EOA]: 4}}),
-    code: {...base().code, [w]: proxyCode({tokenId: 20}), [GUARD2]: '0x6080', [TRADEBRIDGE]: '0x6080', [C1271]: '0x6080', [ANY]: '0x6080'},
+    code: {...base().code, [w]: proxyCode({tokenId: 20}), [GUARD2]: '0x6080', [TRADEBRIDGE]: '0x6080', [C1271]: '0x6080', [ANY]: '0x6080', [SAFE]: '0x6080'},
     grants: [{wallet: w, owner: EOA, caller: GUARD2, on: true, block: 121_000_000}, {wallet: w, owner: EOA, caller: KEY, on: true, block: 122_000_000},
-      {wallet: w, owner: EOA, caller: C1271, on: true, block: 122_000_001}, {wallet: w, owner: EOA, caller: ANY, on: true, block: 122_000_002},
+      {wallet: w, owner: EOA, caller: C1271, on: true, block: 122_000_001}, {wallet: w, owner: EOA, caller: ANY, on: true, block: 122_000_002}, {wallet: w, owner: EOA, caller: SAFE, on: true, block: 122_000_003},
       {wallet: w, owner: OLD, caller: TRADEBRIDGE, on: true, block: 100_000_000}, {wallet: w, owner: EOA, caller: GONE, on: true, block: 90_000_000}, {wallet: w, owner: EOA, caller: GONE, on: false, block: 95_000_000}],
-    perms: Object.fromEntries([[GUARD2, EOA], [KEY, EOA], [C1271, EOA], [ANY, EOA], [TRADEBRIDGE, OLD]].map(([cl, o]) => [w + ':' + o + ':' + cl, true])),
+    perms: Object.fromEntries([[GUARD2, EOA], [KEY, EOA], [C1271, EOA], [ANY, EOA], [SAFE, EOA], [TRADEBRIDGE, OLD]].map(([cl, o]) => [w + ':' + o + ':' + cl, true])),
     erc1271: {[C1271]: 'reject', [ANY]: 'magic'}});
   const r = await pqCheck({wallet: w}, {rpc: c.rpc, knownSigners: CITY});
   const by = Object.fromEntries(r.grantedSigners.map(g => [g.signer, g]));
-  assert.deepEqual(Object.keys(by).sort(), [GUARD2, KEY, C1271, ANY, TRADEBRIDGE].sort(), 'the revoked grant is gone');
-  assert.deepEqual([by[GUARD2].name, by[GUARD2].type, by[GUARD2].erc1271, by[GUARD2].effectiveNow], ['City guard v2', 'contract', 'none', true]);
-  assert.equal(by[GUARD2].can, 'City guard v2, which this wallet\'s holder granted: a contract that acts only within its own rules and can\'t sign for the wallet (no ERC-1271).');
-  assert.equal(by[KEY].type, 'key'); assert.match(by[KEY].can, /^A key: it can sign for this wallet/);
-  assert.equal(by[C1271].erc1271, 'implemented'); assert.match(by[C1271].can, /vouch for signatures under its own checks/);
-  assert.equal(by[ANY].erc1271, 'accepts a test signature'); assert.match(by[ANY].can, /apparently any\. Check it\./);
+  assert.deepEqual(Object.keys(by).sort(), [GUARD2, KEY, C1271, ANY, SAFE, TRADEBRIDGE].sort(), 'the revoked grant is gone');
+  assert.deepEqual([by[GUARD2].name, by[GUARD2].type, by[GUARD2].erc1271Test, by[GUARD2].effectiveNow], ['City guard v2', 'contract', 'reverted', true]);
+  assert.equal(by[GUARD2].can, 'A City guard this wallet\'s holder granted: a contract that acts only within its own rules and can\'t sign for the wallet.');
+  assert.equal(by[KEY].type, 'key'); assert.match(by[KEY].can, /^A key this wallet's holder granted: it can sign for this wallet and run any transaction from it/);
+  assert.equal(by[C1271].erc1271Test, 'rejected'); assert.match(by[C1271].can, /with ERC-1271.*vouch for signatures its own check accepts/);
+  assert.equal(by[ANY].erc1271Test, 'accepted'); assert.match(by[ANY].can, /may vouch for any signature for this wallet.*Check it\./);
+  // an unknown contract that reverts on the test (a Safe does): no claim that it can't sign
+  assert.equal(by[SAFE].erc1271Test, 'reverted'); assert.doesNotMatch(by[SAFE].can, /can't sign/); assert.match(by[SAFE].can, /says nothing about real ones: whether it can vouch for signatures depends on its own code/);
   assert.equal(by[TRADEBRIDGE].effectiveNow, false, 'granted by an earlier holder: not effective now'); assert.equal(by[TRADEBRIDGE].grantedBy, OLD);
-  assert.match(by[TRADEBRIDGE].can, /^Not in force now: an earlier holder granted it.*City TradeBridge guard, which an earlier holder granted/);
+  assert.equal(by[TRADEBRIDGE].can, 'Not in force now: it counts again only if that holder holds the NFT again. A City guard an earlier holder granted: a contract that acts only within its own rules and can\'t sign for the wallet.');
   assert.match(r.grantedKeys, /^1 granted key can also sign for this wallet/);
   assert.ok(c.log.every(b => b.length <= 6), 'batches of at most 6');
   // grants: false skips it (a census reads them in bulk)

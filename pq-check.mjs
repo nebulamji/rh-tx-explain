@@ -17,7 +17,8 @@
 //                         EntryPoint: a user operation signed by that key alone can move the wallet's funds.
 //   old_key_signs_only    the same, but no live EntryPoint: the key's signatures are accepted (ERC-1271), but it can't send a
 //                         user operation on its own.
-//   owner_contract_checks the owner is a contract: an ECDSA signature can't stand in for it; the wallet asks the contract.
+//   owner_contract_checks the owner is a contract: the wallet asks it to check a signature (ERC-1271), so the question
+//                         moves to that contract's own signers (a Safe's owners are usually ECDSA keys).
 //   unknown_implementation the wallet's code is not one this check knows.
 // and two for wallets outside those: not_token_bound (no ERC-6551 account at the address) and no_owner_on_this_chain (the
 // NFT has no owner this chain can read, so no key here signs for the wallet).
@@ -47,7 +48,7 @@ const AFTER_8141 = 'Proposals that let an account switch to quantum-safe signing
 const SAYS = {
   old_key_moves_funds: 'The wallet accepts an ECDSA signature from its owner\'s key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet\'s funds (anyone can submit it to the EntryPoint; its gas comes from the wallet\'s own ETH or its deposit there).',
   old_key_signs_only: 'The wallet accepts ECDSA signatures from its owner\'s key (ERC-1271), but has no live EntryPoint, so that key alone can\'t send a user operation from it. Signatures it accepts can still authorize transfers in protocols that take contract signatures (for example a marketplace order or a Permit2 transfer).',
-  owner_contract_checks: 'The owner is a contract, so an ECDSA signature can\'t stand in for it: the wallet asks the owner contract to check the signature (ERC-1271), and that contract\'s own rules decide. For a Safe, that means its owners\' signatures, so their keys are what matters.',
+  owner_contract_checks: 'The owner is a contract: the wallet asks it to check a signature (ERC-1271), so the question moves to that contract\'s own signers. A Safe checks its owners\' signatures with ecrecover, and those owners are usually ECDSA keys, so their keys are what matters; this check doesn\'t read them.',
   unknown_implementation: 'The wallet runs code this check doesn\'t know, so it can\'t say which signatures the wallet accepts.',
   not_token_bound: 'There is no ERC-6551 token-bound account at this address.',
   no_owner_on_this_chain: 'The wallet\'s NFT has no owner this chain can read (it lives on another chain, or its contract has no code or no owner for it), so no key on this chain signs for the wallet.',
@@ -97,22 +98,27 @@ export async function readGrants(wallet, {rpc, rootOwner = null, logsFrom = 0, s
   return out;
 }
 
-/// What each granted signer is and can do: a key, or a contract with or without ERC-1271 (a real isValidSignature call).
-/// knownSigners: {address: name} the host knows (a City's own guards, for example).
+/// What each granted signer is and can do. A key can sign for the wallet and run any transaction from it, like the owner. A
+/// contract runs transactions from the wallet as its own code allows, and is asked a real ERC-1271 question (isValidSignature on
+/// a made-up hash and signature): erc1271Test is what it answered, 'accepted' (the magic value), 'rejected' (another answer: it
+/// has ERC-1271) or 'reverted' (no answer: no ERC-1271, or one that reverts on a bad signature, as a Safe's does). A test it
+/// didn't pass says nothing about real signatures, so "can't sign" is said only of a contract the host knows:
+/// knownSigners: {address: {name, kind, says}} (a City's own guards, for example, read from their code), or {address: name}.
 export async function describeSigners(grants, {rpc, knownSigners = {}}) {
   const out = [];
   for (let i = 0; i < grants.length; i += 3) { const part = grants.slice(i, i + 3);
     const got = await rpc(part.flatMap(g => [['eth_getCode', [g.signer, 'latest']], ['eth_call', [{to: g.signer, data: TEST_1271}, 'latest']]]));
     part.forEach((g, k) => {
-      const t = ownerType(got[2 * k]), answer = got[2 * k + 1], name = knownSigners[g.signer] || null;
-      const erc1271 = t.type !== 'contract' ? null : isHex(answer) && answer.length >= 10 ? (answer.slice(0, 10).toLowerCase() === MAGIC_1271 ? 'accepts a test signature' : 'implemented') : 'none';
-      const can = t.type !== 'contract' ? 'A key: it can sign for this wallet (its ECDSA signature is accepted like the owner\'s) and call it.'
-        : erc1271 === 'accepts a test signature' ? 'A contract that accepted a test signature (ERC-1271): it can vouch for signatures for this wallet, apparently any. Check it.'
-        : erc1271 === 'implemented' ? 'A contract with ERC-1271: it can call this wallet within its own rules, and vouch for signatures under its own checks.'
-        : name ? `${name}, which ${g.effectiveNow === false ? 'an earlier holder' : 'this wallet\'s holder'} granted: a contract that acts only within its own rules and can't sign for the wallet (no ERC-1271).`
-        : 'A contract without ERC-1271: it can call this wallet within its own rules, but can\'t sign for it.';
-      const inForce = g.effectiveNow === false ? 'Not in force now: an earlier holder granted it, and it counts again only if that holder holds the NFT again. ' : '';
-      out.push({...g, type: t.type === 'contract' ? 'contract' : 'key', ...(name ? {name} : {}), ...(erc1271 ? {erc1271} : {}), can: inForce + can});
+      const t = ownerType(got[2 * k]), answer = got[2 * k + 1], known = knownSigners[g.signer], info = typeof known === 'string' ? {name: known} : known || null;
+      const contract = t.type === 'contract', earlier = g.effectiveNow === false, who = earlier ? 'an earlier holder' : 'this wallet\'s holder';
+      const erc1271Test = !contract ? null : isHex(answer) && answer.length >= 10 ? (answer.slice(0, 10).toLowerCase() === MAGIC_1271 ? 'accepted' : 'rejected') : 'reverted';
+      const can = !contract ? `A key ${who} granted: it can sign for this wallet and run any transaction from it, like the owner.`
+        : erc1271Test === 'accepted' ? `A contract ${who} granted that accepted a made-up test signature (ERC-1271): it may vouch for any signature for this wallet, and it can run any transaction from it that its own code allows. Check it.`
+        : info?.says ? `${info.kind ? info.kind[0].toUpperCase() + info.kind.slice(1) : 'A contract'} ${who} granted: ${info.says}.`
+        : erc1271Test === 'rejected' ? `A contract ${who} granted, with ERC-1271 (it rejected a made-up test signature): it can run any transaction from this wallet that its own code allows, and vouch for signatures its own check accepts.`
+        : `A contract ${who} granted: it can run any transaction from this wallet that its own code allows. It did not answer a made-up test signature (ERC-1271), which says nothing about real ones: whether it can vouch for signatures depends on its own code.`;
+      const inForce = earlier ? 'Not in force now: it counts again only if that holder holds the NFT again. ' : '';
+      out.push({...g, type: contract ? 'contract' : 'key', ...(info?.name ? {name: info.name} : {}), ...(erc1271Test ? {erc1271Test} : {}), can: inForce + can});
     }); }
   return out;
 }
