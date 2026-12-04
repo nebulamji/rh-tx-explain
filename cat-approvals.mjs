@@ -1,0 +1,52 @@
+// Open approvals on a Cat's wallet (12-04, from the post-quantum audit run with Factory's migrate-post-quantum skill:
+// "allowances set before a sale survive it", reproduced as a drain). A token approval or an operator approval the Cat's
+// wallet gave stays after the Cat is sold, so whoever it names can still move the Cat's tokens. The box sweep
+// (approvals-sweep.mjs) writes every Approval / ApprovalForAll the wallet emitted as owner to njc_cat_approvals, and when the
+// Cat last changed hands to njc_cat_held. This read re-checks each one live (allowance, isApprovedForAll, getApproved), lists
+// only what is still open, and says which were set before the current holder took the Cat.
+import {LABELS, QHOOKS_ROUTER, GUARD, JOB_BOARD} from './wallet-actions.mjs';
+
+export const SPENDERS = {...LABELS, [QHOOKS_ROUTER]: 'qHooks fee router', [GUARD]: 'CatWalletGuard (City grants)', [JOB_BOARD]: 'City job board',
+  '0xcaf681a66d020601342297493863e78c959e5cb2': 'Uniswap SwapRouter02', '0x000000000022d473030f116ddee9f6b43ac78ba3': 'Uniswap Permit2',
+  '0xea3e54770d126c114be3f092a250c12f7585baf9': 'Latens staking', '0x338363c90595b8a35539c5f232108cb4090f0d8e': 'JazzFeeFlow'};
+const MAX = 30, UNLIMITED = 2n ** 255n;
+const low = a => String(a || '').toLowerCase(), aw = a => low(a).replace(/^0x/, '').padStart(64, '0'), word = v => BigInt(v).toString(16).padStart(64, '0');
+const str = h => { try { const b = String(h).slice(2); if (b.length < 128) return null; const n = Number(BigInt('0x' + b.slice(64, 128)));
+  const s = new TextDecoder().decode(Uint8Array.from(b.slice(128, 128 + n * 2).match(/../g) || [], x => parseInt(x, 16))); return /^[\x20-\x7e]{1,16}$/.test(s) ? s : null; } catch { return null; } };
+const units = (raw, d) => { const s = raw.toString().padStart(d + 1, '0'); return (s.slice(0, -d) + '.' + s.slice(-d)).replace(/\.?0+$/, '') || '0'; };
+
+/// db: D1; rpc(calls) -> eth_call results. {error} when the tables can't be read; never a guess.
+export async function catApprovals({db, cat, wallet, rpc}) {
+  const w = low(wallet), n = Number(cat);
+  let rows, held;
+  try {
+    rows = (await db.prepare('SELECT token, spender, kind, token_id, block, tx FROM njc_cat_approvals WHERE cat=? AND wallet=? ORDER BY block').bind(n, w).all()).results || [];
+    held = await db.prepare('SELECT since_block, owner FROM njc_cat_held WHERE cat=?').bind(n).first();
+  } catch { return {error: 'not read yet'}; }
+  const latest = new Map(); for (const r of rows) latest.set([r.token, r.spender, r.kind, r.token_id ?? ''].join('|'), r);
+  const all = [...latest.values()], list = all.slice(-MAX);
+  const base = {source: 'every token and operator approval this Cat\'s wallet ever gave (its own Approval and ApprovalForAll events, swept from Robinhood Chain), each checked live; only what is still open is listed',
+    note: 'An approval stays after a sale: whoever it names can still move what it covers. One "set before the current holder" was given by an earlier holder.',
+    covers: 'every approval from 2026-12-04 on; before that, USDG, $JAZZ, partner tokens, every stock token Zolva lists, WETH/WBTC, JazzCats and Upoch agents (the backfill is still running for some Cats)'};
+  if (!list.length) return {...base, open: 0, setBeforeThisHolder: 0, approvals: []};
+  const calls = list.flatMap(r => [
+    r.kind === 'erc20' ? ['eth_call', [{to: r.token, data: '0xdd62ed3e' + aw(w) + aw(r.spender)}, 'latest']]
+      : r.kind === 'all' ? ['eth_call', [{to: r.token, data: '0xe985e9c5' + aw(w) + aw(r.spender)}, 'latest']]
+      : ['eth_call', [{to: r.token, data: '0x081812fc' + word(r.token_id)}, 'latest']],
+    ['eth_call', [{to: r.token, data: '0x95d89b41'}, 'latest']], ['eth_call', [{to: r.token, data: '0x313ce567'}, 'latest']]]);
+  let res; try { res = await rpc(calls); } catch { return {...base, error: 'Robinhood Chain did not answer the live check; try again'}; }
+  const out = [];
+  list.forEach((r, i) => {
+    const [v, sym, dec] = res.slice(i * 3, i * 3 + 3), symbol = str(sym) || null;
+    if (typeof v !== 'string' || v.length < 66) { out.push({token: r.token, symbol, spender: r.spender, spenderIs: SPENDERS[r.spender] || null, kind: r.kind, status: 'unread'}); return; }
+    const x = BigInt(v.slice(0, 66));
+    const open = r.kind === 'nft' ? low('0x' + v.slice(26, 66)) === r.spender : x !== 0n;
+    if (!open) return;
+    const d = typeof dec === 'string' && dec.length >= 66 ? Number(BigInt(dec.slice(0, 66))) : null;
+    out.push({token: r.token, symbol, spender: r.spender, spenderIs: SPENDERS[r.spender] || null, kind: r.kind,
+      covers: r.kind === 'all' ? 'every token of this collection the wallet holds' : r.kind === 'nft' ? `token #${r.token_id}` : x >= UNLIMITED ? 'unlimited' : d != null && d <= 36 ? `${units(x, d)}${symbol ? ' ' + symbol : ''}` : x.toString(),
+      setAt: {block: r.block, tx: r.tx}, ...(held ? {setBeforeThisHolder: r.block < Number(held.since_block)} : {})});
+  });
+  return {...base, open: out.filter(a => a.status !== 'unread').length, setBeforeThisHolder: out.filter(a => a.setBeforeThisHolder).length,
+    ...(held ? {holderSinceBlock: Number(held.since_block)} : {}), ...(all.length > MAX ? {checked: `the newest ${MAX} of ${all.length}`} : {}), approvals: out};
+}

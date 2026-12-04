@@ -107,6 +107,7 @@ import {catStockTrade, CAT_STOCK_TRADE_TOOL} from './stock-trade.mjs';
 import {autoportfolio, AUTOPORTFOLIO_TOOL} from './zolva.mjs';
 import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
 import {zolvaRecord} from './zolva-record.mjs';
+import {catApprovals} from './cat-approvals.mjs';
 import {mintJazzCats, MINT_JAZZCATS_TOOL} from './mint-plan.mjs';
 import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
@@ -1639,6 +1640,7 @@ async function recordParts(n, env) {
   const duesOf = () => env?.QDB?.prepare ? catDues(env.QDB, n).catch(() => null) : Promise.resolve(null); // the round's dues (city-dues.mjs)
   const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
   const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
+  const approvalsOf = () => env?.QDB?.prepare ? catApprovals({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => ({error: 'not read'})) : Promise.resolve(null); // open approvals on the Cat's wallet (cat-approvals.mjs, 12-04)
   const zolvaOf = () => zolvaRecord(wallet, {rpc: (m, p) => rpcBatch([[m, p]], OFFICIAL).then(r => r[0])}).catch(() => ({error: 'Zolva did not answer right now.'})); // the Cat's Zolva agent (zolva-record.mjs, KB 12-04)
   // The receipts come first so the income read can tell the City's own (customer-zero) job payouts from outside pay.
   // A failed receipts read is unknown, not "none" (Codex #226): the income read then carries a flag saying so.
@@ -1646,10 +1648,10 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf())]);
-  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva], title) => {
+  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf())]);
+  const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
-    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), readMs: {...readMs}};
+    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => {
     const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
@@ -2447,7 +2449,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -2591,6 +2593,9 @@ const stockFetch = (url, init) => (init?.method === 'POST' && /^https:\/\/(rpc\.
   ? (async () => { const b = JSON.parse(init.body); const [r] = await rpcBatch([[b.method, b.params]], OFFICIAL); return new Response(JSON.stringify({jsonrpc: '2.0', id: b.id, result: r ?? null}), {headers: {'content-type': 'application/json'}}); })()
   : fetch(url, init);
 const stockLiveRead = t => stockLive(t, {fetch: stockFetch});
+const CAT_APPROVALS_TOOL = {name: 'cat_approvals', title: 'Open approvals on a Cat\'s wallet (check before you buy a Cat)',
+  description: 'Free. Every token or collection approval a JazzCat\'s own wallet gave that is still open, checked live on Robinhood Chain: the token, who it names, how much it covers (unlimited, an amount, or every token of a collection), and whether an earlier holder set it. An approval stays after a sale, so whoever it names can still move the Cat\'s tokens. Check it before buying a Cat; the holder can revoke any of them through the Cat\'s wallet.',
+  inputSchema: {type: 'object', additionalProperties: false, required: ['cat'], properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}}}};
 const STOCK_LIVE_TOOL = {name: 'stock_live', title: 'Is this stock token\'s price live? (market hours, halts, feed age, 24/7 drift)',
   description: 'Free. For a Robinhood Chain stock token (its 0x address) or its symbol (TSLA): live, stale, closed, halted or unknown, with the reason in plain words. Reads the NYSE calendar (holidays, early closes, session hours), the exchanges\' own halt lists (NYSE and Nasdaq Trader), the Chainlink 24/5 feed on Robinhood Chain (last update, heartbeat, 0.5% trigger) and how far the 24/7 perp has moved since that update. It fails closed: anything it cannot read is unknown, never live. Check it before any stock-token trade.',
   inputSchema: {type: 'object', properties: {token: {type: 'string', description: 'a Robinhood Chain stock token address (0x…) or a symbol, e.g. TSLA'}}, required: ['token'], additionalProperties: false}};
@@ -3826,6 +3831,10 @@ async function routeRequest(req, env, ctx) {
         if (req.method === 'POST') { const body = await req.json().catch(() => ({})); return out(await recordActionCall(c[1], body && typeof body === 'object' ? body : {}, url.origin, env)); }
         return out({error: 'GET /cat/N/record/actions · POST /cat/N/record/actions {tx, place?}'}, 405);
       } catch (e) { return out({error: e.message, written: false}, [400, 404, 422, 429, 503].includes(e.status) ? e.status : 400); } } }
+    // Open approvals on the Cat's wallet (cat-approvals.mjs, 12-04): what an earlier holder can still move. Check before buying.
+    { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/approvals$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-approvals');
+      const wallet = await catWallet(c[1]), a = await catApprovals({db: env.QDB, cat: c[1], wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => ({error: 'not read'}));
+      const r = json({cat: Number(c[1]), wallet: wallet.toLowerCase(), ...a}); r.headers.set('cache-control', 'public, max-age=60'); r.headers.set('access-control-allow-origin', '*'); return r; } }
     // The Cat's Zolva agent alone (zolva-record.mjs, KB 12-04), light enough for the Explorer's Autoportfolio pane.
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/zolva$/); if (c && req.method === 'GET' && Number(c[1]) <= 5678) { count(env, ctx, 'cat-zolva-read');
       const z = await zolvaRecord(await catWallet(c[1]), {rpc: (m, p) => rpcBatch([[m, p]], OFFICIAL).then(r => r[0])}).catch(() => ({error: 'Zolva did not answer right now.'}));
@@ -4495,6 +4504,13 @@ async function routeRequest(req, env, ctx) {
       let r;
       try { r = await partnerStanding(m.params.arguments || {}, {catWallet, rpc: calls => rpcBatch(calls, OFFICIAL)}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + PARTNER_STANDING_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
+    }
+    if (m.method === 'tools/call' && m.params?.name === CAT_APPROVALS_TOOL.name) {
+      let r;
+      try { const n = String(m.params.arguments?.cat ?? ''); if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw Error('cat is a JazzCat number, 1 to 5678');
+        const wallet = await catWallet(n); r = {cat: Number(n), wallet: wallet.toLowerCase(), ...await catApprovals({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)})}; } catch (e) { r = {error: e.message}; }
+      count(env, ctx, 'mcp-' + CAT_APPROVALS_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_STOCK_TRADE_TOOL.name) {
