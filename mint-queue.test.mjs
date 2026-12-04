@@ -272,6 +272,10 @@ test('re-sign: resign_needed with its reason on the job; the re-signed job repla
   await mintJobsRoute(post('/mint/jobs/report', {job: (await r4.json()).job, status: 'aborted'}, auth), env, deps(at));
   const dupe = await mintJobsRoute(post('/mint/jobs', job([partial[1]]), pay(2_000_000, 'dupe')), env, deps(at));
   assert.equal(dupe.status, 409); assert.equal((await dupe.json()).code, 'DUPLICATE_TX');
+  // a replacement hiring another Cat: the old authorization pays the old Cat, so it is not carried; the full fee is asked
+  const env3 = routeEnv(), first = await (await mintJobsRoute(post('/mint/jobs', job(raws), pay(6_000_000, 'c3')), env3, deps(at))).json();
+  const otherCat = await mintJobsRoute(post('/mint/jobs', {...job(again), cat: 8, replaces: first.job}), env3, {...deps(at), catWallet: async n => n === 8 ? '0x' + 'cb'.repeat(20) : CAT_WALLET});
+  assert.equal(otherCat.status, 402); const oc = await otherCat.json(); assert.equal(oc.accepts[0].maxAmountRequired, '6000000'); assert.equal(oc.accepts[0].payTo, '0x' + 'cb'.repeat(20));
   // an authorization that ends too soon for the (moved) open is not carried: the whole fee is asked again
   const env2 = routeEnv(), short = await (await mintJobsRoute(post('/mint/jobs', job(raws), pay(6_000_000, 's', BUYER, {validBefore: START + 3600})), env2, deps(at))).json();
   await env2.QDB.prepare('UPDATE njc_mint_pay SET valid_before=? WHERE job=?').bind(START + 10, short.job).run();

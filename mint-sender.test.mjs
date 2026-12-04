@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, feeDecision, settlePayments, simulate, txHash, revertReason,
+import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, paymentStillGood, feeDecision, settlePayments, simulate, txHash, revertReason,
   lockActive, writeLock, clearLock, withGuard, LOCK_GUARDS, LOCK_GUARD_MARK} from './mint-sender.mjs';
 import {mkdtempSync, writeFileSync, readFileSync, renameSync, unlinkSync, existsSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -198,6 +198,9 @@ test('re-simulation: resign_needed with the reason, queued again when it passes,
   await resimulate(job2, {rpc: ok.c.rpc, call: okCall, now: () => (START - 600) * 1000});
   assert.deepEqual(sims[0].params[3], {time: '0x' + START.toString(16)}, 'simulated at the stage start, with its own gas limit');
   assert.equal(sims[0].params[0].gas, '0x' + ok.txs[0].gas.toString(16));
+  // only what changed is reported: the same verdicts again report nothing
+  const settled = {...job2, txs: job2.txs.map(t => { const u = up2.find(x => x.hash === t.hash); return u ? {...t, status: u.status, error: u.error} : t; })};
+  assert.deepEqual(await resimulate(settled, {rpc: ok.c.rpc, call: ok.call, now: () => (START - 600) * 1000}), []);
   const skipped = {...job2, txs: job2.txs.map(t => ({...t, status: 'skipped'}))};
   assert.deepEqual(await resimulate(skipped, {rpc: ok.c.rpc, call: ok.call}), [], 'a used wallet is not checked again');
 });
@@ -210,6 +213,16 @@ test('the fee: settled only when every mint of the job was accepted and the auth
   assert.equal(feeDecision({count: 3, accepted: 3, payment: pay(8_000_000)}).status, 'waived', 'a carried authorization bigger than the fee is never settled');
   assert.equal(feeDecision({count: 4, accepted: 4, payment: [...pay(6_000_000), {part: 1, authorization: {value: '2000000'}}]}).settle, true, 'carried + difference');
   assert.equal(feeDecision({count: 3, accepted: 3, payment: []}).status, 'void');
+});
+
+test('the fee before the open: a cancelled authorization or USDG moved away aborts the job; a failed read does not', async () => {
+  const p = [{part: 0, authorization: {...VIEM_AUTH.authorization}, signature: VIEM_AUTH.signature}], payer = VIEM_AUTH.authorization.from.toLowerCase();
+  const chain = over => fakeChain({usdg: {[payer]: 6_000_000n}, ...over});
+  assert.deepEqual(await paymentStillGood(p, {rpc: chain().rpc}), {ok: true});
+  assert.match((await paymentStillGood(p, {rpc: chain({usdg: {[payer]: 5_000_000n}}).rpc})).reason, /no longer holds the fee \(5 of 6 USDG\)/);
+  assert.match((await paymentStillGood(p, {rpc: chain({usedNonces: new Set([VIEM_AUTH.authorization.nonce])}).rpc})).reason, /cancelled or used/);
+  assert.equal((await paymentStillGood(p, {rpc: async () => { throw Error('down'); }})).ok, true);
+  assert.equal((await paymentStillGood([], {rpc: chain().rpc})).ok, false);
 });
 
 test('settlement: /verify then /settle at the City\'s facilitator for each stored authorization; never settles one that fails verify', async () => {

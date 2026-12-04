@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Mint sender (KB 12-04, "hire a Cat to mint"). The buyer's browser signed one SeaDrop mintPublic per fresh wallet and the
 // worker stored the signed transactions (mint-queue.mjs). This polls the worker for jobs opening within a minute and, for each:
-//   - about a minute before: every wallet's nonce and balance and every signed mint simulated at the start; a wallet whose
-//     nonce is used, or whose mint would revert, is dropped with its reason;
+//   - about a minute before: the fee is still there (the payer's USDG balance, the authorization not cancelled), or the job is
+//     aborted; every wallet's nonce and balance and every signed mint simulated at the start; a wallet whose nonce is used, or
+//     whose mint would revert, is dropped with its reason;
 //   - 10 s before: writes the mint-open lock (/srv/njc/run/mint-open.lock, until 20 s after the open), so the box's other
 //     RPC-heavy timers stay off the official node;
 //   - about 8 s before: the stage again (start, price, fee recipient, one simulated mint); a moved stage aborts the job;
@@ -25,7 +26,7 @@
 // No systemd unit or timer: run by hand until KB says otherwise.
 import https from 'node:https';
 import {readFileSync, appendFileSync, writeFileSync, renameSync, unlinkSync} from 'node:fs';
-import {fireAll, pollReceipts, waitForStart, checkBeforeFire, checkWallets, prefireDecisions, feeDecision, settlePayments, simulate, noSend, writeLock, clearLock, MINT_OPEN_LOCK} from '../mint-sender.mjs';
+import {fireAll, pollReceipts, waitForStart, checkBeforeFire, checkWallets, prefireDecisions, paymentStillGood, feeDecision, settlePayments, simulate, noSend, writeLock, clearLock, MINT_OPEN_LOCK} from '../mint-sender.mjs';
 import {decodeMintTx} from '../mint-queue.mjs';
 import {readDrop, dropRefusal, inET, ethText} from '../mint-plan.mjs';
 
@@ -91,14 +92,20 @@ async function dry(job) {
 async function runGroup(startTime, jobs) {
   // About a minute before: the pre-fire simulation. Every wallet's nonce and balance and every signed mint simulated at the
   // start; a used nonce or a reverting mint is dropped with its reason now, while the seconds before the open stay quiet.
-  const drop = new Map();
+  const drop = new Map(), withdrawn = new Set();
   for (const job of jobs) {
+    // The fee first: a payment withdrawn before the open (cancelled, or the USDG moved) means the job is not sent.
+    const pay = await paymentStillGood(job.payment, {rpc});
+    if (!pay.ok) { withdrawn.add(job.id); log({job: job.id, aborted: 'payment withdrawn: ' + pay.reason});
+      await report({job: job.id, status: 'aborted', note: 'not sent: ' + pay.reason, payment: (job.payment || []).map(p => ({part: p.part, status: 'void', error: 'withdrawn before the open: ' + pay.reason}))}); continue; }
     job.txs = job.txs.filter(t => t.status !== 'skipped'); // wallets the re-simulation already found used
     try { const txs = job.txs.map(t => decodeMintTx(t.raw)), decisions = prefireDecisions(await checkWallets(txs, {rpc, call, time: startTime}));
       for (const [h, d] of decisions) drop.set(h, d);
       log({job: job.id, prefire: txs.length, dropped: [...decisions.values()].filter(d => d.skip).length}); }
     catch (e) { log({job: job.id, prefire: 'could not run', why: e.message}); }
   }
+  jobs = jobs.filter(j => !withdrawn.has(j.id));
+  if (!jobs.length) return;
   // 10 s before: the lock, so the box's other RPC-heavy timers stay off the official node until 20 s after the open.
   const lock = {until: startTime * 1000 + 20_000, startTime};
   await sleep(startTime * 1000 - 10_000 - Date.now());

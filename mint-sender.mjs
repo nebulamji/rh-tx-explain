@@ -9,7 +9,7 @@
 // second before the open so the window is spent on the mints.
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {decodeMintTx, readMintPublic, mintTxProblem, settlementRequest, MINT_FEE_MICRO, FACILITATOR_CEILING_MICRO} from './mint-queue.mjs';
+import {decodeMintTx, readMintPublic, mintTxProblem, settlementRequest, MINT_FEE_MICRO, FACILITATOR_CEILING_MICRO, USDG} from './mint-queue.mjs';
 import {readDrop, dropRefusal, inET} from './mint-plan.mjs';
 
 export const BATCH = 100, RETRY_429_MS = 150;
@@ -203,11 +203,14 @@ export async function resimulate(job, {rpc, call, now = Date.now}) {
   if (!live.length) return [];
   const time = Math.floor(now() / 1000) < job.startTime ? job.startTime : null;
   const verdicts = await checkWallets(live, {rpc, call, time});
-  const updates = [];
+  // Only rows whose status or reason changed are reported: a round over 50 jobs of 500 mints must not rewrite 25,000 rows.
+  const now0 = new Map(job.txs.map(t => [t.hash, {status: t.status, error: t.error ?? null}])), updates = [];
   for (const t of live) { const v = verdicts.get(t.hash);
     if (v.kind === 'unknown') continue;
-    updates.push(v.kind === 'used' ? {hash: t.hash, status: 'skipped', error: v.reason} : v.kind === 'gas' || v.kind === 'revert' ? {hash: t.hash, status: 'resign_needed', error: v.reason}
-      : {hash: t.hash, status: 'queued', error: v.kind === 'unfunded' ? v.reason : null}); }
+    const u = v.kind === 'used' ? {hash: t.hash, status: 'skipped', error: v.reason} : v.kind === 'gas' || v.kind === 'revert' ? {hash: t.hash, status: 'resign_needed', error: v.reason}
+      : {hash: t.hash, status: 'queued', error: v.kind === 'unfunded' ? v.reason : null};
+    const was = now0.get(t.hash);
+    if (!was || was.status !== u.status || was.error !== u.error) updates.push(u); }
   return updates;
 }
 
@@ -223,6 +226,21 @@ export function feeDecision({count, accepted, payment = []}) {
   if (accepted < count) return {settle: false, status: 'waived', reason: `partial, fee waived: ${accepted} of ${count} mints were sent`};
   if (authorized !== due) return {settle: false, status: 'waived', reason: `fee waived: ${Number(authorized) / 1e6} USDG authorized for ${count} mints (${Number(due) / 1e6} USDG due); an authorization can only move its full amount`};
   return {settle: true};
+}
+
+/// The job's payment, still good about a minute before the open: the payer still holds the fee in USDG and no authorization was
+/// cancelled or used (authorizationState). A buyer who withdraws the fee before the open (cancelAuthorization, or moving the
+/// USDG) would get the mints for nothing, so such a job is aborted instead. One read. A read that fails says nothing (ok).
+/// payment: [{authorization, signature}]; returns {ok: true} or {ok: false, reason}.
+export async function paymentStillGood(payment, {rpc}) {
+  if (!payment?.length) return {ok: false, reason: 'the job has no payment'};
+  const payer = String(payment[0].authorization.from).toLowerCase(), aw = a => String(a).toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const total = payment.reduce((s, p) => s + BigInt(p.authorization.value), 0n);
+  let got; try { got = await rpc([['eth_call', [{to: USDG, data: '0x70a08231' + aw(payer)}, 'latest']],
+    ...payment.map(p => ['eth_call', [{to: USDG, data: '0xe94a0102' + aw(payer) + String(p.authorization.nonce).toLowerCase().slice(2)}, 'latest']])]); } catch { return {ok: true, unread: true}; }
+  if (typeof got[0] === 'string' && got[0].length > 2 && BigInt(got[0]) < total) return {ok: false, reason: `the paying wallet no longer holds the fee (${Number(BigInt(got[0])) / 1e6} of ${Number(total) / 1e6} USDG)`};
+  if (got.slice(1).some(x => typeof x === 'string' && x.length > 2 && BigInt(x) !== 0n)) return {ok: false, reason: 'the fee authorization was cancelled or used before the open'};
+  return {ok: true};
 }
 
 /// Settles a job's stored payment authorizations through the City's facilitator, the same /verify then /settle the worker's

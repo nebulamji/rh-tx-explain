@@ -299,8 +299,9 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       if (old.payer !== job.payer) return json({code: 'NOT_PAYER', error: 'Only the wallet that paid for a job can replace it.'}, 403);
       if (old.status !== 'queued') return json({code: 'NOT_QUEUED', error: `The job to replace is ${old.status}; only a waiting job can be replaced.`}, 409);
       if (old.nft !== job.nft) return json({code: 'BAD_INPUT', error: 'A replacement mints the same collection as the job it replaces.'}, 400);
-      const {results: parts} = await db.prepare(`SELECT part,value_micro,valid_before,auth FROM njc_mint_pay WHERE job=? AND status='authorized' ORDER BY part`).bind(old.id).all();
-      for (const p of parts) (p.valid_before >= job.startTime + PAY_WINDOW_S ? carried : dropped).push(p);
+      const {results: parts} = await db.prepare(`SELECT part,value_micro,valid_before,pay_to,auth FROM njc_mint_pay WHERE job=? AND status='authorized' ORDER BY part`).bind(old.id).all();
+      // Carried only when it still pays this job's Cat and lasts an hour past this open; otherwise it is void and the fee asked again.
+      for (const p of parts) (p.valid_before >= job.startTime + PAY_WINDOW_S && p.pay_to === payTo ? carried : dropped).push(p);
     }
     const fee = job.count * MINT_FEE_MICRO, carriedMicro = carried.reduce((s, p) => s + Number(p.value_micro), 0), owed = Math.max(0, fee - carriedMicro);
     let paid = null;
@@ -328,7 +329,8 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       stmts.push(db.prepare(`UPDATE njc_mint_jobs SET status='replaced', payment=?, note=?, updated_at=? WHERE id=?`).bind(carried.length ? 'moved to ' + id : 'void', 'replaced by ' + id, at, old.id),
         db.prepare(`UPDATE njc_mint_txs SET status='replaced', hash=hash || ':replaced' WHERE job=?`).bind(old.id),
         ...carried.map((p, i) => db.prepare('UPDATE njc_mint_pay SET job=?, part=?, updated_at=? WHERE job=? AND part=?').bind(id, i, at, old.id, p.part)),
-        ...dropped.map(p => db.prepare(`UPDATE njc_mint_pay SET status='void', error='its validBefore ends before an hour after the open', updated_at=? WHERE job=? AND part=?`).bind(at, old.id, p.part)));
+        ...dropped.map(p => db.prepare(`UPDATE njc_mint_pay SET status='void', error=?, updated_at=? WHERE job=? AND part=?`)
+          .bind(p.pay_to !== payTo ? 'it pays another Cat\'s wallet than the replacement' : 'its validBefore ends before an hour after the open', at, old.id, p.part)));
     }
     stmts.push(db.prepare(`INSERT INTO njc_mint_jobs(id,nft,start_time,end_time,cat,payer,pay_to,fee_micro,payment,price_wei,count,nfts,status,note,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,'authorized',?,?,?,'queued',?,?,?)`).bind(id, job.nft, job.startTime, job.endTime, job.cat, job.payer, payTo, authorizedMicro, job.priceWei,
