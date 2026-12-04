@@ -77,10 +77,10 @@ export function certify({file, subject, key, issuer, now = Date.now()}) {
 export const CERTS_SQL = `CREATE TABLE IF NOT EXISTS njc_certificates (id TEXT PRIMARY KEY, subject_kind TEXT NOT NULL, subject TEXT NOT NULL,
   file_hash TEXT NOT NULL, issued_at INTEGER NOT NULL, signer TEXT NOT NULL, signature TEXT NOT NULL, file TEXT NOT NULL,
   network TEXT, pay_tx TEXT, payer TEXT, price_micro INTEGER NOT NULL)`;
-export async function saveCert(db, c, payment) {
+export async function saveCert(db, c, payment, priceMicro = CERT_PRICE_MICRO) {
   await db.prepare(CERTS_SQL).run();
   await db.prepare('INSERT OR IGNORE INTO njc_certificates (id, subject_kind, subject, file_hash, issued_at, signer, signature, file, network, pay_tx, payer, price_micro) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(c.id, c.subject.kind, c.subject.id, c.fileHash, c.typedData.message.issuedAt, c.signer, c.signature, canonical(c.file), payment?.network || null, payment?.tx || null, payment?.payer || null, CERT_PRICE_MICRO).run();
+    .bind(c.id, c.subject.kind, c.subject.id, c.fileHash, c.typedData.message.issuedAt, c.signer, c.signature, canonical(c.file), payment?.network || null, payment?.tx || null, payment?.payer || null, priceMicro).run();
 }
 // A voided certificate stays on record with its reason; it is left out of the list and answered as void (410).
 // The first voids (2026-11-27): one QA payment that was over-issued as several certificates (QA D1, fixed in x402-claim.mjs).
