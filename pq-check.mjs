@@ -186,7 +186,8 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), g
       return {g: await describeSigners(list, {rpc, knownSigners}), through}; };
     let timer;
     try {
-      const {g, through} = await (grantsTimeoutMs > 0 ? Promise.race([read(), new Promise((_, no) => { timer = setTimeout(() => no(Error('timeout')), grantsTimeoutMs); })]) : read());
+      const reading = read(); reading.catch(() => {}); // a read that loses the race to the timeout may still fail later: handled
+      const {g, through} = await (grantsTimeoutMs > 0 ? Promise.race([reading, new Promise((_, no) => { timer = setTimeout(() => no(Error('timeout')), grantsTimeoutMs); })]) : reading);
       report.grantedSigners = g; if (through != null) report.grantsReadThrough = through;
       const keys = g.filter(x => x.effectiveNow && x.type === 'key').length;
       if (keys) report.grantedKeys = `${keys} granted key${keys === 1 ? '' : 's'} can also sign for this wallet, like the owner.`;
