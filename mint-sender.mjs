@@ -126,7 +126,7 @@ export async function recheck(job, {rpc, call}) {
   const [first] = await simulate([txs[0]], {call, time: r.now < r.drop.startTime ? r.drop.startTime : null});
   // The node refusing the signed gas limit is a verdict for now, not for the open: the L1 data part of gas moves both ways, and a
   // refused mint is never charged. It fires anyway, with the warning in the job's report so the buyer can sign again.
-  if (first.unknown && /intrinsic gas too low/i.test(first.reason)) return {txs, drop: r.drop, warning: 'the node says the signed gas limit is under the gas this mint needs right now (' + first.reason + '); firing anyway: sign again with more gas'};
+  if (first.unknown && /intrinsic gas too low|out of gas/i.test(first.reason)) return {txs, drop: r.drop, warning: 'the node says the signed gas limit is under the gas this mint needs right now (' + first.reason + '); firing anyway: sign again with more gas'};
   if (first.unknown) throw Error('the simulated mint got no verdict: ' + first.reason);
   if (!first.ok) return {abort: 'a simulated mint at the start reverts: ' + first.reason};
   return {txs, drop: r.drop};
@@ -164,7 +164,10 @@ export async function checkWallets(txs, {rpc, call, time, size = 50}) {
   const sims = await simulate(txs, {call, time}).catch(() => []);
   sims.forEach((r, i) => { const t = txs[i], was = out.get(t.hash);
     if (was.kind === 'used') return;
+    // Too little gas shows two ways (read live 12-04): "intrinsic gas too low" is refused by the node before inclusion, at no
+    // cost; "out of gas" (or a bare revert) would land, fail and spend the wallet's gas and its only nonce.
     const v = r.ok ? null : /intrinsic gas too low/i.test(r.reason || '') ? {kind: 'gas', reason: 'Signed with too little gas for the network\'s current data cost. Plan again and sign this mint again with the new gas limit.'}
+      : /out of gas/i.test(r.reason || '') ? {kind: 'revert', reason: 'Signed with too little gas: it would run out of gas and fail on chain. Plan again and sign this mint again with the new gas limit.'}
       : r.unknown ? {kind: 'unknown', reason: r.reason} : {kind: 'revert', reason: plainRevert(r.reason)};
     if (v) out.set(t.hash, v.kind === 'unknown' && was.kind !== 'unknown' ? was : v); });
   return out;
@@ -174,6 +177,7 @@ const plainRevert = reason => /IncorrectPayment/.test(reason) ? 'The mint price 
   : /MaxSupply|MaxTokenSupplyForStage/.test(reason) ? 'The collection would be minted out before this mint.'
   : /FeeRecipient/.test(reason) ? 'The drop changed its allowed fee recipients. Plan again and sign this mint again.'
   : /NotActive/.test(reason) ? 'The stage is not open at its start time any more (the drop changed). Plan again.'
+  : /^execution reverted$|^reverted$/i.test(String(reason)) ? 'The mint would fail on chain without a reason (most often too little gas). Plan again and sign this mint again.'
   : 'The mint would revert: ' + String(reason).slice(0, 120);
 
 /// The pre-fire decision, made when the job is fetched (about a minute before the open): wallets whose mint can never land

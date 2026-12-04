@@ -149,6 +149,8 @@ function walletsChain(who) {
     if (who[i] === 'gas') return {jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'err: intrinsic gas too low (supplied gas 172494)'}};
     if (who[i] === 'revert') return {jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0x0d35e921'}};
     if (who[i] === 'down') return {jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'rate limited'}};
+    if (who[i] === 'oog') return {jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'out of gas: not enough gas for reentrancy sentry'}};
+    if (who[i] === 'bare') return {jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0x'}};
     return {jsonrpc: '2.0', id: x.id, result: '0x'}; });
   return {c, txs, call};
 }
@@ -165,6 +167,11 @@ test('wallet checks: a used nonce, an unfunded wallet, too little gas and a reve
   const sizes = []; const many = Array.from({length: 120}, () => u.txs[0]);
   await checkWallets(many, {rpc: async calls => { sizes.push(calls.length); return calls.map(() => '0x0'); }, call: async b => b.map(x => ({jsonrpc: '2.0', id: x.id, result: '0x'})), time: START});
   assert.deepEqual(sizes, [100, 100, 40]);
+  // the node's answers for too little gas, read live 12-04: out of gas (it would land and fail) and a bare revert are reverts
+  const g = walletsChain(['oog', 'bare', 'ok']), vg = await checkWallets(g.txs, {rpc: g.c.rpc, call: g.call, time: START});
+  assert.equal(vg.get(g.txs[0].hash).kind, 'revert'); assert.match(vg.get(g.txs[0].hash).reason, /run out of gas/);
+  assert.equal(vg.get(g.txs[1].hash).kind, 'revert'); assert.match(vg.get(g.txs[1].hash).reason, /without a reason/);
+  assert.equal(prefireDecisions(vg).get(g.txs[0].hash).skip, true, 'dropped: it would fail on chain and spend the nonce');
   const failed = await checkWallets(u.txs, {rpc: async () => { throw Error('down'); }, call: async () => { throw Error('down'); }, time: START});
   assert.ok([...failed.values()].every(x => x.kind === 'unknown'), 'a failed read decides nothing');
 });
