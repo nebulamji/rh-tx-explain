@@ -82,6 +82,12 @@ test('sends go to the official node, publicnode and drpc at once; a raw is accep
   const mixed = await fireAll(fakeRaws(2), {nodes: [a, b]});
   assert.equal(mixed[1].sent, true); assert.equal(mixed[0].sent, false); assert.match(mixed[0].error, /nonce too low/);
   assert.match(feeReason({send: mixed[0]}), /^charge: .*nonce was used/);
+  // drpc's free plan answers HTTP 400 to a batch of more than 3 (each item an error): that node refused the batch, so when the
+  // others answered 429 the batch is retried, and its error items are never taken as the raws' own reasons
+  const o429 = node('official', () => ({status: 429, json: null})), d400 = node('drpc', () => ({status: 400, json: [{jsonrpc: '2.0', id: 0, error: {code: 31, message: 'Batch of more than 3 requests are not allowed on free plan'}}]}));
+  const r400 = await fireAll(fakeRaws(1), {nodes: [o429, d400], sleep: async () => {}});
+  assert.equal(d400.posts.length, 2, 'retried on drpc (it did not answer 429)'); assert.equal(r400[0].sent, false); assert.doesNotMatch(r400[0].error, /free plan/);
+  assert.equal(r400.byNode.drpc.failed, 2);
   // refused for funds by one node, a 429 from another: the node's own reason, not the 429
   const funds = await fireAll(fakeRaws(1), {nodes: [node('x', () => ({status: 429, json: null})), node('y', () => () => 'insufficient funds for gas * price + value')], sleep: async () => {}});
   assert.equal(funds[0].sent, false); assert.match(funds[0].error, /insufficient funds/);

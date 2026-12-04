@@ -40,9 +40,11 @@ const ACCEPTED = /already known|known transaction/i, NONCE_LOW = /nonce too low|
 export async function fireAll(raws, {post, nodes = post ? [{name: 'rpc', post}] : [], sleep = sleeper, size = BATCH, retryMs = RETRY_429_MS} = {}) {
   const items = raws.map((raw, i) => ({raw, i, hash: txHash(raw)})), out = new Array(items.length);
   const byNode = Object.fromEntries(nodes.map(n => [n.name, {accepted: 0, batches: 0, http429: 0, failed: 0}]));
+  // A node refused a batch when it answered 429, any other HTTP error (drpc's free plan answers 400 to a batch of more than 3,
+  // read 12-04), nothing at all, or something that isn't a list of answers. Only answered batches count.
+  const refused = res => res.status === 429 || !(res.status >= 200 && res.status < 300) || !Array.isArray(res.json);
   const send = (n, body) => n.post(body).catch(e => ({status: 0, error: e})).then(res => { const st = byNode[n.name]; st.batches++;
-    if (res.status === 429) st.http429++; else if (!Array.isArray(res.json)) st.failed++; return res; });
-  const refused = res => res.status === 429 || !Array.isArray(res.json);
+    if (res.status === 429) st.http429++; else if (refused(res)) st.failed++; return res; });
   await Promise.all(chunk(items, size).map(async part => {
     const body = part.map(x => ({jsonrpc: '2.0', id: x.i, method: 'eth_sendRawTransaction', params: [x.raw]}));
     let answers = await Promise.all(nodes.map(n => send(n, body))), retried = false;
@@ -51,7 +53,7 @@ export async function fireAll(raws, {post, nodes = post ? [{name: 'rpc', post}] 
       const again = nodes.map((n, k) => answers[k].status !== 429 ? k : -1).filter(k => k >= 0), targets = again.length ? again : nodes.map((_, k) => k);
       const next = await Promise.all(targets.map(k => send(nodes[k], body))); targets.forEach((k, j) => { answers[k] = next[j]; });
     }
-    const maps = answers.map(res => new Map(Array.isArray(res.json) ? res.json.map(x => [x?.id, x]) : []));
+    const maps = answers.map(res => new Map(!refused(res) ? res.json.map(x => [x?.id, x]) : []));
     for (const x of part) {
       const per = maps.map(m => m.get(x.i)), ok = per.map(r => !!r && (!r.error || ACCEPTED.test(String(r.error.message || ''))));
       ok.forEach((v, k) => { if (v) byNode[nodes[k].name].accepted++; });
