@@ -57,6 +57,9 @@ export const BULL_OWED = '0x7db67ca0eaf1eb1df6356349ae960f6d765d6ac9107e8ba57035
 export const BULL_CLAIMED = '0xf7a40077ff7a04c7e61f6f26fb13774259ddf1b6bce9ecf26a8276cdd3992683'; // Claimed(address indexed asset, address indexed to, uint256 amount): an owed payout claimed later (Bull v5 ABI, Sourcify Base 0x6d24…C404)
 const BULL_AGREEMENTS = new Set(['0x7ab58faae65efcf0037635382caa546eac233da6', '0x68ea365b103f98392b1e5be9f38d4ad47b5178ed']); // v4, v5
 export const QHOOKS_ROUTER = '0x352a4a1d927ed21bddf5e22b1eed728714438bcd';
+// Stock tokens (cat_stock_trade, 12-04): a Cat buys or sells on a token's Uniswap v3 USDG pool through SwapRouter02. The pool
+// emits Swap(sender = the router, recipient = the Cat's wallet); the legs are the two Transfers between the wallet and that pool.
+export const SWAP_ROUTER_02 = '0xcaf681a66d020601342297493863e78c959e5cb2', V3_SWAP = '0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67';
 export const TOPICS = {
   acted: '0x5104d996573e1eabe5f982b036468f6c0d481195080bd24fb8c20291f9284fe1', // CatWalletGuard Acted(bytes32 indexed grantHash, address indexed target, bytes4 selector, uint256 value)
   swap: '0x245fac6408e23570093e5026dd349414cea3ea645cc618c1d7c70d234be90c21', referral: '0xae582a2741eed619b85ec546f81095661588f3106b666990c55e7e574bfb662e',
@@ -129,7 +132,14 @@ export function decodeAction(wallet, rc, {swapTopic = TOPICS.swap, senders = nul
       (out.links ||= []).push({registry: a, registryIs: 'Palisec AgentLinks', names: LINK_REGISTRY.keys[t[2]], value: /^[A-Za-z0-9-]{1,64}$/.test(v) ? v : null}); }
   }
   // a swap's own token legs (the wallet paying the router inside the trade) are the trade, not a separate payment
-  if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER);
+  // Uniswap v3 through SwapRouter02, sent through the Cat's wallet: what the wallet sent the pool and what the pool sent back.
+  for (const l of rc.logs || []) { const a = String(l.address).toLowerCase(), t = (l.topics || []).map(x => String(x).toLowerCase());
+    if (!viaWallet || t[0] !== V3_SWAP || t.length < 3 || addr(t[1]) !== SWAP_ROUTER_02 || addr(t[2]) !== w) continue;
+    const legs = (rc.logs || []).filter(x => String(x.topics?.[0] || '').toLowerCase() === TOPICS.transfer && (x.topics || []).length === 3);
+    const sold = legs.find(x => addr(x.topics[1]) === w && addr(x.topics[2]) === a), bought = legs.find(x => addr(x.topics[1]) === a && addr(x.topics[2]) === w);
+    if (sold && bought) out.trades.push({via: 'Uniswap v3', router: SWAP_ROUTER_02, pool: a, sold: amt(words(sold.data)[0] ?? 0n, String(sold.address).toLowerCase()), bought: amt(words(bought.data)[0] ?? 0n, String(bought.address).toLowerCase())}); }
+  const pools = new Set(out.trades.filter(x => x.pool).map(x => x.pool));
+  if (out.trades.length) out.payments = out.payments.filter(x => x.to !== QHOOKS_ROUTER && !pools.has(x.to));
   return out;
 }
 // Customer zero (11-27): a trade a Cat makes through the MCP (cat_trade, qhooks_trade, buy_jazz) lands on its record by
@@ -207,7 +217,7 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
 // from the receipt, never from the caller, and there is no free text: what's written is what the chain shows. place is
 // optional and checked against places.mjs; without one it comes from the receipt too.
 const fail = (message, status) => Object.assign(new Error(message), {status});
-export const kindFor = f => f.trades.length ? 'qhooks-trade' : f.received?.some(r => OUTSIDE_BOARDS[r.from]) ? 'job-paid' : f.received?.length ? 'escrow-release'
+export const kindFor = f => f.trades.length ? (f.trades.some(x => x.via === 'qHooks') ? 'qhooks-trade' : 'stock-trade') : f.received?.some(r => OUTSIDE_BOARDS[r.from]) ? 'job-paid' : f.received?.length ? 'escrow-release'
   : f.deliveries?.length ? 'delivery' : f.took?.length ? 'job-taken' : f.links?.length ? 'agent-link' : f.payments.length ? 'payment' : f.approvals.length ? 'approval' : f.acted?.length ? 'grant-act' : 'approval';
 export async function recordAction({db, cat, wallet, tx, place, rpc}) {
   const n = Number(cat), h = String(tx || '').trim().toLowerCase();
