@@ -39,11 +39,11 @@ export const KNOWN_IMPLEMENTATIONS = {
 };
 export const ENTRY_POINTS = {'0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789': 'ERC-4337 EntryPoint v0.6', '0x0000000071727de22e5e9d8baf0edac6f37da032': 'ERC-4337 EntryPoint v0.7'};
 export const TODAY = 'Hold the NFT in a contract wallet such as a Safe; the wallet\'s funds then follow that contract\'s own checks.';
-const AFTER_8141 = 'EIP-8141 (proposed) is about letting accounts sign with other schemes. It would not change this wallet on its own: this wallet checks an ECDSA signature against the owner\'s address itself, so the owner\'s old key would still be accepted here even after the owner\'s account switches schemes.';
+const AFTER_8141 = 'If the owner\'s account later switches to another signature scheme (for example under the proposed EIP-8141), this wallet would still accept the old key, because it checks an ECDSA signature against the owner\'s address itself.';
 const SAYS = {
-  old_key_moves_funds: 'The wallet accepts an ECDSA signature from its owner\'s key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet\'s funds (anyone can submit it to the EntryPoint and pay its gas).',
+  old_key_moves_funds: 'The wallet accepts an ECDSA signature from its owner\'s key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet\'s funds (anyone can submit it to the EntryPoint; its gas comes from the wallet\'s own ETH or its deposit there).',
   old_key_signs_only: 'The wallet accepts ECDSA signatures from its owner\'s key (ERC-1271), but has no live EntryPoint, so that key alone can\'t send a user operation from it. Signatures it accepts can still authorize transfers in protocols that take contract signatures (for example a marketplace order or a Permit2 transfer).',
-  owner_contract_checks: 'The owner is a contract, so an ECDSA signature can\'t stand in for it: the wallet asks the owner contract to check the signature (ERC-1271), and that contract\'s own rules decide.',
+  owner_contract_checks: 'The owner is a contract, so an ECDSA signature can\'t stand in for it: the wallet asks the owner contract to check the signature (ERC-1271), and that contract\'s own rules decide. For a Safe, that means its owners\' signatures, so their keys are what matters.',
   unknown_implementation: 'The wallet runs code this check doesn\'t know, so it can\'t say which signatures the wallet accepts.',
   not_token_bound: 'There is no ERC-6551 token-bound account at this address.',
   no_owner_on_this_chain: 'The wallet\'s NFT has no owner this chain can read (it lives on another chain, or its contract has no code or no owner for it), so no key on this chain signs for the wallet.',
@@ -128,7 +128,7 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map()} =
   if (t.type === 'contract') return finish(report, {category: 'owner_contract_checks'});
   const sent = isHex(nonce) ? Number(BigInt(nonce)) : null;
   report.keyExposure = {nonce: sent, publicKeyExposed: sent == null ? null : sent > 0,
-    says: sent == null ? 'The owner\'s nonce could not be read.' : sent > 0 ? `The owner\'s key has sent ${sent} transaction${sent === 1 ? '' : 's'}, so its public key is already on chain, where it can be collected now and attacked later.`
+    says: sent == null ? 'The owner\'s nonce could not be read.' : sent > 0 ? `The owner\'s nonce is ${sent} (transactions it sent, and any EIP-7702 authorizations it signed), so its public key is already on chain, where it can be collected now and attacked later.`
       : 'The owner\'s key has sent no transaction from this chain. That is not proof its public key was never shown: off-chain signatures (permits, listings, sign-in messages) and other chains reveal it too.'};
   return finish(report, {category: report.account.entryPoint?.live ? 'old_key_moves_funds' : 'old_key_signs_only'});
 }

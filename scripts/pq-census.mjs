@@ -2,7 +2,9 @@
 // pq census (KB 12-04): every deployed JazzCat wallet (the ERC-6551 accounts the approvals sweep found created on Robinhood
 // Chain, /srv/njc/state/approvals-sweep.json, as the record sweep reads them) run through pq-check.mjs, read-only, and counted:
 // verdict categories per wallet and per distinct root owner (one holder can own many Cats), the root owners' types, and how
-// many key owners' public keys are already on chain. Prints the JSON, then a one-line summary.
+// many key owners' public keys are already on chain; and the signers root owners granted a permission (Tokenbound
+// setPermissions: PermissionUpdated logs from the wallets, 100,000 blocks a query as the node allows for an address list, each
+// confirmed with permissions(owner, caller)). Prints the JSON, then a one-line summary.
 // Reads go to the official node in batches of at most 6, paced, retried on 429 and network errors; while a mint open is firing
 // on the box (the mint-open lock) the census waits.
 // Usage: node scripts/pq-census.mjs [--state /srv/njc/state/approvals-sweep.json] [--limit N]
@@ -39,6 +41,21 @@ for (const {wallet, cat} of wallets) {
     exposed: r.keyExposure?.publicKeyExposed ?? null, implementation: r.account?.implementation?.name || null, entryPointLive: r.account?.entryPoint?.live ?? null}); }
   catch (e) { errors.push({cat, wallet, error: e.message}); }
 }
+// Granted signers: PermissionUpdated(owner, caller, granted) from any of the wallets since the first was created, then each
+// (wallet, owner, caller) confirmed live, since a later event may have revoked it.
+const PERMISSION_UPDATED = '0x394777a58092892d136a90c4bb7e4350c72ac50fba6a0208128677f36527dcf5', PERMISSIONS = '0x1f9838b5';
+const state = JSON.parse(readFileSync(STATE, 'utf8')).wallets || {}, addrs = wallets.map(w => w.wallet);
+const first = Math.min(...wallets.map(w => Number(state[w.wallet]?.created) || Infinity));
+const head = Number((await rpc([['eth_blockNumber', []]]))[0]), grants = new Map();
+for (let from = Number.isFinite(first) ? first : head; from <= head; from += 100_000) {
+  const [logs] = await rpc([['eth_getLogs', [{address: addrs, topics: [PERMISSION_UPDATED], fromBlock: '0x' + from.toString(16), toBlock: '0x' + Math.min(head, from + 99_999).toString(16)}]]]);
+  for (const l of logs || []) { const d = String(l.data).slice(2).match(/.{64}/g) || []; if (d.length === 3) grants.set(`${l.address.toLowerCase()}:${'0x' + d[0].slice(24)}:${'0x' + d[1].slice(24)}`, true); }
+}
+const live = [];
+for (const k of grants.keys()) { const [wallet, owner, caller] = k.split(':');
+  const [on] = await rpc([['eth_call', [{to: wallet, data: PERMISSIONS + owner.slice(2).padStart(64, '0') + caller.slice(2).padStart(64, '0')}, 'latest']]]);
+  // Tokenbound keys a grant by the root owner who made it: it signs only while that owner is the wallet's root owner again.
+  if (on && BigInt(on) === 1n) live.push({wallet, owner, caller, effectiveNow: rows.find(r => r.wallet === wallet)?.root === owner}); }
 const tally = list => list.reduce((m, k) => (m[k] = (m[k] || 0) + 1, m), {});
 const owners = new Map(); for (const r of rows) if (r.root && !owners.has(r.root)) owners.set(r.root, r);
 const keyOwners = [...owners.values()].filter(r => r.rootType === 'eoa' || r.rootType === 'eip7702');
@@ -46,9 +63,12 @@ const out = {schema: 'njc-pq-census/v1', at: new Date().toISOString(), chainId: 
   categories: tally(rows.map(r => r.category)), implementations: tally(rows.map(r => r.implementation || 'none')), entryPointLive: tally(rows.map(r => String(r.entryPointLive))),
   rootOwners: {distinct: owners.size, types: tally([...owners.values()].map(r => r.rootType)), categories: tally([...owners.values()].map(r => r.category))},
   keyOwners: {count: keyOwners.length, publicKeyExposed: keyOwners.filter(r => r.exposed === true).length, notSeen: keyOwners.filter(r => r.exposed === false).length},
-  walletsWithExposedKeyOwner: rows.filter(r => r.exposed === true).length, requests, retries,
+  walletsWithExposedKeyOwner: rows.filter(r => r.exposed === true).length,
+  grantedSigners: {scannedFrom: Number.isFinite(first) ? first : null, to: head, events: grants.size, live: live.length, effectiveNow: live.filter(g => g.effectiveNow).length,
+    wallets: new Set(live.filter(g => g.effectiveNow).map(g => g.wallet)).size, list: live},
+  requests, retries,
   notes: ['Read-only. publicKeyExposed: the owner key has sent a transaction on Robinhood Chain (nonce > 0); a key that has not may still have shown its public key off chain or on another chain.',
-    'Signers a root owner granted a permission (Tokenbound setPermissions) are not counted.']};
+    'grantedSigners: further signers a root owner granted (Tokenbound setPermissions), still granted now; each can sign for its wallet like the owner.']};
 console.log(JSON.stringify(out, null, 1));
 const c = out.categories;
-console.log(`pq census: ${rows.length} deployed JazzCat wallets: ${c.old_key_moves_funds || 0} old key moves funds, ${c.old_key_signs_only || 0} signs only, ${c.owner_contract_checks || 0} owner contract checks, ${c.unknown_implementation || 0} unknown code, ${c.no_owner_on_this_chain || 0} no owner here; ${owners.size} distinct root owners, ${keyOwners.length} of them keys, ${out.keyOwners.publicKeyExposed} with the public key already on chain${errors.length ? `; ${errors.length} not read` : ''}.`);
+console.log(`pq census: ${rows.length} deployed JazzCat wallets: ${c.old_key_moves_funds || 0} old key moves funds, ${c.old_key_signs_only || 0} signs only, ${c.owner_contract_checks || 0} owner contract checks, ${c.unknown_implementation || 0} unknown code, ${c.no_owner_on_this_chain || 0} no owner here; ${owners.size} distinct root owners, ${keyOwners.length} of them keys, ${out.keyOwners.publicKeyExposed} with the public key already on chain; ${live.filter(g => g.effectiveNow).length} granted signer${live.filter(g => g.effectiveNow).length === 1 ? '' : 's'} able to sign now (${live.length} still granted)${errors.length ? `; ${errors.length} not read` : ''}.`);

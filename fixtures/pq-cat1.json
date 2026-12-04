@@ -150,14 +150,14 @@
   "keyExposure": {
    "nonce": 1176,
    "publicKeyExposed": true,
-   "says": "The owner's key has sent 1176 transactions, so its public key is already on chain, where it can be collected now and attacked later."
+   "says": "The owner's nonce is 1176 (transactions it sent, and any EIP-7702 authorizations it signed), so its public key is already on chain, where it can be collected now and attacked later."
   },
   "verdict": {
    "category": "old_key_moves_funds",
-   "says": "The wallet accepts an ECDSA signature from its owner's key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet's funds (anyone can submit it to the EntryPoint and pay its gas)."
+   "says": "The wallet accepts an ECDSA signature from its owner's key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet's funds (anyone can submit it to the EntryPoint; its gas comes from the wallet's own ETH or its deposit there)."
   },
   "today": "Hold the NFT in a contract wallet such as a Safe; the wallet's funds then follow that contract's own checks.",
-  "after8141": "EIP-8141 (proposed) is about letting accounts sign with other schemes. It would not change this wallet on its own: this wallet checks an ECDSA signature against the owner's address itself, so the owner's old key would still be accepted here even after the owner's account switches schemes.",
+  "after8141": "If the owner's account later switches to another signature scheme (for example under the proposed EIP-8141), this wallet would still accept the old key, because it checks an ECDSA signature against the owner's address itself.",
   "notes": [
    "Same chain only. Signers the root owner granted a permission (Tokenbound setPermissions) are further keys this check does not list."
   ]

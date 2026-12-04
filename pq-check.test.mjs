@@ -43,7 +43,7 @@ test('an EOA owner whose key has sent transactions: the old key moves funds, and
   assert.equal(r.account.implementation.name, 'Tokenbound AccountV3Upgradable'); assert.deepEqual(r.account.entryPoint, {address: EP, name: 'ERC-4337 EntryPoint v0.6', live: true});
   assert.deepEqual(r.owner, {path: [{token: {chainId: 4663, contract: NFT, tokenId: '7'}, owner: EOA}], root: EOA, rootType: 'eoa'});
   assert.equal(r.keyExposure.publicKeyExposed, true); assert.equal(r.keyExposure.nonce, 3);
-  assert.equal(r.today, TODAY); assert.match(r.after8141, /EIP-8141 \(proposed\)/); assert.doesNotMatch(JSON.stringify(r), /\b(soon|years|imminent|Q-day|break(s)? ECDSA by)\b/i, 'no predictions');
+  assert.equal(r.today, TODAY); assert.match(r.after8141, /proposed EIP-8141/); assert.match(r.after8141, /^If the owner/, "conditional, not a claim about the EIP"); assert.doesNotMatch(JSON.stringify(r), /\b(soon|years|imminent|Q-day|break(s)? ECDSA by)\b/i, 'no predictions');
   assert.ok(cc.log.every(b => b.length <= 6), 'batches of at most 6');
   // the same key with nonce 0: not shown to be exposed, said carefully
   const fresh = chain({...base({owners: {[NFT + ':7']: EOA}}), code: {...base().code, [w]: proxyCode({tokenId: 7})}});
@@ -65,6 +65,7 @@ test('a Safe (contract) owner: the wallet asks the owner contract; no key exposu
   const r = await pqCheck({wallet: w}, {rpc: c.rpc});
   assert.equal(r.verdict.category, 'owner_contract_checks'); assert.equal(r.owner.rootType, 'contract'); assert.equal(r.keyExposure, undefined); assert.equal(r.after8141, undefined);
   assert.match(r.verdict.says, /asks the owner contract to check the signature \(ERC-1271\)/);
+  assert.match(r.verdict.says, /For a Safe, that means its owners' signatures, so their keys are what matters/, 'a Safe is not presented as quantum-safe');
 });
 
 test('a nested owner is walked only when it is an ERC-6551 account of the same implementation from the same registry', async () => {
