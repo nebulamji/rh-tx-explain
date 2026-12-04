@@ -44,3 +44,30 @@ test('only Vast.ai offers, real SSH keys and a wallet', async () => {
   await assert.rejects(gpuRent({action: 'plan', ...base, offerId: 'akash:x:y'}, {catWallet}), /Vast\.ai/);
   await assert.rejects(gpuRent({action: 'plan', ...base, sshPublicKey: 'nope'}, {catWallet}), /sshPublicKey/);
 });
+
+test('$LTNS (KB 12-03): Latens\'s $LTNS quote, and the route fee in $LTNS', async () => {
+  const LTNS = '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9', raw = 2751572327044025157233n;
+  const ltnsQuote = {status: 402, json: async () => ({quote: {gpuModel: 'RTX 2080 Ti', gpuCount: 2, durationHours: 1, platformFeeBps: 85, holderTier: 'open'},
+    accepts: [{scheme: 'evm-transfer', tokenAddress: USDG, recipient: TREAS, maxAmountRequired: '210000', quoteId: 'u'},
+      {scheme: 'evm-transfer', tokenAddress: LTNS, recipient: TREAS, maxAmountRequired: String(raw), amountFormatted: '2,751.57', quoteId: 'l1'}]})};
+  let sent;
+  const p = await gpuRent({action: 'plan', ...base, asset: 'LTNS'}, {fetcher: async (u, init) => { sent = JSON.parse(init.body); return ltnsQuote; }, catWallet});
+  assert.equal(sent.paymentAsset, 'LTNS'); assert.equal(p.quoteId, 'l1'); assert.equal(p.asset, '$LTNS');
+  assert.ok(p.plan.every(s => s.to === LTNS), 'every transfer is $LTNS');
+  const {cat, burn} = feeSplit(raw);
+  assert.equal(BigInt('0x' + p.plan[1].data.slice(-64)), cat); assert.equal(BigInt('0x' + p.plan[2].data.slice(-64)), burn);
+  assert.match(p.latensFee, /0\.85%/); assert.match(p.routeFee, /\$LTNS$/);
+  await assert.rejects(gpuRent({action: 'plan', ...base, asset: 'LTNS'}, {fetcher: async () => quote, catWallet}), /did not quote a \$LTNS transfer/);
+  await assert.rejects(gpuRent({action: 'plan', ...base, asset: 'DOGE'}, {fetcher: async () => quote, catWallet}), /USDG or LTNS/);
+});
+
+test('$LTNS claim: a USDG fee does not count for an $LTNS rental', async () => {
+  const LTNS = '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9', h = n => '0x' + String(n).repeat(64).slice(0, 64);
+  const lg = (token, from, to, amt) => ({address: token, topics: [T, '0x' + w(from), '0x' + w(to)], data: '0x' + amt.toString(16).padStart(64, '0')});
+  const raw = 2751572327044025157233n, {cat, burn} = feeSplit(raw);
+  const receipts = {[h(1)]: {logs: [lg(LTNS, PAYER, TREAS, raw)]}, [h(2)]: {logs: [lg(USDG, PAYER, CATW, cat), lg(USDG, PAYER, JAZZ_FEE_FLOW, burn)]},
+    [h(3)]: {logs: [lg(LTNS, PAYER, CATW, cat), lg(LTNS, PAYER, JAZZ_FEE_FLOW, burn)]}};
+  const rpc = async (m, [x]) => receipts[x] || null, fetcher = async () => ({ok: true, json: async () => ({rentalId: 'r'})});
+  await assert.rejects(gpuRent({action: 'claim', ...base, asset: 'LTNS', quoteId: 'l1', paymentTx: h(1), feeTx: h(2)}, {fetcher, catWallet, rpc}), /route fee is not on chain/);
+  assert.equal((await gpuRent({action: 'claim', ...base, asset: 'LTNS', quoteId: 'l1', paymentTx: h(1), feeTx: h(3)}, {fetcher, catWallet, rpc})).claimed, true);
+});

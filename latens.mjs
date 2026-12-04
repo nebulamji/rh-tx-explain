@@ -26,9 +26,10 @@ export async function gpuPrices(a = {}, {fetcher = fetch} = {}) {
   const r = await fetcher(`${API}?${q}`, {headers: {accept: 'application/json', 'user-agent': 'NewJazzCity/1'}});
   if (!r.ok) throw Error('Latens did not answer right now; try again in a minute.');
   const j = await r.json();
-  const offers = (j.data || []).map(o => ({gpu: o.gpu_raw_name || o.gpu_model, gpus: o.gpu_count, vramGb: o.vram_per_gpu_gb,
+  const offers = (j.data || []).map(o => ({offerId: o.id, gpu: o.gpu_raw_name || o.gpu_model, gpus: o.gpu_count, vramGb: o.vram_per_gpu_gb,
     usdPerHour: o.hourly_price_usd, usdPerGpuHour: o.price_per_gpu_usd, provider: o.provider, kind: o.product_category,
     region: o.region, availability: o.availability_status, stale: !!o.is_stale}));
   return {schema: 'njc-gpu-prices/v1', source: 'Latens (latens.trade), live index of 8 providers', syncedAt: j.last_synced_at || null,
-    matching: j.total ?? offers.length, offers, rent: 'Rent on Latens: https://latens.trade (agents pay per use with x402).'};
+    matching: j.total ?? offers.length, offers, rent: 'Rent one for your Cat with gpu_rent (offerId), paid in USDG or $LTNS.',
+    ltns: 'Paying in $LTNS takes 0.15% off Latens\'s fee, and $LTNS held or staked in the Cat\'s wallet lowers it further (100,000 / 1,000,000 / 5,000,000 $LTNS: 0.75% / 0.50% / 0%). partner_standing shows a Cat\'s level; latens_stake stakes it.'};
 }

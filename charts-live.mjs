@@ -69,7 +69,8 @@ const KNOWN = {
 export const PARTNERS = {QHOOKS: '0x20429af7ca3b0ce4d99edbaa0693f26c5df05195', QCAT: '0x61efdbea23bbccbb091ecd480696f8d5687f3815',
   QWERTY: '0xebf69bb14d80e7c68f648fbae6050494923e480f', BRAIN: '0x42b96dbc55e79e930d866c1ee486a342366546bc', BULL: '0x30768b5482e5dd8a2487ce0be61e01fa03af37ff',
   TEXEL: '0x0ddcab9ae04bda0c87ecc1640636fa11e8e613e8', ORBIO: '0xaa07a0e9209e16ac99708c3ec70159c6ef3128a3', HEY: '0xb33eb16782776b4d738c0fd643577cb0284db610',
-  FLOW: '0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe'};
+  FLOW: '0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe', LTNS: '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9',
+  ZOLVA: '0x8e04549484d0612be8373a0263b11928a5f7681f', UPOCH: '0xdafaa1ed0b9f5746a0cfa2be80371cf06a986977'};
 // $JAZZCAT was a test (KB 11-27): never promoted, so never trending here.
 const NOT_PROMOTED = new Set(['0x623bd60147c0369599016c8bb1592f5f5722acd8']);
 // A coin wearing one of these names at another address is a look-alike (fake USDG exists): flagged, kept out of trending.
