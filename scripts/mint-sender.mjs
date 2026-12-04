@@ -18,7 +18,7 @@
 // No systemd unit or timer: run by hand until KB says otherwise.
 import https from 'node:https';
 import {readFileSync, appendFileSync} from 'node:fs';
-import {fireAll, pollReceipts, waitForStart, preflight, simulate, noSend} from '../mint-sender.mjs';
+import {fireAll, pollReceipts, waitForStart, checkBeforeFire, sweep, simulate, noSend} from '../mint-sender.mjs';
 import {decodeMintTx} from '../mint-queue.mjs';
 import {readDrop, dropRefusal, inET, ethText} from '../mint-plan.mjs';
 
@@ -75,24 +75,31 @@ async function dry(job) {
     stage: r.drop ? {mintPriceEth: ethText(r.drop.mintPrice), startTime: r.drop.startTime, open: r.now >= r.drop.startTime, maxPerWallet: r.drop.maxPerWallet} : null,
     refusal: no, simulatedAt: time ? 'the stage start (block-time override)' : 'now',
     txs: txs.map((t, i) => ({from: t.from, hash: t.hash, chainId: Number(t.chainId), nonce: Number(t.nonce), to: t.to, valueWei: t.value.toString(),
-      gas: t.gas.toString(), maxFeePerGas: t.maxFeePerGas.toString(), simulation: sims[i].ok ? 'ok' : 'reverts: ' + sims[i].reason}))}, null, 2));
+      gas: t.gas.toString(), maxFeePerGas: t.maxFeePerGas.toString(), simulation: sims[i].ok ? 'ok' : (sims[i].unknown ? 'refused by the node: ' : 'reverts: ') + sims[i].reason}))}, null, 2));
 }
 
 // One open: every due job with the same start fires together, so the batches share the window instead of racing each other.
 async function runGroup(startTime, jobs) {
-  await sleep(startTime * 1000 - 8000 - Date.now()); // checked about 8 s before the open: late enough to catch a moved stage
+  // About a minute before: each wallet's nonce and balance, so the seconds before the open stay quiet.
+  const flags = new Map();
+  for (const job of jobs) { try { for (const [h, f] of await sweep(job.txs.map(t => decodeMintTx(t.raw)), {rpc})) flags.set(h, f); } catch {} }
+  // About 8 s before: the stage again (start, price, fee recipient, one simulated mint), retried until 3 s before if reads fail.
+  await sleep(startTime * 1000 - 8000 - Date.now());
   const live = [];
   for (const job of jobs) {
-    const pf = await preflight(job, {rpc, call}).catch(e => ({abort: 'preflight failed: ' + e.message}));
+    const pf = await checkBeforeFire(job, {rpc, call, until: startTime * 1000 - 3000});
     if (pf.abort) { log({job: job.id, aborted: pf.abort}); await report({job: job.id, status: 'aborted', note: pf.abort}); continue; }
-    log({job: job.id, preflight: 'ok', txs: pf.txs.length, skipped: pf.skip.size, startsAt: inET(startTime)});
+    log({job: job.id, recheck: pf.rechecked ? 'ok' : 'could not read the chain; firing the mints checked when stored', ...(pf.why && !pf.rechecked ? {why: pf.why} : {}), ...(pf.warning ? {warning: pf.warning} : {}),
+      txs: pf.txs.length, skipped: pf.txs.filter(t => flags.get(t.hash)?.skip).length, unfunded: pf.txs.filter(t => flags.get(t.hash) && !flags.get(t.hash).skip).length, startsAt: inET(startTime)});
     live.push({job, pf});
   }
   if (!live.length) return;
-  for (const {job} of live) await report({job: job.id, status: 'firing'});
-  const sends = live.flatMap(({job, pf}) => pf.txs.map((t, i) => ({job: job.id, raw: job.txs[i].raw, hash: t.hash, skip: pf.skip.get(t.hash)})));
+  for (const {job, pf} of live) await report({job: job.id, status: 'firing', ...(pf.warning ? {note: pf.warning} : {})});
+  const sends = live.flatMap(({job, pf}) => pf.txs.map((t, i) => ({job: job.id, raw: job.txs[i].raw, hash: t.hash, skip: flags.get(t.hash)?.skip ? flags.get(t.hash).note : null})));
   const go = sends.filter(s => !s.skip);
-  const sync = await waitForStart({startTime, latest, warm});
+  // The chain's clock; if it cannot be read at all, fire 2 s after the start by the box's clock (never earlier).
+  const sync = await waitForStart({startTime, latest, warm}).catch(async e => { log({startTime, clock: e.message, fallback: 'box clock + 2 s'});
+    await sleep(startTime * 1000 + 2000 - Date.now()); return {fireAt: startTime * 1000 + 2000, offsetMs: null}; });
   const fired = await fireAll(go.map(s => s.raw), {post});
   log({startTime, fired: go.length, ok: fired.filter(f => f.sent).length, offsetMs: sync.offsetMs, lateMs: Date.now() - sync.fireAt});
   fired.forEach((f, i) => log({job: go[i].job, hash: f.hash, sent: f.sent, ...(f.error ? {error: f.error} : {})}));

@@ -56,8 +56,8 @@ test('each wallet gets SeaDrop mintPublic exactly: collection, OpenSea\'s fee re
     assert.equal(t.from, wallets[i]); assert.equal(t.to, SEADROP); assert.equal(t.chainId, 4663); assert.equal(t.type, 2); assert.equal(t.nonce, 0);
     assert.equal(t.data, data); assert.equal(t.value, String(PRICE * 2n)); assert.equal(t.maxPriorityFeePerGas, '0');
   });
-  // gas: the estimate +30%; fee cap 10× the base fee; each wallet needs value + gas × fee cap
-  assert.equal(r.gas.estimate, String(0x20650)); assert.equal(r.gas.limit, String(0x20650 * 13 / 10 | 0));
+  // gas: 3× the estimate (the L1 part moves); fee cap 10× the base fee; each wallet needs value + gas × fee cap
+  assert.equal(r.gas.estimate, String(0x20650)); assert.equal(r.gas.limit, String(0x20650 * 3));
   assert.equal(r.gas.maxFeePerGas, '200000000');
   assert.equal(r.perWallet.fundingWei, String(PRICE * 2n + BigInt(r.gas.limit) * 200_000_000n));
   assert.equal(r.totals.fundingWei, String(BigInt(r.perWallet.fundingWei) * 3n));

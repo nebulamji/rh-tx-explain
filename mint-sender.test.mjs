@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, preflight, simulate, txHash, revertReason} from './mint-sender.mjs';
+import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, sweep, simulate, txHash, revertReason} from './mint-sender.mjs';
 import {decodeMintTx} from './mint-queue.mjs';
 import {fakeChain, signTx, key, addressOf, NFT, START, PRICE} from './mint-fixture.mjs';
 
@@ -93,25 +93,59 @@ test('clock sync: fires at the first moment the chain\'s clock has certainly rea
   assert.equal(offsetBound([{timestamp: 10, at: 9_500}, {timestamp: 11, at: 10_900}]), 500);
 });
 
-test('the check before firing: aborts when the start moved, the price changed or a simulated mint reverts; skips used or unfunded wallets', async () => {
-  const ks = [key(1), key(2), key(3)], raws = ks.map(k => signTx(k)), job = {nftContract: NFT, startTime: START, txs: raws.map(raw => ({raw}))};
-  const need = decodeMintTx(raws[0]), full = need.value + need.gas * need.maxFeePerGas;
-  const balances = Object.fromEntries(ks.map(k => [addressOf(k), full]));
-  const call = c => async batch => batch.map(x => ({jsonrpc: '2.0', id: x.id, result: c.answer([x.method, x.params])}));
-  const ok = fakeChain({now: START - 8, balances: {...balances, [addressOf(ks[2])]: 1n}, nonces: {[addressOf(ks[1])]: 1}});
-  const pf = await preflight(job, {rpc: ok.rpc, call: call(ok)});
-  assert.equal(pf.abort, undefined, pf.abort);
-  assert.equal(pf.skip.get(decodeMintTx(raws[1]).hash), 'the wallet already used its nonce 0');
-  assert.equal(pf.skip.get(decodeMintTx(raws[2]).hash), 'the wallet is not funded');
-  assert.equal(pf.skip.has(need.hash), false);
-  const moved = fakeChain({now: START - 8, start: START + 300, balances});
-  assert.match((await preflight(job, {rpc: moved.rpc, call: call(moved)})).abort, /start moved/);
-  const repriced = fakeChain({now: START - 8, price: PRICE * 2n, balances});
-  assert.match((await preflight(job, {rpc: repriced.rpc, call: call(repriced)})).abort, /WRONG_VALUE/);
-  const ended = fakeChain({now: START - 8, end: START - 9, balances});
-  assert.match((await preflight(job, {rpc: ended.rpc, call: call(ended)})).abort, /DROP_ENDED/);
-  const reverting = fakeChain({now: START - 8, balances}); const rev = async batch => batch.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0xe12d2314'}}));
-  assert.match((await preflight(job, {rpc: reverting.rpc, call: rev})).abort, /MintQuantityExceedsMaxSupply/);
+const preJob = () => { const ks = [key(1), key(2), key(3)], raws = ks.map(k => signTx(k)); return {ks, raws, job: {nftContract: NFT, startTime: START, txs: raws.map(raw => ({raw}))}}; };
+const callOf = c => async batch => batch.map(x => { const r = c.answer([x.method, x.params]);
+  return r == null && x.method === 'eth_call' ? {jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0x13da22f2'}} : {jsonrpc: '2.0', id: x.id, result: r}; });
+
+test('the check before firing aborts only on a real failure: the start moved, the price changed, the stage ended, a simulated mint reverts', async () => {
+  const {job} = preJob();
+  const ok = fakeChain({now: START - 8});
+  const r = await recheck(job, {rpc: ok.rpc, call: callOf(ok)});
+  assert.equal(r.abort, undefined, r.abort); assert.equal(r.txs.length, 3);
+  const sim = ok.log.find(([m, p]) => m === 'eth_call' && p[0].data.startsWith('0x161ac21f'))[1];
+  assert.deepEqual(sim[3], {time: '0x' + START.toString(16)}, 'simulated at the start');
+  for (const [over, re] of [[{start: START + 300}, /start moved/], [{price: PRICE * 2n}, /WRONG_VALUE/], [{end: START - 9}, /DROP_ENDED/], [{fees: ['0x' + '55'.repeat(20)]}, /BAD_CALLDATA/]]) {
+    const c = fakeChain({now: START - 8, ...over});
+    assert.match((await recheck(job, {rpc: c.rpc, call: callOf(c)})).abort, re);
+  }
+  const reverting = fakeChain({now: START - 8});
+  const rev = async batch => batch.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: 3, message: 'execution reverted', data: '0xe12d2314'}}));
+  assert.match((await recheck(job, {rpc: reverting.rpc, call: rev})).abort, /MintQuantityExceedsMaxSupply/);
+});
+
+test('a failed read near the open is retried, and if the chain never answers in time the checked mints still fire', async () => {
+  const {job, raws} = preJob(), c = fakeChain({now: START - 8});
+  let t = 0, refused = 0;
+  const flaky = async calls => { if (refused++ === 0) throw Error('RPC: HTTP 429'); return c.rpc(calls); };
+  const once = await checkBeforeFire(job, {rpc: flaky, call: callOf(c), until: 3000, now: () => t, sleep: async ms => { t += ms; }});
+  assert.equal(once.abort, undefined); assert.equal(once.rechecked, true); assert.equal(t, 400, 'one retry after 400 ms');
+  // a node error on the simulation is no verdict: retried too, never an abort
+  let simErr = 0; const simCall = async batch => simErr++ === 0 ? batch.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'rate limited'}})) : callOf(c)(batch);
+  t = 0; const sim = await checkBeforeFire(job, {rpc: c.rpc, call: simCall, until: 3000, now: () => t, sleep: async ms => { t += ms; }});
+  assert.equal(sim.rechecked, true);
+  // the node refusing the signed gas limit (its L1 part moved) still fires, with a warning
+  const low = await checkBeforeFire(job, {rpc: c.rpc, call: async batch => batch.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'err: intrinsic gas too low (supplied gas 172494)'}})), until: 3000, now: () => 0, sleep: async () => {}});
+  assert.equal(low.abort, undefined); assert.match(low.warning, /intrinsic gas too low/); assert.equal(low.txs.length, 3);
+  t = 0; const down = await checkBeforeFire(job, {rpc: async () => { throw Error('RPC: HTTP 429'); }, call: callOf(c), until: 3000, now: () => t, sleep: async ms => { t += ms; }});
+  assert.equal(down.abort, undefined); assert.equal(down.rechecked, false); assert.match(down.why, /429/);
+  assert.deepEqual(down.txs.map(x => x.hash), raws.map(txHash), 'all the signed mints still fire');
+  assert.ok(t <= 3000);
+  // a real failure is not retried into a send
+  const moved = fakeChain({now: START - 8, start: START + 60});
+  assert.match((await checkBeforeFire(job, {rpc: moved.rpc, call: callOf(moved), until: 3000, now: () => 0, sleep: async () => {}})).abort, /start moved/);
+});
+
+test('sweep: a wallet past nonce 0 is skipped, an unfunded one only flagged; 50 wallets (100 calls) a request', async () => {
+  const {ks, raws} = preJob(), txs = raws.map(decodeMintTx), need = txs[0].value + txs[0].gas * txs[0].maxFeePerGas;
+  const c = fakeChain({nonces: {[addressOf(ks[1])]: 1}, balances: {[addressOf(ks[0])]: need, [addressOf(ks[1])]: need, [addressOf(ks[2])]: 1n}});
+  const flags = await sweep(txs, {rpc: c.rpc});
+  assert.equal(flags.has(txs[0].hash), false);
+  assert.deepEqual(flags.get(txs[1].hash), {skip: true, note: 'the wallet already used its nonce 0'});
+  assert.equal(flags.get(txs[2].hash).skip, false);
+  const sizes = []; const many = Array.from({length: 120}, () => txs[0]);
+  await sweep(many, {rpc: async calls => { sizes.push(calls.length); return calls.map(() => '0x0'); }});
+  assert.deepEqual(sizes, [100, 100, 40]);
+  assert.equal((await sweep(txs, {rpc: async () => { throw Error('down'); }})).size, 0, 'a failed read flags nothing');
 });
 
 test('simulate: each mint from its own wallet with a balance override, at the stage start when given', async () => {

@@ -76,7 +76,7 @@ export const offsetBound = samples => samples.reduce((m, s) => Math.max(m, s.tim
 /// the five sockets the mints go out on. Samples from syncMs before the open until quietMs before it, then sleeps to the start.
 export async function waitForStart({startTime, latest, warm, now = Date.now, sleep = sleeper, sampleMs = 100, syncMs = 4000, quietMs = 1000, marginMs = 0}) {
   const samples = [], take = async () => { try { samples.push(await latest()); } catch {} };
-  await take();
+  for (let i = 0; i < 5 && !samples.length; i++) { await take(); if (!samples.length) await sleep(200); }
   if (!samples.length) throw Error('Could not read the chain\'s clock.');
   const fireAt = () => startTime * 1000 - offsetBound(samples) + marginMs;
   await sleep(fireAt() - syncMs - now());
@@ -95,36 +95,67 @@ export const revertReason = e => { const d = String(e?.data ?? '').slice(0, 10).
 
 /// Decodes each signed mint and simulates it with eth_call from its own wallet: a balance override (value + gas × max fee), and
 /// the block time set to the stage start when it hasn't opened. Never sends. call(batch) -> raw JSON-RPC answers.
+/// ok: true, or ok: false with the revert's reason; unknown: true when the node gave no verdict (an error that is not a revert).
 export async function simulate(txs, {call, time}) {
   const out = [];
   for (const part of chunk(txs, BATCH)) {
     const answers = await call(part.map((t, id) => ({jsonrpc: '2.0', id, method: 'eth_call', params: [
       {from: t.from, to: t.to, data: t.data, value: hexq(t.value), gas: hexq(t.gas)}, 'latest',
       {[t.from]: {balance: hexq(t.value + t.gas * t.maxFeePerGas)}}, ...(time ? [{time: hexq(time)}] : [])]})));
-    const byId = new Map((answers || []).map(a => [a?.id, a]));
-    part.forEach((t, id) => { const a = byId.get(id); out.push(a && !a.error ? {from: t.from, hash: t.hash, ok: true} : {from: t.from, hash: t.hash, ok: false, reason: a ? revertReason(a.error) : 'no answer'}); });
+    const byId = new Map((Array.isArray(answers) ? answers : []).map(a => [a?.id, a]));
+    part.forEach((t, id) => { const a = byId.get(id), e = a?.error, reverted = e && (e.code === 3 || /revert/i.test(String(e.message || '')));
+      out.push(a && !e ? {from: t.from, hash: t.hash, ok: true} : reverted ? {from: t.from, hash: t.hash, ok: false, reason: revertReason(e)}
+        : {from: t.from, hash: t.hash, ok: false, unknown: true, reason: e ? String(e.message || e.code).slice(0, 120) : 'no answer'}); });
   }
   return out;
 }
 
-/// The check before firing: the stage as it is now. A creator can move the start or the price after a job was stored, and then
-/// every signed mint would revert together, so the job is aborted instead. Also each wallet's nonce (still 0?) and balance.
+/// The stage as it is just before the open. A creator can move the start or change the price after a job was stored, and then
+/// every signed mint would revert together, so the job is aborted: {abort}. A read that fails throws instead (checkBeforeFire
+/// retries it), because a failed read is not a reason to give up the mint.
 /// job: {nftContract, startTime, txs: [{raw}]}; rpc(calls) -> results (null for a revert); call(batch) -> raw answers.
-export async function preflight(job, {rpc, call}) {
+export async function recheck(job, {rpc, call}) {
   let txs; try { txs = job.txs.map(t => decodeMintTx(t.raw)); } catch (e) { return {abort: 'a signed transaction no longer decodes: ' + e.message}; }
   const r = await readDrop(job.nftContract, {rpc, probe: txs[0].from});
+  if (r.now == null) throw Error('the chain head did not answer');
   const maxQ = txs.reduce((m, t) => Math.max(m, Number(readMintPublic(t.data)?.quantity ?? 1n)), 1);
   const no = dropRefusal(r, maxQ); if (no) return {abort: `${no.code}: ${no.error}`};
   if (r.drop.startTime !== job.startTime) return {abort: `the stage start moved to ${r.drop.startTime} (${inET(r.drop.startTime)})`};
   for (const t of txs) { const p = mintTxProblem(t, job.nftContract, {...r, baseFee: null}); if (p) return {abort: `${p[0]}: ${p[1]}`}; }
   const [first] = await simulate([txs[0]], {call, time: r.now < r.drop.startTime ? r.drop.startTime : null});
+  // The node refusing the signed gas limit is a verdict for now, not for the open: the L1 data part of gas moves both ways, and a
+  // refused mint is never charged. It fires anyway, with the warning in the job's report so the buyer can sign again.
+  if (first.unknown && /intrinsic gas too low/i.test(first.reason)) return {txs, drop: r.drop, warning: 'the node says the signed gas limit is under the gas this mint needs right now (' + first.reason + '); firing anyway: sign again with more gas'};
+  if (first.unknown) throw Error('the simulated mint got no verdict: ' + first.reason);
   if (!first.ok) return {abort: 'a simulated mint at the start reverts: ' + first.reason};
-  const skip = new Map();
-  for (const part of chunk(txs, BATCH)) {
-    const got = await rpc(part.flatMap(t => [['eth_getTransactionCount', [t.from, 'latest']], ['eth_getBalance', [t.from, 'latest']]]));
-    part.forEach((t, k) => { const nonce = got[2 * k], bal = got[2 * k + 1];
-      if (nonce != null && BigInt(nonce) !== 0n) skip.set(t.hash, 'the wallet already used its nonce 0');
-      else if (bal != null && BigInt(bal) < t.value + t.gas * t.maxFeePerGas) skip.set(t.hash, 'the wallet is not funded'); });
+  return {txs, drop: r.drop};
+}
+
+/// recheck, retried every retryMs while reads fail, until `until` (local ms; a few seconds before the open). Aborts only on a
+/// check that really failed. If the chain could not be read in time it still fires: the signed mints were checked when the job
+/// was stored, and not firing is a certain miss. Returns {abort} or {txs, rechecked, why?}.
+export async function checkBeforeFire(job, {rpc, call, until, now = Date.now, sleep = sleeper, retryMs = 400}) {
+  let why = 'no attempt';
+  for (let i = 0; i === 0 || now() < until; i++) {
+    try { const r = await recheck(job, {rpc, call}); return r.abort ? r : {...r, rechecked: true}; }
+    catch (e) { why = String(e?.message || e).slice(0, 160); }
+    if (now() + retryMs >= until) break;
+    await sleep(retryMs);
   }
-  return {txs, skip, drop: r.drop, baseFee: r.baseFee};
+  try { return {txs: job.txs.map(t => decodeMintTx(t.raw)), rechecked: false, why}; } catch (e) { return {abort: 'a signed transaction no longer decodes: ' + e.message}; }
+}
+
+/// Each wallet's nonce and balance, read when the job is fetched (about a minute before the open), so the seconds before it stay
+/// quiet. A wallet whose nonce is no longer 0 can never land its mint and is skipped; an unfunded one is only flagged (it may be
+/// funded before the open, and the node refuses it at no cost if not). Batches of 50 wallets, 100 calls, the size measured on
+/// the official node. A failed read leaves those wallets unflagged. Returns Map hash -> {skip, note}.
+export async function sweep(txs, {rpc, size = 50}) {
+  const flags = new Map();
+  for (const part of chunk(txs, size)) {
+    let got; try { got = await rpc(part.flatMap(t => [['eth_getTransactionCount', [t.from, 'latest']], ['eth_getBalance', [t.from, 'latest']]])); } catch { continue; }
+    part.forEach((t, k) => { const nonce = got[2 * k], bal = got[2 * k + 1];
+      if (nonce != null && BigInt(nonce) !== 0n) flags.set(t.hash, {skip: true, note: 'the wallet already used its nonce 0'});
+      else if (bal != null && BigInt(bal) < t.value + t.gas * t.maxFeePerGas) flags.set(t.hash, {skip: false, note: 'the wallet was not funded a minute before the open'}); });
+  }
+  return flags;
 }

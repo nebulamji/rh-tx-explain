@@ -129,7 +129,11 @@ const addr = w => '0x' + w.toString(16).padStart(40, '0');
 const refuse = (code, error) => ({code, error});
 // A gas price for transactions signed hours before the open: the burner pays only the base fee when it lands (the tip is 0, as
 // on any first-come chain of this kind), so the cap is headroom for a busy open and the rest stays in the burner to sweep back.
-const GAS_HEADROOM = 13n, FEE_TIMES = 10n, FEE_FLOOR = 100_000_000n; // gas limit +30% for L1 price moves; max fee 10× base, at least 0.1 gwei
+// The gas limit is 3× the estimate: on this chain an estimate includes the L1 data cost in gas units, and that moves. Read live
+// 12-04, the same one-NFT mint estimated about 133k gas and, within the hour, 637k; mints signed an hour earlier at +30% were
+// then refused by the node as "intrinsic gas too low" (refused, so never charged, but the mint is missed). A higher limit costs
+// nothing at the open (only gas used × base fee is paid); it only raises the ETH parked in each wallet until the sweep.
+const GAS_TIMES = 3n, FEE_TIMES = 10n, FEE_FLOOR = 100_000_000n; // gas limit 3× the estimate; max fee 10× base, at least 0.1 gwei
 export const ethText = wei => { const s = BigInt(wei).toString().padStart(19, '0'); return (s.slice(0, -18) + '.' + s.slice(-18)).replace(/\.?0+$/, '') || '0'; };
 const ET = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
   hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true, timeZoneName: 'short'});
@@ -244,7 +248,7 @@ export async function mintPlan(a = {}, {rpc}) {
   const [est] = await rpc([['eth_estimateGas', [{from: wallets[0], to: SEADROP, data, value: hexq(value)}, 'latest',
     {[wallets[0]]: {balance: hexq(value + 10n ** 20n)}}, ...(open ? [] : [{time: hexq(d.startTime)}])]]]);
   if (!isQty(est)) return refuse('SIMULATION_FAILED', `A simulated mint from the first wallet reverted${open ? '' : ' at the stage\'s start time'}. Nothing planned.`);
-  const gasEstimate = BigInt(est), gas = gasEstimate * GAS_HEADROOM / 10n, base = r.baseFee ?? 0n;
+  const gasEstimate = BigInt(est), gas = gasEstimate * GAS_TIMES, base = r.baseFee ?? 0n;
   const maxFee = base * FEE_TIMES > FEE_FLOOR ? base * FEE_TIMES : FEE_FLOOR, each = value + gas * maxFee;
   const funding = await fundingSteps(wallets, each, {rpc, from: main});
   if (!funding) return refuse('SIMULATION_FAILED', 'The simulated funding transaction reverted (one of the wallets may refuse ETH). Nothing planned.');
@@ -256,7 +260,8 @@ export async function mintPlan(a = {}, {rpc}) {
     supply: {minted: r.stats.totalSupply.toString(), max: r.stats.maxSupply.toString(), left: remaining.toString(), asked: wanted.toString(),
       ...(wanted > remaining ? {short: true, note: 'More is asked than is left: first come, first served, and a mint that finds the supply gone reverts and still spends its gas.'} : {})},
     gas: {estimate: gasEstimate.toString(), limit: gas.toString(), baseFeeWei: base.toString(), maxFeePerGas: maxFee.toString(), maxPriorityFeePerGas: '0',
-      simulated: open ? 'now' : 'at the stage start'},
+      simulated: open ? 'now' : 'at the stage start',
+      note: 'The limit is 3× the estimate because the L1 data part of it moves (seen 12-04: 133k to 637k gas within the hour). If it moves past the limit before the open, the node refuses the mint without charging it: plan again and sign again closer to the open.'},
     perWallet: {quantity: q, valueWei: value.toString(), fundingWei: each.toString(), fundingEth: ethText(each), nonce: 0,
       fresh: 'Each wallet must be fresh: its mint is signed at nonce 0, so any other transaction from it first voids the mint.'},
     totals: {wallets: wallets.length, nfts: wanted.toString(), mintValueWei: (value * BigInt(wallets.length)).toString(),
