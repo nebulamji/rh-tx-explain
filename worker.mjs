@@ -2585,6 +2585,12 @@ const AIRPORT_TOOL = {name: 'airport', title: 'New Jazz City airport: which chai
 // Is a Robinhood Chain stock token's price live right now? Free. The open-source check (stock-live/, vendored from
 // newjazzcity/stock-token-live): the NYSE calendar, the exchanges' halt lists, the Chainlink 24/5 feed's age and update
 // trigger, and the 24/7 perp's drift since its last update. KB 12-04: Cats trade what Zolva trades; this is the first check.
+// stock-live reads Robinhood Chain itself (official node, then publicnode); from Cloudflare both refuse often, so its chain
+// reads go through the City's own reader (rpcBatch: the keyed relay, retries and budget). Anything else it fetches as usual.
+const stockFetch = (url, init) => (init?.method === 'POST' && /^https:\/\/(rpc\.mainnet\.chain\.robinhood\.com|robinhood-rpc\.publicnode\.com)\/?$/.test(String(url)))
+  ? (async () => { const b = JSON.parse(init.body); const [r] = await rpcBatch([[b.method, b.params]], OFFICIAL); return new Response(JSON.stringify({jsonrpc: '2.0', id: b.id, result: r ?? null}), {headers: {'content-type': 'application/json'}}); })()
+  : fetch(url, init);
+const stockLiveRead = t => stockLive(t, {fetch: stockFetch});
 const STOCK_LIVE_TOOL = {name: 'stock_live', title: 'Is this stock token\'s price live? (market hours, halts, feed age, 24/7 drift)',
   description: 'Free. For a Robinhood Chain stock token (its 0x address) or its symbol (TSLA): live, stale, closed, halted or unknown, with the reason in plain words. Reads the NYSE calendar (holidays, early closes, session hours), the exchanges\' own halt lists (NYSE and Nasdaq Trader), the Chainlink 24/5 feed on Robinhood Chain (last update, heartbeat, 0.5% trigger) and how far the 24/7 perp has moved since that update. It fails closed: anything it cannot read is unknown, never live. Check it before any stock-token trade.',
   inputSchema: {type: 'object', properties: {token: {type: 'string', description: 'a Robinhood Chain stock token address (0x…) or a symbol, e.g. TSLA'}}, required: ['token'], additionalProperties: false}};
@@ -3596,7 +3602,7 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/stock/live' && req.method === 'GET') { count(env, ctx, 'stock-live');
       const t = url.searchParams.get('token') || url.searchParams.get('symbol');
       if (!t) return json({error: 'token is a Robinhood Chain stock token address (0x…) or a symbol (TSLA)', example: '/stock/live?token=TSLA'}, 400);
-      try { return new Response(JSON.stringify(await stockLive(t)), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=30'}}); }
+      try { return new Response(JSON.stringify(await stockLiveRead(t)), {headers: {'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=30'}}); }
       catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/tao/subnets' && req.method === 'GET') { count(env, ctx, 'tao-subnets'); try { return json(await taoSubnets(Object.fromEntries(url.searchParams), {env})); } catch (e) { return json({error: e.message}, /is one of/.test(e.message) ? 400 : 502); } }
     { const t = url.pathname.match(/^\/tao\/subnet\/(\d{1,4})$/); if (t && req.method === 'GET') { count(env, ctx, 'tao-subnet'); try { return json(await taoSubnet(t[1], {env})); } catch (e) { return json({error: e.message}, /No subnet/.test(e.message) ? 404 : /netuid must be/.test(e.message) ? 400 : 502); } } }
@@ -4494,12 +4500,12 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === CAT_STOCK_TRADE_TOOL.name) {
       // KB 12-04: a Cat trades what Zolva trades, from its own wallet (stock-trade.mjs): unsigned steps through the Cat's wallet.
       let r;
-      try { const a = m.params.arguments || {}; r = await catStockTrade(a, {facts: await catFacts(String(a.cat ?? '')), rpc: calls => rpcBatch(calls, OFFICIAL)}); } catch (e) { r = {error: e.message}; }
+      try { const a = m.params.arguments || {}; r = await catStockTrade(a, {facts: await catFacts(String(a.cat ?? '')), rpc: calls => rpcBatch(calls, OFFICIAL), stockLive: stockLiveRead}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + CAT_STOCK_TRADE_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === STOCK_LIVE_TOOL.name) { count(env, ctx, 'mcp-stock_live');
-      try { const r = await stockLive(m.params.arguments?.token); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
+      try { const r = await stockLiveRead(m.params.arguments?.token); return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r}); }
       catch (e) { return ok({content: [{type: 'text', text: e.message}], isError: true}); } }
     if (m.method === 'tools/call' && m.params?.name === LATENS_STAKE_TOOL.name) {
       let r;
