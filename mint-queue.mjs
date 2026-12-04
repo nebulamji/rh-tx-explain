@@ -195,8 +195,9 @@ export const PART_SLOTS = 10, chunkOfPart = part => Math.floor(part / PART_SLOTS
 
 /// The 402 for a job (the buyer's page reads this shape, KB 12-04): accepts[0] holds the shared terms (x402 version 1, exact,
 /// robinhood, USDG with its EIP-712 name and version, the Cat's wallet, good until an hour after the open; maxAmountRequired the
-/// total asked), and `chunks` lists, in wallet order, each chunk's wallets and the amount asked for it. X-PAYMENT carries one
-/// payload per chunk, in that order. chunks: [{chunk, first, last, wallets, owe}] (owe in micro-USDG).
+/// total asked), and `chunks` lists EVERY chunk in wallet order as {index, wallets, maxAmountRequired, carried}: what it still
+/// owes, and whether an earlier job's authorization carries into it (a chunk fully covered owes '0'). X-PAYMENT carries one
+/// payload per chunk that owes more than 0, in index order. chunks: [{chunk, first, last, wallets, owe, carriedMicro}].
 /// (The v2 call, {micro} for a whole job, still works: it is read as that many wallets at 2 USDG, in chunks.)
 export function paymentOffer({chunks, micro, catWallet, startTime, now = Date.now(), resource, carriedMicro = 0, replaces = null}) {
   if (!chunks) chunks = feeChunks(Math.round(micro / MINT_FEE_MICRO)).map(c => ({...c, owe: c.micro}));
@@ -206,8 +207,8 @@ export function paymentOffer({chunks, micro, catWallet, startTime, now = Date.no
     mimeType: 'application/json', payTo: catWallet, maxTimeoutSeconds: Math.max(1, startTime + PAY_WINDOW_S - Math.floor(now / 1000)), asset: USDG_CHECKSUM,
     extra: {name: 'Global Dollar', version: '1'}}];
   return {x402Version: 1, error: 'Payment required', code: 'PAYMENT_REQUIRED', accepts,
-    chunks: chunks.map(c => ({wallets: c.wallets, maxAmountRequired: String(c.owe), chunk: c.chunk, first: c.first + 1, last: c.last + 1})),
-    note: `One USDG authorization per chunk of up to ${CHUNK_WALLETS} wallets (the facilitator settles at most ${FACILITATOR_CEILING_MICRO / 1e6} USDG at a time). Send them as X-PAYMENT: base64 of a JSON array of payloads, one per chunk above, in order.`,
+    chunks: chunks.map(c => ({index: c.chunk, wallets: c.wallets, maxAmountRequired: String(c.owe), carried: (c.carriedMicro || 0) > 0, first: c.first + 1, last: c.last + 1})),
+    note: `One USDG authorization per chunk of up to ${CHUNK_WALLETS} wallets that still owes (the facilitator settles at most ${FACILITATOR_CEILING_MICRO / 1e6} USDG at a time). Send them as X-PAYMENT: base64 of a JSON array of payloads, one per chunk whose maxAmountRequired is more than 0, in index order.`,
     ...(replaces ? {replaces, carriedUsdg: carriedMicro / 1e6} : {})};
 }
 
@@ -330,6 +331,7 @@ const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(b
 const b64 = o => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
 // The sender's shared secret, compared by digest so the comparison takes the same time however much matches.
 const sameSecret = (got, want) => { if (!want || typeof got !== 'string') return false; const a = sha256(utf8ToBytes(got)), b = sha256(utf8ToBytes('Bearer ' + want)); let d = 0; for (let i = 0; i < 32; i++) d |= a[i] ^ b[i]; return d === 0; };
+export const OPEN_CAP = 500; // wallets per drop open, across every waiting job (KB 12-04)
 export const CLOSES_S = 90; // jobs and replacements close 90 s before the open: the sender fetches a job about a minute before it
 export const PARTIAL_CANCEL = 'Cancelling part of a job doesn\'t lower the fee; cancel the whole job to pay nothing.';
 
@@ -357,9 +359,8 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
     if (existing) return json({job: id, status: existing.status, existing: true, payment: {status: existing.payment}, check: `${url.origin}/mint/jobs/${id}`});
     // A replacement (re-signed mints, KB 12-04): only the original payer, only a waiting job for the same drop. Its wallets are freed
     // for the new job. A chunk's authorizations carry over when they pay the same Cat, last an hour past the open and add up to no
-    // more than the chunk's fee (an authorization moves its full amount); the chunk then owes the rest. The buyer's page lists every
-    // chunk with what it still owes (more than 0), so when any chunk owes, a fully covered chunk is asked for again in full and
-    // its old authorizations are void (never settled).
+    // more than the chunk's fee (an authorization moves its full amount); the chunk then owes the rest, and a chunk fully covered
+    // owes 0 and keeps its old authorization live.
     const chunks = feeChunks(job.count);
     let old = null; const carry = new Map(), voids = [];
     if (body.replaces != null) {
@@ -377,16 +378,21 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
         else byChunk.set(chunkOfPart(p.part), [...(byChunk.get(chunkOfPart(p.part)) || []), p]); }
       for (const [c, rows] of byChunk) { const sum = rows.reduce((s, p) => s + Number(p.value_micro), 0);
         if (!chunks[c] || sum > chunks[c].micro) voids.push(...rows.map(p => [p, 'it is more than that chunk of the replacement owes'])); else carry.set(c, rows); }
-      const carriedOf = c => (carry.get(c.chunk) || []).reduce((s, p) => s + Number(p.value_micro), 0);
-      if (chunks.some(c => carriedOf(c) < c.micro)) for (const c of chunks) if (carry.has(c.chunk) && carriedOf(c) === c.micro) {
-        voids.push(...carry.get(c.chunk).map(p => [p, 'asked for again with the chunks still owing'])); carry.delete(c.chunk); }
     }
-    const carriedMicro = [...carry.values()].flat().reduce((s, p) => s + Number(p.value_micro), 0);
-    const owed = chunks.map(c => ({...c, owe: c.micro - (carry.get(c.chunk) || []).reduce((s, p) => s + Number(p.value_micro), 0)})).filter(c => c.owe > 0);
+    // One open, at most OPEN_CAP wallets across every waiting job (the official node's window holds about 500 sends): this job's
+    // wallets on top of those already waiting for the same drop's open (the job it replaces not counted).
+    const waiting = await db.prepare(`SELECT COUNT(*) AS n FROM njc_mint_txs t JOIN njc_mint_jobs j ON j.id=t.job WHERE j.status='queued' AND j.nft=? AND j.start_time=?
+      AND t.status IN ('queued','resign_needed') AND j.id<>?`).bind(job.nft, job.startTime, old?.id || '').first();
+    const already = Number(waiting?.n || 0);
+    if (already + txs.length > OPEN_CAP) return json({code: 'OPEN_FULL', error: already >= OPEN_CAP
+      ? `This drop's open is full: ${already} wallets are already waiting to mint it with New Jazz City (at most ${OPEN_CAP}).`
+      : `This drop's open has room for ${OPEN_CAP - already} more wallets with New Jazz City (${already} of ${OPEN_CAP} are waiting); this job has ${txs.length}. Send ${OPEN_CAP - already} or fewer.`}, 409);
+    const all = chunks.map(c => { const carriedMicro = (carry.get(c.chunk) || []).reduce((s, p) => s + Number(p.value_micro), 0); return {...c, carriedMicro, owe: c.micro - carriedMicro}; });
+    const carriedMicro = all.reduce((s, c) => s + c.carriedMicro, 0), owed = all.filter(c => c.owe > 0);
     let paid = [];
     if (owed.length) {
       const header = req.headers.get('x-payment');
-      const offer = paymentOffer({chunks: owed, catWallet: payTo, startTime: job.startTime, now: now(), resource: url.origin + '/mint/jobs', carriedMicro, replaces: old?.id || null});
+      const offer = paymentOffer({chunks: all, catWallet: payTo, startTime: job.startTime, now: now(), resource: url.origin + '/mint/jobs', carriedMicro, replaces: old?.id || null});
       if (!header) return json(offer, 402, {'payment-required': b64(offer)});
       const reserved = await db.prepare(`SELECT COALESCE(SUM(p.value_micro), 0) AS n FROM njc_mint_pay p JOIN njc_mint_jobs j ON j.id=p.job
         WHERE p.payer=? AND p.status='authorized' AND j.status='queued' AND j.id<>?`).bind(job.payer, old?.id || '').first();

@@ -9,8 +9,9 @@
 //     RPC-heavy timers stay off the official node;
 //   - about 8 s before: the job is still waiting (its payer can cancel until 15 s before) and the stage again (start, price, fee
 //     recipient, one simulated mint); a moved stage aborts the job;
-//   - at the open, by the chain's clock: every signed mint, JSON-RPC batches of 100 on five kept-open connections, a refused
-//     (429) batch retried once after 150 ms;
+//   - at the open, by the chain's clock: every signed mint, JSON-RPC batches of 100, each batch to the official node, publicnode
+//     and drpc at once (five kept-open connections each); accepted if any node took it; a batch every node refused is retried
+//     once after 150 ms on the nodes that didn't answer 429;
 //   - as soon as the sends return: each wallet's fee reason (charge for the buyer's own wallets and for mints sent; waive for what
 //     the City failed to send), then each chunk of up to 50 wallets settled through the City's facilitator unless the City failed
 //     one of its mints; a payment that can't be collected puts the payer on the refusal list; then reads the receipts and
@@ -30,7 +31,7 @@
 // No systemd unit or timer: run by hand until KB says otherwise.
 import https from 'node:https';
 import {readFileSync, appendFileSync, writeFileSync, renameSync, unlinkSync} from 'node:fs';
-import {fireAll, pollReceipts, waitForStart, checkBeforeFire, checkWallets, prefireDecisions, paymentStillGood, feeReason, chunkDecisions, settlePayments, simulate, noSend, writeLock, clearLock,
+import {fireAll, SEND_NODES, pollReceipts, waitForStart, checkBeforeFire, checkWallets, prefireDecisions, paymentStillGood, feeReason, chunkDecisions, settlePayments, simulate, noSend, writeLock, clearLock,
   guardsMissing, GUARDED_SCRIPTS, MINT_OPEN_LOCK} from '../mint-sender.mjs';
 import {decodeMintTx} from '../mint-queue.mjs';
 import {readDrop, dropRefusal, inET, ethText} from '../mint-plan.mjs';
@@ -45,12 +46,14 @@ const jobFile = args.includes('--job') ? args[args.indexOf('--job') + 1] : null;
 const sleep = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
 const log = row => { const line = JSON.stringify({at: new Date().toISOString(), ...row}); console.log(line); if (!DRY) try { appendFileSync(LOG, line + '\n'); } catch {} };
 
-// Five kept-open sockets to the RPC: the mints go out on connections that are already open, with no handshake at the open.
-const agent = new https.Agent({keepAlive: true, maxSockets: 5, keepAliveMsecs: 1000});
-function postRaw(body) {
+// Five kept-open sockets per node: the mints go out on connections that are already open, with no handshake at the open. Reads
+// (the stage, nonces, simulations, the clock, receipts) use RH_RPC; the mints go to every SEND_NODES node at once (fireAll).
+const agentFor = () => new https.Agent({keepAlive: true, maxSockets: 5, keepAliveMsecs: 1000});
+const agent = agentFor();
+function postTo(url, agent, body) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
-    const req = https.request(RPC, {method: 'POST', agent, timeout: 8000,
+    const req = https.request(url, {method: 'POST', agent, timeout: 8000,
       headers: {'content-type': 'application/json', 'content-length': Buffer.byteLength(data), 'user-agent': UA}}, res => {
       let s = ''; res.setEncoding('utf8'); res.on('data', c => { s += c; });
       res.on('end', () => { let json = null; try { json = JSON.parse(s); } catch {} resolve({status: res.statusCode, json}); });
@@ -58,15 +61,19 @@ function postRaw(body) {
     req.on('timeout', () => req.destroy(Error('timeout'))); req.on('error', reject); req.end(data);
   });
 }
+const postRaw = body => postTo(RPC, agent, body);
 // --dry can never send: the transport itself refuses eth_sendRawTransaction.
 const post = DRY ? noSend(postRaw) : postRaw;
+const sendNodes = SEND_NODES.map(n => { const a = n.url === RPC.href.replace(/\/$/, '') ? agent : agentFor(), p = body => postTo(new URL(n.url), a, body);
+  return {name: n.name, post: DRY ? noSend(p) : p, warm: () => Promise.all([0, 1, 2, 3, 4].map(() => p({jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: []}).catch(() => null)))}; });
 const call = async batch => { const r = await post(batch); if (!Array.isArray(r.json)) throw Error(`RPC HTTP ${r.status}`); return r.json; };
 const rpc = async calls => { const ans = await call(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params})));
   const by = new Map(ans.map(a => [a.id, a])); return calls.map((_, id) => { const a = by.get(id);
     if (a?.error && !(a.error.code === 3 || /revert/i.test(a.error.message || ''))) throw Error('RPC: ' + String(a.error.message).slice(0, 120));
     return a && !a.error ? a.result : null; }); };
 const latest = async () => { const [b] = await rpc([['eth_getBlockByNumber', ['latest', false]]]); return {timestamp: Number(BigInt(b.timestamp)), at: Date.now()}; };
-const warm = () => Promise.all([0, 1, 2, 3, 4].map(() => latest().catch(() => null)));
+// Warming opens every send node's five sockets; the clock samples come from RH_RPC's.
+const warm = async () => { const [own] = await Promise.all([Promise.all([0, 1, 2, 3, 4].map(() => latest().catch(() => null))), ...sendNodes.filter(n => n.name !== 'official').map(n => n.warm())]); return own; };
 
 async function worker(path, init = {}) {
   const secret = process.env.MINT_SENDER_SECRET;
@@ -148,8 +155,8 @@ async function runGroup(startTime, jobs) {
     // The chain's clock; if it cannot be read at all, fire 2 s after the start by the box's clock (never earlier).
     const sync = await waitForStart({startTime, latest, warm}).catch(async e => { log({startTime, clock: e.message, fallback: 'box clock + 2 s'});
       await sleep(startTime * 1000 + 2000 - Date.now()); return {fireAt: startTime * 1000 + 2000, offsetMs: null}; });
-    const fired = await fireAll(go.map(s => s.raw), {post});
-    log({startTime, fired: go.length, ok: fired.filter(f => f.sent).length, offsetMs: sync.offsetMs, lateMs: Date.now() - sync.fireAt});
+    const fired = await fireAll(go.map(s => s.raw), {nodes: sendNodes});
+    log({startTime, fired: go.length, ok: fired.filter(f => f.sent).length, byNode: fired.byNode, offsetMs: sync.offsetMs, lateMs: Date.now() - sync.fireAt});
     fired.forEach((f, k) => log({job: go[k].job, hash: f.hash, sent: f.sent, ...(f.error ? {error: f.error} : {})}));
     const byHash = new Map(fired.map(f => [f.hash, f]));
     for (const {job} of live) {

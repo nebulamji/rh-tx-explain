@@ -24,26 +24,47 @@ export function noSend(post) {
     ? Promise.reject(Object.assign(Error('dry run: eth_sendRawTransaction is never sent'), {dry: true})) : post(body);
 }
 
-/// post(body) -> {status, json}: one HTTP POST of a JSON-RPC batch. Fires every raw in batches of `size`, all at once (the
-/// transport's five sockets carry them), retrying a batch refused with 429 once after 150 ms. Each raw's hash is computed here,
-/// so a lost answer can still be looked up. Returns, in order: {hash, sent, error?}.
-export async function fireAll(raws, {post, sleep = sleeper, size = BATCH, retryMs = RETRY_429_MS} = {}) {
+// The nodes a send goes to (KB 12-04): the official node, publicnode and drpc all reach the same sequencer, so the same signed
+// transaction from several of them is harmless (one lands; the others answer "already known" or "nonce too low").
+export const SEND_NODES = [{name: 'official', url: 'https://rpc.mainnet.chain.robinhood.com'}, {name: 'publicnode', url: 'https://robinhood-rpc.publicnode.com'},
+  {name: 'drpc', url: 'https://robinhood.drpc.org'}];
+const ACCEPTED = /already known|known transaction/i, NONCE_LOW = /nonce too low|nonce has already been used/i;
+
+/// Fires every raw in JSON-RPC batches of `size`, all at once. nodes: [{name, post}] with post(body) -> {status, json} (one HTTP
+/// POST on that node's kept-open connections); a lone `post` is one node. Each batch goes to every node in parallel. A raw is
+/// accepted if any node returned its hash or "already known"; a node's "nonce too low" for a raw another node accepted is that
+/// same acceptance. A node's 429 or network error is not a failure while another node answered: a batch is retried, once after
+/// retryMs, only when every node refused it, and on the nodes that didn't answer 429 (all of them if every node did). Each
+/// raw's hash is computed here, so a lost answer can still be looked up. Returns, in order, {hash, sent, error?, nodes?}; the
+/// array's `byNode` holds each node's count of accepted raws and refused batches.
+export async function fireAll(raws, {post, nodes = post ? [{name: 'rpc', post}] : [], sleep = sleeper, size = BATCH, retryMs = RETRY_429_MS} = {}) {
   const items = raws.map((raw, i) => ({raw, i, hash: txHash(raw)})), out = new Array(items.length);
-  const send = body => post(body).catch(e => ({status: 0, error: e}));
+  const byNode = Object.fromEntries(nodes.map(n => [n.name, {accepted: 0, batches: 0, http429: 0, failed: 0}]));
+  const send = (n, body) => n.post(body).catch(e => ({status: 0, error: e})).then(res => { const st = byNode[n.name]; st.batches++;
+    if (res.status === 429) st.http429++; else if (!Array.isArray(res.json)) st.failed++; return res; });
+  const refused = res => res.status === 429 || !Array.isArray(res.json);
   await Promise.all(chunk(items, size).map(async part => {
     const body = part.map(x => ({jsonrpc: '2.0', id: x.i, method: 'eth_sendRawTransaction', params: [x.raw]}));
-    let res = await send(body), retried = false;
-    if (res.status === 429) { retried = true; await sleep(retryMs); res = await send(body); }
-    const byId = new Map(Array.isArray(res.json) ? res.json.map(x => [x?.id, x]) : []);
+    let answers = await Promise.all(nodes.map(n => send(n, body))), retried = false;
+    if (answers.every(refused)) {
+      retried = true; await sleep(retryMs);
+      const again = nodes.map((n, k) => answers[k].status !== 429 ? k : -1).filter(k => k >= 0), targets = again.length ? again : nodes.map((_, k) => k);
+      const next = await Promise.all(targets.map(k => send(nodes[k], body))); targets.forEach((k, j) => { answers[k] = next[j]; });
+    }
+    const maps = answers.map(res => new Map(Array.isArray(res.json) ? res.json.map(x => [x?.id, x]) : []));
     for (const x of part) {
-      const r = byId.get(x.i), msg = String(r?.error?.message || '');
-      if (r && !r.error) out[x.i] = {hash: x.hash, sent: true, ...(retried ? {retried} : {})};
-      // The node has it already (a resend, or another sender): it is in, the same as sent.
-      else if (r && /already known|known transaction/i.test(msg)) out[x.i] = {hash: x.hash, sent: true, note: 'already known'};
-      else out[x.i] = {hash: x.hash, sent: false, error: r ? msg.slice(0, 200) || 'refused' : res.status === 429 ? 'rate limited (HTTP 429), also on the retry'
-        : res.error ? 'network: ' + String(res.error.message).slice(0, 120) : `HTTP ${res.status} with no answer for it`};
+      const per = maps.map(m => m.get(x.i)), ok = per.map(r => !!r && (!r.error || ACCEPTED.test(String(r.error.message || ''))));
+      ok.forEach((v, k) => { if (v) byNode[nodes[k].name].accepted++; });
+      if (ok.some(Boolean)) { const known = per.every((r, k) => !ok[k] || r.error);
+        out[x.i] = {hash: x.hash, sent: true, nodes: nodes.filter((_, k) => ok[k]).map(n => n.name), ...(known ? {note: 'already known'} : {}), ...(retried ? {retried} : {})}; continue; }
+      // Not accepted anywhere: the node's own reason first (funds, nonce, gas), else how the batch failed.
+      const own = per.find(r => r?.error && !NONCE_LOW.test(String(r.error.message || ''))) || per.find(r => r?.error);
+      const http = answers.every(res => res.status === 429) ? 'rate limited (HTTP 429), also on the retry'
+        : answers.find(res => res.error) ? 'network: ' + String(answers.find(res => res.error).error.message).slice(0, 120) : `no node answered for it (HTTP ${answers.map(res => res.status).join('/')})`;
+      out[x.i] = {hash: x.hash, sent: false, error: own ? String(own.error.message || 'refused').slice(0, 200) : http};
     }
   }));
+  out.byNode = byNode;
   return out;
 }
 

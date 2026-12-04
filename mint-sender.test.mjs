@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, paymentStillGood, feeReason, chunkDecisions, settlePayments, guardsMissing, GUARDED_SCRIPTS, simulate, txHash, revertReason,
+import {fireAll, SEND_NODES, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, paymentStillGood, feeReason, chunkDecisions, settlePayments, guardsMissing, GUARDED_SCRIPTS, simulate, txHash, revertReason,
   lockActive, writeLock, clearLock, withGuard, LOCK_GUARDS, LOCK_GUARD_MARK} from './mint-sender.mjs';
 import {mkdtempSync, writeFileSync, readFileSync, renameSync, unlinkSync, existsSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -60,6 +60,45 @@ test('per-transaction answers: already known counts as sent; a refusal is record
   assert.equal(out[2].sent, false); assert.match(out[2].error, /insufficient funds/);
   const down = await fireAll(fakeRaws(2), {post: async () => { throw Error('ECONNRESET'); }, sleep: async () => {}});
   assert.ok(down.every(o => !o.sent && /network: ECONNRESET/.test(o.error)));
+});
+
+// A node for the multi-node tests: answer(body, n) -> {status, json} or a per-item function; records what it was sent.
+function node(name, answer) {
+  const posts = []; let n = 0;
+  return {name, posts, post: async body => { posts.push(body); n++; const a = answer(body, n);
+    if (a?.status) return a; if (a instanceof Error) throw a;
+    return {status: 200, json: body.map(x => { const e = a?.(x); return e ? {jsonrpc: '2.0', id: x.id, error: {code: -32000, message: e}} : {jsonrpc: '2.0', id: x.id, result: txHash(x.params[0])}; })}; }};
+}
+
+test('sends go to the official node, publicnode and drpc at once; a raw is accepted if any node took it; one node\'s 429 is not a failure', async () => {
+  assert.deepEqual(SEND_NODES.map(n => n.name), ['official', 'publicnode', 'drpc']);
+  const official = node('official', () => () => null), publicnode = node('publicnode', () => ({status: 429, json: null})), drpc = node('drpc', () => () => 'already known');
+  const out = await fireAll(fakeRaws(150), {nodes: [official, publicnode, drpc], sleep: async () => { throw Error('no retry: a node answered'); }});
+  assert.ok(out.every(o => o.sent)); assert.deepEqual(out[0].nodes, ['official', 'drpc']);
+  assert.deepEqual([official.posts.length, publicnode.posts.length, drpc.posts.length], [2, 2, 2], 'every batch to every node, once');
+  assert.deepEqual(out.byNode, {official: {accepted: 150, batches: 2, http429: 0, failed: 0}, publicnode: {accepted: 0, batches: 2, http429: 2, failed: 0}, drpc: {accepted: 150, batches: 2, http429: 0, failed: 0}});
+  // nonce too low on a later node, for a raw another node took: the same acceptance; everywhere, it is the wallet's own nonce
+  const a = node('a', () => x => x.id === 0 ? 'nonce too low: next nonce 1, tx nonce 0' : null), b = node('b', () => () => 'nonce too low: next nonce 1, tx nonce 0');
+  const mixed = await fireAll(fakeRaws(2), {nodes: [a, b]});
+  assert.equal(mixed[1].sent, true); assert.equal(mixed[0].sent, false); assert.match(mixed[0].error, /nonce too low/);
+  assert.match(feeReason({send: mixed[0]}), /^charge: .*nonce was used/);
+  // refused for funds by one node, a 429 from another: the node's own reason, not the 429
+  const funds = await fireAll(fakeRaws(1), {nodes: [node('x', () => ({status: 429, json: null})), node('y', () => () => 'insufficient funds for gas * price + value')], sleep: async () => {}});
+  assert.equal(funds[0].sent, false); assert.match(funds[0].error, /insufficient funds/);
+});
+
+test('a batch is retried only when every node refused it, and on the nodes that didn\'t answer 429', async () => {
+  const waits = [];
+  const official = node('official', () => ({status: 429, json: null})), publicnode = node('publicnode', () => ({status: 429, json: null}));
+  const drpc = node('drpc', (body, n) => n === 1 ? Error('ECONNRESET') : () => null);
+  const out = await fireAll(fakeRaws(100), {nodes: [official, publicnode, drpc], sleep: async ms => { waits.push(ms); }});
+  assert.deepEqual(waits, [150]); assert.deepEqual([official.posts.length, publicnode.posts.length, drpc.posts.length], [1, 1, 2], 'the retry went only to drpc');
+  assert.ok(out.every(o => o.sent && o.retried && o.nodes.includes('drpc')));
+  // every node answered 429: the retry goes to all of them; still 429 everywhere, the raws failed
+  const all = ['a', 'b', 'c'].map(n => node(n, () => ({status: 429, json: null})));
+  const failed = await fireAll(fakeRaws(10), {nodes: all, sleep: async () => {}});
+  assert.deepEqual(all.map(n => n.posts.length), [2, 2, 2]); assert.ok(failed.every(o => !o.sent && /429/.test(o.error)));
+  assert.match(feeReason({send: failed[0]}), /^waive: the send failed after the retry/);
 });
 
 test('--dry never sends: the transport refuses eth_sendRawTransaction before it leaves', async () => {
