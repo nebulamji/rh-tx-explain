@@ -10,7 +10,7 @@
 //   - about 8 s before: the job is still waiting (its payer can cancel until 15 s before) and the stage again (start, price, fee
 //     recipient, one simulated mint); a moved stage aborts the job;
 //   - at the open, by the chain's clock: every signed mint, JSON-RPC batches of 100, each batch to the official node, publicnode
-//     and drpc at once (five kept-open connections each); accepted if any node took it; a batch every node refused is retried
+//     at once (five kept-open connections each); accepted if any node took it; a batch every node refused is retried
 //     once after 150 ms on the nodes that didn't answer 429;
 //   - as soon as the sends return: each wallet's fee reason (charge for the buyer's own wallets and for mints sent; waive for what
 //     the City failed to send), then each chunk of up to 50 wallets settled through the City's facilitator unless the City failed

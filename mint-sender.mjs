@@ -24,10 +24,10 @@ export function noSend(post) {
     ? Promise.reject(Object.assign(Error('dry run: eth_sendRawTransaction is never sent'), {dry: true})) : post(body);
 }
 
-// The nodes a send goes to (KB 12-04): the official node, publicnode and drpc all reach the same sequencer, so the same signed
+// The nodes a send goes to (KB 12-04): the official node and publicnode both reach the same sequencer, so the same signed
 // transaction from several of them is harmless (one lands; the others answer "already known" or "nonce too low").
-export const SEND_NODES = [{name: 'official', url: 'https://rpc.mainnet.chain.robinhood.com'}, {name: 'publicnode', url: 'https://robinhood-rpc.publicnode.com'},
-  {name: 'drpc', url: 'https://robinhood.drpc.org'}];
+// drpc is left out: its free plan refuses any batch of more than 3, so it took 0 of 500 in every burst test (12-04).
+export const SEND_NODES = [{name: 'official', url: 'https://rpc.mainnet.chain.robinhood.com'}, {name: 'publicnode', url: 'https://robinhood-rpc.publicnode.com'}];
 const ACCEPTED = /already known|known transaction/i, NONCE_LOW = /nonce too low|nonce has already been used/i;
 
 /// Fires every raw in JSON-RPC batches of `size`, all at once. nodes: [{name, post}] with post(body) -> {status, json} (one HTTP

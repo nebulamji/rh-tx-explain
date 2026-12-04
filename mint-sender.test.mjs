@@ -71,7 +71,7 @@ function node(name, answer) {
 }
 
 test('sends go to the official node, publicnode and drpc at once; a raw is accepted if any node took it; one node\'s 429 is not a failure', async () => {
-  assert.deepEqual(SEND_NODES.map(n => n.name), ['official', 'publicnode', 'drpc']);
+  assert.deepEqual(SEND_NODES.map(n => n.name), ['official', 'publicnode']);
   const official = node('official', () => () => null), publicnode = node('publicnode', () => ({status: 429, json: null})), drpc = node('drpc', () => () => 'already known');
   const out = await fireAll(fakeRaws(150), {nodes: [official, publicnode, drpc], sleep: async () => { throw Error('no retry: a node answered'); }});
   assert.ok(out.every(o => o.sent)); assert.deepEqual(out[0].nodes, ['official', 'drpc']);
