@@ -98,15 +98,15 @@ async function runGroup(startTime, jobs) {
   // The guards: the box's RPC-heavy timers must still carry their mint-open guard line (jc-jobs is shared and could be reset).
   const lost = guardsMissing(GUARDED_SCRIPTS, {readFile: readFileSync});
   log(lost.length ? {guards: `${GUARDED_SCRIPTS.length - lost.length} of ${GUARDED_SCRIPTS.length} carry the mint-open guard`, lost} : {guards: `all ${GUARDED_SCRIPTS.length} carry the mint-open guard`});
-  // About a minute before: the fee first (a payment withdrawn before the open means the job is not sent, and the payer is refused
-  // future jobs), then the pre-fire simulation: every wallet's nonce and balance and every signed mint simulated at the start;
+  // About a minute before: the fee first (a payment withdrawn before the open means the job is not sent), then the pre-fire
+  // simulation: every wallet's nonce and balance and every signed mint simulated at the start;
   // a used nonce or a reverting mint is dropped with its reason now, while the seconds before the open stay quiet.
   const drop = new Map(), withdrawn = new Set();
   for (const job of jobs) {
     job.all = job.txs; // every mint of the job, by its index, for the fee chunks
     const pay = await paymentStillGood(job.payment, {rpc});
     if (!pay.ok) { withdrawn.add(job.id); log({job: job.id, aborted: 'payment withdrawn: ' + pay.reason});
-      await report({job: job.id, status: 'aborted', note: 'not sent: ' + pay.reason, payment: (job.payment || []).map(p => ({part: p.part, status: 'failed', error: 'withdrawn before the open: ' + pay.reason, refuse: true}))}); continue; }
+      await report({job: job.id, status: 'aborted', note: 'not sent: ' + pay.reason, payment: (job.payment || []).map(p => ({part: p.part, status: 'void', error: 'withdrawn before the open: ' + pay.reason}))}); continue; }
     job.txs = job.txs.filter(t => t.status !== 'skipped'); // wallets the re-simulation already found used (charged, never sent)
     try { const txs = job.txs.map(t => decodeMintTx(t.raw)), decisions = prefireDecisions(await checkWallets(txs, {rpc, call, time: startTime}));
       for (const [h, d] of decisions) drop.set(h, d);
@@ -132,8 +132,17 @@ async function runGroup(startTime, jobs) {
       txs: pf.txs.length, dropped: pf.txs.filter(t => drop.get(t.hash)?.skip).length, startsAt: inET(startTime)});
     live.push({job, pf});
   }
+  // The firing report must apply (the job still queued, so never a cancelled or replaced one) before a job is sent and settled.
+  // If the worker can't be reached the mints still go out (not sending is a certain miss), but its fee is not settled: settling
+  // waits for a job the worker confirmed.
+  const confirmed = new Set();
+  for (const {job, pf} of [...live]) {
+    const r = await report({job: job.id, status: 'firing', ...(pf.warning ? {note: pf.warning} : {})});
+    if (r?.applied === false) { log({job: job.id, skipped: 'the worker would not move it to firing (cancelled or replaced)'}); live.splice(live.findIndex(x => x.job.id === job.id), 1); }
+    else if (r?.applied === true) confirmed.add(job.id);
+    else log({job: job.id, firing: 'the worker could not confirm the job; its mints go out, its fee is held'});
+  }
   if (live.length) {
-    for (const {job, pf} of live) await report({job: job.id, status: 'firing', ...(pf.warning ? {note: pf.warning} : {})});
     const sends = live.flatMap(({job, pf}) => pf.txs.map((t, k) => ({job: job.id, raw: job.txs[k].raw, hash: t.hash, i: job.txs[k].i, drop: drop.get(t.hash)?.skip ? drop.get(t.hash) : null})));
     const go = sends.filter(s => !s.drop);
     // The chain's clock; if it cannot be read at all, fire 2 s after the start by the box's clock (never earlier).
@@ -148,9 +157,9 @@ async function runGroup(startTime, jobs) {
       // each chunk of up to 50 wallets settled unless the City failed one of its mints.
       const fees = job.all.map(t => { const s = sends.find(x => x.job === job.id && x.i === t.i);
         return feeReason({preSkipped: t.status === 'skipped', drop: s?.drop || null, send: s && !s.drop ? byHash.get(s.hash) : null}); });
-      const decisions = chunkDecisions(fees, job.payment);
-      const settled = await settlePayments(job.id, (job.payment || []).filter(p => decisions.find(d => d.part === p.part)?.settle));
-      const payment = decisions.map(d => d.settle ? settled.find(x => x.part === d.part) : {part: d.part, status: 'waived', error: d.reason});
+      const decisions = chunkDecisions(fees, job.payment), hold = !confirmed.has(job.id);
+      const settled = hold ? [] : await settlePayments(job.id, (job.payment || []).filter(p => decisions.find(d => d.part === p.part)?.settle));
+      const payment = hold ? [] : decisions.map(d => d.settle ? settled.find(x => x.part === d.part) : {part: d.part, status: 'waived', error: d.reason});
       log({job: job.id, payment});
       const mine = sends.filter(s => s.job === job.id);
       await report({job: job.id, status: 'sent', payment, txs: job.all.map(t => { const s = mine.find(x => x.i === t.i), fee = fees[job.all.indexOf(t)];

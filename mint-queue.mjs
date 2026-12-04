@@ -262,7 +262,7 @@ export function checkAuthorizationTerms({authorization: a = {}, signature}, {pay
 }
 /// Each chunk's authorization (in the order of `chunks`, each for its `owe`), then one read: the payer's USDG balance covers them
 /// all and no nonce is used.
-export async function checkAuthorizations(parts, {payer, catWallet, chunks, startTime, rpc}) {
+export async function checkAuthorizations(parts, {payer, catWallet, chunks, startTime, rpc, reservedMicro = 0}) {
   if (parts.length !== chunks.length) throw fail('BAD_PAYMENT', `Send ${chunks.length} payment${chunks.length === 1 ? '' : 's'}, one per chunk listed in the 402, in order; ${parts.length} came.`);
   const ok = parts.map((p, i) => checkAuthorizationTerms(p, {payer, catWallet, micro: chunks[i].owe, startTime, at: chunks.length > 1 ? `payment ${i + 1} (wallets ${chunks[i].first + 1}-${chunks[i].last + 1}): ` : ''}));
   const nonces = ok.map(p => p.authorization.nonce.toLowerCase());
@@ -270,7 +270,8 @@ export async function checkAuthorizations(parts, {payer, catWallet, chunks, star
   const total = chunks.reduce((s, c) => s + c.owe, 0);
   const [bal, ...states] = await rpc([['eth_call', [{to: USDG, data: '0x70a08231' + aw(payer)}, 'latest']], ...nonces.map(n => ['eth_call', [{to: USDG, data: '0xe94a0102' + aw(payer) + n.slice(2)}, 'latest']])]);
   if (typeof bal !== 'string' || bal.length < 3) throw fail('MINT_UNAVAILABLE', 'Could not read the paying wallet\'s USDG balance. Try again in a moment.');
-  if (BigInt(bal) < BigInt(total)) throw fail('BAD_PAYMENT', `The paying wallet holds ${Number(BigInt(bal)) / 1e6} USDG; the job needs ${total / 1e6} USDG.`);
+  // The balance must cover this job and the payer's other waiting jobs (reservedMicro), so one wallet can't promise the same USDG twice.
+  if (BigInt(bal) < BigInt(total + reservedMicro)) throw fail('BAD_PAYMENT', `The paying wallet holds ${Number(BigInt(bal)) / 1e6} USDG; the job needs ${total / 1e6} USDG${reservedMicro ? ` on top of ${reservedMicro / 1e6} USDG already promised to its other waiting jobs` : ''}.`);
   if (states.some(x => typeof x !== 'string' || BigInt(x || '0x0') !== 0n)) throw fail('BAD_PAYMENT', 'A payment authorization is already used or cancelled on USDG. Sign a fresh one.');
   return ok;
 }
@@ -387,7 +388,9 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       const header = req.headers.get('x-payment');
       const offer = paymentOffer({chunks: owed, catWallet: payTo, startTime: job.startTime, now: now(), resource: url.origin + '/mint/jobs', carriedMicro, replaces: old?.id || null});
       if (!header) return json(offer, 402, {'payment-required': b64(offer)});
-      try { paid = await checkAuthorizations(readPaymentHeader(header), {payer: job.payer, catWallet: payTo, chunks: owed, startTime: job.startTime, rpc}); }
+      const reserved = await db.prepare(`SELECT COALESCE(SUM(p.value_micro), 0) AS n FROM njc_mint_pay p JOIN njc_mint_jobs j ON j.id=p.job
+        WHERE p.payer=? AND p.status='authorized' AND j.status='queued' AND j.id<>?`).bind(job.payer, old?.id || '').first();
+      try { paid = await checkAuthorizations(readPaymentHeader(header), {payer: job.payer, catWallet: payTo, chunks: owed, startTime: job.startTime, rpc, reservedMicro: Number(reserved?.n || 0)}); }
       catch (e) { const code = typeof e.code === 'string' ? e.code : 'MINT_UNAVAILABLE';
         return code === 'MINT_UNAVAILABLE' ? json({code, error: 'Could not check the payment right now. Try again in a moment.'}, 503) : json({...offer, code, error: e.message}, 402, {'payment-required': b64({...offer, error: e.message})}); }
       const used = await db.prepare(`SELECT job FROM njc_mint_pay WHERE payer=? AND nonce IN (${paid.map(() => '?').join(',')}) LIMIT 1`)
@@ -452,13 +455,19 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       // chunk, and whether the payer goes on the refusal list (a fee that could not be collected).
       if (!/^[0-9a-f]{32}$/.test(String(b?.job)) || (b.status != null && !JOB_STATUS.has(b.status))) return json({error: 'job, and optionally status (firing, sent, done or aborted)'}, 400);
       const rows = Array.isArray(b.txs) ? b.txs.slice(0, MAX_WALLETS) : [], pays = Array.isArray(b.payment) ? b.payment.slice(0, 10) : [];
-      if (rows.some(x => !/^0x[0-9a-f]{64}$/.test(String(x?.hash)) || !TX_STATUS.has(x?.status) || (x.fee != null && !/^(charge|waive): .{1,200}$/.test(String(x.fee))))) return json({error: 'each tx is {hash, status, error?, block?, fee?: "charge: …" | "waive: …"}'}, 400);
+      if (rows.some(x => !/^0x[0-9a-f]{64}$/.test(String(x?.hash)) || !TX_STATUS.has(x?.status) || (x.fee != null && !/^(charge|waive):/.test(String(x.fee))))) return json({error: 'each tx is {hash, status, error?, block?, fee?: "charge: …" | "waive: …"}'}, 400);
       if (pays.some(x => !Number.isSafeInteger(x?.part) || !PAY_STATUS.has(x?.status) || (x.tx != null && !/^0x[0-9a-f]{64}$/i.test(String(x.tx))))) return json({error: 'each payment is {part, status: settled|failed|void|waived, tx?, error?, refuse?}'}, 400);
+      // A job moves only along its own path, so a report can never revive a cancelled or replaced job: firing only from queued;
+      // sent from firing; done from firing or sent; aborted from queued or firing. `applied` says whether it moved: the sender fires
+      // and settles only a job whose firing report applied.
+      const FROM = {firing: ['queued'], sent: ['firing', 'sent'], done: ['firing', 'sent'], aborted: ['queued', 'firing']};
+      const clean = v => v == null ? null : String(v).replace(/[\r\n\t]+/g, ' ').slice(0, 200);
       const at = now(), stmts = [];
-      if (b.status) stmts.push(db.prepare('UPDATE njc_mint_jobs SET status=?, note=?, updated_at=? WHERE id=?').bind(b.status, b.note == null ? null : String(b.note).slice(0, 300), at, b.job));
+      if (b.status) stmts.push(db.prepare(`UPDATE njc_mint_jobs SET status=?, note=COALESCE(?, note), updated_at=? WHERE id=? AND status IN (${FROM[b.status].map(() => '?').join(',')})`)
+        .bind(b.status, b.note == null ? null : String(b.note).slice(0, 300), at, b.job, ...FROM[b.status]));
       // Replaced or cancelled rows stay so: a late report never brings their mints back.
       stmts.push(...rows.map(x => db.prepare(`UPDATE njc_mint_txs SET status=?, error=?, block=?, fee=COALESCE(?, fee) WHERE job=? AND hash=? AND status NOT IN ('replaced','cancelled')`)
-        .bind(x.status, x.error == null ? null : String(x.error).slice(0, 200), Number.isSafeInteger(x.block) ? x.block : null, x.fee ?? null, b.job, x.hash)));
+        .bind(x.status, clean(x.error), Number.isSafeInteger(x.block) ? x.block : null, clean(x.fee), b.job, x.hash)));
       stmts.push(...pays.map(x => db.prepare(`UPDATE njc_mint_pay SET status=?, tx=?, error=?, updated_at=? WHERE job=? AND part=? AND status='authorized'`)
         .bind(x.status, x.tx ?? null, x.error == null ? null : String(x.error).slice(0, 200), at, b.job, x.part)));
       const refuse = pays.find(x => x.refuse === true);
@@ -470,8 +479,9 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
         WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='settled') THEN 'partly settled'
         WHEN EXISTS (SELECT 1 FROM njc_mint_pay WHERE job=?1 AND status='waived') THEN 'waived' ELSE 'void' END, updated_at=?2 WHERE id=?1`).bind(b.job, at));
       if (!stmts.length) return json({error: 'nothing to report'}, 400);
-      await many(db, stmts);
-      return json({ok: true, job: b.job, txs: rows.length, payment: pays.length, ...(refuse ? {refused: true} : {})});
+      const res = await many(db, stmts);
+      const applied = b.status ? Number(res?.[0]?.meta?.changes ?? 0) > 0 : undefined;
+      return json({ok: true, job: b.job, ...(b.status ? {applied} : {}), txs: rows.length, payment: pays.length, ...(refuse ? {refused: true} : {})});
     }
     return json({error: 'Not found'}, 404);
   }

@@ -222,6 +222,9 @@ test('routes: 402, then the same job with X-PAYMENT is queued; the box gets mint
   // the sender reports: sent with the payment settled, then done; a fee waived shows as such
   const hashes = due.jobs[0].txs.map(t => t.hash), tx = '0x' + '5e'.repeat(32);
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'done'}), env, deps(at))).status, 401);
+  // a job moves only along its path: sent before firing does nothing; firing, then sent
+  assert.equal((await (await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'sent'}, auth), env, deps(at))).json()).applied, false);
+  assert.equal((await (await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'firing'}, auth), env, deps(at))).json()).applied, true);
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'sent', payment: [{part: 0, status: 'settled', tx}],
     txs: hashes.map(hash => ({hash, status: 'sent'}))}, auth), env, deps(at))).status, 200);
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'done', note: '2 minted, 1 reverted',
@@ -361,6 +364,10 @@ test('cancel: the payer\'s signature cancels the whole job until 15 s before the
   assert.deepEqual((await (await mintJobsRoute(req('/mint/jobs/due', {headers: auth}), env, deps((START - 30) * 1000))).json()).jobs, [], 'never sent');
   assert.equal((await env.QDB.prepare('SELECT status FROM njc_mint_pay WHERE job=?').bind(id).first()).status, 'void', 'never settled');
   assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign)}), [409, 'NOT_QUEUED']);
+  // a sender that pulled the job before the cancel: its firing report does not apply, so it neither sends nor settles
+  const firing = await (await mintJobsRoute(post('/mint/jobs/report', {job: id, status: 'firing'}, auth), env, deps(at))).json();
+  assert.equal(firing.applied, false);
+  assert.equal((await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps(at))).json()).status, 'cancelled');
   // a late report for a cancelled job never brings its mints back
   await mintJobsRoute(post('/mint/jobs/report', {job: id, txs: [{hash: decodeMintTx(signTx(key(0))).hash, status: 'sent'}]}, auth), env, deps(at));
   assert.deepEqual((await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps(at))).json()).txs, {cancelled: 3});
@@ -378,6 +385,9 @@ test('fee reasons and the refusal list: per-mint reasons are recorded; a payer w
   assert.deepEqual(st.fee, {charged: 3}); assert.equal(st.payment, 'not collected');
   assert.equal(st.attention.find(x => x.wallet === addressOf(ks[1])).fee, 'charge: the wallet was not funded at the open');
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: id, txs: [{hash: hashes[0], status: 'sent', fee: 'maybe'}]}, auth), env, deps)).status, 400);
+  // a long or multi-line reason is cleaned and cut, never a reason to lose the report (its payment results ride with it)
+  assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: id, txs: [{hash: hashes[0], status: 'sent', fee: 'charge: sent\nand more ' + 'x'.repeat(400)}]}, auth), env, deps)).status, 200);
+  const f = await env.QDB.prepare('SELECT fee FROM njc_mint_txs WHERE hash=?').bind(hashes[0]).first(); assert.ok(f.fee.length <= 200 && !f.fee.includes('\n'));
   const next = await mintJobsRoute(post('/mint/jobs', job([signTx(key(70))]), pay(2_000_000, 'next')), env, deps);
   assert.equal(next.status, 403); const n = await next.json();
   assert.equal(n.code, 'PAYER_REFUSED'); assert.match(n.error, /This wallet can't hire a Cat to mint: an earlier job's fee from it could not be collected \(settle: insufficient_funds\)/);
@@ -399,4 +409,12 @@ test('D1: the mints go in multi-row INSERTs under the 100-parameter cap: 500 wal
   assert.equal(posted.status, 201); const {job: id} = await posted.json();
   assert.equal((await env.QDB.prepare('SELECT COUNT(*) AS n FROM njc_mint_txs WHERE job=?').bind(id).first()).n, 500);
   assert.equal(queries, 1 + 32 + 10, 'the job, 32 mint inserts, 10 chunk payments: one batch');
+});
+
+test('one wallet can\'t promise the same USDG twice: the balance must cover this job and its other waiting jobs', async () => {
+  const c = fakeChain({usdg: {[PAYER]: 8_000_000n}}), env = routeEnv(), at = (START - 3600) * 1000, deps = {rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => at};
+  assert.equal((await mintJobsRoute(post('/mint/jobs', job(keys(3).map(k => signTx(k))), pay(6_000_000, 'r1')), env, deps)).status, 201);
+  const second = await mintJobsRoute(post('/mint/jobs', job([signTx(key(80)), signTx(key(81))]), pay(4_000_000, 'r2')), env, deps);
+  assert.equal(second.status, 402); assert.match((await second.json()).error, /holds 8 USDG; the job needs 4 USDG on top of 6 USDG already promised to its other waiting jobs/);
+  assert.equal((await mintJobsRoute(post('/mint/jobs', job([signTx(key(80))]), pay(2_000_000, 'r3')), env, deps)).status, 201, '8 covers 6 + 2');
 });
