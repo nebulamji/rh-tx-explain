@@ -227,6 +227,16 @@ async function fundingSteps(wallets, each, {rpc, from}) {
     gasEstimate: gas[i].toString(), gas: (gas[i] * 12n / 10n).toString(), burners: s.burners.length}));
 }
 
+/// The gas limit mint_plan gives a mint of `quantity` now: one simulated mint from `wallet` with a balance override, at the stage's
+/// start when it hasn't opened (the official node takes a block-time override), times GAS_TIMES. Every wallet is fresh and mints
+/// the same, so one estimate stands for all; the queue uses the same reading to refuse a mint signed under it. null if it reverts.
+export async function planGas({nft, feeRecipient, quantity, wallet, r}, {rpc}) {
+  const value = r.drop.mintPrice * BigInt(quantity), open = r.now >= r.drop.startTime;
+  const [est] = await rpc([['eth_estimateGas', [{from: wallet, to: SEADROP, data: mintPublicData(nft, feeRecipient, quantity), value: hexq(value)}, 'latest',
+    {[wallet]: {balance: hexq(value + 10n ** 20n)}}, ...(open ? [] : [{time: hexq(r.drop.startTime)}])]]]);
+  return isQty(est) ? {estimate: BigInt(est), limit: BigInt(est) * GAS_TIMES} : null;
+}
+
 /// a: {nftContract, quantityPerWallet, wallets, mainWallet?}; rpc(calls) -> each call's result, null for a revert.
 export async function mintPlan(a = {}, {rpc}) {
   const nft = String(a.nftContract ?? '').toLowerCase(), q = a.quantityPerWallet;
@@ -243,12 +253,9 @@ export async function mintPlan(a = {}, {rpc}) {
   const r = await readDrop(nft, {rpc, probe: wallets[0]});
   const no = dropRefusal(r, q); if (no) return no;
   const d = r.drop, fee = feeRecipientFor(r), value = d.mintPrice * BigInt(q), data = mintPublicData(nft, fee, q), open = r.now >= d.startTime;
-  // One simulated mint from the first wallet with a balance override, at the stage's start when it hasn't opened (the official
-  // node takes a block-time override). Every wallet is fresh and mints the same, so one estimate stands for all.
-  const [est] = await rpc([['eth_estimateGas', [{from: wallets[0], to: SEADROP, data, value: hexq(value)}, 'latest',
-    {[wallets[0]]: {balance: hexq(value + 10n ** 20n)}}, ...(open ? [] : [{time: hexq(d.startTime)}])]]]);
-  if (!isQty(est)) return refuse('SIMULATION_FAILED', `A simulated mint from the first wallet reverted${open ? '' : ' at the stage\'s start time'}. Nothing planned.`);
-  const gasEstimate = BigInt(est), gas = gasEstimate * GAS_TIMES, base = r.baseFee ?? 0n;
+  const g = await planGas({nft, feeRecipient: fee, quantity: q, wallet: wallets[0], r}, {rpc});
+  if (!g) return refuse('SIMULATION_FAILED', `A simulated mint from the first wallet reverted${open ? '' : ' at the stage\'s start time'}. Nothing planned.`);
+  const {estimate: gasEstimate, limit: gas} = g, base = r.baseFee ?? 0n;
   const maxFee = base * FEE_TIMES > FEE_FLOOR ? base * FEE_TIMES : FEE_FLOOR, each = value + gas * maxFee;
   const funding = await fundingSteps(wallets, each, {rpc, from: main});
   if (!funding) return refuse('SIMULATION_FAILED', 'The simulated funding transaction reverted (one of the wallets may refuse ETH). Nothing planned.');

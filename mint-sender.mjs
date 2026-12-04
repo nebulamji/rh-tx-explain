@@ -9,7 +9,7 @@
 // second before the open so the window is spent on the mints.
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {decodeMintTx, readMintPublic, mintTxProblem, settlementRequest, MINT_FEE_MICRO, FACILITATOR_CEILING_MICRO, USDG} from './mint-queue.mjs';
+import {decodeMintTx, readMintPublic, mintTxProblem, settlementRequest, FACILITATOR_CEILING_MICRO, USDG, CHUNK_WALLETS, chunkOfPart} from './mint-queue.mjs';
 import {readDrop, dropRefusal, inET} from './mint-plan.mjs';
 
 export const BATCH = 100, RETRY_429_MS = 150;
@@ -187,9 +187,9 @@ const plainRevert = reason => /IncorrectPayment/.test(reason) ? 'The mint price 
 export function prefireDecisions(verdicts) {
   const out = new Map();
   for (const [h, v] of verdicts) {
-    if (v.kind === 'used') out.set(h, {skip: true, status: 'skipped', reason: v.reason});
-    else if (v.kind === 'revert') out.set(h, {skip: true, status: 'failed', reason: 'Not sent: ' + v.reason});
-    else if (v.kind === 'gas' || v.kind === 'unfunded') out.set(h, {skip: false, reason: v.reason});
+    if (v.kind === 'used') out.set(h, {skip: true, kind: v.kind, status: 'skipped', reason: v.reason});
+    else if (v.kind === 'revert') out.set(h, {skip: true, kind: v.kind, status: 'failed', reason: 'Not sent: ' + v.reason});
+    else if (v.kind === 'gas' || v.kind === 'unfunded') out.set(h, {skip: false, kind: v.kind, reason: v.reason});
   }
   return out;
 }
@@ -214,18 +214,40 @@ export async function resimulate(job, {rpc, call, now = Date.now}) {
   return updates;
 }
 
-/// Pay on fire (KB 12-04): the fee is 2 USDG per mint the node accepted at the open; a mint refused before inclusion (stale gas,
-/// a nonce already used because the buyer swept or cancelled) counts as not sent. A USDG authorization moves exactly the amount
-/// signed (EIP-3009 has no partial settle), so the job's authorizations are settled only when every one of its `count` mints
-/// was accepted and they add up to exactly count × 2 USDG. Otherwise nothing is settled: "partial, fee waived" in v1, "void"
-/// when nothing went out. Charging for part of a job is a later decision.
-export function feeDecision({count, accepted, payment = []}) {
-  const authorized = payment.reduce((s, p) => s + BigInt(p.authorization?.value ?? p.valueMicro ?? 0), 0n), due = BigInt(count) * BigInt(MINT_FEE_MICRO);
-  if (!payment.length) return {settle: false, status: 'void', reason: 'no payment stored'};
-  if (accepted === 0) return {settle: false, status: 'void', reason: 'no mint was sent, so nothing is charged'};
-  if (accepted < count) return {settle: false, status: 'waived', reason: `partial, fee waived: ${accepted} of ${count} mints were sent`};
-  if (authorized !== due) return {settle: false, status: 'waived', reason: `fee waived: ${Number(authorized) / 1e6} USDG authorized for ${count} mints (${Number(due) / 1e6} USDG due); an authorization can only move its full amount`};
-  return {settle: true};
+/// The fee, per wallet (KB 12-04): charge for what the buyer's own wallets did, waive for what the City failed to do.
+///   CHARGE: sent (accepted by the node; a mint that then reverts on chain was still sent); the wallet's nonce already used; the
+///           wallet unfunded or swept; another transaction from it pending.
+///   WAIVE:  the City failed it: never sent (dropped before the open as a mint that would revert, or the send failed after the
+///           429 retry or on the network), refused for "intrinsic gas too low" (the queue refuses any mint signed under the plan's
+///           gas limit, so at the open that is the network moving), the network fee rising past the signed cap, or any other refusal.
+/// drop: the pre-fire decision for it (or null); send: fireAll's result (or null when not sent); preSkipped: the re-simulation had
+/// already found its nonce used. Returns 'charge: <why>' or 'waive: <why>'.
+export function feeReason({drop = null, send = null, preSkipped = false} = {}) {
+  if (preSkipped || drop?.kind === 'used' || /already sent another transaction/.test(drop?.reason || '')) return 'charge: the wallet had already sent another transaction (its nonce was used)';
+  if (drop) return 'waive: not sent: ' + String(drop.reason || 'the mint would have reverted').replace(/^Not sent: /, '').slice(0, 150);
+  if (!send) return 'waive: never sent';
+  if (send.sent) return 'charge: sent';
+  const e = String(send.error || '');
+  if (/insufficient funds|insufficient balance/i.test(e)) return 'charge: the wallet was not funded at the open';
+  if (/nonce too low|nonce has already been used|invalid nonce/i.test(e)) return 'charge: the wallet had already sent another transaction (its nonce was used)';
+  if (/underpriced|already in (the )?(mempool|pool)|replacement transaction/i.test(e)) return 'charge: another transaction from the wallet was pending';
+  if (/intrinsic gas too low/i.test(e)) return 'waive: the network\'s gas moved past the checked limit at the open';
+  if (/429|network:|timeout|HTTP \d|no answer|dry run/i.test(e)) return 'waive: the send failed after the retry';
+  if (/max fee per gas less than block base fee|fee cap/i.test(e)) return 'waive: the network fee rose past the signed cap';
+  return 'waive: the node refused it: ' + e.slice(0, 120);
+}
+
+/// Per chunk of up to 50 wallets (in the job's order): settle when none of its wallets has a waive reason, otherwise waive the
+/// chunk. fees: the job's per-wallet fee reasons, by index; payment: the stored authorizations [{part, authorization, ...}], a
+/// chunk's being those with chunkOfPart(part) = its index (a re-signed chunk can hold a carried one and a top-up).
+/// Returns, per authorization, [{part, chunk, settle, reason?}].
+export function chunkDecisions(fees, payment, {chunkWallets = CHUNK_WALLETS} = {}) {
+  return (payment || []).map(p => {
+    const chunk = chunkOfPart(p.part), mine = fees.slice(chunk * chunkWallets, (chunk + 1) * chunkWallets), waived = mine.filter(f => String(f).startsWith('waive:'));
+    if (!mine.length) return {part: p.part, chunk, settle: false, reason: 'the chunk has no mints'};
+    return waived.length ? {part: p.part, chunk, settle: false, reason: `${waived.length} of ${mine.length} mints in wallets ${chunk * chunkWallets + 1}-${chunk * chunkWallets + mine.length} were the City's to send and weren't (${waived[0].slice(7, 90)})`}
+      : {part: p.part, chunk, settle: true};
+  });
 }
 
 /// The job's payment, still good about a minute before the open: the payer still holds the fee in USDG and no authorization was
@@ -243,10 +265,11 @@ export async function paymentStillGood(payment, {rpc}) {
   return {ok: true};
 }
 
-/// Settles a job's stored payment authorizations through the City's facilitator, the same /verify then /settle the worker's
-/// x402Charge makes. Call it only when feeDecision says settle. An authorization over the facilitator's 100 USDG ceiling is not
-/// sent to it (it would be refused); it is recorded as needing the direct path. fetcher(url, init) -> Response.
-/// Returns [{part, status: settled|failed, tx?, error?}].
+/// Settles chunks through the City's facilitator, the same /verify then /settle the worker's x402Charge makes, at once (the
+/// payer can't move the USDG or cancel the authorization while the receipts are awaited). A failure the payer caused (the balance
+/// short, the authorization used or cancelled) is marked refuse: the payer is refused future jobs. fetcher(url, init) -> Response.
+/// Returns [{part, status: settled|failed, tx?, error?, refuse?}].
+const PAYER_CAUSED = /insufficient|balance|nonce|used|cancel/i;
 export async function settlePayments(job, payment, {fetcher = fetch, timeoutMs = 15000} = {}) {
   const out = [];
   for (const p of payment || []) {
@@ -254,15 +277,29 @@ export async function settlePayments(job, payment, {fetcher = fetch, timeoutMs =
       out.push({part: p.part, status: 'failed', error: `over the facilitator's ${FACILITATOR_CEILING_MICRO / 1e6} USDG ceiling: only the direct transferWithAuthorization path (a funded relayer, not wired) can settle it`}); continue; }
     const req = settlementRequest(p, {job});
     const call = (url) => fetcher(url, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(req.body), redirect: 'manual', signal: AbortSignal.timeout(timeoutMs)})
-      .then(r => r.json()).catch(e => ({error: String(e?.message || e)}));
+      .then(r => r.json()).catch(e => ({error: String(e?.message || e), network: true}));
     const v = await call(req.verify);
-    if (v?.isValid !== true) { out.push({part: p.part, status: 'failed', error: 'verify: ' + String(v?.invalidReason || v?.error || 'not valid').slice(0, 160)}); continue; }
+    if (v?.isValid !== true) { const why = String(v?.invalidReason || v?.error || 'not valid'); out.push({part: p.part, status: 'failed', error: 'verify: ' + why.slice(0, 160), ...(!v?.network && PAYER_CAUSED.test(why) ? {refuse: true} : {})}); continue; }
     const st = await call(req.settle);
-    out.push(st?.success === true && /^0x[0-9a-f]{64}$/i.test(st.transaction || '') ? {part: p.part, status: 'settled', tx: st.transaction}
-      : {part: p.part, status: 'failed', error: 'settle: ' + String(st?.errorReason || st?.error || 'not settled').slice(0, 160)});
+    if (st?.success === true && /^0x[0-9a-f]{64}$/i.test(st.transaction || '')) { out.push({part: p.part, status: 'settled', tx: st.transaction}); continue; }
+    const why = String(st?.errorReason || st?.error || 'not settled');
+    out.push({part: p.part, status: 'failed', error: 'settle: ' + why.slice(0, 160), ...(!st?.network && PAYER_CAUSED.test(why) ? {refuse: true} : {})});
   }
   return out;
 }
+
+// The 22 timer scripts that carry the mint-open guard (installed 12-04 by scripts/mint-lock-guard.mjs). Most sit in the shared
+// jc-jobs repo, which could be reset; the sender checks before each open that each still has its guard line, and logs any that lost it.
+export const GUARDED_SCRIPTS = ['/srv/njc/jobs/wire/record-sweep.mjs', '/srv/njc/jobs/wire/approvals-sweep.mjs', '/srv/njc/jobs/wire/wire-records.mjs',
+  '/srv/njc/jobs/base-watch/watch.mjs', '/srv/njc/jobs/jc-jobs/cat1/tg-market/score.mjs', '/srv/njc/jobs/jc-jobs/city-economy-push.mjs',
+  '/srv/njc/jobs/jc-jobs/create/create-watch.mjs', '/srv/njc/jobs/ops-bot/refill.sh', '/srv/njc/jobs/releases/group-lab/0541e08ea348318c5a22385948f44614d89d98b7/goplus/feed.mjs',
+  '/srv/njc/jobs/jc-jobs/group-lab/runner.mjs', '/srv/njc/jobs/signals/jazz-buys.mjs', '/srv/njc/jobs/jc-jobs/judge-watch/judge-watch.mjs',
+  '/srv/njc/jobs/jc-jobs/judged-fri/judged-job.mjs', '/srv/njc/jobs/jc-jobs/optimistic-keeper/keeper.mjs', '/srv/njc/jobs/jc-jobs/cat1/p28-budget.mjs',
+  '/srv/njc/jobs/jc-jobs/guard/poison-watch.mjs', '/srv/njc/jobs/jc-jobs/flywheel/pons-route.mjs', '/srv/njc/jobs/jc-jobs/relay/entry-watch.mjs',
+  '/srv/njc/jobs/jc-jobs/xart/xart-watch.mjs', '/srv/njc/jobs/jc-jobs/calls-ranking/read-chain.mjs', '/srv/njc/jobs/jc-jobs/cat1/autoportfolio/publish-book.mjs',
+  '/srv/njc/jobs/jc-jobs/market-watch/market_watch.py'];
+/// The guarded scripts that no longer carry the guard line (or can't be read). readFile(path, 'utf8') -> text.
+export function guardsMissing(files, {readFile}) { return files.filter(f => { try { return !readFile(f, 'utf8').includes(LOCK_GUARD_MARK); } catch { return true; } }); }
 
 // The mint-open lock: from 10 s before an open to 20 s after it, the box's other RPC-heavy timers stay off the official node so
 // its request window is spent on the mints. The lock holds {until}; a lock past its until is ignored, so a sender that dies

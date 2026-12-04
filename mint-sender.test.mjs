@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
-import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, paymentStillGood, feeDecision, settlePayments, simulate, txHash, revertReason,
+import {fireAll, pollReceipts, noSend, waitForStart, offsetBound, recheck, checkBeforeFire, checkWallets, prefireDecisions, resimulate, paymentStillGood, feeReason, chunkDecisions, settlePayments, guardsMissing, GUARDED_SCRIPTS, simulate, txHash, revertReason,
   lockActive, writeLock, clearLock, withGuard, LOCK_GUARDS, LOCK_GUARD_MARK} from './mint-sender.mjs';
 import {mkdtempSync, writeFileSync, readFileSync, renameSync, unlinkSync, existsSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -205,24 +205,30 @@ test('re-simulation: resign_needed with the reason, queued again when it passes,
   assert.deepEqual(await resimulate(skipped, {rpc: ok.c.rpc, call: ok.call}), [], 'a used wallet is not checked again');
 });
 
-test('the fee: settled only when every mint of the job was accepted and the authorizations are exactly 2 USDG a mint; otherwise waived', () => {
-  const pay = micro => [{part: 0, authorization: {value: String(micro)}}];
-  assert.deepEqual(feeDecision({count: 3, accepted: 3, payment: pay(6_000_000)}), {settle: true});
-  assert.deepEqual(feeDecision({count: 3, accepted: 2, payment: pay(6_000_000)}), {settle: false, status: 'waived', reason: 'partial, fee waived: 2 of 3 mints were sent'});
-  assert.deepEqual(feeDecision({count: 3, accepted: 0, payment: pay(6_000_000)}), {settle: false, status: 'void', reason: 'no mint was sent, so nothing is charged'});
-  assert.equal(feeDecision({count: 3, accepted: 3, payment: pay(8_000_000)}).status, 'waived', 'a carried authorization bigger than the fee is never settled');
-  assert.equal(feeDecision({count: 4, accepted: 4, payment: [...pay(6_000_000), {part: 1, authorization: {value: '2000000'}}]}).settle, true, 'carried + difference');
-  assert.equal(feeDecision({count: 3, accepted: 3, payment: []}).status, 'void');
+test('the fee per wallet: charge for the buyer\'s own wallets and for mints sent; waive for what the City failed to send', () => {
+  const sent = {hash: '0x1', sent: true}, refused = error => ({hash: '0x1', sent: false, error});
+  assert.equal(feeReason({send: sent}), 'charge: sent', 'sent counts, even if it then reverts on chain');
+  assert.match(feeReason({preSkipped: true}), /^charge: the wallet had already sent another transaction/);
+  assert.match(feeReason({drop: {skip: true, kind: 'used', status: 'skipped', reason: 'This wallet already sent another transaction, so its signed mint can never land. Use a fresh wallet.'}}), /^charge: .*nonce was used/);
+  assert.match(feeReason({send: refused('insufficient funds for gas * price + value: address 0x1 have 0 want 5')}), /^charge: the wallet was not funded/);
+  assert.match(feeReason({send: refused('nonce too low: next nonce 1, tx nonce 0')}), /^charge: .*nonce was used/);
+  assert.match(feeReason({send: refused('replacement transaction underpriced')}), /^charge: another transaction from the wallet was pending/);
+  assert.match(feeReason({drop: {skip: true, kind: 'revert', status: 'failed', reason: 'Not sent: The mint price changed. Plan again and sign this mint again at the new price.'}}), /^waive: not sent: The mint price changed/);
+  assert.match(feeReason({send: refused('err: intrinsic gas too low: have 21000, want 21972')}), /^waive: the network's gas moved/);
+  assert.match(feeReason({send: refused('rate limited (HTTP 429), also on the retry')}), /^waive: the send failed after the retry/);
+  assert.match(feeReason({send: refused('network: ECONNRESET')}), /^waive: the send failed after the retry/);
+  assert.match(feeReason({send: refused('max fee per gas less than block base fee')}), /^waive: the network fee rose/);
+  assert.match(feeReason({send: refused('something new')}), /^waive: the node refused it: something new/);
+  assert.equal(feeReason({}), 'waive: never sent');
 });
 
-test('the fee before the open: a cancelled authorization or USDG moved away aborts the job; a failed read does not', async () => {
-  const p = [{part: 0, authorization: {...VIEM_AUTH.authorization}, signature: VIEM_AUTH.signature}], payer = VIEM_AUTH.authorization.from.toLowerCase();
-  const chain = over => fakeChain({usdg: {[payer]: 6_000_000n}, ...over});
-  assert.deepEqual(await paymentStillGood(p, {rpc: chain().rpc}), {ok: true});
-  assert.match((await paymentStillGood(p, {rpc: chain({usdg: {[payer]: 5_000_000n}}).rpc})).reason, /no longer holds the fee \(5 of 6 USDG\)/);
-  assert.match((await paymentStillGood(p, {rpc: chain({usedNonces: new Set([VIEM_AUTH.authorization.nonce])}).rpc})).reason, /cancelled or used/);
-  assert.equal((await paymentStillGood(p, {rpc: async () => { throw Error('down'); }})).ok, true);
-  assert.equal((await paymentStillGood([], {rpc: chain().rpc})).ok, false);
+test('the fee per chunk: a chunk of up to 50 wallets is settled unless one of its mints was the City\'s to send and wasn\'t', () => {
+  const fees = [...Array(50).fill('charge: sent'), ...Array(49).fill('charge: sent'), 'waive: the send failed after the retry', ...Array(20).fill('charge: the wallet was not funded at the open')];
+  const pay = [{part: 0}, {part: 10}, {part: 20}, {part: 21}];
+  const d = chunkDecisions(fees, pay);
+  assert.deepEqual(d.map(x => [x.part, x.chunk, x.settle]), [[0, 0, true], [10, 1, false], [20, 2, true], [21, 2, true]], 'a re-signed chunk\'s carried part and top-up go together');
+  assert.match(d[1].reason, /1 of 50 mints in wallets 51-100 were the City's to send and weren't \(the send failed after the retry\)/);
+  assert.deepEqual(chunkDecisions(fees, []), []);
 });
 
 test('settlement: /verify then /settle at the City\'s facilitator for each stored authorization; never settles one that fails verify', async () => {
@@ -233,17 +239,28 @@ test('settlement: /verify then /settle at the City\'s facilitator for each store
     return Response.json({success: true, transaction: '0x' + '7a'.repeat(32), payer: VIEM_AUTH.authorization.from}); };
   const bad = {authorization: {...VIEM_AUTH.authorization, nonce: '0x' + 'cd'.repeat(32)}, signature: VIEM_AUTH.signature};
   const out = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}, {part: 1, ...bad}], {fetcher});
-  assert.deepEqual(out, [{part: 0, status: 'settled', tx: '0x' + '7a'.repeat(32)}, {part: 1, status: 'failed', error: 'verify: insufficient_funds'}]);
+  assert.deepEqual(out, [{part: 0, status: 'settled', tx: '0x' + '7a'.repeat(32)}, {part: 1, status: 'failed', error: 'verify: insufficient_funds', refuse: true}], 'the payer short: refused future jobs');
   assert.deepEqual(calls.map(([u]) => u), ['https://x402.t0ll.xyz/verify', 'https://x402.t0ll.xyz/settle', 'https://x402.t0ll.xyz/verify']);
   const [, body] = calls[1];
   assert.equal(body.x402Version, 1); assert.deepEqual(body.paymentPayload, {x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature: VIEM_AUTH.signature, authorization: VIEM_AUTH.authorization}});
   assert.equal(body.paymentRequirements.asset, USDG_CHECKSUM); assert.equal(body.paymentRequirements.payTo, VIEM_AUTH.authorization.to);
   const refused = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}], {fetcher: async url => url.endsWith('/verify') ? Response.json({isValid: true}) : Response.json({success: false, errorReason: 'authorization expired'})});
-  assert.deepEqual(refused, [{part: 0, status: 'failed', error: 'settle: authorization expired'}]);
+  assert.deepEqual(refused, [{part: 0, status: 'failed', error: 'settle: authorization expired'}], 'expired is not the payer\'s doing: not refused');
+  const cancelled = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}], {fetcher: async url => url.endsWith('/verify') ? Response.json({isValid: true}) : Response.json({success: false, errorReason: 'invalid_exact_evm_payload_authorization_nonce_used'})});
+  assert.equal(cancelled[0].refuse, true, 'a used or cancelled authorization: refused future jobs');
+  const down = await settlePayments('ab'.repeat(16), [{part: 0, ...VIEM_AUTH}], {fetcher: async () => { throw Error('fetch failed: insufficient sockets'); }});
+  assert.equal(down[0].status, 'failed'); assert.equal(down[0].refuse, undefined, 'the facilitator unreachable: never the payer\'s fault');
   assert.deepEqual(await settlePayments('ab'.repeat(16), [], {fetcher}), []);
   // over the facilitator's 100 USDG ceiling: not sent to it (it answers amount_over_limit), recorded for the direct path
   const n = calls.length, big = await settlePayments('ab'.repeat(16), [{part: 0, authorization: {...VIEM_AUTH.authorization, value: '1000000000'}, signature: VIEM_AUTH.signature}], {fetcher});
   assert.equal(big[0].status, 'failed'); assert.match(big[0].error, /100 USDG ceiling/); assert.equal(calls.length, n);
+});
+
+test('before each open the sender checks the 22 guarded timer scripts still carry the guard line', () => {
+  assert.equal(GUARDED_SCRIPTS.length, 22); assert.equal(new Set(GUARDED_SCRIPTS).size, 22);
+  const files = {'/a.mjs': `#!/usr/bin/env node\n${LOCK_GUARDS.js}\nrun();`, '/b.py': LOCK_GUARDS.py + '\nrun()', '/c.mjs': 'run(); // reset by a pull'};
+  const readFile = f => { if (!(f in files)) throw Error('ENOENT'); return files[f]; };
+  assert.deepEqual(guardsMissing(['/a.mjs', '/b.py', '/c.mjs', '/gone.mjs'], {readFile}), ['/c.mjs', '/gone.mjs']);
 });
 
 test('the mint-open lock: written whole (temp then rename), honored only until its until, cleared only by its own open', () => {

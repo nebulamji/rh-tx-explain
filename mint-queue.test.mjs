@@ -8,10 +8,10 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {decodeMintTx, checkMintJob, checkAuthorization, paymentOffer, readPaymentHeader, authorizationSigner, usdgDomainSeparator, settlementRequest, transferWithAuthorizationData,
+import {decodeMintTx, checkMintJob, checkAuthorizations, paymentOffer, readPaymentHeader, feeChunks, txInserts, cancelText, messageSigner, TX_ROWS_PER_INSERT, authorizationSigner, usdgDomainSeparator, settlementRequest, transferWithAuthorizationData,
   mintJobsRoute, rlpDecode, MINT_FEE_MICRO, MINT_FACILITATOR, USDG, USDG_CHECKSUM} from './mint-queue.mjs';
 import {mintPublicData, SEADROP, COLLECTION, FEE} from './mint-plan.mjs';
-import {fakeChain, signTx, signAuth, xPayment, key, addressOf, NFT, START, PRICE, N, VIEM_RAW, VIEM_FROM, VIEM_AUTH} from './mint-fixture.mjs';
+import {fakeChain, signTx, signAuth, xPayment, xPayments, signMessage, key, addressOf, NFT, START, PRICE, N, VIEM_RAW, VIEM_FROM, VIEM_AUTH} from './mint-fixture.mjs';
 import worker from './worker.mjs';
 
 const CAT_WALLET = '0x' + 'ca'.repeat(20), BUYER = key(900), PAYER = addressOf(BUYER);
@@ -105,37 +105,48 @@ test('payment: the USDG EIP-712 domain is the one on chain, and a viem-signed au
   assert.equal(authorizationSigner(a, signAuth(k, a)), addressOf(k));
 });
 
-test('the 402: exact USDG on Robinhood Chain to the Cat\'s wallet, N × 2 USDG, good until an hour after the open', () => {
-  const now = (START - 7200) * 1000, o = paymentOffer({micro: 6_000_000, catWallet: CAT_WALLET, startTime: START, now, resource: 'https://w.example/mint/jobs'});
-  assert.equal(o.x402Version, 1); assert.equal(o.code, 'PAYMENT_REQUIRED'); assert.equal(o.accepts.length, 1);
+test('the 402: accepts[0] the shared terms, chunks of up to 50 wallets in wallet order, each with its amount', () => {
+  assert.deepEqual(feeChunks(3), [{chunk: 0, first: 0, last: 2, wallets: 3, micro: 6_000_000}]);
+  assert.deepEqual(feeChunks(120).map(c => [c.first, c.last, c.micro]), [[0, 49, 100_000_000], [50, 99, 100_000_000], [100, 119, 40_000_000]]);
+  assert.equal(feeChunks(500).length, 10); assert.ok(feeChunks(500).every(c => c.micro <= 100_000_000), 'never over the facilitator\'s ceiling');
+  const now = (START - 7200) * 1000, owe = n => feeChunks(n).map(c => ({...c, owe: c.micro}));
+  const o = paymentOffer({chunks: owe(120), catWallet: CAT_WALLET, startTime: START, now, resource: 'https://w.example/mint/jobs'});
+  assert.equal(o.x402Version, 1); assert.equal(o.code, 'PAYMENT_REQUIRED'); assert.equal(o.accepts.length, 1); assert.match(o.note, /array of payloads, one per chunk/);
   const [a] = o.accepts;
-  assert.deepEqual([a.scheme, a.network, a.asset, a.payTo, a.maxAmountRequired, a.maxTimeoutSeconds], ['exact', 'robinhood', USDG_CHECKSUM, CAT_WALLET, '6000000', 7200 + 3600]);
-  assert.deepEqual(a.extra, {name: 'Global Dollar', version: '1'});
-  const r = paymentOffer({micro: 2_000_000, catWallet: CAT_WALLET, startTime: START, now, resource: 'x', carriedMicro: 6_000_000, replaces: 'ab'.repeat(16)});
-  assert.equal(r.replaces, 'ab'.repeat(16)); assert.equal(r.carriedUsdg, 6); assert.equal(r.accepts[0].maxAmountRequired, '2000000');
+  assert.deepEqual([a.scheme, a.network, a.asset, a.payTo, a.maxAmountRequired, a.maxTimeoutSeconds], ['exact', 'robinhood', USDG_CHECKSUM, CAT_WALLET, '240000000', 7200 + 3600]);
+  assert.deepEqual(a.extra, {name: 'Global Dollar', version: '1'}); assert.match(a.description, /You pay only for mints we send; if we fail to send, you pay nothing/);
+  assert.deepEqual(o.chunks.map(c => [c.wallets, c.maxAmountRequired, c.first, c.last]), [[50, '100000000', 1, 50], [50, '100000000', 51, 100], [20, '40000000', 101, 120]]);
+  const r = paymentOffer({chunks: [{...feeChunks(4)[0], owe: 2_000_000}], catWallet: CAT_WALLET, startTime: START, now, resource: 'x', carriedMicro: 6_000_000, replaces: 'ab'.repeat(16)});
+  assert.equal(r.replaces, 'ab'.repeat(16)); assert.equal(r.carriedUsdg, 6); assert.deepEqual(r.chunks.map(c => [c.wallets, c.maxAmountRequired]), [[4, '2000000']]);
 });
 
-test('payment checks: signer, receiver, amount, window, nonce; then one read for balance and the nonce unused', async () => {
-  const c = rich(), ctx = {payer: PAYER, catWallet: CAT_WALLET, micro: 6_000_000, startTime: START, rpc: c.rpc};
+test('payment checks: per chunk signer, receiver, amount, window, nonce; then one read for the balance of all and every nonce unused', async () => {
+  const owe = n => feeChunks(n).map(c => ({...c, owe: c.micro})), c = rich(), ctx = {payer: PAYER, catWallet: CAT_WALLET, chunks: owe(3), startTime: START, rpc: c.rpc};
   const p = xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000});
-  const ok = await checkAuthorization(readPaymentHeader(p.header), ctx);
+  const [ok] = await checkAuthorizations(readPaymentHeader(p.header), ctx);
   assert.deepEqual(Object.keys(ok.authorization).sort(), ['from', 'nonce', 'to', 'validAfter', 'validBefore', 'value']); assert.equal(ok.signature, p.signature);
   const reads = c.log.filter(([m]) => m === 'eth_call'); assert.equal(reads.length, 2, 'balanceOf + authorizationState, one batch');
   assert.ok(reads.every(([, q]) => q[0].to === USDG));
-  const bad = async (pay, re, over = {}) => { await assert.rejects(checkAuthorization(pay, {...ctx, ...over}), e => re.test(e.message) && typeof e.code === 'string', String(re)); };
+  const bad = async (pay, re, over = {}) => { await assert.rejects(checkAuthorizations([pay], {...ctx, ...over}), e => re.test(e.message) && typeof e.code === 'string', String(re)); };
   await bad(xPayment(BUYER, {to: '0x' + 'dd'.repeat(20), value: 6_000_000}), /the Cat's wallet is/);
-  await bad(xPayment(BUYER, {to: CAT_WALLET, value: 4_000_000}), /is 4 USDG; this job asks for 6 USDG/);
+  await bad(xPayment(BUYER, {to: CAT_WALLET, value: 4_000_000}), /is 4 USDG; this asks for 6 USDG/);
   await bad(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, validBefore: START + 3599}), /an hour after the open/);
   await bad(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, validAfter: START + 1}), /no later than the open/);
   await bad(xPayment(key(901), {to: CAT_WALLET, value: 6_000_000}), /not the paying wallet/);
   const forged = xPayment(key(901), {to: CAT_WALLET, value: 6_000_000}); forged.authorization.from = PAYER;
   await bad(forged, /signature is not the paying wallet's/);
-  const poor = fakeChain({usdg: {[PAYER]: 5_999_999n}});
-  await assert.rejects(checkAuthorization(p, {...ctx, rpc: poor.rpc}), /holds 5.999999 USDG; the job needs 6 USDG/);
-  await assert.rejects(checkAuthorization(p, {...ctx, rpc: rich({usedNonces: new Set([p.authorization.nonce])}).rpc}), /already used or cancelled/);
+  await assert.rejects(checkAuthorizations([p], {...ctx, rpc: fakeChain({usdg: {[PAYER]: 5_999_999n}}).rpc}), /holds 5.999999 USDG; the job needs 6 USDG/);
+  await assert.rejects(checkAuthorizations([p], {...ctx, rpc: rich({usedNonces: new Set([p.authorization.nonce])}).rpc}), /already used or cancelled/);
+  // three chunks: three payments in order, their own nonces, the balance read once for all (240 USDG)
+  const three = xPayments(BUYER, {to: CAT_WALLET, values: [100e6, 100e6, 40e6]}), c3 = rich();
+  const got = await checkAuthorizations(readPaymentHeader(three.header), {...ctx, chunks: owe(120), rpc: c3.rpc});
+  assert.deepEqual(got.map(x => x.authorization.value), ['100000000', '100000000', '40000000']); assert.equal(c3.log.length, 4);
+  await assert.rejects(checkAuthorizations(readPaymentHeader(three.header).slice(0, 2), {...ctx, chunks: owe(120)}), /Send 3 payments, one per chunk/);
+  await assert.rejects(checkAuthorizations(readPaymentHeader(xPayments(BUYER, {to: CAT_WALLET, values: [40e6, 100e6, 100e6]}).header), {...ctx, chunks: owe(120)}), /payment 1 \(wallets 1-50\): the payment is 40 USDG; this asks for 100 USDG/);
+  await assert.rejects(checkAuthorizations(readPaymentHeader(three.header), {...ctx, chunks: owe(120), rpc: fakeChain({usdg: {[PAYER]: 200_000_000n}}).rpc}), /holds 200 USDG; the job needs 240 USDG/);
   assert.throws(() => readPaymentHeader('%%%'), e => e.code === 'BAD_PAYMENT');
-  assert.throws(() => readPaymentHeader(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, network: 'base'}).header), /exact USDG payment on Robinhood Chain/);
-  assert.deepEqual(readPaymentHeader(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, network: 'eip155:4663'}).header).authorization.value, '6000000');
+  assert.throws(() => readPaymentHeader(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, network: 'base'}).header), /exact USDG payments on Robinhood Chain/);
+  assert.equal(readPaymentHeader(xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, network: 'eip155:4663'}).header)[0].authorization.value, '6000000', 'a single payload is an array of one');
 });
 
 test('settlement: the exact /verify and /settle body the worker\'s x402Charge sends, to the City\'s facilitator; the direct call data', () => {
@@ -178,13 +189,15 @@ test('routes: 402, then the same job with X-PAYMENT is queued; the box gets mint
   assert.equal(unpaid.status, 402);
   const offer = await unpaid.json();
   assert.equal(offer.accepts[0].maxAmountRequired, '6000000'); assert.equal(offer.accepts[0].payTo, CAT_WALLET); assert.equal(offer.accepts[0].maxTimeoutSeconds, 7200);
+  assert.deepEqual(offer.chunks, [{wallets: 3, maxAmountRequired: '6000000', chunk: 0, first: 1, last: 3}]);
   assert.deepEqual(JSON.parse(atob(unpaid.headers.get('payment-required'))).accepts, offer.accepts);
   const wrong = await mintJobsRoute(post('/mint/jobs', job(raws), pay(4_000_000)), env, deps(at));
   assert.equal(wrong.status, 402); assert.equal((await wrong.json()).code, 'BAD_PAYMENT');
   const posted = await mintJobsRoute(post('/mint/jobs', job(raws), pay(6_000_000)), env, deps(at));
   assert.equal(posted.status, 201);
   const p = await posted.json();
-  assert.equal(p.status, 'queued'); assert.equal(p.mints, 3); assert.deepEqual(p.payment, {status: 'authorized', usdg: 6, to: CAT_WALLET, settles: 'only if every mint of the job is sent at the open'});
+  assert.equal(p.status, 'queued'); assert.equal(p.mints, 3);
+  assert.deepEqual(p.payment, {status: 'authorized', usdg: 6, to: CAT_WALLET, chunks: 1, settles: 'per chunk of up to 50 wallets, at the open. You pay only for mints we send; if we fail to send, you pay nothing.'});
   assert.equal(c.log.filter(([m]) => m === 'eth_getTransactionCount').length, 0, 'no per-wallet reads from the worker');
   assert.equal((await (await mintJobsRoute(post('/mint/jobs', job(raws)), env, deps(at))).json()).existing, true, 'the same job again is the same job');
   // one of its wallets in a new job, or its payment authorization on a new job: refused
@@ -218,8 +231,8 @@ test('routes: 402, then the same job with X-PAYMENT is queued; the box gets mint
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: p.job, status: 'paid'}, auth), env, deps(at))).status, 400);
   assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: p.job, payment: [{part: 0, status: 'stolen'}]}, auth), env, deps(at))).status, 400);
   const w = await (await mintJobsRoute(post('/mint/jobs', job([signTx(key(45)), signTx(key(46))]), pay(4_000_000, 'w')), env, deps(at))).json();
-  await mintJobsRoute(post('/mint/jobs/report', {job: w.job, status: 'sent', payment: [{part: 0, status: 'waived', error: 'partial, fee waived: 1 of 2 mints were sent'}]}, auth), env, deps(at));
-  assert.equal((await (await mintJobsRoute(req('/mint/jobs/' + w.job), env, deps(at))).json()).payment, 'partial, fee waived');
+  await mintJobsRoute(post('/mint/jobs/report', {job: w.job, status: 'sent', payment: [{part: 0, status: 'waived', error: '1 of 2 mints in the chunk were the City\'s to send and weren\'t'}]}, auth), env, deps(at));
+  assert.equal((await (await mintJobsRoute(req('/mint/jobs/' + w.job), env, deps(at))).json()).payment, 'waived');
   // within 90 s of the open, a new job is not taken
   const late = await mintJobsRoute(post('/mint/jobs', job([signTx(key(44))])), env, deps((START - 60) * 1000));
   assert.equal(late.status, 400); assert.equal((await late.json()).code, 'TOO_LATE');
@@ -254,16 +267,17 @@ test('re-sign: resign_needed with its reason on the job; the re-signed job repla
   assert.deepEqual(due.jobs.map(j => j.id), [r2.job], 'the replaced job is never sent or settled');
   assert.equal(due.jobs[0].payment.length, 1); assert.equal(due.jobs[0].payment[0].authorization.nonce, xPayment(BUYER, {to: CAT_WALLET, value: 6_000_000, nonceSeed: 'first'}).authorization.nonce);
   assert.deepEqual(due.jobs[0].txs.map(t => t.raw), again.map(r => r.toLowerCase()));
-  // a replaced job can't be replaced again; the new one can, and with a fourth wallet it asks only for the difference
+  // a replaced job can't be replaced again; the new one can. With a fourth wallet its one chunk is 8 USDG: the 6 carried stay and
+  // the 402 asks for the 2 USDG difference (the page's shape: every chunk, with what it still owes)
   assert.equal((await mintJobsRoute(post('/mint/jobs', {...job(ks.map(k => signTx(k, {gas: 700_000n}))), replaces: id}), env, deps(at))).status, 409);
   const four = [...ks, key(60)].map(k => signTx(k, {gas: 650_000n}));
   const diff = await mintJobsRoute(post('/mint/jobs', {...job(four), replaces: r2.job}), env, deps(at));
   assert.equal(diff.status, 402);
-  const d = await diff.json(); assert.equal(d.accepts[0].maxAmountRequired, '2000000'); assert.equal(d.carriedUsdg, 6); assert.equal(d.replaces, r2.job);
+  const d = await diff.json(); assert.deepEqual(d.chunks.map(c => [c.wallets, c.maxAmountRequired]), [[4, '2000000']]); assert.equal(d.carriedUsdg, 6); assert.equal(d.replaces, r2.job);
   const r3 = await (await mintJobsRoute(post('/mint/jobs', {...job(four), replaces: r2.job}, pay(2_000_000, 'diff')), env, deps(at))).json();
   assert.equal(r3.mints, 4);
   const due3 = await (await mintJobsRoute(req('/mint/jobs/due', {headers: auth}), env, deps((START - 30) * 1000))).json();
-  assert.deepEqual(due3.jobs[0].payment.map(p => [p.part, p.valueMicro]), [[0, 6_000_000], [1, 2_000_000]]);
+  assert.deepEqual(due3.jobs[0].payment.map(p => [p.part, p.valueMicro]), [[0, 6_000_000], [1, 2_000_000]], 'chunk 0: the carried 6 and the 2 top-up');
   // a replacement that repeats an unchanged signed mint for one wallet is fine: the old job's hashes are released
   const partial = [signTx(ks[0], {gas: 650_000n}), signTx(ks[1], {gas: 900_000n}), signTx(ks[2], {gas: 900_000n}), signTx(key(60), {gas: 650_000n})];
   const r4 = await mintJobsRoute(post('/mint/jobs', {...job(partial), replaces: r3.job}), env, deps(at));
@@ -275,10 +289,114 @@ test('re-sign: resign_needed with its reason on the job; the re-signed job repla
   // a replacement hiring another Cat: the old authorization pays the old Cat, so it is not carried; the full fee is asked
   const env3 = routeEnv(), first = await (await mintJobsRoute(post('/mint/jobs', job(raws), pay(6_000_000, 'c3')), env3, deps(at))).json();
   const otherCat = await mintJobsRoute(post('/mint/jobs', {...job(again), cat: 8, replaces: first.job}), env3, {...deps(at), catWallet: async n => n === 8 ? '0x' + 'cb'.repeat(20) : CAT_WALLET});
-  assert.equal(otherCat.status, 402); const oc = await otherCat.json(); assert.equal(oc.accepts[0].maxAmountRequired, '6000000'); assert.equal(oc.accepts[0].payTo, '0x' + 'cb'.repeat(20));
+  assert.equal(otherCat.status, 402); const oc = await otherCat.json(); assert.equal(oc.accepts[0].maxAmountRequired, '6000000'); assert.equal(oc.accepts[0].payTo, '0x' + 'cb'.repeat(20)); assert.equal(oc.carriedUsdg, 0);
   // an authorization that ends too soon for the (moved) open is not carried: the whole fee is asked again
   const env2 = routeEnv(), short = await (await mintJobsRoute(post('/mint/jobs', job(raws), pay(6_000_000, 's', BUYER, {validBefore: START + 3600})), env2, deps(at))).json();
   await env2.QDB.prepare('UPDATE njc_mint_pay SET valid_before=? WHERE job=?').bind(START + 10, short.job).run();
   const full = await mintJobsRoute(post('/mint/jobs', {...job(again), replaces: short.job}), env2, deps(at));
   assert.equal(full.status, 402); assert.equal((await full.json()).accepts[0].maxAmountRequired, '6000000');
+});
+
+test('chunks end to end: 120 wallets, a 402 for three chunks, X-PAYMENT with three payloads, three chunks stored; re-signs carry what still fits', async () => {
+  const c = rich(), env = routeEnv(), at = (START - 3600) * 1000, deps = t => ({rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => t});
+  const ks = Array.from({length: 120}, (_, i) => key(1000 + i)), raws = ks.map(k => signTx(k));
+  const offer = await (await mintJobsRoute(post('/mint/jobs', job(raws)), env, deps(at))).json();
+  assert.deepEqual(offer.chunks.map(c => [c.chunk, c.maxAmountRequired, c.first, c.last]), [[0, '100000000', 1, 50], [1, '100000000', 51, 100], [2, '40000000', 101, 120]]);
+  assert.equal(offer.accepts.length, 1); assert.equal(offer.accepts[0].maxAmountRequired, '240000000');
+  const posted = await mintJobsRoute(post('/mint/jobs', job(raws), {'X-PAYMENT': xPayments(BUYER, {to: CAT_WALLET, values: [100e6, 100e6, 40e6]}).header}), env, deps(at));
+  assert.equal(posted.status, 201); const p = await posted.json(); assert.equal(p.payment.chunks, 3); assert.equal(p.payment.usdg, 240);
+  const due = await (await mintJobsRoute(req('/mint/jobs/due', {headers: auth}), env, deps((START - 30) * 1000))).json();
+  assert.deepEqual(due.jobs[0].payment.map(x => [x.part, x.valueMicro]), [[0, 100e6], [10, 100e6], [20, 40e6]], 'part = chunk × 10 + slot'); assert.equal(due.jobs[0].txs.length, 120);
+  // re-signed with the same 120 wallets: every chunk is covered, so no 402 and nothing to sign
+  const same = ks.map(k => signTx(k, {gas: 450_000n}));
+  const r0 = await mintJobsRoute(post('/mint/jobs', {...job(same), replaces: p.job}), env, deps(at));
+  assert.equal(r0.status, 201); const j0 = await r0.json(); assert.equal(j0.payment.carriedUsdg, 240);
+  // then with 10 more wallets: chunk 2 owes 20 (40 carried of 60), so chunks 0 and 1 are listed again in full (the page lists
+  // every chunk with what it owes) and their old authorizations are void; carriedUsdg 40
+  const more = [...ks, ...Array.from({length: 10}, (_, i) => key(2000 + i))].map(k => signTx(k, {gas: 500_000n}));
+  const r = await mintJobsRoute(post('/mint/jobs', {...job(more), replaces: j0.job}), env, deps(at));
+  assert.equal(r.status, 402); const o = await r.json();
+  assert.deepEqual(o.chunks.map(c => [c.wallets, c.maxAmountRequired]), [[50, '100000000'], [50, '100000000'], [30, '20000000']]); assert.equal(o.carriedUsdg, 40);
+  assert.equal(o.chunks.reduce((t, c) => t + c.wallets, 0), 130); assert.equal(o.chunks.reduce((t, c) => t + Number(c.maxAmountRequired), 0), 260e6 - 40e6);
+  const r2 = await (await mintJobsRoute(post('/mint/jobs', {...job(more), replaces: j0.job}, {'X-PAYMENT': xPayments(BUYER, {to: CAT_WALLET, values: [100e6, 100e6, 20e6], seed: 'c2'}).header}), env, deps(at))).json();
+  assert.equal(r2.payment.carriedUsdg, 40);
+  const due2 = await (await mintJobsRoute(req('/mint/jobs/due', {headers: auth}), env, deps((START - 30) * 1000))).json();
+  assert.deepEqual(due2.jobs.map(j => j.id), [r2.job]); assert.deepEqual(due2.jobs[0].payment.map(x => [x.part, x.valueMicro]), [[0, 100e6], [10, 100e6], [20, 40e6], [21, 20e6]]);
+  const voided = await env.QDB.prepare(`SELECT COUNT(*) AS n FROM njc_mint_pay WHERE status='void'`).first(); assert.equal(voided.n, 2);
+});
+
+test('stale gas: a mint signed under mint_plan\'s gas limit as it reads now is refused; one plan reading per job', async () => {
+  const c = rich(), ks = keys(3);
+  const low = await checkMintJob(job([signTx(ks[0]), signTx(ks[1], {gas: 398_063n}), signTx(ks[2])]), {rpc: c.rpc});
+  assert.equal(low.code, 'GAS_TOO_LOW'); assert.match(low.error, /^transaction 2: .*398063; mint_plan's limit now is 398064/);
+  const c2 = rich(), ok = await checkMintJob(job(ks.map(k => signTx(k, {gas: 398_064n}))), {rpc: c2.rpc});
+  assert.equal(ok.code, undefined, ok.error);
+  assert.equal(c2.log.filter(([m]) => m === 'eth_estimateGas').length, 1, 'one plan reading for the job');
+  const est = c2.log.find(([m]) => m === 'eth_estimateGas')[1]; assert.deepEqual(est[3], {time: '0x' + START.toString(16)}, 'read at the stage start, as mint_plan does');
+  // and on a replacement, the same check
+  const env = routeEnv(), at = (START - 3600) * 1000, deps = {rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => at};
+  const {job: id} = await (await mintJobsRoute(post('/mint/jobs', job(ks.map(k => signTx(k))), pay(6_000_000, 'g')), env, deps)).json();
+  const rep = await mintJobsRoute(post('/mint/jobs', {...job(ks.map(k => signTx(k, {gas: 300_000n}))), replaces: id}), env, deps);
+  assert.equal(rep.status, 400); assert.equal((await rep.json()).code, 'GAS_TOO_LOW');
+});
+
+test('cancel: the payer\'s signature cancels the whole job until 15 s before the open; never sent or settled; part of a job can\'t be cancelled', async () => {
+  const c = rich(), env = routeEnv(), at = (START - 3600) * 1000, deps = t => ({rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => t});
+  const {job: id, cancel} = await (await mintJobsRoute(post('/mint/jobs', job(keys(3).map(k => signTx(k))), pay(6_000_000, 'cx')), env, deps(at))).json();
+  assert.equal(cancel.sign, `New Jazz City mint job cancel ${id} on Robinhood Chain (4663)`); assert.equal(cancelText(id), cancel.sign);
+  assert.equal(messageSigner(cancel.sign, signMessage(BUYER, cancel.sign)), PAYER);
+  const st = await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps(at))).json();
+  assert.equal(st.cancel.sign, cancel.sign); assert.equal(st.cancel.until, START - 15); assert.match(st.cancel.note, /Cancelling part of a job doesn't lower the fee/);
+  const try_ = async (body, t = at) => { const r = await mintJobsRoute(post(`/mint/jobs/${id}/cancel`, {from: PAYER, message: cancel.sign, ...body}), env, deps(t)); return [r.status, (await r.json()).code]; };
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign), message: 'cancel it'}), [400, 'BAD_INPUT'], 'the exact text only');
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign), from: addressOf(key(901))}), [403, 'NOT_PAYER']);
+  assert.deepEqual(await try_({signature: signMessage(key(901), cancel.sign)}), [403, 'NOT_PAYER']);
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancelText('0'.repeat(32)))}), [403, 'NOT_PAYER'], 'another job\'s text');
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign), wallets: [1, 2]}), [400, 'PARTIAL_CANCEL']);
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign)}, (START - 14) * 1000), [409, 'TOO_LATE']);
+  const done = await mintJobsRoute(post(`/mint/jobs/${id}/cancel`, {from: PAYER, message: cancel.sign, signature: signMessage(BUYER, cancel.sign)}), env, deps((START - 16) * 1000));
+  assert.equal(done.status, 200); assert.equal((await done.json()).status, 'cancelled');
+  const after = await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps(at))).json();
+  assert.equal(after.status, 'cancelled'); assert.equal(after.payment, 'void'); assert.deepEqual(after.txs, {cancelled: 3}); assert.equal(after.cancel, undefined);
+  assert.deepEqual((await (await mintJobsRoute(req('/mint/jobs/due', {headers: auth}), env, deps((START - 30) * 1000))).json()).jobs, [], 'never sent');
+  assert.equal((await env.QDB.prepare('SELECT status FROM njc_mint_pay WHERE job=?').bind(id).first()).status, 'void', 'never settled');
+  assert.deepEqual(await try_({signature: signMessage(BUYER, cancel.sign)}), [409, 'NOT_QUEUED']);
+  // a late report for a cancelled job never brings its mints back
+  await mintJobsRoute(post('/mint/jobs/report', {job: id, txs: [{hash: decodeMintTx(signTx(key(0))).hash, status: 'sent'}]}, auth), env, deps(at));
+  assert.deepEqual((await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps(at))).json()).txs, {cancelled: 3});
+});
+
+test('fee reasons and the refusal list: per-mint reasons are recorded; a payer whose fee could not be collected is refused future jobs', async () => {
+  const c = rich(), env = routeEnv(), at = (START - 3600) * 1000, deps = {rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => at};
+  const ks = keys(3), {job: id} = await (await mintJobsRoute(post('/mint/jobs', job(ks.map(k => signTx(k))), pay(6_000_000, 'rf')), env, deps)).json();
+  const hashes = ks.map(k => decodeMintTx(signTx(k)).hash);
+  const r = await mintJobsRoute(post('/mint/jobs/report', {job: id, status: 'sent', txs: [{hash: hashes[0], status: 'sent', fee: 'charge: sent'},
+    {hash: hashes[1], status: 'failed', error: 'insufficient funds for gas * price + value', fee: 'charge: the wallet was not funded at the open'},
+    {hash: hashes[2], status: 'sent', fee: 'charge: sent'}], payment: [{part: 0, status: 'failed', error: 'settle: insufficient_funds', refuse: true}]}, auth), env, deps);
+  assert.equal(r.status, 200); assert.equal((await r.json()).refused, true);
+  const st = await (await mintJobsRoute(req('/mint/jobs/' + id), env, deps)).json();
+  assert.deepEqual(st.fee, {charged: 3}); assert.equal(st.payment, 'not collected');
+  assert.equal(st.attention.find(x => x.wallet === addressOf(ks[1])).fee, 'charge: the wallet was not funded at the open');
+  assert.equal((await mintJobsRoute(post('/mint/jobs/report', {job: id, txs: [{hash: hashes[0], status: 'sent', fee: 'maybe'}]}, auth), env, deps)).status, 400);
+  const next = await mintJobsRoute(post('/mint/jobs', job([signTx(key(70))]), pay(2_000_000, 'next')), env, deps);
+  assert.equal(next.status, 403); const n = await next.json();
+  assert.equal(n.code, 'PAYER_REFUSED'); assert.match(n.error, /This wallet can't hire a Cat to mint: an earlier job's fee from it could not be collected \(settle: insufficient_funds\)/);
+  // another payer is not affected
+  const other = key(902), otherJob = {nftContract: NFT, startTime: START, signedTxs: [signTx(key(71))], cat: 7, payment: {from: addressOf(other)}};
+  const ok = await mintJobsRoute(post('/mint/jobs', otherJob, {'X-PAYMENT': xPayment(other, {to: CAT_WALLET, value: 2_000_000}).header}), env, {...deps, rpc: fakeChain({usdg: {[addressOf(other)]: 10_000_000n}}).rpc});
+  assert.equal(ok.status, 201);
+});
+
+test('D1: the mints go in multi-row INSERTs under the 100-parameter cap: 500 wallets in 32 statements, all stored', async () => {
+  assert.equal(TX_ROWS_PER_INSERT, 16);
+  const stmts = []; const fake = {prepare: sql => ({bind: (...a) => { stmts.push({sql, params: a.length}); return {}; }})};
+  txInserts(fake, 'ab'.repeat(16), Array.from({length: 500}, (_, i) => ({i, sender: '0x' + i.toString(16).padStart(40, '0'), hash: '0x' + i.toString(16).padStart(64, '0'), raw: '0x02', quantity: 1})));
+  assert.equal(stmts.length, 32); assert.ok(stmts.every(x => x.params <= 100)); assert.equal(stmts.reduce((s, x) => s + x.params, 0), 500 * 6);
+  const c = rich(), env = routeEnv(), at = (START - 3600) * 1000, deps = {rpc: c.rpc, catWallet: async () => CAT_WALLET, now: () => at};
+  let queries = 0; const batch = env.QDB.batch; env.QDB.batch = async st => { queries += st.length; return batch(st); };
+  const ks = Array.from({length: 500}, (_, i) => key(5000 + i)), raws = ks.map(k => signTx(k));
+  const posted = await mintJobsRoute(post('/mint/jobs', job(raws), {'X-PAYMENT': xPayments(BUYER, {to: CAT_WALLET, values: Array(10).fill(100e6), seed: 'd1'}).header}), env, deps);
+  assert.equal(posted.status, 201); const {job: id} = await posted.json();
+  assert.equal((await env.QDB.prepare('SELECT COUNT(*) AS n FROM njc_mint_txs WHERE job=?').bind(id).first()).n, 500);
+  assert.equal(queries, 1 + 32 + 10, 'the job, 32 mint inserts, 10 chunk payments: one batch');
 });

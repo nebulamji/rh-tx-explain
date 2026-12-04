@@ -56,7 +56,8 @@ export const addressOf = k => '0x' + bytesToHex(keccak_256(secp256k1.getPublicKe
 const num = v => { v = BigInt(v); if (v === 0n) return new Uint8Array(0); let h = v.toString(16); if (h.length % 2) h = '0' + h; return hexToBytes(h); };
 const bytes = h => hexToBytes(h.replace(/^0x/, ''));
 /// Signs an EIP-1559 transaction. mutate(sig) may change {yParity, r, s} after signing, to build broken signatures.
-export function signTx(k, {chainId = 4663, nonce = 0, tip = 0n, maxFee = 200_000_000n, gas = 172_494n, to = SEADROP, value = PRICE, data = mintPublicData(NFT, FEE, 1)} = {}, mutate) {
+// The default gas, 400,000, is over the fake chain's plan limit (its estimate 0x20650 × 3 = 397,968), as a buyer's page signs.
+export function signTx(k, {chainId = 4663, nonce = 0, tip = 0n, maxFee = 200_000_000n, gas = 400_000n, to = SEADROP, value = PRICE, data = mintPublicData(NFT, FEE, 1)} = {}, mutate) {
   const fields = [num(chainId), num(nonce), num(tip), num(maxFee), num(gas), bytes(to), num(value), bytes(data), []];
   const unsigned = rlpEncode(fields), payload = new Uint8Array(unsigned.length + 1); payload[0] = 2; payload.set(unsigned, 1);
   const sig = secp256k1.sign(keccak_256(payload), k);
@@ -90,3 +91,14 @@ export function xPayment(k, {to, value, startTime = START, nonceSeed = 'n', vali
 export const VIEM_AUTH = {authorization: {from: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', to: '0xcacacacacacacacacacacacacacacacacacacaca', value: '6000000', validAfter: '0',
   validBefore: '1796414445', nonce: '0xabababababababababababababababababababababababababababababababab'},
   signature: '0xe83215ee98f1da4a5967609c57664c7a173dd708dff00f281281253cc996a8ca001146bc99a271e49c6185b11a4f19bb08dd3ad190d78290a93201d6ad5e6a031b'};
+// X-PAYMENT for several chunks: base64 JSON of an array of standard payloads, one per chunk, in order.
+export function xPayments(k, {to, values, startTime = START, seed = 'chunk', validBefore = startTime + 3600}) {
+  const parts = values.map((value, i) => xPayment(k, {to, value, startTime, nonceSeed: seed + i, validBefore}));
+  return {parts, header: btoa(JSON.stringify(parts.map(p => ({x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature: p.signature, authorization: p.authorization}}))))};
+}
+// An EIP-191 personal_sign signature (r ‖ s ‖ v, v 27 or 28), as a wallet signs a message.
+export function signMessage(k, text) {
+  const msg = utf8ToBytes(text), digest = keccak_256(new Uint8Array([...utf8ToBytes('\x19Ethereum Signed Message:\n' + msg.length), ...msg]));
+  const sig = secp256k1.sign(digest, k), w = v => BigInt(v).toString(16).padStart(64, '0');
+  return '0x' + w(sig.r) + w(sig.s) + (27 + sig.recovery).toString(16);
+}
