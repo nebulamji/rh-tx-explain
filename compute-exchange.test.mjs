@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {exchangeFee, microUsdgPerJazz, jazzForFee, jazzTrades, gpuQuotes, mediaQuotes, inferenceQuotes, computeQuote, MIN_FEE_MICRO, JAZZ_MIN_FEE_MICRO} from './compute-exchange.mjs';
+import {exchangeFee, microUsdgPerJazz, jazzForFee, jazzTrades, gpuQuotes, akashQuotes, akashGpus, mediaQuotes, inferenceQuotes, computeQuote, MIN_FEE_MICRO, JAZZ_MIN_FEE_MICRO} from './compute-exchange.mjs';
 
 const json = (body, status = 200, headers = {}) => ({ok: status < 300, status, json: async () => body, headers: {get: k => headers[k.toLowerCase()] ?? null}});
 
@@ -111,4 +111,20 @@ test('$JAZZ staked lowers the fee by level, never to 0, and a failed read is the
   assert.equal(await stakedJazz(rpc, '0x1111111111111111111111111111111111111111'), J(1_000_000));
   assert.equal(await stakedJazz(async () => { throw Error('down'); }, '0x1111111111111111111111111111111111111111'), 0n);
   assert.equal(await stakedJazz(rpc, 'not-a-wallet'), 0n);
+});
+
+test('Akash: the lowest live ask per GPU family, free GPUs only, not bookable until the route opens', async () => {
+  const body = {models: [
+    {model: 'h100', ram: '80Gi', availability: {available: 1}, price: {min: 2.55, med: 2.56}},
+    {model: 'rtx4090', ram: '24Gi', availability: {available: 1}, price: {min: 0.34, med: 0.34}},
+    {model: 'rtx3090ti', ram: '24Gi', availability: {available: 3}, price: {min: 0.2, med: 0.2}},
+    {model: 'a100', ram: '80Gi', availability: {available: 0}, price: {min: 1.07, med: 1.49}},
+    {model: 'b300', ram: '288Gi', availability: {available: 2}, price: {min: 9, med: 9}}]};
+  const fetcher = async u => ({ok: true, json: async () => (String(u).includes('akash') ? body : {})});
+  const all = await akashGpus({fetcher});
+  assert.deepEqual(all.map(m => m.family), ['H100', 'RTX 4090'], 'no Ti variants, nothing sold out, nothing outside the families');
+  const q = await akashQuotes({gpu: '4090'}, 2, {fetcher});
+  assert.equal(q.length, 1); assert.equal(q[0].priceMicro, 680000n); assert.equal(q[0].bookable, false); assert.equal(q[0].venue, 'Akash');
+  assert.equal((await akashQuotes({gpu: 'H100', minVramGb: 96}, 1, {fetcher})).length, 0);
+  assert.deepEqual(await akashQuotes({}, 1, {fetcher: async () => { throw Error('down'); }}), [], 'Akash down never breaks a quote');
 });

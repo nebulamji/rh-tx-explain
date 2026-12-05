@@ -140,19 +140,38 @@ async function latensCheckout(offerId, hours, buyer, fetcher) {
   return /^\d+$/.test(String(pay?.maxAmountRequired)) ? {micro: BigInt(pay.maxAmountRequired), feeBps: j.quote?.platformFeeBps ?? null} : null;
 }
 
+// Akash's live GPU asks (KB 12-05: "go akash"): the lowest provider ask per GPU model, USD per GPU-hour, read from Akash's own
+// console. Akash is the Desk's GPU edge: under Latens's checkout on the same card, and the only H100s bookable tonight.
+export const AKASH_PRICES = 'https://console-api.akash.network/v1/gpu-prices';
+export async function akashGpus({fetcher = fetch} = {}) {
+  const r = await fetcher(AKASH_PRICES, {headers: {accept: 'application/json', 'user-agent': 'NewJazzCity/1'}, signal: timed(12000)}).catch(() => null);
+  const models = r?.ok ? ((await r.json().catch(() => ({}))).models || []) : [];
+  return models.filter(m => m?.availability?.available > 0 && Number(m?.price?.min) > 0).map(m => ({
+    family: familyOf(String(m.model).toUpperCase().replace(/^RTX(?=\d)/, 'RTX ')), model: m.model, vramGb: parseInt(m.ram, 10) || null,
+    min: Number(m.price.min), med: Number(m.price.med) || Number(m.price.min), available: m.availability.available}))
+    .filter(m => m.family && !/ti$/i.test(m.model));
+}
+export async function akashQuotes(a, hours, {fetcher = fetch} = {}) {
+  const want = a.gpu ? familyOf(a.gpu) : null;
+  return (await akashGpus({fetcher}).catch(() => [])).filter(m => (!want || m.family === want) && (!a.minVramGb || (m.vramGb || 0) >= a.minVramGb))
+    .map(m => ({venue: 'Akash', provider: 'akash', what: `1× ${m.family} (${m.vramGb} GB), ${hours} h`, family: m.family, priceMicro: BigInt(Math.ceil(m.min * hours * 1e6)),
+      exact: false, bookable: false, available: m.available,
+      how: `Akash lowest live ask (${m.available} free); the Desk books Akash for members once its Akash route opens`}));
+}
+
 export async function gpuQuotes(a, {fetcher = fetch} = {}) {
   const hours = Number.isInteger(a.hours) ? a.hours : 1;
   if (hours < 1 || hours > 168) throw fail('hours is 1 to 168');
   const buyer = ADDR.test(String(a.buyer || '')) ? a.buyer : QUOTE_WALLET;
-  const list = await gpuPrices({model: a.gpu, minVramGb: a.minVramGb, limit: 12}, {fetcher});
+  const [list, akash] = await Promise.all([gpuPrices({model: a.gpu, minVramGb: a.minVramGb, limit: 12}, {fetcher}), akashQuotes(a, hours, {fetcher})]);
   const lines = list.offers.filter(o => Number(o.usdPerHour) > 0).map(o => ({venue: 'Latens', provider: o.provider, offerId: o.offerId,
     what: `${o.gpus}× ${o.gpu} (${o.vramGb} GB), ${hours} h`, listMicro: BigInt(Math.round(Number(o.usdPerHour) * hours * 1e6)), bookable: /^vast:/.test(o.offerId)}));
   // Latens's checkout price for the three cheapest bookable offers: what the buyer would actually pay.
   const top = lines.filter(x => x.bookable).sort((x, y) => (x.listMicro < y.listMicro ? -1 : 1)).slice(0, 3);
   const checkout = await Promise.all(top.map(l => latensCheckout(l.offerId, hours, buyer, fetcher)));
   top.forEach((l, i) => { const c = checkout[i]; if (c) Object.assign(l, {priceMicro: c.micro, exact: true, latensFee: c.feeBps == null ? null : `${(c.feeBps / 100).toFixed(2)}%`}); });
-  return lines.map(l => ({...l, priceMicro: l.priceMicro ?? l.listMicro, exact: !!l.exact,
-    how: l.exact ? 'Latens checkout price for this wallet (book with gpu_rent)' : l.bookable ? 'provider list price; Latens prices it at checkout' : 'provider list price; Latens can\'t check this provider out yet'}));
+  return [...lines.map(l => ({...l, priceMicro: l.priceMicro ?? l.listMicro, exact: !!l.exact,
+    how: l.exact ? 'Latens checkout price for this wallet (book with gpu_rent)' : l.bookable ? 'provider list price; Latens prices it at checkout' : 'provider list price; Latens can\'t check this provider out yet'})), ...akash];
 }
 
 export async function mediaQuotes(a, {fetcher = fetch} = {}) {

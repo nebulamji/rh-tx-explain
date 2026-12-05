@@ -39,12 +39,12 @@ test('the index is LIST until 5 settled fills in 24h, then what buyers paid', as
     .bind('f' + i, 'gpu_hours', 'Latens', 'vast', what, 2, price, 10000, 'USDG', '10000', 'tx' + i, 'p' + i, '0xb', 'filled', at).run();
   for (let i = 0; i < FILLS_MIN - 1; i++) await add(i, 'RTX 4090', 900000, Math.floor(now / 1000) - 60);
   let x = await computeIndex({fetcher, db, now});
-  assert.equal(x.gpuHour['RTX 4090'].source, 'list (Latens: 8 providers)'); assert.equal(x.gpuHour['RTX 4090'].index, 0.5); assert.equal(x.gpuHour['RTX 4090'].fills24h, 4);
+  assert.equal(x.gpuHour['RTX 4090'].source, 'list (Latens: 8 providers, plus Akash)'); assert.equal(x.gpuHour['RTX 4090'].index, 0.5); assert.equal(x.gpuHour['RTX 4090'].fills24h, 4);
   await add(9, 'RTX 4090', 900000, Math.floor(now / 1000) - 60);
   await add(10, 'RTX 4090', 100, Math.floor(now / 1000) - 90000); // older than 24h: not counted
   x = await computeIndex({fetcher, db, now});
   assert.match(x.gpuHour['RTX 4090'].source, /^fills/); assert.equal(x.gpuHour['RTX 4090'].index, 0.45, '0.90 USDG for 2 hours'); assert.equal(x.gpuHour['RTX 4090'].listIndex, 0.5);
-  assert.equal(x.gpuHour.H100.source, 'list (Latens: 8 providers)');
+  assert.equal(x.gpuHour.H100.source, 'list (Latens: 8 providers, plus Akash)');
   assert.equal(x.media['image (1 image)'].index, 0.007, 'Texel at its x402 price, one index per unit');
   assert.equal(x.tokens.deepseek.sellers, 1, 'the free seller is not a price');
 });
