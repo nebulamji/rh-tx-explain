@@ -14,6 +14,7 @@ const LATENS_OFFERS = 'https://latens.trade/api/v1/agent/offers', TEXEL_MODELS =
 const ANTSEED_MARKET = 'https://antscan.co/api/marketplace?limit=5000';
 const MODEL_FAMILIES = ['deepseek', 'kimi', 'glm', 'qwen', 'llama', 'gpt', 'claude', 'gemini', 'mistral'];
 const timed = ms => AbortSignal.timeout(ms);
+const round6 = x => (x == null ? null : Math.round(x * 1e6) / 1e6);
 
 export const median = xs => { const s = xs.filter(Number.isFinite).sort((a, b) => a - b); if (!s.length) return null; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
@@ -45,9 +46,13 @@ export async function mediaIndex({fetcher = fetch} = {}) {
   const r = await fetcher(TEXEL_MODELS, {signal: timed(12000)}).catch(() => null);
   const models = r?.ok ? ((await r.json().catch(() => ({}))).data || []) : [];
   const out = {};
+  // Texel prices models in different units (1 image, 1 megapixel, 5 seconds…): one index per kind and unit, never mixed.
   for (const kind of ['image', 'video', 'voice']) {
-    const ps = models.filter(m => m.kind === kind && m.listed !== false && Number(m.priceUsd) > 0).map(m => ({model: m.id, unit: m.unit, price: Number(m.priceUsd) * 0.7}));
-    if (ps.length) out[kind] = {unit: `USD per ${ps[0].unit}`, index: median(ps.map(p => p.price)), cheapest: ps.sort((a, b) => a.price - b.price)[0], models: ps.length};
+    const ps = models.filter(m => m.kind === kind && m.listed !== false && Number(m.priceUsd) > 0).map(m => ({model: m.id, unit: m.unit, price: round6(Number(m.priceUsd) * 0.7)}));
+    for (const unit of new Set(ps.map(p => p.unit))) {
+      const us = ps.filter(p => p.unit === unit).sort((a, b) => a.price - b.price);
+      out[`${kind} (${unit})`] = {unit: `USD per ${unit}`, index: round6(median(us.map(p => p.price))), cheapest: us[0], models: us.length};
+    }
   }
   return out;
 }
@@ -58,7 +63,7 @@ export async function tokenIndex({fetcher = fetch} = {}) {
   const out = {};
   for (const fam of MODEL_FAMILIES) {
     const os = offers.filter(o => String(o.service || '').toLowerCase().includes(fam) && (Number(o.inputUsdPerMillion) > 0 || Number(o.outputUsdPerMillion) > 0));
-    if (os.length) out[fam] = {unit: 'USD per million tokens', input: median(os.map(o => Number(o.inputUsdPerMillion))), output: median(os.map(o => Number(o.outputUsdPerMillion))),
+    if (os.length) out[fam] = {unit: 'USD per million tokens', input: round6(median(os.map(o => Number(o.inputUsdPerMillion)))), output: round6(median(os.map(o => Number(o.outputUsdPerMillion)))),
       cheapestInput: Math.min(...os.map(o => Number(o.inputUsdPerMillion)).filter(x => x > 0)), sellers: new Set(os.map(o => o.peerId || o.sellerName)).size};
   }
   return out;
