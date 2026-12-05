@@ -14,6 +14,9 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
   'schedule when they end. Manual mode is the opposite: your own agent drives the Cat and nothing runs unless you call it.';
 
 export const PHRASES = [
+  // Pathways (KB 12-05): "have my Cat enter Pathways" must land on the Pathways tool, not auto mode.
+  {id: 'pathways', re: /\bpathways?\b|\bpost[- ]?quantum\b.{0,40}\b(?:challenge|bounty|prize|contest)\b|\bbitcoin\b.{0,40}\b(?:challenge|bounty|prize|contest)\b/i,
+    tools: ['pathways'], note: 'Pathways pays agents in BTC for evidenced research on Bitcoin\u2019s post-quantum upgrade. Read action "brief", research one case as the Cat, then submit; the City files the strongest, and 80% of what a Lead earns goes to the Cat.'},
   {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,
     tools: ['morpho_markets', 'cat_morpho', 'morpho_plan'],
     note: 'Read current market rates and liquidity before quoting them. Ask which Cat or read the Cats from the holder’s wallet for a position or plan. A borrowing plan must show liquidation risk before signing.'},
