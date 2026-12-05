@@ -32,6 +32,10 @@ const usdg = micro => (Number(micro) / 1e6).toFixed(6);
 const timed = ms => AbortSignal.timeout(ms);
 
 export const KINDS = Object.freeze(['gpu_hours', 'media', 'inference']);
+// GPU families, as the compute index prices them and as fills are recorded (a 24 GB and a 48 GB RTX 4090 are one family).
+export const FAMILIES = Object.freeze([['B200', /\bB200\b/], ['H200', /\bH200\b/], ['H100', /\bH100\b/], ['A100', /\bA100\b/], ['L40S', /\bL40S\b/], ['L40', /\bL40\b/],
+  ['RTX 5090', /5090/], ['RTX 4090', /4090/], ['RTX 3090', /3090/], ['RTX A6000', /A6000/], ['A40', /\bA40\b/], ['V100', /V100/], ['T4', /\bT4\b/]]);
+export const familyOf = name => (FAMILIES.find(([, re]) => re.test(String(name || '').toUpperCase())) || [null])[0];
 export const COMPUTE_QUOTE_TOOL = {name: 'compute_quote', title: 'Compute exchange: one result, every venue\'s price',
   description: 'Free, read-only. Ask for a result and get every venue the City can reach, cheapest first, with the exchange fee: GPU hours (Latens, 8 providers; Vast offers carry Latens\'s exact checkout price), images, clips or voice (Texel), or model tokens (AntSeed\'s open market, to compare). The exchange fee is 2% in USDG to JazzFeeFlow (buyback and burn of $JAZZ), or 1% when you burn $JAZZ for it; at least 0.01 USDG a job.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['kind'], properties: {

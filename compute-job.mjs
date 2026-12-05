@@ -4,7 +4,7 @@
 // JAZZ.burn (a real supply burn; $JAZZ has no permit, so it's a transaction the buyer sends). The City checks both on chain
 // before it asks Latens for access, records the fill (venue, GPU, hours, price, fee, transactions) for the compute index,
 // and never holds a key or the money. A fee transaction counts for one fill only.
-import {exchangeFee, jazzForFee, jazzTrades, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
+import {exchangeFee, jazzForFee, jazzTrades, familyOf, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 
 const EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
@@ -30,6 +30,7 @@ export const COMPUTE_JOB_TOOL = {name: 'compute_job', title: 'Compute exchange: 
     sshPublicKey: {type: 'string', description: 'the public SSH key that will log in to the GPU'},
     payer: {type: 'string', description: 'the Robinhood Chain wallet that pays'},
     feeIn: {type: 'string', enum: ['USDG', 'JAZZ'], description: 'pay the exchange fee in USDG (2%) or by burning $JAZZ (1%); default USDG'},
+    gpu: {type: 'string', description: 'claim: the GPU the plan named (recorded with the fill for the compute index)'},
     quoteId: {type: 'string'}, paymentTx: {type: 'string'}, feeTx: {type: 'string'}}}};
 
 function specOf(a) {
@@ -101,7 +102,7 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
     // The fee transaction is the fill's key: it can unlock one fill only, even if two claims race.
     try {
       await db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id, 'gpu_hours', 'Latens', 'vast', a.offerId, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'claiming', now).run();
+        .bind(id, 'gpu_hours', 'Latens', 'vast', familyOf(a.gpu) || a.offerId, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'claiming', now).run();
     } catch { throw fail('that fee transaction already paid for a fill', 409); }
     const r = await latens(spec, fetcher, {quoteId: a.quoteId, txHash: a.paymentTx}).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
