@@ -4,12 +4,12 @@
 // JAZZ.burn (a real supply burn; $JAZZ has no permit, so it's a transaction the buyer sends). The City checks both on chain
 // before it asks Latens for access, records the fill (venue, GPU, hours, price, fee, transactions) for the compute index,
 // and never holds a key or the money. A fee transaction counts for one fill only.
-import {jazzForFee, jazzTrades, familyOf, membership, memberBurnMicro, MEMBERS_ONLY, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
+import {jazzForFee, jazzTrades, familyOf, membership, memberBurnMicro, akashGpus, MEMBERS_ONLY, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 
 const EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const ADDR = /^0x[0-9a-fA-F]{40}$/, HASH = /^0x[0-9a-fA-F]{64}$/;
+const ADDR = /^0x[0-9a-fA-F]{40}$/, HASH = /^0x[0-9a-fA-F]{64}$/, AKASH_OFFER = /^akash:([A-Z0-9 ]{2,12})$/, FILL_ID = /^cf_[0-9a-f]{24}$/;
 const low = a => String(a).toLowerCase();
 const fail = (m, code = 400) => Object.assign(Error(m), {code});
 const usdg = micro => (Number(micro) / 1e6).toFixed(6);
@@ -22,10 +22,11 @@ export const FILLS_SQL = 'CREATE TABLE IF NOT EXISTS njc_compute_fills(id TEXT P
   'pay_tx TEXT NOT NULL, buyer TEXT NOT NULL, status TEXT NOT NULL, proof TEXT, at INTEGER NOT NULL)';
 
 export const COMPUTE_JOB_TOOL = {name: 'compute_job', title: 'Compute Desk: book GPU hours at cost (members)',
-  description: 'The Compute Desk is for JazzCat holders and $JAZZ stakers (1,000,000 staked): compute at cost. v1: GPU hours on Latens (a Vast offer). action "plan": Latens\'s exact price for your wallet and two steps to send from it: Latens\'s payment, then a small $JAZZ burn (0.5% of the price, at least 0.005 USDG). action "claim": after both are on chain, the City checks them and asks Latens for your GPU access. The City never holds your key or your money.',
+  description: 'The Compute Desk is for JazzCat holders and $JAZZ stakers (1,000,000 staked): compute at cost. GPU hours on Latens (a Vast offer: you pay Latens) or on Akash (an akash:… offer: you pay the City Akash\'s live price and the City rents the GPU for you). action "plan": the price and two steps to send from your wallet: the payment, then a small $JAZZ burn (0.5% of the price, at least 0.005 USDG). action "claim": after both are on chain, the City checks them and gets your GPU. action "status": a fill\'s progress and, once ready, the SSH host and port (pass fill and payer). The City never holds your SSH key.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: {type: 'string', enum: ['plan', 'claim']},
-    offerId: {type: 'string', description: 'a Vast offer id from compute_quote (vast:…)'},
+    action: {type: 'string', enum: ['plan', 'claim', 'status']},
+    offerId: {type: 'string', description: 'an offer id from compute_quote: vast:… (Latens) or akash:… (Akash)'},
+    fill: {type: 'string', description: 'status: the fill id a claim returned (cf_…)'},
     hours: {type: 'integer', minimum: 1, maximum: 168},
     sshPublicKey: {type: 'string', description: 'the public SSH key that will log in to the GPU'},
     payer: {type: 'string', description: 'the Robinhood Chain wallet that pays'},
@@ -33,7 +34,7 @@ export const COMPUTE_JOB_TOOL = {name: 'compute_job', title: 'Compute Desk: book
     quoteId: {type: 'string'}, paymentTx: {type: 'string'}, feeTx: {type: 'string'}}}};
 
 function specOf(a) {
-  if (!/^vast:[a-z_]+:\d+$/.test(String(a.offerId || ''))) throw fail('offerId is a Vast offer id from compute_quote (vast:…)');
+  if (!/^vast:[a-z_]+:\d+$/.test(String(a.offerId || '')) && !AKASH_OFFER.test(String(a.offerId || ''))) throw fail('offerId is an offer id from compute_quote (vast:… or akash:…)');
   if (!Number.isInteger(a.hours) || a.hours < 1 || a.hours > 168) throw fail('hours is 1 to 168');
   if (!/^ssh-(ed25519|rsa) [A-Za-z0-9+/=]{20,}/.test(String(a.sshPublicKey || ''))) throw fail('sshPublicKey is the public key (ssh-ed25519 …) that will log in');
   if (!ADDR.test(String(a.payer || ''))) throw fail('payer is the Robinhood Chain wallet that pays');
@@ -50,11 +51,14 @@ export function moved(rc, token, from, to) {
     .reduce((s, l) => s + BigInt(l.data), 0n);
 }
 
-export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now} = {}) {
+export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now, city = null, akashOpen = false} = {}) {
+  if (a.action === 'status') return fillStatus(a, db);
   const spec = specOf(a);
   // The Compute Desk is members only (KB 12-05): a JazzCat holder, a JazzCat's own wallet, or 1,000,000 $JAZZ staked.
   const member = await membership(rpc, a.payer);
   if (!member.member) throw fail(MEMBERS_ONLY, 403);
+  const akash = AKASH_OFFER.exec(String(a.offerId))?.[1];
+  if (akash) return akashJob(a, akash, member, {fetcher, rpc, db, clock, city, akashOpen});
   if (a.action === 'plan') {
     const r = await latens(spec, fetcher).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
@@ -102,7 +106,68 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
     return {schema: 'njc-compute-job/v1', claimed: true, fill: id, venue: 'Latens', paidUsdg: usdg(paid), fee: {asset: feeIn, amount: feeIn === 'JAZZ' ? `${(Number(feeAmount) / 1e18).toFixed(4)} $JAZZ burned` : `${usdg(feeMicro)} USDG`},
       rental: j, next: 'Keep the rental access token private. Poll the rental with gpu_rent action "status" (rentalId and token) for the SSH host and port.'};
   }
-  throw fail('action is plan or claim');
+  throw fail('action is plan, claim or status');
+}
+
+const RECEIPTS = async (rpc, a) => a.feeTx === a.paymentTx ? (r => [r, r])(await rpc('eth_getTransactionReceipt', [a.paymentTx]))
+  : [await rpc('eth_getTransactionReceipt', [a.paymentTx]), await rpc('eth_getTransactionReceipt', [a.feeTx])];
+// The member's $JAZZ burn must meet 0.5% of what was paid at the price now (the plan's 5% buffer is not required at claim).
+async function burnChecked(feeRc, payer, paid, rpc) {
+  const burned = moved(feeRc, JAZZ, payer, ZERO), feeMicro = memberBurnMicro(paid);
+  const need = jazzForFee(feeMicro, await jazzTrades(rpc)).wei * 10_000n / JAZZ_BUFFER_BPS;
+  if (burned < need) throw fail(`the $JAZZ burn is ${(Number(burned) / 1e18).toFixed(4)} $JAZZ; this booking needs at least ${(Number(need) / 1e18).toFixed(4)}`);
+  return {burned, feeMicro};
+}
+
+// Akash (KB 12-05): the City is the seller. The member pays the City Akash's lowest live ask for the hours, in USDG on
+// Robinhood Chain, and burns the member $JAZZ. The box (compute-fulfill) then rents the GPU from the City's Akash wallet with
+// what was paid as its price cap and writes the SSH door back to the fill. No bid at or under that cap: refund-due.
+async function akashJob(a, family, member, {fetcher, rpc, db, clock, city, akashOpen}) {
+  if (!akashOpen || !ADDR.test(String(city || ''))) throw fail('Akash bookings open when the Desk\'s Akash route opens; book a Vast offer from compute_quote meanwhile', 503);
+  if (a.action === 'plan') {
+    const ask = (await akashGpus({fetcher})).filter(m => m.family === family).sort((x, y) => x.min - y.min)[0];
+    if (!ask) throw fail(`no free ${family} on Akash right now; pick another GPU from compute_quote`, 409);
+    const amount = BigInt(Math.ceil(ask.min * a.hours * 1e6)), burnMicro = memberBurnMicro(amount), priced = jazzForFee(burnMicro, await jazzTrades(rpc));
+    return {schema: 'njc-compute-job/v1', kind: 'gpu_hours', venue: 'Akash', gpu: `1× ${family} (${ask.vramGb} GB)`, hours: a.hours, priceUsdg: usdg(amount), payTo: city,
+      fee: {asset: '$JAZZ', burn: (Number(priced.wei) / 1e18).toFixed(4), usdg: usdg(burnMicro), how: 'JAZZ.burn from your wallet: 0.5% of the price (at least 0.005 USDG). No other fee: members pay cost.'},
+      member, steps: [transfer(a.payer, city, amount, USDG), burn(a.payer, priced.wei)],
+      next: 'Send both steps from the payer wallet (the payment to the City, then the burn), then call compute_job with action "claim", the same offer, hours, key and payer, plus paymentTx and feeTx.'};
+  }
+  if (a.action === 'claim') {
+    if (!HASH.test(String(a.paymentTx || '')) || !HASH.test(String(a.feeTx || ''))) throw fail('paymentTx and feeTx are required');
+    if (!rpc || !db) throw fail('the City could not check the payment right now; try again', 503);
+    const [payRc, feeRc] = await RECEIPTS(rpc, a);
+    if (payRc?.status !== '0x1' || feeRc?.status !== '0x1') throw fail('the payment or the burn is not confirmed on chain yet; wait a moment and claim again', 409);
+    const paid = moved(payRc, USDG, a.payer, city);
+    if (!(paid > 0n)) throw fail('no USDG payment from the payer to the City in paymentTx');
+    const {burned, feeMicro} = await burnChecked(feeRc, a.payer, paid, rpc);
+    await db.prepare(FILLS_SQL).run();
+    const id = 'cf_' + low(a.feeTx).slice(2, 26), now = Math.floor(clock() / 1000);
+    const order = {ssh: a.sshPublicKey, gpu: family, hours: a.hours, capUsdPerHour: Number(paid) / 1e6 / a.hours};
+    try {
+      await db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(id, 'gpu_hours', 'Akash', 'akash', family, a.hours, Number(paid), Number(feeMicro), 'JAZZ', burned.toString(), low(a.feeTx), low(a.paymentTx), low(a.payer), 'paid', JSON.stringify({order}), now).run();
+    } catch { throw fail('that burn transaction already paid for a fill', 409); }
+    return {schema: 'njc-compute-job/v1', claimed: true, fill: id, status: 'paid', venue: 'Akash', gpu: family, hours: a.hours, paidUsdg: usdg(paid),
+      fee: {asset: 'JAZZ', amount: `${(Number(burned) / 1e18).toFixed(4)} $JAZZ burned`}, member,
+      next: 'The City is renting your GPU on Akash now. In a few minutes call compute_job with action "status", this fill and your payer wallet for the SSH host and port.'};
+  }
+  throw fail('action is plan, claim or status');
+}
+
+// A fill's progress, for the wallet that paid: paid (waiting for the City), renting, filled (SSH ready), refund-due, ended.
+async function fillStatus(a, db) {
+  if (!FILL_ID.test(String(a.fill || '')) || !ADDR.test(String(a.payer || ''))) throw fail('status needs fill (cf_…) and payer');
+  if (!db) throw fail('the City could not read fills right now; try again', 503);
+  await db.prepare(FILLS_SQL).run();
+  const r = await db.prepare('SELECT id,venue,what,units,price_micro,buyer,status,proof,at FROM njc_compute_fills WHERE id=?').bind(a.fill).first();
+  if (!r || r.buyer !== low(a.payer)) throw fail('no such fill for this payer', 404);
+  let p = {}; try { p = JSON.parse(r.proof || '{}'); } catch {}
+  const res = p.result || {};
+  return {schema: 'njc-compute-job/v1', fill: r.id, venue: r.venue, gpu: r.what, hours: r.units, paidUsdg: usdg(r.price_micro), status: r.status,
+    ...(r.status === 'filled' && res.ssh ? {ssh: {host: res.ssh.host, port: res.ssh.port, user: res.user || 'root', command: `ssh -p ${res.ssh.port} ${res.user || 'root'}@${res.ssh.host}`}, endsAt: res.endsAt} : {}),
+    ...(r.status === 'refund-due' ? {note: 'No GPU was rented at the price you paid; the City refunds the payment to the payer wallet.'} : {}),
+    ...(r.venue === 'Latens' && p.rentalId ? {rentalId: p.rentalId, note: 'Latens rental: poll it with gpu_rent action "status" for SSH.'} : {})};
 }
 
 // Recorded fills, newest first: the ground truth the compute index is priced from.

@@ -4613,7 +4613,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_QUOTE_TOOL.name) {
       // The compute exchange (KB 12-04): one result, every venue's price, and the exchange fee. Reads only.
       let r;
-      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0])}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0]), akashOpen: env.AKASH_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_QUOTE_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -4621,7 +4621,7 @@ async function routeRequest(req, env, ctx) {
       // Book what compute_quote found (v1: GPU hours on Latens): the City checks the venue payment and the exchange fee on
       // chain, then asks the venue for access, and records the fill. It never holds a key or the money.
       let r;
-      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_JOB_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }

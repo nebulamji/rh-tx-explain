@@ -151,19 +151,19 @@ export async function akashGpus({fetcher = fetch} = {}) {
     min: Number(m.price.min), med: Number(m.price.med) || Number(m.price.min), available: m.availability.available}))
     .filter(m => m.family && !/ti$/i.test(m.model));
 }
-export async function akashQuotes(a, hours, {fetcher = fetch} = {}) {
+export async function akashQuotes(a, hours, {fetcher = fetch, open = false} = {}) {
   const want = a.gpu ? familyOf(a.gpu) : null;
   return (await akashGpus({fetcher}).catch(() => [])).filter(m => (!want || m.family === want) && (!a.minVramGb || (m.vramGb || 0) >= a.minVramGb))
     .map(m => ({venue: 'Akash', provider: 'akash', what: `1× ${m.family} (${m.vramGb} GB), ${hours} h`, family: m.family, priceMicro: BigInt(Math.ceil(m.min * hours * 1e6)),
-      exact: false, bookable: false, available: m.available,
-      how: `Akash lowest live ask (${m.available} free); the Desk books Akash for members once its Akash route opens`}));
+      exact: open, bookable: open, available: m.available, ...(open ? {offerId: `akash:${m.family}`} : {}),
+      how: open ? `Akash lowest live ask (${m.available} free): members pay this, and the City rents the GPU for you (compute_job)` : `Akash lowest live ask (${m.available} free); the Desk books Akash for members once its Akash route opens`}));
 }
 
-export async function gpuQuotes(a, {fetcher = fetch} = {}) {
+export async function gpuQuotes(a, {fetcher = fetch, akashOpen = false} = {}) {
   const hours = Number.isInteger(a.hours) ? a.hours : 1;
   if (hours < 1 || hours > 168) throw fail('hours is 1 to 168');
   const buyer = ADDR.test(String(a.buyer || '')) ? a.buyer : QUOTE_WALLET;
-  const [list, akash] = await Promise.all([gpuPrices({model: a.gpu, minVramGb: a.minVramGb, limit: 12}, {fetcher}), akashQuotes(a, hours, {fetcher})]);
+  const [list, akash] = await Promise.all([gpuPrices({model: a.gpu, minVramGb: a.minVramGb, limit: 12}, {fetcher}), akashQuotes(a, hours, {fetcher, open: akashOpen})]);
   const lines = list.offers.filter(o => Number(o.usdPerHour) > 0).map(o => ({venue: 'Latens', provider: o.provider, offerId: o.offerId,
     what: `${o.gpus}× ${o.gpu} (${o.vramGb} GB), ${hours} h`, listMicro: BigInt(Math.round(Number(o.usdPerHour) * hours * 1e6)), bookable: /^vast:/.test(o.offerId)}));
   // Latens's checkout price for the three cheapest bookable offers: what the buyer would actually pay.
@@ -210,9 +210,9 @@ export async function inferenceQuotes(a, {fetcher = fetch} = {}) {
 }
 
 // ---- the quote -------------------------------------------------------------------------------------------------------------
-export async function computeQuote(a = {}, {fetcher = fetch, rpc} = {}) {
+export async function computeQuote(a = {}, {fetcher = fetch, rpc, akashOpen = false} = {}) {
   if (!KINDS.includes(a.kind)) throw fail('kind is gpu_hours, media or inference');
-  const lines = a.kind === 'gpu_hours' ? await gpuQuotes(a, {fetcher}) : a.kind === 'media' ? await mediaQuotes(a, {fetcher}) : await inferenceQuotes(a, {fetcher});
+  const lines = a.kind === 'gpu_hours' ? await gpuQuotes(a, {fetcher, akashOpen}) : a.kind === 'media' ? await mediaQuotes(a, {fetcher}) : await inferenceQuotes(a, {fetcher});
   lines.sort((x, y) => (x.bookable !== y.bookable ? (x.bookable ? -1 : 1) : x.exact !== y.exact ? (x.exact ? -1 : 1) : x.priceMicro < y.priceMicro ? -1 : x.priceMicro > y.priceMicro ? 1 : 0));
   let prices = []; if (rpc) prices = await jazzTrades(rpc).catch(() => jazzTrades(rpc)).catch(() => []);
   const member = a.buyer ? await membership(rpc, a.buyer) : null;

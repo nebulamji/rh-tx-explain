@@ -127,4 +127,6 @@ test('Akash: the lowest live ask per GPU family, free GPUs only, not bookable un
   assert.equal(q.length, 1); assert.equal(q[0].priceMicro, 680000n); assert.equal(q[0].bookable, false); assert.equal(q[0].venue, 'Akash');
   assert.equal((await akashQuotes({gpu: 'H100', minVramGb: 96}, 1, {fetcher})).length, 0);
   assert.deepEqual(await akashQuotes({}, 1, {fetcher: async () => { throw Error('down'); }}), [], 'Akash down never breaks a quote');
+  const open = await akashQuotes({gpu: 'H100'}, 1, {fetcher, open: true});
+  assert.equal(open[0].bookable, true); assert.equal(open[0].offerId, 'akash:H100'); assert.equal(open[0].exact, true);
 });
