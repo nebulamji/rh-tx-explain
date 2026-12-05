@@ -90,6 +90,7 @@ test('Akash: closed until the route opens; then the member pays the City the liv
   assert.equal(p.venue, 'Akash'); assert.equal(p.priceUsdg, '5.100000'); assert.equal(p.payTo, CITY);
   assert.ok(p.steps[0].data.includes(CITY.slice(2).toLowerCase())); assert.ok(p.steps[1].data.startsWith('0x42966c68'));
   await assert.rejects(() => computeJob({...ak, offerId: 'akash:B200', action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY, akashOpen: true}), /no free B200/);
+  await assert.rejects(() => computeJob({...ak, hours: 10, action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY, akashOpen: true}), /up to 25\.000000 USDG/);
 });
 
 test('Akash claim: payment to the City and the burn checked, the order queued for the box, status for the payer only', async () => {

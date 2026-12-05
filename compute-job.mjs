@@ -9,6 +9,7 @@ import {jazzForFee, jazzTrades, familyOf, membership, memberBurnMicro, akashGpus
 const EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+export const AKASH_MAX_BOOKING_MICRO = 25_000_000n; // matches the box runner's AKASH_MAX_RENTAL_USD
 const ADDR = /^0x[0-9a-fA-F]{40}$/, HASH = /^0x[0-9a-fA-F]{64}$/, AKASH_OFFER = /^akash:([A-Z0-9 ]{2,12})$/, FILL_ID = /^cf_[0-9a-f]{24}$/;
 const low = a => String(a).toLowerCase();
 const fail = (m, code = 400) => Object.assign(Error(m), {code});
@@ -127,7 +128,9 @@ async function akashJob(a, family, member, {fetcher, rpc, db, clock, city, akash
   if (a.action === 'plan') {
     const ask = (await akashGpus({fetcher})).filter(m => m.family === family).sort((x, y) => x.min - y.min)[0];
     if (!ask) throw fail(`no free ${family} on Akash right now; pick another GPU from compute_quote`, 409);
-    const amount = BigInt(Math.ceil(ask.min * a.hours * 1e6)), burnMicro = memberBurnMicro(amount), priced = jazzForFee(burnMicro, await jazzTrades(rpc));
+    const amount = BigInt(Math.ceil(ask.min * a.hours * 1e6));
+    if (amount > AKASH_MAX_BOOKING_MICRO) throw fail(`one Akash booking is up to ${usdg(AKASH_MAX_BOOKING_MICRO)} USDG for now; this is ${usdg(amount)}. Book fewer hours`);
+    const burnMicro = memberBurnMicro(amount), priced = jazzForFee(burnMicro, await jazzTrades(rpc));
     return {schema: 'njc-compute-job/v1', kind: 'gpu_hours', venue: 'Akash', gpu: `1× ${family} (${ask.vramGb} GB)`, hours: a.hours, priceUsdg: usdg(amount), payTo: city,
       fee: {asset: '$JAZZ', burn: (Number(priced.wei) / 1e18).toFixed(4), usdg: usdg(burnMicro), how: 'JAZZ.burn from your wallet: 0.5% of the price (at least 0.005 USDG). No other fee: members pay cost.'},
       member, steps: [transfer(a.payer, city, amount, USDG), burn(a.payer, priced.wei)],
