@@ -81,8 +81,9 @@ test('the quote: bookable and exact first, the fee on every line, the $JAZZ fee 
   const rpc = async (m) => m === 'eth_blockNumber' ? '0x1000000' : [{data: '0x' + word(1n) + word(2n) + word(sqrt40) + word(0n) + word(0n) + word(0n)}];
   const q = await computeQuote({kind: 'media', media: 'image', count: 1}, {fetcher, rpc});
   assert.equal(q.quotes[0].priceUsdg, '0.003500');
-  assert.equal(q.quotes[0].fee.usdg, '0.010000', 'the per-job minimum');
-  assert.ok(q.quotes[0].fee.inJazz && Number(q.quotes[0].fee.inJazz.jazz) > 100, '0.005 USDG at about 40 micro per $JAZZ × 1.05 ≈ 131 $JAZZ');
+  assert.equal(q.quotes[0].memberBurn.usdg, '0.005000', 'members burn 0.5%, at least 0.005 USDG in $JAZZ');
+  assert.ok(Number(q.quotes[0].memberBurn.jazz) > 100, '0.005 USDG at about 40 micro per $JAZZ × 1.05 ≈ 131 $JAZZ');
+  assert.equal(q.quotes[0].totalUsdg, '0.003500', 'members pay the venue price: at cost');
   assert.equal(q.cheapestBookable.venue, 'Texel');
   await assert.rejects(() => computeQuote({kind: 'nope'}, {fetcher}), /kind is/);
 });
