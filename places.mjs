@@ -53,7 +53,7 @@ const AT = {
   'bank-of-music': ['cat_legs', 'cat_bind_leg', 'cat_register_tx', 'money_trail', 'usdg_ledger', 'sol_trail', 'base_trail', 'base_verdict'],
   'title-gate': ['agent_title', 'title_report', 'who_controls_agent', 'control_fingerprint', 'cat_name', 'deed_auction'],
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],
-  'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
+  'city-jobs': ['pathways', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
   'market-desk': ['compute_quote', 'compute_job', 'compute_index', 'compute_reserve', 'compute_seat', 'wallet_payment_plan','city_market_search','city_paper_quote','cat_strategy_draft','qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'stock_live', 'cat_stock_trade', 'mint_plan', 'riff', 'prop_desk_claim'],
   'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check', 'morpho_markets', 'cat_morpho', 'morpho_plan'],
