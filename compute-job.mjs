@@ -4,7 +4,7 @@
 // JAZZ.burn (a real supply burn; $JAZZ has no permit, so it's a transaction the buyer sends). The City checks both on chain
 // before it asks Latens for access, records the fill (venue, GPU, hours, price, fee, transactions) for the compute index,
 // and never holds a key or the money. A fee transaction counts for one fill only.
-import {exchangeFee, jazzForFee, jazzTrades, familyOf, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
+import {exchangeFee, jazzForFee, jazzTrades, familyOf, stakedJazz, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 
 const EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
@@ -60,16 +60,16 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
     if (r?.status !== 402) throw fail(j?.error?.message || j?.message || `Latens answered ${r?.status ?? 'nothing'}; pick another offer from compute_quote`, 502);
     const pay = (j.accepts || []).find(x => x.scheme === 'evm-transfer' && low(x.tokenAddress) === USDG);
     if (!pay || !ADDR.test(pay.recipient) || !/^\d+$/.test(String(pay.maxAmountRequired))) throw fail('Latens did not quote a USDG transfer', 502);
-    const amount = BigInt(pay.maxAmountRequired), fee = exchangeFee(amount);
+    const amount = BigInt(pay.maxAmountRequired), staked = await stakedJazz(rpc, a.payer), fee = exchangeFee(amount, staked);
     const steps = [transfer(a.payer, pay.recipient, amount, USDG)];
     let feeLine;
     if (feeIn === 'JAZZ') {
       const priced = jazzForFee(fee.jazzUsdgMicro, await jazzTrades(rpc));
       steps.push(burn(a.payer, priced.wei));
-      feeLine = {asset: '$JAZZ', burn: (Number(priced.wei) / 1e18).toFixed(4), usdg: usdg(fee.jazzUsdgMicro), how: 'JAZZ.burn from your wallet: 1% of the payment, at least 0.005 USDG, priced at the lower of the last trade and the hour\'s median, plus 5%'};
+      feeLine = {asset: '$JAZZ', burn: (Number(priced.wei) / 1e18).toFixed(4), usdg: usdg(fee.jazzUsdgMicro), tier: fee.tier, how: `JAZZ.burn from your wallet: ${fee.tier.jazzPct} of the payment (${fee.tier.name} level by $JAZZ staked), at least 0.005 USDG, priced at the lower of the last trade and the hour's median, plus 5%`};
     } else {
       steps.push(transfer(a.payer, JAZZ_FEE_FLOW, fee.usdgMicro, USDG));
-      feeLine = {asset: 'USDG', usdg: usdg(fee.usdgMicro), to: JAZZ_FEE_FLOW, how: '2% of the payment, at least 0.01 USDG, to JazzFeeFlow (buys back and burns $JAZZ)'};
+      feeLine = {asset: 'USDG', usdg: usdg(fee.usdgMicro), to: JAZZ_FEE_FLOW, tier: fee.tier, how: `${fee.tier.usdgPct} of the payment (${fee.tier.name} level by $JAZZ staked), at least 0.01 USDG, to JazzFeeFlow (buys back and burns $JAZZ)`};
     }
     const q = j.quote || {};
     return {schema: 'njc-compute-job/v1', kind: 'gpu_hours', venue: 'Latens', quoteId: pay.quoteId, expiresAt: pay.expiresAt,
@@ -84,7 +84,8 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
     if (payRc?.status !== '0x1' || feeRc?.status !== '0x1') throw fail('the payment or the fee is not confirmed on chain yet; wait a moment and claim again', 409);
     const paid = moved(payRc, USDG, a.payer, null) - (a.feeTx === a.paymentTx ? moved(payRc, USDG, a.payer, JAZZ_FEE_FLOW) : 0n);
     if (!(paid > 0n)) throw fail('no USDG payment from the payer in paymentTx');
-    const fee = exchangeFee(paid);
+    // The level is read again now: $JAZZ staked when the fee is checked sets it.
+    const fee = exchangeFee(paid, await stakedJazz(rpc, a.payer));
     let feeAmount, feeMicro;
     if (feeIn === 'JAZZ') {
       const burned = moved(feeRc, JAZZ, a.payer, ZERO);

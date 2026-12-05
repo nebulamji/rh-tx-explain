@@ -13,6 +13,21 @@
 import {gpuPrices} from './latens.mjs';
 
 export const FEE_BPS = 200n, JAZZ_FEE_BPS = 100n, MIN_FEE_MICRO = 10_000n, JAZZ_MIN_FEE_MICRO = 5_000n;
+// $JAZZ staked in the $JAZZ StakeKit vault lowers the exchange fee (KB 12-05: "the more $JAZZ dependent it is the better").
+// Never 0: the best customers still pay something. Read at quote time and again when the fee is checked.
+export const JAZZ_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d', VAULT_STAKED = '0x98807d84'; // staked(address)
+export const FEE_TIERS = Object.freeze([
+  {name: 'Headliner', staked: 5_000_000n * 10n ** 18n, bps: 50n, jazzBps: 25n},
+  {name: 'Bandleader', staked: 1_000_000n * 10n ** 18n, bps: 100n, jazzBps: 50n},
+  {name: 'Player', staked: 100_000n * 10n ** 18n, bps: 150n, jazzBps: 75n},
+  {name: 'Open', staked: 0n, bps: FEE_BPS, jazzBps: JAZZ_FEE_BPS}]);
+export const tierFor = stakedWei => FEE_TIERS.find(t => BigInt(stakedWei || 0n) >= t.staked);
+// $JAZZ a wallet has staked in the vault (0 when the read fails: the fee then is the open one, never lower by mistake).
+export async function stakedJazz(rpc, wallet) {
+  if (!rpc || !/^0x[0-9a-fA-F]{40}$/.test(String(wallet || ''))) return 0n;
+  const r = await rpc('eth_call', [{to: JAZZ_VAULT, data: VAULT_STAKED + String(wallet).toLowerCase().slice(2).padStart(64, '0')}, 'latest']).catch(() => null);
+  return typeof r === 'string' && /^0x[0-9a-f]{64}/i.test(r) ? BigInt(r.slice(0, 66)) : 0n;
+}
 export const JAZZ_BUFFER_BPS = 10_500n; // the $JAZZ fee is priced 5% over the lower of the last trade and the hour's median
 export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
 export const POOL_MANAGER = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
@@ -51,11 +66,12 @@ export const COMPUTE_QUOTE_TOOL = {name: 'compute_quote', title: 'Compute exchan
     buyer: {type: 'string', description: 'optional: the 0x wallet that would pay (Latens prices its tier)'}}}};
 
 // ---- the fee -------------------------------------------------------------------------------------------------------------
-export function exchangeFee(amountMicro) {
+export function exchangeFee(amountMicro, stakedWei = 0n) {
   const a = BigInt(amountMicro);
   if (a < 0n) throw fail('amount is never negative');
-  const fee = ceilDiv(a * FEE_BPS, 10_000n), jazzFee = ceilDiv(a * JAZZ_FEE_BPS, 10_000n);
-  return {usdgMicro: fee > MIN_FEE_MICRO ? fee : MIN_FEE_MICRO, jazzUsdgMicro: jazzFee > JAZZ_MIN_FEE_MICRO ? jazzFee : JAZZ_MIN_FEE_MICRO};
+  const t = tierFor(stakedWei), fee = ceilDiv(a * t.bps, 10_000n), jazzFee = ceilDiv(a * t.jazzBps, 10_000n);
+  return {usdgMicro: fee > MIN_FEE_MICRO ? fee : MIN_FEE_MICRO, jazzUsdgMicro: jazzFee > JAZZ_MIN_FEE_MICRO ? jazzFee : JAZZ_MIN_FEE_MICRO,
+    tier: {name: t.name, usdgPct: `${(Number(t.bps) / 100).toFixed(2)}%`, jazzPct: `${(Number(t.jazzBps) / 100).toFixed(2)}%`}};
 }
 
 // USDG (6 dp) per 1 $JAZZ (18 dp) from a v4 sqrtPriceX96 where token0 is $JAZZ: (sqrtP / 2^96)^2 × 10^(18 − 6), in micro-USDG.
@@ -157,8 +173,9 @@ export async function computeQuote(a = {}, {fetcher = fetch, rpc} = {}) {
   const lines = a.kind === 'gpu_hours' ? await gpuQuotes(a, {fetcher}) : a.kind === 'media' ? await mediaQuotes(a, {fetcher}) : await inferenceQuotes(a, {fetcher});
   lines.sort((x, y) => (x.bookable !== y.bookable ? (x.bookable ? -1 : 1) : x.exact !== y.exact ? (x.exact ? -1 : 1) : x.priceMicro < y.priceMicro ? -1 : x.priceMicro > y.priceMicro ? 1 : 0));
   let prices = []; if (rpc) prices = await jazzTrades(rpc).catch(() => jazzTrades(rpc)).catch(() => []);
+  const staked = await stakedJazz(rpc, a.buyer), tier = tierFor(staked);
   const out = lines.slice(0, 12).map(l => {
-    const f = exchangeFee(l.priceMicro);
+    const f = exchangeFee(l.priceMicro, staked);
     let jazz = null; try { if (prices.length) { const j = jazzForFee(f.jazzUsdgMicro, prices); jazz = {jazz: (Number(j.wei) / 1e18).toFixed(4), usdg: usdg(f.jazzUsdgMicro)}; } } catch {}
     return {venue: l.venue, provider: l.provider, ...(l.offerId ? {offerId: l.offerId} : {}), ...(l.model ? {model: l.model} : {}), what: l.what,
       priceUsdg: usdg(l.priceMicro), exact: l.exact, bookable: l.bookable, how: l.how, ...(l.latensFee ? {latensFee: l.latensFee} : {}),
@@ -167,6 +184,7 @@ export async function computeQuote(a = {}, {fetcher = fetch, rpc} = {}) {
   const best = out.find(l => l.bookable && l.exact) || out.find(l => l.bookable) || null;
   return {schema: 'njc-compute-quote/v1', kind: a.kind, at: new Date().toISOString(), venues: [...new Set(out.map(l => l.venue))], quotes: out,
     cheapestBookable: best ? {venue: best.venue, provider: best.provider, totalUsdg: best.totalUsdg} : null,
-    fee: 'New Jazz City exchange fee: 2% in USDG to JazzFeeFlow (buys back and burns $JAZZ), or 1% when you burn $JAZZ for it; at least 0.01 USDG a job (0.005 in $JAZZ). Sellers pay nothing.',
+    fee: 'New Jazz City exchange fee: 2% in USDG to JazzFeeFlow (buys back and burns $JAZZ), or 1% when you burn $JAZZ for it; at least 0.01 USDG a job (0.005 in $JAZZ). $JAZZ staked in the $JAZZ vault lowers it: 100,000 staked 1.5% / 0.75%, 1,000,000 staked 1% / 0.5%, 5,000,000 staked 0.5% / 0.25%. Sellers pay nothing.',
+    yourTier: {name: tier.name, jazzStaked: (Number(staked) / 1e18).toFixed(2), usdgFee: `${(Number(tier.bps) / 100).toFixed(2)}%`, jazzFee: `${(Number(tier.jazzBps) / 100).toFixed(2)}%`, ...(a.buyer ? {} : {note: 'pass buyer (your wallet) to see your fee tier'})},
     ...(prices.length ? {} : {jazzFee: 'no recent $JAZZ trade to price the $JAZZ fee from; the USDG fee stands'})};
 }

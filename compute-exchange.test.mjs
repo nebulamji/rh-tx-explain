@@ -5,8 +5,10 @@ import {exchangeFee, microUsdgPerJazz, jazzForFee, jazzTrades, gpuQuotes, mediaQ
 const json = (body, status = 200, headers = {}) => ({ok: status < 300, status, json: async () => body, headers: {get: k => headers[k.toLowerCase()] ?? null}});
 
 test('the fee is 2% in USDG or 1% in $JAZZ, rounded up, with a per-job minimum', () => {
-  assert.deepEqual(exchangeFee(130000n), {usdgMicro: 10000n, jazzUsdgMicro: 5000n}, '0.13 USDG pays the minimum: 0.01 / 0.005');
-  assert.deepEqual(exchangeFee(10_000_000n), {usdgMicro: 200_000n, jazzUsdgMicro: 100_000n}, '10 USDG pays 0.20 / 0.10');
+  const pick = f => ({usdgMicro: f.usdgMicro, jazzUsdgMicro: f.jazzUsdgMicro});
+  assert.deepEqual(pick(exchangeFee(130000n)), {usdgMicro: 10000n, jazzUsdgMicro: 5000n}, '0.13 USDG pays the minimum: 0.01 / 0.005');
+  assert.deepEqual(pick(exchangeFee(10_000_000n)), {usdgMicro: 200_000n, jazzUsdgMicro: 100_000n}, '10 USDG pays 0.20 / 0.10');
+  assert.equal(exchangeFee(10_000_000n).tier.name, 'Open');
   assert.equal(exchangeFee(1_000_001n).usdgMicro, 20_001n, 'rounded up, never down');
   assert.equal(exchangeFee(0n).usdgMicro, MIN_FEE_MICRO);
   assert.equal(exchangeFee(0n).jazzUsdgMicro, JAZZ_MIN_FEE_MICRO);
@@ -94,4 +96,18 @@ test('the $JAZZ price falls back to the pool price now and an hour ago when a no
   const prices = await jazzTrades(rpc);
   assert.deepEqual(prices.map(Number), [30, 50], 'an hour ago, then now');
   assert.equal(jazzForFee(5_000n, prices).microUsdgPerJazz, 30n, 'the fee takes the lower');
+});
+
+test('$JAZZ staked lowers the fee by level, never to 0, and a failed read is the open level', async () => {
+  const {tierFor, stakedJazz} = await import('./compute-exchange.mjs');
+  const J = n => BigInt(n) * 10n ** 18n;
+  assert.deepEqual([exchangeFee(10_000_000n, 0n).usdgMicro, exchangeFee(10_000_000n, J(100_000)).usdgMicro, exchangeFee(10_000_000n, J(1_000_000)).usdgMicro, exchangeFee(10_000_000n, J(5_000_000)).usdgMicro],
+    [200_000n, 150_000n, 100_000n, 50_000n], '10 USDG at 2 / 1.5 / 1 / 0.5%');
+  assert.equal(exchangeFee(10_000_000n, J(5_000_000)).jazzUsdgMicro, 25_000n, '0.25% when burning $JAZZ at the top level');
+  assert.equal(tierFor(J(99_999)).name, 'Open'); assert.equal(tierFor(J(100_000)).name, 'Player'); assert.equal(tierFor(J(50_000_000)).name, 'Headliner');
+  assert.equal(exchangeFee(100_000n, J(5_000_000)).usdgMicro, 10_000n, 'the 0.01 USDG minimum still holds');
+  const rpc = async (m, p) => '0x' + J(1_000_000).toString(16).padStart(64, '0');
+  assert.equal(await stakedJazz(rpc, '0x1111111111111111111111111111111111111111'), J(1_000_000));
+  assert.equal(await stakedJazz(async () => { throw Error('down'); }, '0x1111111111111111111111111111111111111111'), 0n);
+  assert.equal(await stakedJazz(rpc, 'not-a-wallet'), 0n);
 });
