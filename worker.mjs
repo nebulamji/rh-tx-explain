@@ -175,7 +175,7 @@ const SEAL = () => HOLDER_ENV?.CAT_GUARD_SECRET ? quoteSeal : null;
 import {CHECKPOINT_TOOLS, checkpointCall, cityCheckpoint, controlFingerprint} from './checkpoint.mjs';
 import {CAT_CALLS_TOOLS, catCalls, callPlan, callsMethod} from './cat-calls.mjs';
 import {CAT_INTEL_TOOL, catHistory, controlOfCat, intelInfo, intelPrice, payeeOf, saveOffer} from './cat-intel.mjs';
-import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet, paidRead, readUrl} from './datanets.mjs';
+import {DATANET_TOOLS, listNets, netInfo, publishNet, publishText, pullNet, paidRead, readUrl, pushSnapshot, MAX_PUSH_BYTES} from './datanets.mjs';
 import {r10Route} from './r10-queue.mjs';
 import {BANDSTAND_TOOL, AGE_MINIMUM, bandstand, bandstandRow, publicView} from './bandstand.mjs';
 import {CAT_NAME_TOOL, NAMES, catNamePlan, displayName, nameField, officialNameOf} from './cat-name.mjs';
@@ -3501,6 +3501,14 @@ async function routeRequest(req, env, ctx) {
         if (url.pathname === '/v1/datanets' && req.method === 'GET') return json(await listNets(env.QDB, {cat: url.searchParams.get('cat')}));
         if (url.pathname === '/v1/datanets' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishNet(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig, house: HOUSE}); return json(r, r.status); }
         if (url.pathname === '/v1/datanets/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = await publishText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
+        const pm = url.pathname.match(/^\/v1\/datanets\/([a-z0-9][a-z0-9-]{2,39})\/push$/);
+        if (pm && req.method === 'POST') {
+          if (Number(req.headers.get('content-length') || 0) > MAX_PUSH_BYTES) return json({error: `An upload is up to ${MAX_PUSH_BYTES / 1e6} MB.`}, 413);
+          const key = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim(), bytes = new Uint8Array(await req.arrayBuffer());
+          const r = await pushSnapshot(env.QDB, pm[1], {key, bytes, name: url.searchParams.get('name') || 'data.json',
+            controlOf: async () => { const info = await netInfo(env.QDB, pm[1]); return info ? controlOf(info.cat) : null; }});
+          return json(r, r.status);
+        }
         const m = url.pathname.match(/^\/v1\/datanets\/([a-z0-9][a-z0-9-]{2,39})(\/pull)?$/);
         if (m && !m[2] && req.method === 'GET') { const r = await netInfo(env.QDB, m[1]); return r ? json(r) : json({error: 'No net with that id.'}, 404); }
         if (m && m[2] && req.method === 'POST') { const info = await netInfo(env.QDB, m[1]); if (!info) return json({error: 'No net with that id.'}, 404);

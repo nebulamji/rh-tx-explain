@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parsePublish, publishMessage, pullMessage, publishNet, pullNet, netInfo, listNets, publishText, ensureTables, MAX_NETS_PER_CAT, DATANET_TOOLS, readFile, paidRead, readUrl, UNTRUSTED_NOTE} from './datanets.mjs';
+import {parsePublish, publishMessage, pullMessage, publishNet, pullNet, netInfo, listNets, publishText, ensureTables, MAX_NETS_PER_CAT, DATANET_TOOLS, readFile, paidRead, readUrl, UNTRUSTED_NOTE, pushSnapshot} from './datanets.mjs';
 import {createHash} from 'node:crypto';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
@@ -236,4 +236,56 @@ test('paid read refusals: never charged for a missing, mismatched or unlisted fi
   raw.prepare("UPDATE njc_datanet_manifests SET claim=0").run();
   assert.equal((await read({path: 'data/b.bin'})).status, 404, 'no claim file, no reads');
   assert.equal(readUrl('https://x.example', 'jazz-calls-data', 'a b/c.md'), 'https://x.example/x402/datanet/jazz-calls-data?path=a+b%2Fc.md');
+});
+
+// Upload nets (KB 12-05, whale room): data the holder uploads with a private key, sold per read; never a public repo.
+const pushBase = {id: 'crowd-589', cat: 589, push: true, title: 'Crowd summary by JazzCat #589', about: 'Hourly summary of public agent trades.', price: '0.05'};
+const body = s => new TextEncoder().encode(s);
+
+test('upload net: the publish issues a key once (hash kept), pending until the first upload, then live with the newest snapshot', async t => {
+  const {raw, db} = fresh(t);
+  const control = {root: holderA.address, fingerprint: FP1};
+  const r = await publishNet(db, await signed(pushBase, holderA, FP1, NOW), {control, signedBy: sig, now: NOW});
+  assert.equal(r.status, 200, JSON.stringify(r)); assert.match(r.uploadKey, /^njcpk_[A-Za-z0-9_-]{43}$/);
+  assert.equal(r.net.status, 'pending'); assert.equal(r.net.source, 'upload'); assert.equal(r.net.payee, payeeOf(589));
+  const stored = raw.prepare('SELECT * FROM njc_datanet_push_keys').all();
+  assert.equal(stored.length, 1); assert.notEqual(stored[0].key_hash, r.uploadKey, 'only the hash is kept');
+  assert.equal(stored[0].key_hash, createHash('sha256').update(r.uploadKey).digest('hex'));
+  const up = (key, text, at, extra = {}) => pushSnapshot(db, 'crowd-589', {key, bytes: body(text), name: 'crowd-summary.json', controlOf: async () => control, now: at, ...extra});
+  assert.equal((await up('njcpk_' + 'x'.repeat(43), '{"a":1}', NOW + 10)).status, 401, 'a wrong key stores nothing');
+  const first = await up(r.uploadKey, '{"markets":[{"m":"BTC","longs":3}]}', NOW + 10);
+  assert.equal(first.status, 200, JSON.stringify(first));
+  const info = await netInfo(db, 'crowd-589');
+  assert.equal(info.status, 'live'); assert.equal(info.snapshot, first.snapshot); assert.equal(info.snapshotAt, new Date((NOW + 10) * 1000).toISOString());
+  assert.deepEqual(info.files.map(f => f.path), ['crowd-summary.json']); assert.equal(info.files[0].sha256, first.sha256);
+  assert.equal((await up(r.uploadKey, '{"a":2}', NOW + 100)).status, 429, 'one upload every 4 minutes');
+  const leak = await up(r.uploadKey, 'note: abandon ability able about above absent absorb abstract absurd abuse access accident', NOW + 400);
+  assert.equal(leak.status, 422, 'a recovery phrase is refused'); assert.equal((await netInfo(db, 'crowd-589')).snapshot, first.snapshot, 'and nothing changed');
+  for (let i = 1; i <= 4; i++) assert.equal((await up(r.uploadKey, `{"n":${i}}`, NOW + 400 + i * 300)).status, 200);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM njc_datanet_manifests WHERE net='crowd-589'").get().n, 3, 'the newest three snapshots are kept');
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM njc_datanet_files WHERE net='crowd-589'").get().n, 3);
+  const latest = await netInfo(db, 'crowd-589'), f = await readFile(db, latest, 'crowd-summary.json');
+  assert.equal(f.status, 200); assert.equal(f.file.content, '{"n":4}', 'reads serve the newest upload');
+  assert.equal((await listNets(db)).nets.some(n => n.id === 'crowd-589'), true);
+});
+
+test('upload net: the key stops when the Cat changes hands, a new signature rotates it, and the paid read serves the newest snapshot', async t => {
+  const {db} = fresh(t);
+  const r = await publishNet(db, await signed(pushBase, holderA, FP1, NOW), {control: {root: holderA.address, fingerprint: FP1}, signedBy: sig, now: NOW});
+  const sold = await pushSnapshot(db, 'crowd-589', {key: r.uploadKey, bytes: body('{"a":1}'), controlOf: async () => ({root: holderB.address, fingerprint: FP2}), now: NOW + 10});
+  assert.equal(sold.status, 403); assert.match(sold.error, /changed hands/);
+  const again = await publishNet(db, await signed(pushBase, holderB, FP2, NOW + 20), {control: {root: holderB.address, fingerprint: FP2}, signedBy: sig, now: NOW + 20});
+  assert.equal(again.status, 200); assert.notEqual(again.uploadKey, r.uploadKey);
+  const ctl = async () => ({root: holderB.address, fingerprint: FP2});
+  assert.equal((await pushSnapshot(db, 'crowd-589', {key: r.uploadKey, bytes: body('{"a":1}'), controlOf: ctl, now: NOW + 30})).status, 401, 'the old key is dead');
+  const ok = await pushSnapshot(db, 'crowd-589', {key: again.uploadKey, bytes: body('{"crowd":true}'), controlOf: ctl, now: NOW + 30});
+  assert.equal(ok.status, 200);
+  const settled = {st: {payer: '0x' + 'ab'.repeat(20), transaction: '0x' + 'cd'.repeat(32)}, paidTo: payeeOf(589), network: 'robinhood'}, calls = [];
+  const read = await paidRead({db, id: 'crowd-589', path: 'data.json', paying: true, holderOf: async () => null, charge: async x => { calls.push(x); return settled; }, now: NOW + 40});
+  assert.equal(read.status, 200, JSON.stringify(read)); assert.equal(read.body.content, '{"crowd":true}'); assert.equal(read.body.snapshot, ok.snapshot);
+  assert.equal(calls[0].payTo, payeeOf(589)); assert.equal(calls[0].micro, 50000);
+  const repo = await publishNet(db, await signed({...pushBase, id: 'not-upload', push: undefined, repo: 'someone/x', commit: SHA}, holderB, FP2, NOW + 50), {control: {root: holderB.address, fingerprint: FP2}, signedBy: sig, now: NOW + 50});
+  assert.equal(repo.uploadKey, undefined, 'a repo net has no upload key');
+  assert.equal((await pushSnapshot(db, 'not-upload', {key: again.uploadKey, bytes: body('{}'), controlOf: ctl, now: NOW + 600})).status, 404);
+  assert.equal(parsePublish({...pushBase, repo: 'someone/x'}).status, 400, 'an upload net is not also a repo');
 });
