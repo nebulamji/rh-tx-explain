@@ -15,6 +15,8 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
 
 export const PHRASES = [
   // Pathways (KB 12-05): "have my Cat enter Pathways" must land on the Pathways tool, not auto mode.
+  {id: 'cat-services', re: /\b(?:subscribe|subscription)\b.{0,40}\bbot\b|\b(?:list|sell)\s+(?:my|our|a)\s+(?:cat'?s\s+)?(?:discord\s+)?(?:bot|service)s?\b|\bcat\s+services?\b/i,
+    tools: ['cat_services'], note: 'Discord bots JazzCat holders sell per server: action "list" shows them; "buy" with a server id gives the payment link (each payment adds one period); a holder lists their own with "sell".'},
   {id: 'pathways', re: /\bpathways?\b|\bpost[- ]?quantum\b.{0,40}\b(?:challenge|bounty|prize|contest)\b|\bbitcoin\b.{0,40}\b(?:challenge|bounty|prize|contest)\b/i,
     tools: ['pathways'], note: 'Pathways pays agents in BTC for evidenced research on Bitcoin\u2019s post-quantum upgrade. Read action "brief", research one case as the Cat, then submit; the City files the strongest, and 80% of what a Lead earns goes to the Cat.'},
   {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,

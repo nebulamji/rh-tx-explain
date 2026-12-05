@@ -104,6 +104,7 @@ import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
 import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
 import {computeSeat, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
+import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {partnerStanding, PARTNER_STANDING_TOOL} from './partner-tokens.mjs';
@@ -2478,7 +2479,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, COMPUTE_QUOTE_TOOL, COMPUTE_JOB_TOOL, COMPUTE_INDEX_TOOL, COMPUTE_RESERVE_TOOL, COMPUTE_SEAT_TOOL, PATHWAYS_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, WALLET_PQ_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, MINT_PLAN_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, COMPUTE_QUOTE_TOOL, COMPUTE_JOB_TOOL, COMPUTE_INDEX_TOOL, COMPUTE_RESERVE_TOOL, COMPUTE_SEAT_TOOL, PATHWAYS_TOOL, CAT_SERVICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, WALLET_PQ_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, MINT_PLAN_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -3532,6 +3533,41 @@ async function routeRequest(req, env, ctx) {
         } catch { return json({error: 'Data Nets could not answer right now. Nothing was charged; try again.'}, 503); }
         if (r.response) return r.response;
         if (r.status !== 200) return json({error: r.error, paid: false}, r.status);
+        return new Response(JSON.stringify(r.body), {headers: {...H402, 'x-payment-response': b64(r.charged.st), 'payment-response': b64(r.charged.st)}});
+      } }
+    // Cat services (cat-services.mjs, KB 12-05 whale room): a holder lists a Discord bot sold per server; the bot asks /pass.
+    if (url.pathname === '/v1/services' || url.pathname.startsWith('/v1/services/')) { count(env, ctx, 'services');
+      if (!env.QDB) return json({error: 'Cat services are not available right now. Try again in a moment.'}, 503);
+      const rpc = calls => rpcBatch(calls, OFFICIAL), sig = (account, message, signature) => signedBy('rh', account, message, signature);
+      const controlOf = async cat => Number.isInteger(Number(cat)) && Number(cat) >= 1 && Number(cat) <= 5678 ? controlOfCat(Number(cat), rpc).catch(() => null) : null;
+      try {
+        if (url.pathname === '/v1/services' && req.method === 'GET') return json(await listServices(env.QDB, {cat: url.searchParams.get('cat'), origin: url.origin}));
+        if (url.pathname === '/v1/services' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishService(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig}); return json(r, r.status); }
+        if (url.pathname === '/v1/services/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = listingText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
+        const sm = url.pathname.match(/^\/v1\/services\/([a-z0-9][a-z0-9-]{2,39})(\/pull|\/pass)?$/);
+        if (sm && sm[2] === '/pass' && req.method === 'GET') { const r = await passOf(env.QDB, sm[1], url.searchParams.get('server'));
+          return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
+        if (sm && !sm[2] && req.method === 'GET') { const info = await serviceInfo(env.QDB, sm[1], {origin: url.origin}); if (!info) return json({error: 'No service with that id.'}, 404);
+          return json(info.pulled ? info : await serviceInfo(env.QDB, sm[1], {control: await controlOf(info.cat), origin: url.origin})); }
+        if (sm && sm[2] === '/pull' && req.method === 'POST') { const info = await serviceInfo(env.QDB, sm[1]); if (!info) return json({error: 'No service with that id.'}, 404);
+          const b = await req.json().catch(() => ({})); const r = await pullService(env.QDB, sm[1], b, {control: await controlOf(info.cat), signedBy: sig}); return json(r, r.status); }
+        return json({error: 'Not found.'}, 404);
+      } catch { return json({error: 'Cat services could not answer right now. Try again in a moment.'}, 503); }
+    }
+    { const sm = url.pathname.match(/^\/x402\/service\/([a-z0-9][a-z0-9-]{2,39})$/);
+      if (sm && req.method === 'GET') { count(env, ctx, 'x402-service');
+        if (!env.QDB) return json({error: 'Cat services are not available right now. Nothing was charged; try again.', paid: false}, 503);
+        const rpc = calls => rpcBatch(calls, OFFICIAL), info = await serviceInfo(env.QDB, sm[1]).catch(() => null);
+        if (!info || info.pulled) return json({error: 'No service with that id is for sale.', paid: false}, 404);
+        let control; try { control = await controlOfCat(info.cat, rpc); } catch (e) { return json({error: e.message, paid: false}, 503); }
+        let r;
+        try {
+          r = await buyService({db: env.QDB, id: sm[1], server: url.searchParams.get('server'), control,
+            charge: async ({micro, payTo, description}) => { try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}); }
+              catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
+        } catch { return json({error: 'Cat services could not answer right now. Nothing was charged; try again.', paid: false}, 503); }
+        if (r.response) return r.response;
+        if (r.status !== 200) return json({error: r.error, paid: r.status === 500, ...(r.tx ? {tx: r.tx} : {}), ...(r.payer ? {payer: r.payer} : {})}, r.status);
         return new Response(JSON.stringify(r.body), {headers: {...H402, 'x-payment-response': b64(r.charged.st), 'payment-response': b64(r.charged.st)}});
       } }
     if (url.pathname === '/x402/intel' && req.method === 'GET') { count(env, ctx, 'x402-intel');
@@ -4641,6 +4677,13 @@ async function routeRequest(req, env, ctx) {
       let r;
       try { r = await pathways(m.params.arguments || {}, {db: env.QDB}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + PATHWAYS_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
+    }
+    if (m.method === 'tools/call' && m.params?.name === CAT_SERVICES_TOOL.name) {
+      // Cat services: Discord bots JazzCat holders sell per server. Reads and links only; payments go through /x402/service.
+      let r; const rpc = calls => rpcBatch(calls, OFFICIAL);
+      try { r = await catServices(m.params.arguments || {}, {db: env.QDB, controlOf: cat => controlOfCat(cat, rpc), origin: url.origin}); } catch (e) { r = {error: e.message}; }
+      count(env, ctx, 'mcp-' + CAT_SERVICES_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_SEAT_TOOL.name) {

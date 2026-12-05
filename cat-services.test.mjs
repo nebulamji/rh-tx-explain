@@ -1,0 +1,103 @@
+// Cat services (KB 12-05, the whale room): a holder lists a Discord bot sold per server; each payment adds one period, once.
+// Real signatures (noble), the City's own signedBy (legs.mjs), sqlite standing in for D1; no network.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
+import {personalHash, signedBy} from './legs.mjs';
+import {payeeOf} from './cat-intel.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL} from './cat-services.mjs';
+
+globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
+const hex = b => '0x' + Buffer.from(b).toString('hex');
+const wallet = byte => { const priv = Uint8Array.from(Buffer.alloc(32, byte)); return {address: hex(keccak_256(secp256k1.getPublicKey(priv, false).slice(1)).slice(12)),
+  signMessage: async message => { const s = secp256k1.sign(personalHash(message), priv); return hex(s.toCompactRawBytes()) + (27 + s.recovery).toString(16); }}; };
+const holderA = wallet(0x11), holderB = wallet(0x22);
+const FP1 = '0x' + 'a1'.repeat(32), FP2 = '0x' + 'b2'.repeat(32), NOW = 1796200000, DAY = 86400, SERVER = '1577717018767917076';
+const sig = (account, message, signature) => signedBy('rh', account, message, signature);
+function d1(raw) {
+  return {prepare(sql) { const run = args => { const r = raw.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
+    return {bind: (...args) => ({first: async () => raw.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: raw.prepare(sql).all(...args)})}),
+      run: async () => { raw.exec(sql); return {meta: {changes: 0}}; }}; }};
+}
+const fresh = t => { const raw = new DatabaseSync(':memory:'); t.after(() => raw.close()); return {raw, db: d1(raw)}; };
+const INVITE = 'https://discord.com/oauth2/authorize?client_id=1577718693910159401&permissions=2048&scope=bot';
+const base = {id: 'calls-bot-589', cat: 589, title: 'Calls bot by JazzCat #589', about: 'Members post calls; the bot posts the token card and a peak-gain leaderboard.',
+  invite: INVITE, price: '5', periodDays: 30, trialDays: 3};
+async function signed(fields, acct, epoch, at) {
+  const p = parseListing(fields); assert.ok(p.service, JSON.stringify(p));
+  return {...fields, at, signature: await acct.signMessage(listingMessage(p.service, {holder: acct.address, epoch, at}))};
+}
+const ctlA = {root: holderA.address, fingerprint: FP1}, ctlB = {root: holderB.address, fingerprint: FP2};
+const settledBy = tx => ({st: {payer: '0x' + 'ab'.repeat(20), transaction: tx}, paidTo: payeeOf(589), network: 'robinhood'});
+
+test('invite links: a Discord bot invite only, never one asking for Administrator', () => {
+  assert.equal(parseInvite(INVITE).clientId, '1577718693910159401');
+  assert.ok(parseInvite('https://discord.com/api/oauth2/authorize?client_id=1577718693910159401&scope=bot').url);
+  assert.match(parseInvite('https://discord.com/oauth2/authorize?client_id=1577718693910159401&permissions=8&scope=bot').error, /Administrator/);
+  assert.match(parseInvite('https://discord.com/oauth2/authorize?client_id=1577718693910159401&permissions=2056').error, /Administrator/, '8 inside a larger mask');
+  assert.ok(parseInvite('http://discord.com/oauth2/authorize?client_id=1577718693910159401').error);
+  assert.ok(parseInvite('https://evil.example/oauth2/authorize?client_id=1577718693910159401').error);
+  assert.ok(parseInvite('https://discord.com/oauth2/authorize?client_id=abc').error);
+  assert.equal(parseListing({...base, periodDays: 12}).status, 400); assert.equal(parseListing({...base, trialDays: 30}).status, 400);
+});
+
+test('list: signed by the holder, then buyable; each settled payment adds one period, once per payment', async t => {
+  const {db} = fresh(t);
+  const unsigned = await publishService(db, {...base, at: NOW, signature: '0x' + '00'.repeat(65)}, {control: ctlA, signedBy: sig, now: NOW});
+  assert.equal(unsigned.status, 401);
+  const r = await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  assert.equal(r.status, 200, JSON.stringify(r)); assert.equal(r.service.buyable, true); assert.equal(r.service.payee, payeeOf(589)); assert.equal(r.service.trialDays, 3);
+  assert.equal((await listServices(db)).services[0].id, 'calls-bot-589');
+  assert.deepEqual(await passOf(db, 'calls-bot-589', SERVER, {now: NOW}), {status: 200, service: 'calls-bot-589', server: SERVER, active: false, until: null}, 'paid time only: no pass yet');
+  const calls = [];
+  const charge = tx => async x => { calls.push(x); return settledBy(tx); };
+  const b1 = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: charge('0x' + '01'.repeat(32)), now: NOW + 10});
+  assert.equal(b1.status, 200, JSON.stringify(b1)); assert.equal(b1.body.until, new Date((NOW + 10 + 30 * DAY) * 1000).toISOString());
+  assert.equal(calls[0].micro, 5_000_000); assert.equal(calls[0].payTo, payeeOf(589));
+  const again = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: charge('0x' + '01'.repeat(32)), now: NOW + 20});
+  assert.equal(again.body.until, b1.body.until, 'the same payment never adds time twice');
+  const b2 = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: charge('0x' + '02'.repeat(32)), now: NOW + 30});
+  assert.equal(b2.body.until, new Date((NOW + 10 + 60 * DAY) * 1000).toISOString(), 'a second payment stacks on the time left');
+  assert.equal((await passOf(db, 'calls-bot-589', SERVER, {now: NOW + 59 * DAY})).active, true);
+  assert.equal((await passOf(db, 'calls-bot-589', SERVER, {now: NOW + 61 * DAY})).active, false);
+  assert.equal((await serviceInfo(db, 'calls-bot-589', {now: NOW + 40})).serversActive, 1);
+  const offer = new Response('{}', {status: 402});
+  assert.equal((await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => offer, now: NOW + 40})).response, offer, 'unpaid asks get the offer');
+  assert.equal((await buyService({db, id: 'calls-bot-589', server: 'abc', control: ctlA, charge: charge('0x03'), now: NOW + 40})).status, 400);
+});
+
+test('a sale stops new sales but never the time already paid; pull does the same; the new holder lists again', async t => {
+  const {db} = fresh(t);
+  await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy('0x' + '01'.repeat(32)), now: NOW + 10});
+  let charged = false;
+  const sold = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlB, charge: async () => { charged = true; return settledBy('0x09'); }, now: NOW + 20});
+  assert.equal(sold.status, 409); assert.equal(charged, false, 'never charged after the Cat changed hands');
+  assert.equal((await serviceInfo(db, 'calls-bot-589', {control: ctlB, now: NOW + 20})).buyable, false);
+  assert.equal((await passOf(db, 'calls-bot-589', SERVER, {now: NOW + 20 * DAY})).active, true, 'paid time outlives the sale');
+  const relist = await publishService(db, await signed({...base, price: '6'}, holderB, FP2, NOW + 30), {control: ctlB, signedBy: sig, now: NOW + 30});
+  assert.equal(relist.status, 200); assert.equal(relist.service.price, 6); assert.equal(relist.service.buyable, true);
+  const pullAt = NOW + 40, pulled = await pullService(db, 'calls-bot-589', {at: pullAt, signature: await holderB.signMessage(pullMessage({id: 'calls-bot-589', cat: 589}, {holder: holderB.address, epoch: FP2, at: pullAt}))}, {control: ctlB, signedBy: sig, now: pullAt});
+  assert.equal(pulled.status, 200);
+  assert.equal((await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlB, charge: async () => settledBy('0x0a'), now: NOW + 50})).status, 404);
+  assert.equal((await passOf(db, 'calls-bot-589', SERVER, {now: NOW + 50})).active, true, 'and pulling keeps paid time too');
+  assert.equal((await listServices(db)).count, 0);
+  const other = await publishService(db, await signed({...base, cat: 590}, holderB, FP2, NOW + 60), {control: ctlB, signedBy: sig, now: NOW + 60});
+  assert.equal(other.status, 409, 'a service id belongs to one Cat');
+});
+
+test('the MCP tool: list, info, buy link, pass and the text to sign; it moves no money', async t => {
+  const {db} = fresh(t), origin = 'https://example.test', controlOf = async () => ctlA;
+  await publishService(db, await signed(base, holderA, FP1, Math.floor(Date.now() / 1000)), {control: ctlA, signedBy: sig});
+  assert.equal(CAT_SERVICES_TOOL.annotations.readOnlyHint, true);
+  assert.equal((await catServices({}, {db, controlOf, origin})).count, 1);
+  assert.equal((await catServices({action: 'info', service: 'calls-bot-589'}, {db, controlOf, origin})).buyable, true);
+  assert.equal((await catServices({action: 'buy', service: 'calls-bot-589', server: SERVER}, {db, controlOf, origin})).buy, `${origin}/x402/service/calls-bot-589?server=${SERVER}`);
+  assert.match((await catServices({action: 'buy', service: 'calls-bot-589', server: 'x'}, {db, controlOf, origin})).error, /server/);
+  assert.equal((await catServices({action: 'pass', service: 'calls-bot-589', server: SERVER}, {db, controlOf, origin})).active, false);
+  const sell = await catServices({action: 'sell', ...base, id: 'calls-bot-589b'}, {db, controlOf, origin});
+  assert.match(sell.message, /^New Jazz City: list a service from my JazzCat/); assert.equal(sell.signWith, holderA.address.toLowerCase());
+  assert.match((await catServices({action: 'sell', ...base, invite: INVITE.replace('2048', '8')}, {db, controlOf, origin})).error, /Administrator/);
+});

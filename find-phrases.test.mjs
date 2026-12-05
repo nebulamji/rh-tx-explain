@@ -107,6 +107,12 @@ test('airport eval 11-28: where a phrase fires on an eval route, the expected to
   assert.equal(phraseFor('enter my Cat for 5 days')?.id, 'auto-mode', 'still auto mode');
 });
 
+test("bot subscriptions and listing a Cat's bot go to cat_services", async () => {
+  const {PHRASES} = await import("./find-phrases.mjs");
+  const hit = q => PHRASES.find(p => p.re.test(q) && !(p.unless && p.unless.test(q)))?.id;
+  for (const q of ["subscribe my server to a calls bot", "list my bot in New Jazz City", "sell my Cat's discord bot", "cat services"]) assert.equal(hit(q), "cat-services", q);
+});
+
 test("Pathways asks go to the Pathways tool first, ahead of auto mode", async () => {
   const {PHRASES} = await import("./find-phrases.mjs");
   const hit = q => PHRASES.find(p => p.re.test(q) && !(p.unless && p.unless.test(q)))?.id;
