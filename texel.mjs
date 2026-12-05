@@ -90,8 +90,10 @@ export function terms(header) {
   const bad = why => { throw fail(`Texel's payment terms were not what New Jazz City pays (${why}), so nothing was offered to sign.`, 502); };
   if (!header || header.length > 16384) bad('no PAYMENT-REQUIRED header');
   let o; try { o = JSON.parse(atob(header)); } catch { bad('unreadable'); }
-  if (o.x402Version !== 2 || o.resource?.url !== OUTPUTS || !Array.isArray(o.accepts) || o.accepts.length !== 1) bad('shape');
-  const a = o.accepts[0];
+  if (o.x402Version !== 2 || o.resource?.url !== OUTPUTS || !Array.isArray(o.accepts) || o.accepts.length < 1 || o.accepts.length > 4) bad('shape');
+  // Texel offers more than one way to pay (12-04: USDG on Robinhood Chain and USDC on Base); the City only ever pays the
+  // Robinhood Chain one, so pick it and check it in full.
+  const a = o.accepts.find(x => x?.network === 'eip155:4663') || o.accepts[0];
   if (a.scheme !== 'exact' || a.network !== 'eip155:4663' || lower(a.asset) !== USDG || lower(a.payTo) !== CREDITS) bad('network, asset or payee');
   if (a.maxTimeoutSeconds !== PLAN_S || a.extra?.name !== DOMAIN.name || a.extra?.version !== DOMAIN.version || !/^[1-9][0-9]{0,18}$/.test(String(a.amount))) bad('amount or domain');
   return {required: o, accepted: a, amount: BigInt(a.amount)};
