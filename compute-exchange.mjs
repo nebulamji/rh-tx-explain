@@ -18,6 +18,7 @@ export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', JAZZ_FEE_FLOW 
 export const POOL_MANAGER = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const JAZZ_POOL = '0xfa8639235a1e5e83447a1debb8f334e6132be1f6fa3b32602fc15ea47e9366a3'; // v4 $JAZZ/USDG, token0 $JAZZ
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
+const STATE_VIEW = '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b', SLOT0 = '0xc815641c'; // StateView.getSlot0(bytes32), as jazz-v4.mjs reads it
 const LATENS_EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const TEXEL_MODELS = 'https://texel.run/api/v1/models', TEXEL_OUTPUTS = 'https://texel.run/api/v1/outputs';
 const ANTSEED_MARKET = 'https://antscan.co/api/marketplace?limit=5000';
@@ -66,15 +67,24 @@ export function jazzForFee(feeMicro, prices) {
   return {wei: ceilDiv(BigInt(feeMicro) * 10n ** 18n * JAZZ_BUFFER_BPS, low * 10_000n), microUsdgPerJazz: low};
 }
 
-// Recent $JAZZ trades, oldest first: the past hour (about 36,000 blocks at 0.1 s), or the past day when the hour was quiet.
+// Recent $JAZZ prices, oldest first: the past hour's trades (about 36,000 blocks at 0.1 s), or the past day's when the hour
+// was quiet. Some nodes refuse a log search that long (the worker's free fallbacks allow 100 blocks), so when the search
+// fails the pool's own price now and about an hour ago stand in (StateView.getSlot0): the fee then takes the lower of the two.
 export async function jazzTrades(rpc) {
   const head = Number(BigInt(await rpc('eth_blockNumber', [])));
-  for (const span of [36_000, 864_000]) {
-    const logs = await rpc('eth_getLogs', [{address: POOL_MANAGER, fromBlock: '0x' + Math.max(1, head - span).toString(16), toBlock: 'latest', topics: [V4_SWAP, JAZZ_POOL]}]);
-    const prices = (logs || []).map(l => microUsdgPerJazz(BigInt('0x' + String(l.data).slice(2 + 64 * 2, 2 + 64 * 3))));
-    if (prices.length) return prices;
-  }
-  return [];
+  try {
+    for (const span of [36_000, 864_000]) {
+      const logs = await rpc('eth_getLogs', [{address: POOL_MANAGER, fromBlock: '0x' + Math.max(1, head - span).toString(16), toBlock: 'latest', topics: [V4_SWAP, JAZZ_POOL]}]);
+      const prices = (logs || []).map(l => microUsdgPerJazz(BigInt('0x' + String(l.data).slice(2 + 64 * 2, 2 + 64 * 3))));
+      if (prices.length) return prices;
+    }
+  } catch {}
+  const at = async block => {
+    const r = await rpc('eth_call', [{to: STATE_VIEW, data: SLOT0 + JAZZ_POOL.slice(2)}, block]).catch(() => null);
+    return typeof r === 'string' && r.length >= 66 ? microUsdgPerJazz(BigInt(r.slice(0, 66))) : 0n;
+  };
+  const [then, now] = await Promise.all([at('0x' + Math.max(1, head - 36_000).toString(16)), at('latest')]);
+  return [then, now].filter(p => p > 0n);
 }
 
 // ---- venues ----------------------------------------------------------------------------------------------------------------

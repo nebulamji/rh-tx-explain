@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {exchangeFee, microUsdgPerJazz, jazzForFee, gpuQuotes, mediaQuotes, inferenceQuotes, computeQuote, MIN_FEE_MICRO, JAZZ_MIN_FEE_MICRO} from './compute-exchange.mjs';
+import {exchangeFee, microUsdgPerJazz, jazzForFee, jazzTrades, gpuQuotes, mediaQuotes, inferenceQuotes, computeQuote, MIN_FEE_MICRO, JAZZ_MIN_FEE_MICRO} from './compute-exchange.mjs';
 
 const json = (body, status = 200, headers = {}) => ({ok: status < 300, status, json: async () => body, headers: {get: k => headers[k.toLowerCase()] ?? null}});
 
@@ -83,4 +83,15 @@ test('the quote: bookable and exact first, the fee on every line, the $JAZZ fee 
   assert.ok(q.quotes[0].fee.inJazz && Number(q.quotes[0].fee.inJazz.jazz) > 100, '0.005 USDG at about 40 micro per $JAZZ × 1.05 ≈ 131 $JAZZ');
   assert.equal(q.cheapestBookable.venue, 'Texel');
   await assert.rejects(() => computeQuote({kind: 'nope'}, {fetcher}), /kind is/);
+});
+
+test('the $JAZZ price falls back to the pool price now and an hour ago when a node refuses the long log search', async () => {
+  const isqrt = n => { let x = n, y = (x + 1n) / 2n; while (y < x) { x = y; y = (x + n / x) / 2n; } return x; };
+  const slot = micro => '0x' + (isqrt(micro * (1n << 192n) / 10n ** 18n) + 1n).toString(16).padStart(64, '0') + '0'.repeat(64 * 3);
+  const calls = [];
+  const rpc = async (m, p) => { calls.push(m); if (m === 'eth_blockNumber') return '0x100000'; if (m === 'eth_getLogs') throw Error('ranges over 100 blocks are not supported on free plan');
+    return p[1] === 'latest' ? slot(50n) : slot(30n); };
+  const prices = await jazzTrades(rpc);
+  assert.deepEqual(prices.map(Number), [30, 50], 'an hour ago, then now');
+  assert.equal(jazzForFee(5_000n, prices).microUsdgPerJazz, 30n, 'the fee takes the lower');
 });
