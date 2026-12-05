@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioStatus, orbioConnect, orbioCallback, orbioConfirm, orbioDisconnect, orbioDisconnectText, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
-  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest, QUOTES_SQL} from './orbio.mjs';
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest, QUOTES_SQL, orbioPrivacyText, orbioPrivacy} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
+import {PRIVATE_MODEL} from './cat-privacy.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
 const HOLDER = '0x' + 'a'.repeat(40), OTHER = '0x' + 'b'.repeat(40), FP1 = '0x' + '1'.repeat(64), FP2 = '0x' + '2'.repeat(64);
@@ -14,7 +15,7 @@ function d1(db) {
     const self = {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
       run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; return self; }};
 }
-const MODELS = {data: [
+let MODELS = {data: [
   {id: DEFAULT_MODEL, pricing: {prompt: '0.000002', completion: '0.00001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-opus-x', pricing: {prompt: '0.00001', completion: '0.0001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-tiered', pricing: {prompt: '0.000001', completion: '0.000005', overrides: [{min_prompt_tokens: 100000, prompt: '0.000004', completion: '0.00002'}]}, architecture: {output_modalities: ['text']}},
@@ -1120,4 +1121,38 @@ test('reasoning (laptop 11-29): a capped thinking budget or thinking off is forw
   for (const bad of [{max_tokens: 5000}, {max_tokens: -1}, {max_tokens: 1.5}, {enabled: 'no'}, {effort: 'high'}, [1], 'x'])
     await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 8192, reasoning: bad}, f.deps, {runtime: true}), /reasoning/);
   await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 1000, reasoning: {max_tokens: 1000}}, f.deps, {runtime: true}), /below max_tokens/);
+});
+
+// Privacy mode (cat-privacy.mjs, KB 12-05): a private Cat's ask runs on a sealed-hardware listing with its messages redacted,
+// and only the caller's answer gets the real values back; tool arguments are redacted; keys are refused before any spend.
+test('privacy mode: the ask swaps to a sealed-hardware model (named), redacts what leaves, restores only the answer; tools redact; keys never leave', async t => {
+  MODELS.data.push({id: PRIVATE_MODEL, pricing: {prompt: '0.0000003', completion: '0.0000012'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']});
+  t.after(() => { MODELS.data = MODELS.data.filter(m => m.id !== PRIVATE_MODEL); });
+  const f = fixture(t); await connected(f);
+  const text = await orbioPrivacyText('7', {on: true}, f.deps);
+  assert.match(text.sign, /Privacy mode: ON/);
+  const set = await orbioPrivacy('7', {on: true, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps);
+  assert.equal(set.on, true); assert.equal((await orbioStatus('7', f.deps)).privacy.on, true);
+  f.state.chat.reply = {content: 'I will email [EMAIL_1] about it.', usage: {total_tokens: 9}};
+  const r = await orbioAsk('7', {messages: [{role: 'user', content: 'Draft a note to ana@studio.com about wallet 0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e'}]}, f.deps, {runtime: true});
+  const sent = spent(f).at(-1).body;
+  assert.equal(sent.model, PRIVATE_MODEL, 'the call went to the sealed-hardware listing');
+  assert.equal(sent.messages[0].content, 'Draft a note to [EMAIL_1] about wallet 0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', 'the email never left; the public address did');
+  assert.equal(r.answer, 'I will email ana@studio.com about it.', 'the caller gets the real value back');
+  assert.deepEqual(r.private, {on: true, asked: DEFAULT_MODEL, used: PRIVATE_MODEL, swapped: true, redacted: 1,
+    note: `Privacy mode: ${DEFAULT_MODEL} has no sealed-hardware listing on Orbio, so ${PRIVATE_MODEL} answered.`});
+  assert.equal(rows(f).at(-1).name, PRIVATE_MODEL, 'the record names the sealed model');
+  const kept = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true, restore: false});
+  assert.equal(kept.answer, 'I will email [EMAIL_1] about it.', 'a set\'s deliverable keeps the placeholder');
+  const before = spent(f).length;
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'my private key is 0x' + '4c'.repeat(32)}]}, f.deps, {runtime: true}), /private key or recovery phrase/);
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'abandon ability able about above absent absorb abstract absurd abuse access accident'}}, f.deps, {runtime: true}), /recovery phrase/);
+  assert.equal(spent(f).length, before, 'refused before anything was spent or sent');
+  const tool = await orbioTool('7', {name: 'web.search', arguments: {query: 'who is +1 415 555 0134'}}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.query, 'who is [PHONE_1]'); assert.equal(tool.private.redacted, 1);
+  const offText = await orbioPrivacyText('7', {on: false}, f.deps);
+  await orbioPrivacy('7', {on: false, at: offText.at + 1, signature: f.sign(HOLDER, offText.sign.replace(`At: ${offText.at}`, `At: ${offText.at + 1}`))}, f.deps);
+  f.state.chat.reply = null;
+  const open = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(open.private, undefined); assert.equal(spent(f).at(-1).body.model, DEFAULT_MODEL); assert.equal(spent(f).at(-1).body.messages[0].content, 'note for ana@studio.com');
 });

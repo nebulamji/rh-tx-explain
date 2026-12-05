@@ -12,6 +12,7 @@ import {capFor, spendToday, spendView} from './spend-ledger.mjs';
 import {APP_FEE_BPS, BPS, MICRO, BUDGET_WINDOW_S, budgetMessage, budgetNow, budgetView, budgetRefusal, charged, credit, loadBalance, loadBudget,
   parseUsd, release, reserve, resolveBudget, saveBalance, saveBudget, settle, usd} from './orbio-budget.mjs';
 import {creditPlan} from './orbio-credit.mjs';
+import {privacyOf, privateModel, vault, redact, restore, redactArgs, redactedCount, privacyText, setPrivacy, privacyTerms} from './cat-privacy.mjs';
 
 export const ORBIO = Object.freeze({authorize: 'https://www.orbio.so/oauth/authorize', token: 'https://www.orbio.so/api/oauth/token',
   revoke: 'https://www.orbio.so/api/oauth/revoke', userinfo: 'https://www.orbio.so/api/oauth/userinfo', gateway: 'https://api.orbio.so/api/v1',
@@ -563,6 +564,7 @@ export async function orbioStatus(cat, deps) {
       how: `Also lets the Cat post to the social accounts the holder connects at https://www.orbio.so/dashboard#tools, on the holder's own balance, each post only when the holder signs it. Sign this text instead, POST {at, signature, social: true} to /cat/${cat}/orbio/connect, and sign in with Orbio${live.row ? ' again with the same account (the Cat stays connected)' : ''}.`}} : {}),
     ...(live.row ? {balance, ask: {sign: askMessage({cat, holder: facts.owner, at}), at,
       how: `The holder personal_signs this text and sends {at, signature} with POST /cat/${cat}/orbio/ask or /tool for the next 10 minutes (a social.post takes its own signature over that post: call it unsigned for the text). The City runtime calls under the same budget, and never posts for a holder's Cat.`}} : {}),
+    privacy: await privacyOf(deps.db, cat).then(p => ({...p, ...privacyTerms(p.on), set: `GET /cat/${cat}/orbio/privacy?on=true (or false) for the text the holder signs, then POST it`})).catch(() => null),
     budget, tools: [...Object.keys(ORBIO_TOOLS), ...(isHouse(facts.owner) || (live.row && hasSocial(live.row.scope)) ? Object.keys(HOUSE_SOCIAL_TOOLS) : [])],
     calls: {ask: `POST /cat/${cat}/orbio/ask {messages, model?, max_tokens?, max_cost?, at, signature}`, tool: `POST /cat/${cat}/orbio/tool {name, arguments, max_cost?, at, signature}`,
       budget: `GET /cat/${cat}/orbio/budget?daily=&monthly=&perCall= then POST it signed`, credit: `GET /cat/${cat}/orbio/credit?usd=10 (unsigned, for the holder's own wallet)`,
@@ -706,15 +708,22 @@ export function reasoningOption(r, maxTokens) {
     if (maxTokens != null && n >= Number(maxTokens)) throw fail('reasoning.max_tokens must be below max_tokens, so the answer has room.', 400); out.max_tokens = n; }
   return Object.keys(out).length ? out : null;
 }
-export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, at, signature} = {}, deps, {runtime = false} = {}) {
+// restore: false keeps a private Cat's placeholders in the answer (a set's sealed deliverable never holds the real values).
+export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, at, signature} = {}, deps, {runtime = false, restore: putBack = true} = {}) {
   configured(deps);
   const via = await authorize(cat, {at, signature}, deps, runtime);
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
     throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
   if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw fail('messages are over ' + MAX_PROMPT_CHARS + ' characters.', 400);
-  const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL, reasoningOpt = reasoningOption(reasoningIn, max_tokens);
+  let want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
+  const reasoningOpt = reasoningOption(reasoningIn, max_tokens);
+  // Privacy mode (cat-privacy.mjs): the model is swapped to a sealed-hardware listing (named in the answer, never silent) and
+  // the messages are redacted; a key or recovery phrase refuses the call. All of it before anything is spent or sent.
+  const priv = await privacyOf(deps.db, cat), pv = priv.on ? vault() : null;
+  const pm = priv.on ? await privateModel(want, async id => !!await checkModel(id, deps)) : null;
+  if (pm) want = pm.used;
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
-  const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
+  const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: pv ? redact(m.content, pv) : m.content}));
   // The prompt's cost at most. With Orbio's max_cost on the call, bytes / 2 is a fair bound, since Orbio stops the call at
   // the cap anyway. A call that cannot carry max_cost (an orbio/* model that doesn't list it) has only this bound to keep
   // it under the cap, so it counts a token per UTF-8 byte, the most a byte-level tokenizer can make, plus framing for
@@ -737,7 +746,9 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reas
   const j = res.j, answer = j.choices[0].message?.content ?? '', reasoning = Number(j.usage?.completion_tokens_details?.reasoning_tokens) || 0;
   // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
   const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens, a capped reasoning.max_tokens, or reasoning.enabled false.` : undefined;
-  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer, usage: j.usage ?? null,
+  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: pv && putBack ? restore(answer, pv) : answer, usage: j.usage ?? null,
+    ...(pm ? {private: {on: true, asked: pm.asked, used: pm.used, swapped: pm.swapped, redacted: redactedCount(pv),
+      ...(pm.swapped ? {note: `Privacy mode: ${pm.asked} has no sealed-hardware listing on Orbio, so ${pm.used} answered.`} : {})}} : {}),
     maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }
 
@@ -752,9 +763,17 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   const via = typeof auth === 'string' ? auth : auth.via, post = typeof auth === 'string' ? null : auth;
   if (!Object.hasOwn(ORBIO_TOOLS, name) && !social) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('arguments is an object, as the tool\'s schema at https://www.orbio.so/api/v1/tools describes.', 400);
-  const {max_cost: _drop, ...input} = args; // only the City sets max_cost
+  const {max_cost: _drop, ...asked} = args; // only the City sets max_cost
   const maxBytes = name === 'media.image' || name === 'media.video' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
-  if (enc.encode(JSON.stringify(input)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  if (enc.encode(JSON.stringify(asked)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  // Privacy mode: a private Cat's tool arguments are redacted, and keys or recovery phrases refused, before Orbio is called.
+  // Tools run with third parties and are not sealed. A social post is the holder's signed public text: only API keys and
+  // secrets in it are refused.
+  const priv = await privacyOf(deps.db, cat), pv = priv.on ? vault() : null;
+  let input = asked;
+  if (pv) { const clean = redactArgs(asked, pv);
+    if (!social) input = clean;
+    else if ([...pv.byLabel.keys()].some(l => l.startsWith('[API_KEY'))) throw fail('Privacy mode: the post holds an API key, so nothing was posted.', 400); }
   let touch = null; // what a house Cat's social.post is (housePost), for the cold-touch pace and the URL post's link rate
   if (social) {
     const g = await loadGrant(deps.db, cat);
@@ -798,7 +817,18 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     }
   }
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
-    result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
+    result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend,
+    ...(pv ? {private: {on: true, redacted: social ? 0 : redactedCount(pv), note: 'Privacy mode: the arguments were redacted first; tools run with third parties and are not sealed.'}} : {})};
+}
+
+// Privacy mode (cat-privacy.mjs): the text the Cat's current holder signs (GET), and setting it with the signature (POST).
+export async function orbioPrivacyText(cat, q = {}, deps) {
+  const {ctl} = await holderControl(cat, deps), on = !(q.on === false || q.on === 'false' || q.on === '0');
+  return {...privacyText(cat, on, {ctl, now: sec(deps.clock())}), current: await privacyOf(deps.db, cat), ...privacyTerms(on)};
+}
+export async function orbioPrivacy(cat, body = {}, deps) {
+  const {ctl} = await holderControl(cat, deps);
+  return setPrivacy(deps.db, cat, body, {ctl, signedBy: deps.signedBy, now: sec(deps.clock())});
 }
 
 // The holder's budget for the Cat's Orbio calls: the text to sign (GET), and setting it with the signature (POST).

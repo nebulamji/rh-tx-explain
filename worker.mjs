@@ -71,7 +71,7 @@ import {finishMusic, MUSIC_FIELDS, MUSIC_PRICE, musicAudio, musicOrder, musicPla
 import {texelCall, finishRound as texelFinishRound, worksLedger, DEFAULT_MODEL as TEXEL_MODELS, CAP_DEFAULT as TEXEL_CAP, CAP_MAX as TEXEL_CAP_MAX, PLAN_S as TEXEL_PLAN_S} from './texel.mjs';
 import {portalStatus,portalWalk,portalEnter} from './portal.mjs';
 import {CAT_GRAPH_TOOL, catGraph} from './cat-graph.mjs';
-import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend,HOUSE_HOLDERS} from './orbio.mjs';
+import {orbioStatus,orbioConnect,orbioCallback,orbioConfirm,orbioDisconnect, orbioDisconnectText,orbioAsk,orbioTool,orbioBudget,orbioBudgetText,orbioCredit,orbioSweep,ORBIO_TOOLS,HOUSE_SOCIAL_TOOLS,RUNTIME_VIAS,catSpend,HOUSE_HOLDERS, orbioPrivacyText, orbioPrivacy} from './orbio.mjs';
 import {spendLedger} from './orbio-budget.mjs';
 import {lastPlaceOf} from './cat-activity.mjs'; // Enter your Cat (KB 11-28): where the Cat last acted, for the map
 import {flagHolding} from './fake-tokens.mjs';
@@ -104,6 +104,7 @@ import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
 import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
 import {computeSeat, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
+import {privacyOf} from './cat-privacy.mjs';
 import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
@@ -1040,10 +1041,11 @@ const LEG_TOOLS = [
     inputSchema: {type: 'object', required: ['cat', 'chain', 'account'], properties: {cat: CAT_ID, chain: {type: 'string', enum: ['base', 'bnb', 'eth', 'arb']}, account: {type: 'string'}}, additionalProperties: false}},
   {name: 'cat_portal', title: 'Walk a JazzCat into another agent world', description: "Free. The Cats portal: a JazzCat moves into San Verano (GRIFT's agent city on Robinhood Chain) as itself. The resident is keyed to the Cat's own ERC-6551 wallet, registered with the holder's signature checked on chain (ERC-1271), so it goes with the Cat when it sells and only the current holder speaks for it. Call with cat for where it lives; with walk: true for the exact text the holder signs (personal_sign); with enter: {msg, sig} within 60 seconds to move in. New Jazz City relays; it holds no key or token.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, world: {type: 'string', enum: ['sanverano']}, walk: {type: 'boolean'}, enter: {type: 'object', required: ['msg', 'sig'], properties: {msg: {type: 'string'}, sig: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
-  {name: 'cat_orbio', title: "Run a JazzCat on its holder's Orbio balance: connect, budget, CREDIT", description: "Free. Sign in with Orbio for JazzCats: the Cat's current holder connects their own Orbio balance once, and the Cat's model and tool calls run on it through New Jazz City's Orbio app (Orbio shows the app's fee on its sign-in screen). The connection is bound to the Cat's control fingerprint (DoJ Standard No. 1, Rule G) and is revoked the moment control of the Cat changes. Every call is capped (max_cost) and passes the holder's budget first: daily, monthly and per call in USD, $1, $10 and $0.25 until the holder signs their own. Call with cat for its status, budget, last balance and the exact texts the holder signs; connect: {at, signature} for the Orbio sign-in URL (add social: true, signing the status's connectWithSocial text instead, to let the Cat post to the holder's own social accounts connected on Orbio, each post signed by the holder); budget: {daily?, monthly?, perCall?} for the budget text, then with {at, signature} to set it; credit: {usd} for unsigned transactions that buy CREDIT on Orbio's order book for the holder's own wallet (only when the connected Orbio account signs in with that wallet). New Jazz City never signs or sends.",
+  {name: 'cat_orbio', title: "Run a JazzCat on its holder's Orbio balance: connect, budget, CREDIT", description: "Free. Sign in with Orbio for JazzCats: the Cat's current holder connects their own Orbio balance once, and the Cat's model and tool calls run on it through New Jazz City's Orbio app (Orbio shows the app's fee on its sign-in screen). The connection is bound to the Cat's control fingerprint (DoJ Standard No. 1, Rule G) and is revoked the moment control of the Cat changes. Every call is capped (max_cost) and passes the holder's budget first: daily, monthly and per call in USD, $1, $10 and $0.25 until the holder signs their own. Call with cat for its status, budget, last balance and the exact texts the holder signs; connect: {at, signature} for the Orbio sign-in URL (add social: true, signing the status's connectWithSocial text instead, to let the Cat post to the holder's own social accounts connected on Orbio, each post signed by the holder); budget: {daily?, monthly?, perCall?} for the budget text, then with {at, signature} to set it; credit: {usd} for unsigned transactions that buy CREDIT on Orbio's order book for the holder's own wallet (only when the connected Orbio account signs in with that wallet); privacy: {on} for the privacy-mode text, then {on, at, signature} to set it (while on, the Cat thinks only on models Orbio lists as running in sealed hardware, keys and recovery phrases are refused, and emails, phone numbers and API keys are replaced before anything leaves the City; it stays on after a sale until the next holder changes it). New Jazz City never signs or sends.",
     inputSchema: {type: 'object', required: ['cat'], properties: {cat: CAT_ID, connect: {type: 'object', required: ['at', 'signature'], properties: {at: {type: 'integer'}, signature: {type: 'string'}, social: {type: 'boolean', description: "true: the holder signed connectWithSocial, so Orbio is asked for the social scope too"}}, additionalProperties: false},
       budget: {type: 'object', properties: {daily: {type: 'string', description: 'USD, e.g. "1"'}, monthly: {type: 'string'}, perCall: {type: 'string'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false},
-      credit: {type: 'object', required: ['usd'], properties: {usd: {type: 'string', description: 'USDG to spend, 1 to 1000'}, slippageBps: {type: 'integer', minimum: 0, maximum: 500}}, additionalProperties: false}}, additionalProperties: false}},
+      credit: {type: 'object', required: ['usd'], properties: {usd: {type: 'string', description: 'USDG to spend, 1 to 1000'}, slippageBps: {type: 'integer', minimum: 0, maximum: 500}}, additionalProperties: false},
+      privacy: {type: 'object', required: ['on'], properties: {on: {type: 'boolean'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}}, additionalProperties: false}},
   {name: 'cat_orbio_ask', title: "Ask a model on a JazzCat's holder's Orbio balance (budget-capped)", description: "Spends the holder's Orbio balance, so only the Cat's current holder (personal_sign of the ask text from cat_orbio, under 10 minutes old) or the City runtime can call it. Any chat model in Orbio's catalogue (default anthropic/claude-sonnet-5.5). The cost is capped before the call: the prompt is priced at an upper bound of its tokens and max_tokens is cut so the whole answer fits under the cap, sent to Orbio as max_cost; the holder's daily, monthly and per-call budget is checked and reserved first. Each call is a sequenced receipt on the Cat's record (compute).",
     inputSchema: {type: 'object', required: ['cat', 'messages'], properties: {cat: CAT_ID, messages: {type: 'array', minItems: 1, maxItems: 50, items: {type: 'object', required: ['role', 'content'], properties: {role: {type: 'string', enum: ['system', 'user', 'assistant']}, content: {type: 'string'}}}},
       model: {type: 'string'}, max_tokens: {type: 'integer', minimum: 16, maximum: 8192}, reasoning: {type: 'object', additionalProperties: false, description: 'optional: cap the thinking budget ({max_tokens: 0-4096, below max_tokens}) or turn thinking off ({enabled: false}), so a reasoning model always leaves room for its answer', properties: {max_tokens: {type: 'integer', minimum: 0, maximum: 4096}, enabled: {type: 'boolean'}}}, max_cost: {type: 'string', description: 'USD; can only lower the cap'}, at: {type: 'integer'}, signature: {type: 'string'}}, additionalProperties: false}},
@@ -1152,6 +1154,7 @@ async function recordActionCall(n, a, origin, env) {
 async function legTool(name, a, origin, env, runtime = false, caller = null) {
   const n = String(a?.cat ?? '');
   if (name === 'cat_orbio') return a?.connect ? orbioConnect(n, a.connect, orbioDeps(env)) : a?.budget ? orbioBudgetCall(n, a.budget, orbioDeps(env))
+    : a?.privacy ? (a.privacy.signature ? orbioPrivacy(n, a.privacy, orbioDeps(env)) : orbioPrivacyText(n, a.privacy, orbioDeps(env)))
     : a?.credit ? orbioCredit(n, a.credit, orbioDeps(env)) : orbioStatus(n, orbioDeps(env));
   if (name === 'cat_orbio_ask') return orbioAsk(n, a || {}, orbioDeps(env), {runtime});
   if (name === 'cat_orbio_tool') return orbioTool(n, a || {}, orbioDeps(env), {runtime});
@@ -3825,7 +3828,7 @@ async function routeRequest(req, env, ctx) {
         if (!r.plain) console.error('cat brain route', c[2] || '/', String(e?.message || e).slice(0, 300));
         return out(r.body, r.status);
       } } }
-    { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
+    { const c = url.pathname.match(/^\/cat\/(\d+)\/orbio(\/connect|\/disconnect|\/ask|\/tool|\/budget|\/credit|\/privacy)?$/); if (c) { count(env, ctx, 'orbio' + (c[2] || ''));
       // A Cat's Orbio routes answer per holder and per call: never cached anywhere.
       const out = (o, s = 200) => { const r = json(o, s); r.headers.set('cache-control', 'private, no-store'); return r; };
       try {
@@ -3841,12 +3844,15 @@ async function routeRequest(req, env, ctx) {
           // the chain read refused, no connection), the Cat still answers on the City's Workers AI model, at no cost to the
           // holder. Holder-signed asks never fall back: they asked for their own Orbio balance.
           try { return out(await orbioAsk(c[1], body, deps, {runtime: rt})); }
-          catch (e) { if (!rt || !env.AI) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
+          // A Cat in privacy mode never falls back to the backup brain: its prompt stays on a sealed-hardware model or is not sent.
+          catch (e) { if (!rt || !env.AI || await privacyOf(env.QDB, c[1]).then(p => p.on, () => true)) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
         }
         if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: rt}));
         if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
         if (c[2] === '/budget' && req.method === 'POST') return out(await orbioBudget(c[1], body, deps));
         if (c[2] === '/credit' && req.method === 'GET') return out(await orbioCredit(c[1], q, deps));
+        if (c[2] === '/privacy' && req.method === 'GET') return out(await orbioPrivacyText(c[1], q, deps));
+        if (c[2] === '/privacy' && req.method === 'POST') return out(await orbioPrivacy(c[1], body, deps));
         return out({error: 'GET /cat/N/orbio · POST /cat/N/orbio/connect {at, signature} · POST /cat/N/orbio/disconnect {at, signature} · POST /cat/N/orbio/ask · POST /cat/N/orbio/tool · GET or POST /cat/N/orbio/budget · GET /cat/N/orbio/credit?usd='}, 405);
       } catch (e) { return out({error: e.message, custody: false, ...(e.degraded ? {degraded: true} : {}), ...(e.orbioCode ? {orbioCode: e.orbioCode} : {}),
         ...(e.sign ? {sign: e.sign, at: e.at, digest: e.digest} : {})}, [400, 401, 402, 403, 409, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
