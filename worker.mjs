@@ -4999,7 +4999,7 @@ function marketDeps(env, ctx, extra = {}) {
     isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
     ownerOf: async cat => { const r = await rpc1('eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(cat).toString(16).padStart(64, '0')}, 'latest']);
       if (!/^0x[0-9a-fA-F]{64}$/.test(String(r || ''))) throw Error('ownerOf unreadable'); return '0x' + r.slice(26).toLowerCase(); },
-    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), ...extra};
+    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: env.ROUTER_NAMED_MARKETS === 'on', ...extra};
 }
 const BOUND_PAYER = 'Pay in USDG on Robinhood Chain from the wallet this price was quoted for (X-PAYER), the exact amount, to the payee in this request.';
 const marketCharge = (req, url, env) => ({micro, payTo, description, exactPayer}, work) =>
@@ -5008,14 +5008,15 @@ const noStore = r => { r.headers.set('cache-control', 'private, no-store'); retu
 const paidOut = out => new Response(JSON.stringify(out.body), {headers: {...H402, ...(out.charged?.st ? {'x-payment-response': b64(out.charged.st), 'payment-response': b64(out.charged.st)} : {})}});
 // The standard chat-request error shape ({error: {message, type, code}}) on the /v1 paths, so any agent SDK reads it.
 const v1Error = e => { const st = e.status && e.status < 600 ? e.status : 503; return noStore(json({error: {message: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.', type: st >= 500 ? 'server_error' : 'invalid_request_error', code: e.code || null}}, st)); };
+const unconfirmed = (order, at) => noStore(json({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${at}).`, type: 'server_error', code: 'unconfirmed'}, order}, 502));
 const plainError = e => noStore(json({error: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.'}, e.status && e.status < 600 ? e.status : 503));
 async function routersBoard(env, ctx) {
   const deps = marketDeps(env, ctx), [cats, named] = await Promise.all([marketRows(deps), listingRows(deps)]);
   const listing = listConfig(env);
   return {schema: 'njc-routers/v1', at: new Date().toISOString(), markets: [...cats, ...named.map(n => ({...n, cat: null}))],
     counts: {catMarkets: cats.length, listedMarkets: named.length},
-    howToList: {holders: 'A JazzCat holder opens the Cat\'s market by signing a fee (GET /cat/N/market?fee=20) and lists a named market free.',
-      everyoneElse: `Burn $JAZZ worth ${(Number(listing.listMicro) / 1e6).toFixed(2)} USDG at the live price to list a named market for ${listing.seasonDays} days (GET /router/list).`}};
+    howToList: {holders: 'A JazzCat holder opens the Cat\'s market by signing a fee (GET /cat/N/market?fee=20).',
+      ...(env.ROUTER_NAMED_MARKETS === 'on' ? {everyoneElse: `Burn $JAZZ worth ${(Number(listing.listMicro) / 1e6).toFixed(2)} USDG at the live price to list a named market for ${listing.seasonDays} days (GET /router/list).`} : {})}};
 }
 async function routerStats(env, ctx) {
   const rpc1 = (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]);
@@ -5052,7 +5053,7 @@ async function marketRoute(req, url, env, ctx) {
     try {
       if (what === 'models' && !order && req.method === 'GET') return noStore(json(await namedModels(name, deps)));
       if (what === 'media' && !order && req.method === 'POST') return noStore(json(await namedQuote(name, await req.json().catch(() => ({})), deps)));
-      if (what === 'media' && order && req.method === 'POST') return noStore(json((await namedOrder(name, order, await req.json().catch(() => ({})), deps)).body));
+      if (what === 'media' && order && req.method === 'POST') { try { return noStore(json((await namedOrder(name, order, await req.json().catch(() => ({})), deps)).body)); } catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } }
       if (what === 'media' && order && req.method === 'GET') return noStore(json(await namedStatus(name, order, deps)));
     } catch (e) { return plainError(e); }
     return plainError(Object.assign(Error('Not found.'), {status: 404}));
@@ -5074,7 +5075,10 @@ async function marketRoute(req, url, env, ctx) {
     // Model text is a follow-up (box/cat-market-chat): until a seller is funded the address answers this, never a payment.
     if (what === 'v1/chat/completions' && !order && req.method === 'POST') return v1Error(NO_TEXT());
     if (what === 'v1/media' && !order && req.method === 'POST') return noStore(json(await mediaQuote(cat, await req.json().catch(() => ({})), deps)));
-    if (what === 'v1/media' && order && req.method === 'POST') { const out = await mediaOrder(cat, order, await req.json().catch(() => ({})), deps); return out.response ? noStore(out.response) : paidOut(out); }
+    // A payment route never says "nothing was charged" for an error it can't place (Codex 009fcaa): payments may have
+    // settled before the bookkeeping failed, so the buyer is sent to the order, not told to pay again.
+    if (what === 'v1/media' && order && req.method === 'POST') { let out; try { out = await mediaOrder(cat, order, await req.json().catch(() => ({})), deps); }
+      catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } return out.response ? noStore(out.response) : paidOut(out); }
     if (what === 'v1/media' && order && req.method === 'GET') return noStore(json(await mediaStatus(cat, order, deps)));
   } catch (e) { return what.startsWith('v1/') ? v1Error(e) : plainError(e); }
   return plainError(Object.assign(Error('Not found.'), {status: 404}));

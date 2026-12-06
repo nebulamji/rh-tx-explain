@@ -2,7 +2,7 @@
 // same functions as the HTTP routes (cat-market.mjs, market-listings.mjs). The MCP can't carry an x402 payment, so "buy"
 // returns the exact HTTP request for a Cat's x402 orders; a named market's order (paid by transfers) completes here.
 import {catQuote, mediaQuote, feeText, setFee, mediaStatus} from './cat-market.mjs';
-import {listQuote, listMarket, listMessage, nameHolder, namedQuote, namedOrder, namedStatus} from './market-listings.mjs';
+import {listQuote, listMarket, listMessage, nameHolder, namedQuote, namedOrder, namedStatus, NOT_OPEN} from './market-listings.mjs';
 
 export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'s AI and compute market, or run your own',
   description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: images, video clips and voice at the maker\'s live price, and GPU hours through a Cat seated on the Compute Desk. ' +
@@ -10,7 +10,7 @@ export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'
     'action "quote": the price for one order (cat or market, kind, model; payer = your wallet to price at your $JAZZ tier). Add prompt and payer to get the exact price and the one payment to sign. ' +
     'action "buy": how to pay and receive the result (for a named market, send order, signature and feeTxs to finish here). ' +
     'action "set_fee": a holder opens or changes their Cat\'s market (fee in percent), or closes it; without a signature it returns the text to sign. ' +
-    'action "list": the live markets; or, with name, lister and fee, list a market of your own: burn $JAZZ worth 25 USDG at the live price for a 90-day season (burnTx), or list free as a JazzCat holder (cat).',
+    'action "list": the live markets.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: {type: 'string', enum: ['quote', 'buy', 'set_fee', 'list']},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'the JazzCat whose market (quote, buy, set_fee), or the Cat a holder lists with for free (list)'},
@@ -47,6 +47,7 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
   }
   if (a.action === 'set_fee') {
     if (a.market) {
+      if (!deps.namedOn) throw NOT_OPEN();
       if (!a.signature) return {sign: listMessage({name: String(a.market).toLowerCase(), lister: String(a.lister || ''), feeBps: Math.round(Number(a.fee) * 100), at: a.at || Math.floor(deps.clock() / 1000)}),
         post: 'set_fee again with market, lister, fee, at and signature'};
       return listMarket({name: a.market, lister: a.lister, fee: a.fee, at: a.at, signature: a.signature}, deps);
@@ -56,7 +57,8 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
   }
   if (a.action === 'list') {
     // No name: the board and the listing price (no wallet-specific transaction on a read; Codex a89e838).
-    if (!a.name) return {...(board ? await board() : {}), list: await listQuote(deps)};
+    if (!a.name) return {...(board ? await board() : {}), ...(deps.namedOn ? {list: await listQuote(deps)} : {})};
+    if (!deps.namedOn) throw NOT_OPEN();
     if (!a.signature) {
       const at = Math.floor(deps.clock() / 1000), feeBps = Math.round(Number(a.fee) * 100), name = String(a.name).toLowerCase();
       if (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(name)) throw fail('name is 3 to 32 characters: a-z, 0-9 and dashes.');

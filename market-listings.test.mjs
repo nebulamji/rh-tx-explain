@@ -59,7 +59,7 @@ function world(t, {receipts = {}, blockAt = NOW - 60, owners = {}, relay = 201} 
     throw new TypeError('offline ' + url);
   };
   const deps = {db: d1(raw), rpc, fetcher, clock: () => NOW * 1000, listConfig: listConfig({ROUTER_LIST_USDG: '25', ROUTER_SEASON_DAYS: '90'}), config: marketConfig({}),
-    signedBy: (a, m, s) => signedBy('rh', a, m, s), ownerOf: async cat => owners[cat] || '0x' + '99'.repeat(20), tierOf: async () => ({level: 0}), isKey: async () => true};
+    signedBy: (a, m, s) => signedBy('rh', a, m, s), ownerOf: async cat => owners[cat] || '0x' + '99'.repeat(20), tierOf: async () => ({level: 0}), isKey: async () => true, namedOn: true};
   return {raw, deps, relayed};
 }
 async function signedList(w, fields, by = LISTER) {
@@ -239,4 +239,22 @@ test('the MCP list flow: a burn step only for a valid, free (or own) name; a hel
   assert.ok(own.sign && /fee change only/.test(own.sign), 'the lister\'s own name: a fee change, no burn');
   const read = await catMarket({action: 'list', lister: OTHER.address}, w.deps);
   assert.equal(read.list.step, undefined, 'a read never carries a wallet-specific transaction');
+});
+
+test('markets of your own are dark until ROUTER_NAMED_MARKETS is on: no listing, burn, quote or order is taken', async t => {
+  const w = world(t, {receipts: {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}}});
+  const off = {...w.deps, namedOn: false};
+  await assert.rejects(listQuote(off), e => e.status === 503 && e.code === 'not_open');
+  await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), off), e => e.code === 'not_open');
+  await assert.rejects(namedQuote('gpu-bar', {kind: 'image', prompt: 'x', payer: BUYER.address}, off), e => e.code === 'not_open');
+  assert.deepEqual(await listingRows(off), []);
+  await assert.rejects(catMarket({action: 'list', name: 'gpu-bar', lister: LISTER.address, fee: 10}, off), e => e.code === 'not_open');
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM sqlite_master WHERE name=?').get('njc_receipt_claims').n + w.raw.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='njc_burn_claims'").get().n, 0, 'nothing was claimed or created');
+});
+
+test('an unreadable burn block time is a retry with the same burn, never "too old"', async t => {
+  const w = world(t, {receipts: {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}}});
+  const blind = {...w.deps, rpc: async (m, p) => m === 'eth_getBlockByNumber' ? null : w.deps.rpc(m, p)};
+  await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), blind), e => e.status === 503 && /same burnTx again/.test(e.message));
+  assert.equal((await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps)).via, 'burn', 'the same burn lists once the time reads');
 });

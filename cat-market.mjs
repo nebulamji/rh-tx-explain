@@ -23,6 +23,9 @@ export const FEE_BPS_MIN = 100, FEE_BPS_MAX = 10_000;            // a holder's f
 export const FEE_MIN_MICRO = 1_000n;                             // and at least 0.001 USDG an order, before the tier cut
 export const SIGN_WINDOW_S = 900, PAYER_QUOTES = 10, CITY_QUOTES = 300; // unpaid media quotes in 10 minutes
 export const STALE_CLAIM_S = 180; // a payment claim older than this, still open, is a request that stopped mid-way
+// The maker serves an output's file for 24 hours. A fee still due after 20 hours lapses (Codex 009fcaa): it is never
+// collected for a file the buyer could no longer fetch.
+export const FEE_DUE_WINDOW_S = 20 * 3600;
 // What the 90/10 applies to on each lane (laptop 12-06: the quote and /routers say it exactly).
 export const SPLIT = Object.freeze({
   direct: {lane: 'direct', appliesTo: 'the fee only', catWallet: '90% of the fee', jazzBurnAuction: '10% of the fee', source: 'the cost goes from your wallet to the source'},
@@ -48,7 +51,7 @@ export function marketConfig(env = {}) {
 export const FEES_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_fees(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, fee_bps INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const ORDERS_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_orders(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, market TEXT NOT NULL, kind TEXT NOT NULL, lane TEXT NOT NULL, ' +
   'payer TEXT, model TEXT, source TEXT, cost_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, price_micro INTEGER NOT NULL, tier INTEGER NOT NULL, ' +
-  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
+  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
 const ORDERS_INDEX = ['CREATE INDEX IF NOT EXISTS njc_cat_market_orders_day ON njc_cat_market_orders(day, lane, status)',
   'CREATE INDEX IF NOT EXISTS njc_cat_market_orders_cat ON njc_cat_market_orders(cat, status)'];
 export async function marketTables(db) { for (const q of [FEES_SQL, ORDERS_SQL, ...ORDERS_INDEX]) await db.prepare(q).run(); }
@@ -213,7 +216,13 @@ export async function quotedOrder(market, orderId, signature, deps) {
   await marketTables(deps.db);
   const row = await deps.db.prepare('SELECT * FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
-  if (row.status === 'fee_due') return {row, q: null, feeDue: true};
+  if (row.status === 'fee_due') {
+    if (sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) {
+      await deps.db.prepare("UPDATE njc_cat_market_orders SET status='lapsed', done_at=? WHERE id=? AND status='fee_due'").bind(sec(deps.clock()), orderId).run();
+      throw fail('The maker no longer serves this output, so its fee is not collected. Nothing more will be charged.', 410);
+    }
+    return {row, q: null, feeDue: true};
+  }
   if (row.status !== 'quoted') return {done: await orderStatus(market, orderId, deps)};
   const q = JSON.parse(row.quote), now = sec(deps.clock());
   if (now > Number(q.auth.validBefore) - RELAY_MARGIN_S) {
@@ -245,7 +254,7 @@ export async function relayMedia(row, q, signature, deps, claim) {
       .bind(supplyTx, `the source answered ${res?.status ?? 'nothing'} without an output`, done, row.id, claim).run();
     throw fail(`The media source didn't confirm the order (${res?.status ?? 'no answer'}). The fee was not charged. Your own payment to the source may still have settled: read this order (GET /…/v1/media/${row.id}) before ordering again.`, 502);
   }
-  await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, row.id, claim).run();
+  await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, made_at=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, done, row.id, claim).run();
   return {output, supplyTx};
 }
 export const claimToken = () => 'c_' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -292,7 +301,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
 // authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.
 export async function orderStatus(market, orderId, deps) {
   await marketTables(deps.db);
-  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,nonce,claim_at,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
+  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,nonce,claim_at,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
   // A claim that never finished (the request stopped mid-way): without an output the source's answer is unknown and is
   // looked up below; with one, the fee's settlement is unknown, so it is checked by hand.
@@ -305,7 +314,9 @@ export async function orderStatus(market, orderId, deps) {
     const tx = await payTxByNonce(row.payer, row.nonce, calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)))).catch(() => null);
     if (tx) { await deps.db.prepare("UPDATE njc_cat_market_orders SET status='source_paid', supply_tx=? WHERE id=? AND status='unknown'").bind(tx, orderId).run(); row = {...row, status: 'source_paid', supply_tx: tx}; }
   }
+  if (row.status === 'fee_due' && sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) row = {...row, status: 'lapsed'};
   const notes = {fee_due: 'The source made this; the Cat\'s fee is still due. POST to this order again (no new signature needed) and pay the fee over x402 to get the output.',
+    lapsed: 'The maker no longer serves this output, so its fee is not collected. Nothing more will be charged.',
     unknown: 'The source did not confirm this order. If your payment to it settled, it shows here once it is found on chain.',
     source_paid: 'Your payment to the source settled but it returned no output; the source keeps it as credit for your wallet. The Cat\'s fee was not charged.',
     check: 'The fee\'s settlement could not be confirmed; nothing more will be charged for this order.'};

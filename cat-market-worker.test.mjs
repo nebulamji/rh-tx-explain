@@ -50,7 +50,7 @@ test('/routers and /router/stats answer 200; the board says what the 90/10 appli
   const one = board.markets.find(x => x.cat === 1);
   assert.ok(one, 'Cat #1 is on the board');
   assert.deepEqual(one.lanes.map(l => l.appliesTo), ['the fee only']);
-  assert.match(board.howToList.everyoneElse, /25.00 USDG/);
+  assert.equal(board.howToList.everyoneElse, undefined, 'markets of your own are dark');
   const s = await get('/router/stats');
   assert.equal(s.status, 200);
   const stats = await s.json();
@@ -58,8 +58,9 @@ test('/routers and /router/stats answer 200; the board says what the 90/10 appli
   assert.equal(stats.usdgGross, '0.000000');
   assert.match(stats.scope, /GPU bookings through a Cat are counted by the Compute Desk/);
   assert.equal(stats.jazzBurnedByBurnAuction, '1,125,431');
-  const list = await (await get('/router/list')).json();
-  assert.equal(list.price.usdg, '25.000000');
+  const list = await get('/router/list');
+  assert.equal(list.status, 503);
+  assert.equal((await list.json()).error, 'Markets of your own are not open yet: nothing was listed, burned or charged.');
 });
 
 test('the MCP lists cat_market, and find_tool puts it first for plain asks', async () => {

@@ -263,3 +263,15 @@ test('a quote is bound to the holder it was quoted under; unpaid quotes are capp
   await mediaQuote(1, {kind: 'image', prompt: 'later', payer: RICH.address}, {...w.deps, clock: () => (NOW + 700) * 1000});
   assert.equal(w.raw.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE status='expired' AND quote IS NULL").get().n, 10);
 });
+
+test('a fee still due after the maker\'s file window lapses: never collected for a file the buyer can no longer fetch', async t => {
+  const w = world(t, {settle: 'refuse'});
+  const q = await quoteOf(w);
+  await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal((await mediaStatus(1, q.order, w.deps)).status, 'fee_due');
+  w.mode.settle = 'ok';
+  const late = {...w.deps, paying: true, clock: () => (NOW + 20 * 3600 + 1) * 1000};
+  await assert.rejects(mediaOrder(1, q.order, {}, late), e => e.status === 410);
+  assert.equal(w.charges.filter(c => c.settled).length, 0, 'no fee was collected');
+  assert.equal((await mediaStatus(1, q.order, late)).status, 'lapsed');
+});

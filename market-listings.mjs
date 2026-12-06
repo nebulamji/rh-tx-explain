@@ -49,7 +49,12 @@ export const listMessage = ({name, lister, feeBps, burnTx, cat, at}) => ['New Ja
   `Lister: ${lower(lister)}`, cat != null ? `By: JazzCat #${cat}, held by this wallet` : burnTx ? `By: $JAZZ burned in ${lower(burnTx)}` : 'By: fee change only', `At: ${at}`].join('\n');
 
 // What listing costs right now, and the one transaction to send: JAZZ.burn from the lister's own wallet.
+// Markets of your own open with ROUTER_NAMED_MARKETS = on (Codex 009fcaa: their orders need a review round of their own).
+// Until then nothing here takes a burn, a listing or an order, so nobody burns $JAZZ for a market that can't sell yet.
+export const NOT_OPEN = () => fail('Markets of your own are not open yet: nothing was listed, burned or charged.', 503, {code: 'not_open'});
+const open = deps => { if (!deps.namedOn) throw NOT_OPEN(); };
 export async function listQuote(deps, {lister} = {}) {
+  open(deps);
   const cfg = deps.listConfig || LIST_DEFAULTS;
   let priced = null; try { priced = jazzForFee(cfg.listMicro, await jazzTrades(deps.rpc)); } catch {}
   return {schema: 'njc-router-listing/v1', price: {usdg: usdg(cfg.listMicro), seasonDays: cfg.seasonDays, ...(priced ? {jazz: jazz(priced.wei), wei: priced.wei.toString()} : {})},
@@ -71,7 +76,9 @@ export async function checkBurn(burnTx, lister, deps) {
   if (burned <= 0n) throw fail(`No $JAZZ (${JAZZ}) was burned from ${lower(lister)} in that transaction. Burn $JAZZ itself, from the listing wallet.`);
   const block = await deps.rpc('eth_getBlockByNumber', [rc.blockNumber, false]).catch(() => null);
   const t = block?.timestamp ? Number(BigInt(block.timestamp)) : NaN;
-  if (!Number.isFinite(t) || sec(deps.clock()) - t > BURN_FRESH_S) throw fail('That burn is more than a day old. List with a burn from the last 24 hours.');
+  // Only a block time read from chain can make a burn stale (Codex 009fcaa); an unread one is a retry with the same burn.
+  if (!Number.isFinite(t)) throw fail('The burn\'s time could not be read just now. Send the same burnTx again in a moment; don\'t burn again.', 503);
+  if (sec(deps.clock()) - t > BURN_FRESH_S) throw fail('That burn is more than a day old. List with a burn from the last 24 hours.');
   const cfg = deps.listConfig || LIST_DEFAULTS;
   let need; try { need = jazzForFee(cfg.listMicro, await jazzTrades(deps.rpc)).wei * 10_000n / JAZZ_BUFFER_BPS; }
   catch { throw fail('No recent $JAZZ trade to price the listing from right now; send it again in a minute.', 503); }
@@ -80,6 +87,7 @@ export async function checkBurn(burnTx, lister, deps) {
 }
 
 export async function listMarket(a = {}, deps) {
+  open(deps);
   const name = String(a.name || '').toLowerCase();
   if (!NAME.test(name)) throw fail('name is 3 to 32 characters: a-z, 0-9 and dashes.');
   if (!ADDR.test(String(a.lister || ''))) throw fail('lister is the 0x wallet that lists (and is paid 90% of each fee).');
@@ -164,6 +172,7 @@ export async function listingOf(name, deps) {
 }
 // Gross is what buyers paid in fees; the lister gets 90% of it and JazzFeeFlow 10% (rounded up), as the two transfers send it.
 export async function listingRows(deps) {
+  if (!deps.namedOn) return [];
   await listingTables(deps.db);
   const now = sec(deps.clock());
   const rows = (await deps.db.prepare('SELECT * FROM njc_router_listings WHERE paid_until>? OR free_until>? ORDER BY at DESC LIMIT 100').bind(now, now).all()).results || [];
@@ -189,6 +198,7 @@ export async function listingTotals(db) {
 const transfer = (from, to, amount) => ({chainId: 4663, from, to: USDG, value: '0', data: '0xa9059cbb' + lower(to).slice(2).padStart(64, '0') + word(amount)});
 export const shares = feeMicro => { const city = ceilDiv(BigInt(feeMicro) * CITY_SHARE_BPS, 10_000n); return {city, lister: BigInt(feeMicro) - city}; };
 export async function namedQuote(name, a, deps) {
+  open(deps);
   const l = await listingOf(name, deps);
   if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, Number(l.fee_bps), tier.level), sh = shares(f.feeMicro);
@@ -203,6 +213,7 @@ export async function namedQuote(name, a, deps) {
       'The City checks the fee on chain before the order goes to the source; if the source then refuses it, the same fee transactions pay for a new quote within 30 minutes.'};
 }
 export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) {
+  open(deps);
   const market = 'name:' + lower(name), got = await quotedOrder(market, orderId, signature, deps);
   if (got.done) return {body: got.done};
   // The quote is honored while it is valid (quotedOrder checks its expiry), paid to the lister it named (Codex a89e838):
@@ -238,6 +249,7 @@ export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) 
 }
 export const namedStatus = (name, orderId, deps) => orderStatus('name:' + lower(name), orderId, deps);
 export async function namedModels(name, deps) {
+  open(deps);
   const l = await listingOf(name, deps);
   if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
   return {object: 'list', data: await mediaCatalog(deps), njc: {schema: SCHEMA, market: l.name, feePct: Number(l.fee_bps) / 100, kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}]}};
