@@ -5,9 +5,9 @@
 // GET /v1/proof?name=@gz             → the exact amount to send to yourself
 // GET /v1/proof?name=@gz&tx=0x…      → checks the transaction (a self-send of exactly that amount, recent, confirmed) and
 //                                      reads what that wallet holds now: JazzCats and $JAZZ. Reads only; moves nothing.
-export const PROOF_BASE_WEI = 10n ** 14n;        // 0.0001 ETH
+export const PROOF_BASE_WEI = 10n ** 13n;        // 0.00001 ETH: holders with little ETH can still do it
 export const PROOF_STEP_WEI = 10n ** 9n;         // codes step in 1 gwei, so wallets show them in full
-export const PROOF_CODES = 1_000_000n;           // up to 0.0001 + 0.001 ETH
+export const PROOF_CODES = 100_000n;             // 0.00001 to 0.00011 ETH
 export const PROOF_MAX_AGE_S = 7 * 86400;
 const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
