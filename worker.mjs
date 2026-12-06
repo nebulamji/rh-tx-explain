@@ -4999,7 +4999,7 @@ function marketDeps(env, ctx, extra = {}) {
     isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
     ownerOf: async cat => { const r = await rpc1('eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(cat).toString(16).padStart(64, '0')}, 'latest']);
       if (!/^0x[0-9a-fA-F]{64}$/.test(String(r || ''))) throw Error('ownerOf unreadable'); return '0x' + r.slice(26).toLowerCase(); },
-    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: env.ROUTER_NAMED_MARKETS === 'on', ...extra};
+    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: env.ROUTER_NAMED_MARKETS === 'on', privacyOf: cat => privacyOf(env.QDB, cat), ...extra};
 }
 const BOUND_PAYER = 'Pay in USDG on Robinhood Chain from the wallet this price was quoted for (X-PAYER), the exact amount, to the payee in this request.';
 const marketCharge = (req, url, env) => ({micro, payTo, description, exactPayer}, work) =>

@@ -12,6 +12,7 @@ import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TY
   CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce} from './texel.mjs';
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
 import {checksum} from './vendor/jazzcat/keccak.js';
+import {vault, redact} from './cat-privacy.mjs';
 
 export const SCHEMA = 'njc-cat-market/v1';
 export const KINDS = Object.freeze(['image', 'video', 'voice', 'gpu']);
@@ -198,9 +199,16 @@ export async function mediaQuote(cat, a, deps) {
   cat = catOf(cat);
   const fee = await feeOf(cat, deps);
   if (!fee) throw fail(`JazzCat #${cat}'s market is closed: its holder hasn't set a fee. Nothing was quoted.`, 404, {code: 'market_closed'});
+  // A Cat in privacy mode keeps its privacy terms here too (Codex c9a9b50): the prompt is redacted the way its tool calls
+  // are (a key or recovery phrase is refused; emails, phones and API keys are replaced) before it reaches the maker or
+  // is stored. A setting that can't be read sends nothing.
+  if (typeof deps.privacyOf !== 'function') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
+  const priv = await deps.privacyOf(cat).catch(() => null);
+  if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
+  if (priv.on) a = {...a, prompt: redact(String(a.prompt ?? ''), vault(), 'the prompt')};
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
   const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint});
-  return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted',
+  return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted', ...(priv.on ? {privacy: 'on: the prompt was redacted before it went to the maker', prompt: mt.body.prompt} : {}),
     price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: fee.feeBps / 100},
     tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100, by: tier.by},
     payTo: payeeOf(cat), split: SPLIT.direct, sign: signView(mt.payer, mt.t.amount, mt.auth),

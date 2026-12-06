@@ -8,7 +8,7 @@ export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'
   description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: images, video clips and voice at the maker\'s live price, and GPU hours through a Cat seated on the Compute Desk. ' +
     'The Cat adds its holder\'s fee; a JazzCat or $JAZZ from 100,000 up cuts that fee, never the cost. ' +
     'action "quote": the price for one order (cat or market, kind, model; payer = your wallet to price at your $JAZZ tier). Add prompt and payer to get the exact price and the one payment to sign. ' +
-    'action "buy": how to pay and receive the result (for a named market, send order, signature and feeTxs to finish here). ' +
+    'action "buy": how to pay and receive the result. ' +
     'action "set_fee": a holder opens or changes their Cat\'s market (fee in percent), or closes it; without a signature it returns the text to sign. ' +
     'action "list": the live markets.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
@@ -37,8 +37,15 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
     if (a.market && a.order) return a.signature ? (await namedOrder(a.market, a.order, a, deps)).body : namedStatus(a.market, a.order, deps);
     if (a.cat == null) throw fail('buy needs cat (or market).');
     if (a.order && !a.signature) return mediaStatus(a.cat, a.order, deps);
-    if (a.order) return {schema: 'njc-cat-market/v1', cat: a.cat, order: a.order, pay: 'x402 (USDG on Robinhood Chain) on this request: the first POST answers 402 with the exact fee and payee; pay it and POST again.',
-      request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media/${a.order}`, body: {signature: a.signature}}};
+    if (a.order) {
+      // Built from the order's own fee (Codex c9a9b50): with no fee, the first POST is the purchase itself, not a price check.
+      const st = await mediaStatus(a.cat, a.order, deps);
+      const free = st.fee === '0.000000';
+      return {schema: 'njc-cat-market/v1', cat: a.cat, order: a.order, fee: st.fee,
+        pay: free ? 'This order has no fee at your tier. The POST below is the purchase: it sends your signed payment to the maker at once, and the answer carries the output.'
+          : 'x402 (USDG on Robinhood Chain) on this request: the first POST answers 402 with the exact fee and the Cat\'s payee; pay it and POST again. Your signed payment to the maker is sent only with the paid POST.',
+        request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media/${a.order}`, body: {signature: a.signature}}};
+    }
     const kind = a.kind || 'image';
     if (kind === 'gpu') return catQuote(a.cat, {kind: 'gpu'}, deps);
     if (kind === 'chat') throw Object.assign(Error('No live source sells model text through New Jazz City yet.'), {status: 503});

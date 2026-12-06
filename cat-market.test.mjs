@@ -35,16 +35,17 @@ const required = amount => btoa(JSON.stringify({x402Version: 2, resource: {url: 
   accepts: [{scheme: 'exact', network: 'eip155:4663', amount, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', payTo: CREDITS, maxTimeoutSeconds: 120, extra: {name: 'Global Dollar', version: '1'}}]}));
 
 // One world per test: the City's D1, AntSeed's market, Texel, the box's gateway, and an x402 that settles after work.
-function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null, made = 'ready'} = {}) {
+function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null, made = 'ready', privacy = []} = {}) {
   _resetTexel();
   const raw = new DatabaseSync(':memory:'); t.after(() => raw.close());
-  const db = d1(raw), relayed = [], charges = [];
+  const db = d1(raw), relayed = [], charges = [], asked = [];
   const fetcher = async (url, init = {}) => {
     url = String(url);
     if (url === 'https://texel.run/api/v1/models') return Response.json({data: MODELS});
     if (url.startsWith('https://texel.run/api/v1/outputs/') && !init.method) return Response.json({id: url.split('/').pop(), status: made.status ?? made});
     if (url === 'https://texel.run/api/v1/outputs' && init.method === 'POST') {
       const pay = init.headers['PAYMENT-SIGNATURE'];
+      asked.push(JSON.parse(init.body));
       if (!pay) return new Response('{}', {status: 402, headers: {'payment-required': required('18900')}});
       relayed.push(JSON.parse(atob(pay)));
       if (relay !== 201) return new Response('{}', {status: relay});
@@ -68,9 +69,9 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000', ...cfg}),
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0}),
-    isKey: async () => true, charge, seatFor: async cat => seated[cat] || null,
+    isKey: async () => true, charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}),
     rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
-  return {raw, db, deps, relayed, charges, mode, made};
+  return {raw, db, deps, relayed, charges, mode, made, asked};
 }
 const secretsOf = () => [HOUSE.address, HOLDER.address, FP, FP2];
 const noHolderData = (obj, what) => { const t = JSON.stringify(obj).toLowerCase(); for (const x of secretsOf()) assert.ok(!t.includes(x.toLowerCase()), `${what} shows holder data: ${x}`); };
@@ -310,4 +311,35 @@ test('a fee that is due is collected only for an output the maker finished: stil
   await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 410);
   assert.equal(w.charges.filter(c => c.settled).length, 0);
   assert.equal((await mediaStatus(1, q.order, w.deps)).status, 'render_failed');
+});
+
+test('a Cat in privacy mode: the buyer\'s prompt is redacted before it reaches the maker or storage; a key is refused; an unreadable setting sends nothing', async t => {
+  const w = world(t, {privacy: [1]});
+  const q = await quoteOf(w, {prompt: 'a cat poster for jazz@example.com'});
+  assert.equal(q.prompt, 'a cat poster for [EMAIL_1]');
+  assert.equal(w.asked[0].prompt, 'a cat poster for [EMAIL_1]', 'the maker never saw the address');
+  assert.ok(!w.raw.prepare('SELECT quote FROM njc_cat_market_orders').get().quote.includes('example.com'), 'nor was it stored');
+  await assert.rejects(quoteOf(w, {prompt: 'private key: 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'}), e => e.status === 400 && /private key/.test(e.message));
+  await assert.rejects(quoteOf(w, {prompt: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'}), e => e.status === 400);
+  assert.equal(w.asked.length, 1, 'a prompt with a key never leaves the City');
+  const blind = world(t);
+  await assert.rejects(quoteOf(blind, {}).then(() => mediaQuote(1, {kind: 'image', prompt: 'x', payer: BUYER.address}, {...blind.deps, privacyOf: async () => { throw Error('D1 down'); }})), e => e.status === 503);
+  assert.equal(blind.asked.length, 1, 'only the first (readable) quote reached the maker');
+  const off = world(t);
+  const q2 = await quoteOf(off, {prompt: 'a cat poster for jazz@example.com'});
+  assert.equal(q2.prompt, undefined, 'privacy off: the prompt goes as written');
+  assert.equal(off.asked[0].prompt, 'a cat poster for jazz@example.com');
+});
+
+test('the MCP buy instructions follow the order\'s own fee: with no fee, the POST is the purchase, not a price check', async t => {
+  const {catMarket} = await import('./cat-market-tool.mjs');
+  const top = world(t, {tiers: {[BUYER.address]: 4}});
+  const q = await quoteOf(top);
+  const free = await catMarket({action: 'buy', cat: 1, order: q.order, signature: BUYER.signAuth(q.sign.typedData.message)}, top.deps);
+  assert.equal(free.fee, '0.000000');
+  assert.match(free.pay, /is the purchase/);
+  const w = world(t);
+  const q2 = await quoteOf(w);
+  const paid = await catMarket({action: 'buy', cat: 1, order: q2.order, signature: BUYER.signAuth(q2.sign.typedData.message)}, w.deps);
+  assert.match(paid.pay, /answers 402/);
 });
