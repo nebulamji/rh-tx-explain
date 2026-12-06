@@ -10,8 +10,9 @@
 import {jazzForFee, jazzTrades, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {moved} from './compute-job.mjs';
 import {SCHEMA, SPLIT, TIER_KEEP_BPS, MEDIA, feeBpsOf, feeFor, tierFor, mediaTerms, saveMediaOrder, signView, quotedOrder, relayMedia, orderStatus,
-  marketTables, mediaCatalog, usdg} from './cat-market.mjs';
+  marketTables, mediaCatalog, usdg, claimToken} from './cat-market.mjs';
 import {PLAN_S, RELAY_MARGIN_S} from './texel.mjs';
+import {BURN_CLAIMS_SQL, burnTakenBefore} from './burn-claims.mjs';
 
 export const LIST_DEFAULTS = Object.freeze({listMicro: 25_000_000n, seasonDays: 90});
 export const BURN_FRESH_S = 86_400, FEE_TX_FRESH_S = 1_800, SIGN_WINDOW_S = 900, CITY_SHARE_BPS = 1_000n;
@@ -30,11 +31,18 @@ export function listConfig(env = {}) {
     seasonDays: Number.isInteger(days) && days >= 1 && days <= 366 ? days : LIST_DEFAULTS.seasonDays};
 }
 
+// A listing's time is two clocks (Codex b7479b4): paid_until, which only burns extend (MAX(paid_until, now) + a season, in
+// SQL, so two renewals at once each add a season), and free_until, the holder exemption, which a listing by a JazzCat
+// holder sets to now + a season (a replayed request never stacks seasons) and which counts only while the lister still
+// holds that Cat. The burn and the extension are written in one D1 batch (one transaction).
 export const LISTINGS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_listings(name TEXT PRIMARY KEY, lister TEXT NOT NULL, fee_bps INTEGER NOT NULL, cat INTEGER, ' +
-  'via TEXT NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL, burned_wei TEXT NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
-export const BURNS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_listing_burns(burn_tx TEXT PRIMARY KEY, name TEXT NOT NULL, lister TEXT NOT NULL, wei TEXT NOT NULL, usdg_micro INTEGER NOT NULL, at INTEGER NOT NULL)';
+  'paid_until INTEGER NOT NULL, free_until INTEGER NOT NULL, starts INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const FEE_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_fee_claims(tx TEXT PRIMARY KEY, order_id TEXT NOT NULL, at INTEGER NOT NULL)';
-export async function listingTables(db) { await marketTables(db); for (const q of [LISTINGS_SQL, BURNS_SQL, FEE_CLAIMS_SQL]) await db.prepare(q).run(); }
+export async function listingTables(db) { await marketTables(db); for (const q of [LISTINGS_SQL, FEE_CLAIMS_SQL, BURN_CLAIMS_SQL]) await db.prepare(q).run(); }
+// D1 runs a batch as one transaction; a binding without batch (tests) runs the statements in order.
+const batch = async (db, stmts) => typeof db.batch === 'function' ? db.batch(stmts) : (async () => { const out = []; for (const st of stmts) out.push(await st.run()); return out; })();
+// Held by someone else: listed (paid or free) by another wallet until later than now.
+const HELD_BY_OTHER = 'EXISTS (SELECT 1 FROM njc_router_listings WHERE name=? AND lister<>? AND (paid_until>? OR free_until>?))';
 
 export const listMessage = ({name, lister, feeBps, burnTx, cat, at}) => ['New Jazz City: list my market', `Market: ${name}`,
   `Fee: ${(feeBps / 100).toFixed(2)}% over the live cost of each order`, `Paid to: ${lower(lister)} (90% of each fee) and JazzFeeFlow ${JAZZ_FEE_FLOW} (10%)`,
@@ -79,72 +87,94 @@ export async function listMarket(a = {}, deps) {
   const cat = a.cat != null ? Number(a.cat) : null;
   if (cat != null && !(Number.isInteger(cat) && cat >= 1 && cat <= 5678)) throw fail('cat is a JazzCat number, 1 to 5678.');
   const burnTx = cat == null && a.burnTx ? lower(a.burnTx) : null;
-  if (!(await deps.signedBy(lister, listMessage({name, lister, feeBps, burnTx, cat, at}), a.signature))) throw fail('Sign the listing text (listing_text) with the lister wallet.', 401);
+  if (!(await deps.signedBy(lister, listMessage({name, lister, feeBps, burnTx, cat, at}), a.signature))) throw fail('Sign the listing text with the lister wallet.', 401);
   await listingTables(deps.db);
-  const now = sec(deps.clock()), cfg = deps.listConfig || LIST_DEFAULTS, season = cfg.seasonDays * 86_400;
-  const cur = await deps.db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(name).first();
-  const active = cur && Number(cur.ends) > now;
-  if (active && cur.lister !== lister) throw fail(`The market name ${name} is listed by another wallet until ${new Date(Number(cur.ends) * 1000).toISOString()}.`, 409);
+  const now = sec(deps.clock()), cfg = deps.listConfig || LIST_DEFAULTS, season = cfg.seasonDays * 86_400, db = deps.db, sig = String(a.signature);
+  const row = () => db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(name).first();
+  const taken = r => r && r.lister !== lister && (Number(r.paid_until) > now || Number(r.free_until) > now);
+  const out = r => ({schema: 'njc-router-listing/v1', name, lister, feePct: Number(r.fee_bps) / 100, ...(r.cat != null ? {cat: Number(r.cat)} : {}),
+    paidUntil: Number(r.paid_until) ? new Date(Number(r.paid_until) * 1000).toISOString() : null, freeUntil: Number(r.free_until) ? new Date(Number(r.free_until) * 1000).toISOString() : null,
+    address: `/market/${name}/v1`, split: splitNamed(), note: `Buyers pay the media maker from their own wallet and your fee as two transfers: 90% to you, 10% to the $JAZZ burn auction.`});
   if (cat == null && !burnTx) {
-    if (!active) throw fail('To list, burn $JAZZ (burnTx) or name a JazzCat this wallet holds (cat).', 402);
-    await deps.db.prepare('UPDATE njc_router_listings SET fee_bps=?, signature=?, at=? WHERE name=? AND lister=?').bind(feeBps, String(a.signature), now, name, lister).run();
-    return {schema: 'njc-router-listing/v1', name, feePct: feeBps / 100, ends: new Date(Number(cur.ends) * 1000).toISOString(), changed: 'fee'};
+    // A fee change: only for the wallet that holds the listing now, applied in signed order.
+    const r = await db.prepare(`UPDATE njc_router_listings SET fee_bps=?, signature=?, at=? WHERE name=? AND lister=? AND at<=? AND (paid_until>? OR free_until>?)`)
+      .bind(feeBps, sig, at, name, lister, at, now, now).run();
+    if (!r?.meta?.changes) {
+      const cur = await row();
+      if (cur && cur.lister === lister && (Number(cur.paid_until) > now || Number(cur.free_until) > now)) return {...out(cur), changed: 'nothing', note: 'A newer signed change is already in place.'};
+      throw fail('To list, burn $JAZZ (burnTx) or name a JazzCat this wallet holds (cat).', 402);
+    }
+    return {...out(await row()), changed: 'fee'};
   }
-  let via, wei = 0n;
   if (cat != null) {
     const owner = lower(await deps.ownerOf(cat).catch(() => ''));
     if (!ADDR.test(owner)) throw fail(`JazzCat #${cat}'s holder could not be read just now; try again.`, 503);
     if (owner !== lister) throw fail(`JazzCat #${cat} isn't held by ${lister}, so this listing isn't free. Burn $JAZZ to list (burnTx).`, 403);
-    via = 'cat';
-  } else {
-    const b = await checkBurn(burnTx, lister, deps);
-    wei = b.wei; via = 'burn';
-    // One burn lists once: the burn is claimed before the listing is written, and given back if the listing isn't.
-    const claimed = await deps.db.prepare('INSERT OR IGNORE INTO njc_router_listing_burns(burn_tx,name,lister,wei,usdg_micro,at) VALUES (?,?,?,?,?,?)')
-      .bind(burnTx, name, lister, wei.toString(), Number(cfg.listMicro), now).run();
-    if (!claimed?.meta?.changes) throw fail('That burn already paid for a listing.', 409);
+    const r = await db.prepare(`INSERT INTO njc_router_listings(name,lister,fee_bps,cat,paid_until,free_until,starts,signature,at)
+      SELECT ?,?,?,?,0,?,?,?,? WHERE NOT ${HELD_BY_OTHER}
+      ON CONFLICT(name) DO UPDATE SET
+        paid_until = CASE WHEN njc_router_listings.lister = excluded.lister THEN njc_router_listings.paid_until ELSE 0 END,
+        starts = CASE WHEN njc_router_listings.lister = excluded.lister THEN njc_router_listings.starts ELSE excluded.starts END,
+        lister = excluded.lister, cat = excluded.cat, free_until = excluded.free_until, fee_bps = excluded.fee_bps, signature = excluded.signature, at = excluded.at
+      WHERE njc_router_listings.lister <> excluded.lister OR excluded.at >= njc_router_listings.at`)
+      .bind(name, lister, feeBps, cat, now + season, now, sig, at, name, lister, now, now).run();
+    const cur = await row();
+    if (!r?.meta?.changes && taken(cur)) throw fail(`The market name ${name} is listed by another wallet.`, 409);
+    return {...out(cur), via: 'cat'};
   }
-  const starts = active ? Number(cur.starts) : now, ends = (active ? Number(cur.ends) : now) + season;
-  const total = ((active ? BigInt(cur.burned_wei || '0') : 0n) + wei).toString();
+  const b = await checkBurn(burnTx, lister, deps), use = 'listing:' + name;
+  // One transaction: the burn is claimed across the City (burn-claims.mjs) only while the name isn't held by another
+  // wallet, and the listing is extended only if that claim went in.
+  if (await burnTakenBefore(db, burnTx)) throw fail('That burn already paid for something else in the City.', 409);
   try {
-    await deps.db.prepare(`INSERT INTO njc_router_listings(name,lister,fee_bps,cat,via,starts,ends,burned_wei,signature,at) VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET lister=excluded.lister, fee_bps=excluded.fee_bps, cat=excluded.cat, via=excluded.via, starts=excluded.starts, ends=excluded.ends,
-        burned_wei=excluded.burned_wei, signature=excluded.signature, at=excluded.at WHERE njc_router_listings.lister=excluded.lister OR njc_router_listings.ends<=?`)
-      .bind(name, lister, feeBps, cat, via, starts, ends, total, String(a.signature), now, now).run();
-    const back = await deps.db.prepare('SELECT lister, ends FROM njc_router_listings WHERE name=?').bind(name).first();
-    if (back?.lister !== lister || Number(back.ends) !== ends) throw fail(`The market name ${name} was just listed by another wallet.`, 409);
+    await batch(db, [
+      db.prepare(`INSERT INTO njc_burn_claims(tx,use,who,wei,usdg_micro,at) SELECT ?,?,?,?,?,? WHERE NOT ${HELD_BY_OTHER}`)
+        .bind(burnTx, use, lister, b.wei.toString(), Number(cfg.listMicro), now, name, lister, now, now),
+      db.prepare(`INSERT INTO njc_router_listings(name,lister,fee_bps,cat,paid_until,free_until,starts,signature,at)
+        SELECT ?,?,?,NULL,?,0,?,?,? WHERE EXISTS (SELECT 1 FROM njc_burn_claims WHERE tx=? AND use=? AND at=?)
+        ON CONFLICT(name) DO UPDATE SET
+          paid_until = CASE WHEN njc_router_listings.lister = excluded.lister THEN MAX(njc_router_listings.paid_until, ?) + ? ELSE excluded.paid_until END,
+          free_until = CASE WHEN njc_router_listings.lister = excluded.lister THEN njc_router_listings.free_until ELSE 0 END,
+          cat = CASE WHEN njc_router_listings.lister = excluded.lister THEN njc_router_listings.cat ELSE NULL END,
+          starts = CASE WHEN njc_router_listings.lister = excluded.lister THEN njc_router_listings.starts ELSE excluded.starts END,
+          lister = excluded.lister, fee_bps = excluded.fee_bps, signature = excluded.signature, at = excluded.at`)
+        .bind(name, lister, feeBps, now + season, now, sig, at, burnTx, use, now, now, season)]);
   } catch (e) {
-    if (burnTx) await deps.db.prepare('DELETE FROM njc_router_listing_burns WHERE burn_tx=?').bind(burnTx).run().catch(() => null);
-    throw e.status ? e : fail('The listing could not be saved; the burn was not used. Send it again.', 503);
+    if (/UNIQUE|constraint/i.test(String(e?.message || e))) throw fail('That burn already paid for something else in the City.', 409);
+    throw fail('The listing could not be saved; the burn was not used. Send it again.', 503);
   }
-  return {schema: 'njc-router-listing/v1', name, lister, feePct: feeBps / 100, via, ...(via === 'burn' ? {burned: jazz(wei), burnTx} : {cat}),
-    starts: new Date(starts * 1000).toISOString(), ends: new Date(ends * 1000).toISOString(), address: `/market/${name}/v1`, split: splitNamed(),
-    note: `Listed for ${cfg.seasonDays} days. Buyers pay the source from their own wallet and your fee as two transfers: 90% to you, 10% to the $JAZZ burn auction.`};
+  const claimed = await db.prepare('SELECT use FROM njc_burn_claims WHERE tx=?').bind(burnTx).first();
+  if (claimed?.use !== use) throw fail(`The market name ${name} is listed by another wallet. The burn was not used.`, 409);
+  return {...out(await row()), via: 'burn', burned: jazz(b.wei), burnTx};
 }
 export const splitNamed = () => ({lane: 'direct', appliesTo: 'the fee only', lister: '90% of the fee, sent by the buyer to the lister', jazzBurnAuction: '10% of the fee, sent by the buyer to JazzFeeFlow', source: 'the cost goes from the buyer\'s wallet to the source'});
 
+const activeNow = async (r, now, deps) => Number(r.paid_until) > now || (Number(r.free_until) > now && r.cat != null && lower(await deps.ownerOf(Number(r.cat)).catch(() => '')) === r.lister);
 export async function listingOf(name, deps) {
   await listingTables(deps.db);
   const r = await deps.db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(lower(name)).first();
-  if (!r || Number(r.ends) <= sec(deps.clock())) return null;
-  if (r.via === 'cat') { const owner = lower(await deps.ownerOf(Number(r.cat)).catch(() => '')); if (owner !== r.lister) return null; }
-  return r;
+  return r && await activeNow(r, sec(deps.clock()), deps) ? r : null;
 }
+// Gross is what buyers paid in fees; the lister gets 90% of it and JazzFeeFlow 10% (rounded up), as the two transfers send it.
 export async function listingRows(deps) {
   await listingTables(deps.db);
   const now = sec(deps.clock());
-  const rows = (await deps.db.prepare('SELECT * FROM njc_router_listings WHERE ends>? ORDER BY at DESC LIMIT 100').bind(now).all()).results || [];
-  const stats = (await deps.db.prepare("SELECT market, COUNT(*) n, COALESCE(SUM(fee_micro),0) earned FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'name:%' GROUP BY market").all()).results || [];
+  const rows = (await deps.db.prepare('SELECT * FROM njc_router_listings WHERE paid_until>? OR free_until>? ORDER BY at DESC LIMIT 100').bind(now, now).all()).results || [];
+  const stats = (await deps.db.prepare("SELECT market, COUNT(*) n, COALESCE(SUM(fee_micro),0) gross, COALESCE(SUM((fee_micro + 9) / 10),0) city FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'name:%' GROUP BY market").all()).results || [];
+  const burns = (await deps.db.prepare("SELECT use, wei FROM njc_burn_claims WHERE use LIKE 'listing:%'").all()).results || [];
   const by = new Map(stats.map(s => [s.market, s]));
-  const live = await Promise.all(rows.map(async r => r.via !== 'cat' || lower(await deps.ownerOf(Number(r.cat)).catch(() => '')) === r.lister));
-  return rows.filter((r, i) => live[i]).map(r => { const s = by.get('name:' + r.name);
-    return {market: r.name, address: `/market/${r.name}/v1`, lister: r.lister, feePct: Number(r.fee_bps) / 100, via: r.via === 'cat' ? `JazzCat #${r.cat} holder (free)` : '$JAZZ burned',
-      burned: jazz(r.burned_wei || '0'), kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}], ordersFilled: Number(s?.n || 0), usdgEarned: usdg(s?.earned || 0),
-      ends: new Date(Number(r.ends) * 1000).toISOString()}; });
+  const live = await Promise.all(rows.map(r => activeNow(r, now, deps)));
+  return rows.filter((r, i) => live[i]).map(r => { const s = by.get('name:' + r.name), gross = BigInt(s?.gross || 0), city = BigInt(s?.city || 0);
+    const burned = burns.filter(b => b.use === 'listing:' + r.name).reduce((t, b) => t + BigInt(b.wei || '0'), 0n);
+    return {market: r.name, address: `/market/${r.name}/v1`, lister: r.lister, feePct: Number(r.fee_bps) / 100,
+      via: Number(r.paid_until) > now ? '$JAZZ burned' : `JazzCat #${r.cat} holder (free)`, burned: jazz(burned),
+      kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}], ordersFilled: Number(s?.n || 0),
+      usdgGross: usdg(gross), usdgToSeller: usdg(gross - city), usdgToBurnAuction: usdg(city),
+      until: new Date(Math.max(Number(r.paid_until), Number(r.free_until)) * 1000).toISOString()}; });
 }
 export async function listingTotals(db) {
   await listingTables(db);
-  const rows = (await db.prepare('SELECT wei FROM njc_router_listing_burns').all()).results || [];
+  const rows = (await db.prepare("SELECT wei FROM njc_burn_claims WHERE use LIKE 'listing:%'").all()).results || [];
   return {listingBurns: rows.length, jazzBurnedToList: jazz(rows.reduce((s, r) => s + BigInt(r.wei || '0'), 0n))};
 }
 
@@ -155,7 +185,7 @@ export async function namedQuote(name, a, deps) {
   const l = await listingOf(name, deps);
   if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, Number(l.fee_bps), tier.level), sh = shares(f.feeMicro);
-  const id = await saveMediaOrder(deps, {cat: 0, market: 'name:' + l.name, mt, feeMicro: f.feeMicro, tier: tier.level, extra: {lister: l.lister}});
+  const id = await saveMediaOrder(deps, {cat: 0, market: 'name:' + l.name, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: l.lister});
   const steps = f.feeMicro > 0n ? [transfer(mt.payer, l.lister, sh.lister), transfer(mt.payer, JAZZ_FEE_FLOW, sh.city)] : [];
   return {schema: SCHEMA, market: l.name, kind: mt.kind, model: mt.model, order: id, status: 'quoted',
     price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: Number(l.fee_bps) / 100},
@@ -168,8 +198,9 @@ export async function namedQuote(name, a, deps) {
 export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) {
   const market = 'name:' + lower(name), got = await quotedOrder(market, orderId, signature, deps);
   if (got.done) return {body: got.done};
-  const {row, q} = got, l = await listingOf(name, deps);
-  if (!l || l.lister !== q.lister) throw fail('This market\'s listing changed after the quote. Nothing was paid; ask again.', 409);
+  const {row, q} = got, l = await listingOf(name, deps), claim = claimToken();
+  if (!q) throw fail('This order is not waiting for a payment.', 409);
+  if (!l || l.lister !== lower(row.ctl)) throw fail('This market\'s listing changed after the quote. Nothing was paid; ask again.', 409);
   const feeMicro = BigInt(row.fee_micro), sh = shares(feeMicro), txs = [...new Set((Array.isArray(feeTxs) ? feeTxs : feeTxs ? [feeTxs] : []).map(lower))];
   const now = sec(deps.clock());
   if (feeMicro > 0n) {
@@ -189,10 +220,10 @@ export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) 
         throw fail('That fee transaction already paid for an order.', 409); }
       claimed.push(t);
     }
-    try { await relayMedia(row, q, signature, deps); }
+    try { await relayMedia(row, q, signature, deps, claim); }
     catch (e) { for (const x of claimed) await deps.db.prepare('DELETE FROM njc_router_fee_claims WHERE tx=?').bind(x).run().catch(() => null); throw e; }
-  } else await relayMedia(row, q, signature, deps);
-  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=?").bind(txs.join(',') || null, sec(deps.clock()), row.id).run();
+  } else await relayMedia(row, q, signature, deps, claim);
+  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(txs.join(',') || null, sec(deps.clock()), row.id, claim).run();
   return {body: {...(await orderStatus(market, row.id, deps)), feeTxs: txs}};
 }
 export const namedStatus = (name, orderId, deps) => orderStatus('name:' + lower(name), orderId, deps);

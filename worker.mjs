@@ -2373,6 +2373,11 @@ export const ACTION_MODES = Object.freeze({
   // Codex on #242 (journey): cat_portal({cat}) only reads where the Cat lives; walk prepares a signature, enter forwards it.
   cat_portal: {arg: '*', on: a => a.walk === true || a.enter != null, destructive: false, says: 'walk or enter (walk prepares a signature; enter forwards the one you signed)'},
   cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
+  // Codex b7479b4: cat_market reads (catalog, estimate, board, order status) need no opt-in; a quote that prepares a payment
+  // to sign, a fee or listing change, and a buy that relays a signature are actions.
+  cat_market: {arg: '*', destructive: false, says: 'a media quote with prompt and payer, a named-market quote, set_fee, a listing with name, or buy with a signature',
+    on: a => (a.action === 'quote' && (!!a.market || (['image', 'video', 'voice'].includes(a.kind) && !!a.prompt && !!a.payer))) || a.action === 'set_fee' ||
+      (a.action === 'list' && !!a.name) || (a.action === 'buy' && !!a.signature)},
   // Merged with main 11-28: cat_name reads a Cat's name with {cat}; with name, clear or a reservation tx it prepares the
   // holder's Sign-In-with-Ethereum signature and the unsigned $JAZZ transfer to the burn (it spends the holder's $JAZZ).
 });

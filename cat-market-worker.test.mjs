@@ -29,7 +29,7 @@ test('a house Cat\'s market: open at the City\'s fee; model text dark (no 402 it
   assert.equal(m.njc.open, true);
   assert.equal(m.njc.feePct, 20);
   assert.equal(m.njc.payTo, payeeOf(1));
-  assert.deepEqual(m.njc.kinds, ['image', 'video', 'voice', 'gpu']);
+  assert.deepEqual(m.njc.kinds, ['image', 'video', 'voice'], 'model text dark; GPU hours only once the Cat is seated');
   const r = await worker.fetch(new Request(origin + '/cat/1/v1/chat/completions', {method: 'POST', body: JSON.stringify({model: 'deepseek-v3', messages: [{role: 'user', content: 'hi'}]})}), env, {waitUntil() {}});
   assert.equal(r.status, 503);
   assert.equal(r.headers.get('payment-required'), null);
@@ -48,12 +48,14 @@ test('/routers and /router/stats answer 200; the board says what the 90/10 appli
   const board = await b.json();
   const one = board.markets.find(x => x.cat === 1);
   assert.ok(one, 'Cat #1 is on the board');
-  assert.deepEqual(one.lanes.map(l => l.appliesTo), ['the fee only', 'the Cat\'s markup']);
+  assert.deepEqual(one.lanes.map(l => l.appliesTo), ['the fee only']);
   assert.match(board.howToList.everyoneElse, /25.00 USDG/);
   const s = await get('/router/stats');
   assert.equal(s.status, 200);
   const stats = await s.json();
   assert.equal(stats.ordersFilled, 0);
+  assert.equal(stats.usdgGross, '0.000000');
+  assert.match(stats.scope, /GPU bookings through a Cat are counted by the Compute Desk/);
   assert.equal(stats.jazzBurnedByBurnAuction, '1,125,431');
   const list = await (await get('/router/list')).json();
   assert.equal(list.price.usdg, '25.000000');
@@ -68,4 +70,23 @@ test('the MCP lists cat_market, and find_tool puts it first for plain asks', asy
   const r = (await mcp({method: 'tools/call', params: {name: 'cat_market', arguments: {action: 'quote', cat: 1, kind: 'image'}}})).result.structuredContent;
   assert.equal(r.payTo, payeeOf(1));
   assert.equal(r.split.appliesTo, 'the fee only');
+});
+
+test('cat_market under MCP_ACTIONS=enforce: reads run on a plain connection; anything that prepares a signature or relays one needs the opt-in', async () => {
+  const strict = {...env, MCP_ACTIONS: 'enforce'};
+  const call = (args, q = '', via = 'direct') => worker.fetch(new Request(origin + '/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: via === 'run_tool' ? {name: 'run_tool', arguments: {name: 'cat_market', arguments: args}} : {name: 'cat_market', arguments: args}})}), strict, {waitUntil() {}}).then(r => r.json());
+  const read = await call({action: 'quote', cat: 1, kind: 'image'});
+  assert.ok(!read.result.isError, 'an estimate is a read');
+  for (const args of [{action: 'set_fee', cat: 7, fee: 10}, {action: 'quote', cat: 1, kind: 'image', prompt: 'a cat', payer: '0x' + '12'.repeat(20)},
+    {action: 'list', name: 'gpu-bar', lister: '0x' + '12'.repeat(20), fee: 10}, {action: 'buy', cat: 1, order: 'mo_' + 'ab'.repeat(12), signature: '0x' + '11'.repeat(65)},
+    {action: 'quote', market: 'gpu-bar', kind: 'image', prompt: 'x', payer: '0x' + '12'.repeat(20)}]) {
+    for (const via of ['direct', 'run_tool']) {
+      const r = await call(args, '', via);
+      assert.equal(r.result.isError, true, `${via} ${JSON.stringify(args)} is refused without the opt-in`);
+      assert.match(r.result.content[0].text, /actions=on/);
+    }
+  }
+  const on = await call({action: 'set_fee', cat: 7, fee: 10}, '?actions=on');
+  assert.ok(on.result.structuredContent.sign, 'with the opt-in it prepares the text to sign');
 });

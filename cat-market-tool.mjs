@@ -2,7 +2,7 @@
 // same functions as the HTTP routes (cat-market.mjs, market-listings.mjs). The MCP can't carry an x402 payment, so "buy"
 // returns the exact HTTP request for a Cat's x402 orders; a named market's order (paid by transfers) completes here.
 import {catQuote, mediaQuote, feeText, setFee, mediaStatus} from './cat-market.mjs';
-import {listQuote, listMarket, listMessage, namedQuote, namedOrder, namedStatus} from './market-listings.mjs';
+import {listQuote, listMarket, listMessage, listingOf, namedQuote, namedOrder, namedStatus} from './market-listings.mjs';
 
 export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'s AI and compute market, or run your own',
   description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: text from many models, images, video clips, voice, and GPU hours. ' +
@@ -61,11 +61,17 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
   if (a.action === 'list') {
     if (!a.name) return {...(board ? await board() : {}), list: await listQuote(deps, {lister: a.lister})};
     if (!a.signature) {
-      const at = Math.floor(deps.clock() / 1000), feeBps = Math.round(Number(a.fee) * 100);
+      const at = Math.floor(deps.clock() / 1000), feeBps = Math.round(Number(a.fee) * 100), name = String(a.name).toLowerCase();
       if (!(feeBps >= 100 && feeBps <= 10_000)) throw fail('fee is a percent over the live cost, 1 to 100.');
       if (!/^0x[0-9a-fA-F]{40}$/.test(String(a.lister || ''))) throw fail('lister is the 0x wallet that lists.');
-      return {sign: listMessage({name: String(a.name).toLowerCase(), lister: a.lister, feeBps, burnTx: a.cat == null ? a.burnTx : null, cat: a.cat ?? null, at}), at, signWith: String(a.lister).toLowerCase(),
-        ...(a.cat == null && !a.burnTx ? {burn: await listQuote(deps, {lister: a.lister})} : {}), next: 'list again with the same fields plus at and signature'};
+      // A new non-holder listing burns first: the text to sign names the burn, so it comes once burnTx is known (Codex b7479b4).
+      if (a.cat == null && !a.burnTx) {
+        const cur = await listingOf(name, deps).catch(() => null);
+        if (!cur || cur.lister !== String(a.lister).toLowerCase())
+          return {burn: await listQuote(deps, {lister: a.lister}), next: 'Send the burn from the lister wallet, then call list again with name, lister, fee and burnTx to get the text to sign.'};
+      }
+      return {sign: listMessage({name, lister: a.lister, feeBps, burnTx: a.cat == null ? a.burnTx : null, cat: a.cat ?? null, at}), at, signWith: String(a.lister).toLowerCase(),
+        next: 'list again with the same fields plus at and signature'};
     }
     return listMarket(a, deps);
   }

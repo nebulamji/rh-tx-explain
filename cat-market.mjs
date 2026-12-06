@@ -18,7 +18,7 @@
 import {payeeOf} from './cat-intel.mjs';
 import {TIERS} from './tiers.mjs';
 import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TYPES, OUTPUTS as TEXEL_OUTPUTS, MODELS as TEXEL_MODELS,
-  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S} from './texel.mjs';
+  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce} from './texel.mjs';
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
 import {checksum} from './vendor/jazzcat/keccak.js';
 
@@ -31,8 +31,10 @@ export const TIER_KEEP_BPS = Object.freeze([10_000, 7_500, 5_000, 2_500, 0]);
 export const FEE_BPS_MIN = 100, FEE_BPS_MAX = 10_000;            // a holder's fee: 1% to 100% over the live cost
 export const FEE_MIN_MICRO = 1_000n;                             // and at least 0.001 USDG an order, before the tier cut
 export const MAX_TOKENS_CAP = 2_048, MAX_TOKENS_DEFAULT = 512;    // every chat order is priced at its max_tokens
-export const MAX_INPUT_CHARS = 24_000, MAX_MESSAGES = 64, CHARS_PER_TOKEN = 3; // input priced at 1 token per 3 characters (generous)
-export const SIGN_WINDOW_S = 900;
+// Input is priced at its UTF-8 byte count (Codex b7479b4): a byte-level tokenizer never makes more tokens than bytes, so
+// that is an upper bound on what a seller can bill, plus each message's framing and the chat template's margin.
+export const MAX_INPUT_BYTES = 24_000, MAX_MESSAGES = 64, MESSAGE_OVERHEAD = 8, TEMPLATE_MARGIN = 16;
+export const SIGN_WINDOW_S = 900, PAYER_QUOTES = 10, CITY_QUOTES = 300; // unpaid media quotes in 10 minutes
 // What the 90/10 applies to on each lane (laptop 12-06: the quote and /routers say it exactly).
 export const SPLIT = Object.freeze({
   fronted: {lane: 'fronted', appliesTo: 'the whole price (cost + fee)', catWallet: '90% of the price', jazzBurnAuction: '10% of the price', source: 'paid by the City'},
@@ -69,7 +71,7 @@ export function marketConfig(env = {}) {
 export const FEES_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_fees(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, fee_bps INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const ORDERS_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_orders(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, market TEXT NOT NULL, kind TEXT NOT NULL, lane TEXT NOT NULL, ' +
   'payer TEXT, model TEXT, source TEXT, cost_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, price_micro INTEGER NOT NULL, tier INTEGER NOT NULL, ' +
-  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, quote TEXT, why TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
+  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
 const ORDERS_INDEX = ['CREATE INDEX IF NOT EXISTS njc_cat_market_orders_day ON njc_cat_market_orders(day, lane, status)',
   'CREATE INDEX IF NOT EXISTS njc_cat_market_orders_cat ON njc_cat_market_orders(cat, status)'];
 export const BOX_JOBS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_box_jobs(id TEXT PRIMARY KEY, peer TEXT NOT NULL, model TEXT NOT NULL, request TEXT, ' +
@@ -104,20 +106,24 @@ export async function feeText(cat, {fee, close} = {}, deps) {
 }
 export async function setFee(cat, {fee, close, at, signature} = {}, deps) {
   cat = catOf(cat);
-  const ctl = await controlNow(cat, deps), now = sec(deps.clock()), t = Number(at);
+  const cfg = deps.config || DEFAULT_CONFIG, ctl = await controlNow(cat, deps), now = sec(deps.clock()), t = Number(at);
+  // A house Cat in config sells at the City's configured fee; a signed change would not take effect, so it is refused.
+  if (cfg.houseCats.includes(cat) && deps.isHouse(ctl.holder)) throw fail(`JazzCat #${cat}'s market is set by the City's configuration, not by a signed fee.`, 409);
   if (!Number.isSafeInteger(t) || t > now + 60 || now - t > SIGN_WINDOW_S) throw fail('at is the unix time in the text you signed, within the last 15 minutes.', 401);
   await marketTables(deps.db);
-  if (close) {
-    if (!(await deps.signedBy(ctl.holder, closeMessage({cat, ...ctl, at: t}), signature))) throw fail(`Sign the close text with the Cat's current holder, ${ctl.holder}.`, 401);
-    const r = await deps.db.prepare('DELETE FROM njc_cat_market_fees WHERE cat=?').bind(cat).run();
-    return {schema: SCHEMA, cat, closed: true, removed: !!r?.meta?.changes};
-  }
-  const feeBps = feeBpsOf(fee);
-  if (!(await deps.signedBy(ctl.holder, feeMessage({cat, feeBps, ...ctl, at: t}), signature))) throw fail(`Sign the fee text from GET /cat/${cat}/market?fee=${feeBps / 100} with the Cat's current holder, ${ctl.holder}.`, 401);
-  await deps.db.prepare(`INSERT INTO njc_cat_market_fees(cat,holder,fingerprint,fee_bps,signature,at) VALUES (?,?,?,?,?,?)
-    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,fee_bps=excluded.fee_bps,signature=excluded.signature,at=excluded.at WHERE excluded.at>=njc_cat_market_fees.at`)
-    .bind(cat, ctl.holder, ctl.fingerprint, feeBps, signature, t).run();
-  return {schema: SCHEMA, cat, open: true, feePct: feeBps / 100, payee: payeeOf(cat), address: `/cat/${cat}/v1`,
+  const feeBps = close ? 0 : feeBpsOf(fee);
+  const text = close ? closeMessage({cat, ...ctl, at: t}) : feeMessage({cat, feeBps, ...ctl, at: t});
+  if (!(await deps.signedBy(ctl.holder, text, signature))) throw fail(close ? `Sign the close text with the Cat's current holder, ${ctl.holder}.`
+    : `Sign the fee text from GET /cat/${cat}/market?fee=${feeBps / 100} with the Cat's current holder, ${ctl.holder}.`, 401);
+  // Opens and closes apply in signed order: a closed market keeps its row (fee 0) and the time it was signed, so an older
+  // open can't revive it and an older close can't remove a newer fee. A new holder's first signature always applies.
+  const r = await deps.db.prepare(`INSERT INTO njc_cat_market_fees(cat,holder,fingerprint,fee_bps,signature,at) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(cat) DO UPDATE SET holder=excluded.holder,fingerprint=excluded.fingerprint,fee_bps=excluded.fee_bps,signature=excluded.signature,at=excluded.at
+    WHERE excluded.at>=njc_cat_market_fees.at OR njc_cat_market_fees.fingerprint<>excluded.fingerprint OR njc_cat_market_fees.holder<>excluded.holder`)
+    .bind(cat, ctl.holder, ctl.fingerprint, feeBps, String(signature), t).run();
+  if (!r?.meta?.changes) return {schema: SCHEMA, cat, applied: false, note: 'A newer signed change is already in place; this one was ignored.'};
+  if (close) return {schema: SCHEMA, cat, applied: true, closed: true};
+  return {schema: SCHEMA, cat, applied: true, open: true, feePct: feeBps / 100, payee: payeeOf(cat), address: `/cat/${cat}/v1`,
     note: 'Your Cat now sells to anyone at the live cost plus your fee. Buyers pay its payee: 90% to the Cat\'s wallet, 10% to the $JAZZ burn auction. It ends when the Cat changes hands.'};
 }
 // The fee a Cat sells at now, or null (closed). House Cats (held by the City) use the City's configured fee.
@@ -127,7 +133,7 @@ export async function feeOf(cat, deps) {
   if (cfg.houseCats.includes(cat) && deps.isHouse(ctl.holder)) return cfg.houseFeeBps ? {feeBps: cfg.houseFeeBps, by: 'house', house: true, ctl} : null;
   await marketTables(deps.db);
   const row = await deps.db.prepare('SELECT * FROM njc_cat_market_fees WHERE cat=?').bind(cat).first();
-  if (!row || lower(row.fingerprint) !== ctl.fingerprint || lower(row.holder) !== ctl.holder) return null;
+  if (!row || !(Number(row.fee_bps) > 0) || lower(row.fingerprint) !== ctl.fingerprint || lower(row.holder) !== ctl.holder) return null;
   return {feeBps: Number(row.fee_bps), by: 'holder', house: deps.isHouse(ctl.holder), ctl};
 }
 
@@ -157,7 +163,7 @@ export function chatRequest(body) {
   if (body.stream === true) throw fail('stream is not offered yet: send stream false (or leave it out).');
   if (body.n != null && Number(body.n) !== 1) throw fail('n is 1.');
   if (!Array.isArray(body.messages) || !body.messages.length || body.messages.length > MAX_MESSAGES) throw fail(`messages is a list of 1 to ${MAX_MESSAGES} messages.`);
-  let chars = 0;
+  let bytes = 0;
   const messages = body.messages.map(m => {
     const role = String(m?.role || '');
     if (!['system', 'user', 'assistant'].includes(role)) throw fail('Each message role is system, user or assistant. Tools are not offered here.');
@@ -167,10 +173,10 @@ export function chatRequest(body) {
     }) : null;
     if (!parts) throw fail('Each message has text content.');
     const content = parts.join('\n');
-    chars += content.length;
+    bytes += new TextEncoder().encode(content).length;
     return {role, content};
   });
-  if (chars > MAX_INPUT_CHARS) throw fail(`The messages are ${chars} characters; an order takes up to ${MAX_INPUT_CHARS}.`, 413);
+  if (bytes > MAX_INPUT_BYTES) throw fail(`The messages are ${bytes} bytes; an order takes up to ${MAX_INPUT_BYTES}.`, 413);
   const max = body.max_tokens ?? body.max_completion_tokens ?? MAX_TOKENS_DEFAULT;
   if (!Number.isInteger(max) || max < 1 || max > MAX_TOKENS_CAP) throw fail(`max_tokens is 1 to ${MAX_TOKENS_CAP}.`);
   const out = {model, messages, max_tokens: max};
@@ -181,7 +187,7 @@ export function chatRequest(body) {
     if (!Array.isArray(s) || s.length > 4 || s.some(x => typeof x !== 'string' || x.length > 64)) throw fail('stop is up to 4 strings.');
     out.stop = s;
   }
-  return {req: out, inputTokens: Math.ceil(chars / CHARS_PER_TOKEN) + 8 * messages.length};
+  return {req: out, inputTokens: bytes + MESSAGE_OVERHEAD * messages.length + TEMPLATE_MARGIN};
 }
 
 // ---- token supply: AntSeed's open market, through the City's own AntSeed gateway on the box --------------------------------
@@ -241,19 +247,25 @@ export async function chatFill(src, req, deps, id) {
     await sleep(poll);
   }
   if (!row || (row.status !== 'done' && row.status !== 'failed')) {
-    // Too slow: the box skips an expired job; if it already asked the seller, the City paid and the buyer pays nothing.
-    await deps.db.prepare("UPDATE njc_router_box_jobs SET status='expired', request=NULL, done_at=? WHERE id=? AND status IN ('queued','taken')").bind(sec(deps.clock()), id).run();
-    throw fail('The seller did not answer in time. Nothing was charged; try again.', 504);
+    // Too slow. An order the box never took is expired before the box can take it (no seller was asked: nothing spent);
+    // one the box already took may have been paid to the seller, so it stays counted against the day's caps (spent).
+    const untaken = await deps.db.prepare("UPDATE njc_router_box_jobs SET status='expired', request=NULL, done_at=? WHERE id=? AND status='queued'").bind(sec(deps.clock()), id).run();
+    if (!untaken?.meta?.changes) await deps.db.prepare("UPDATE njc_router_box_jobs SET status='expired', request=NULL, done_at=? WHERE id=? AND status='taken'").bind(sec(deps.clock()), id).run();
+    throw fail('The seller did not answer in time. Nothing was charged; try again.', 504, {spent: !untaken?.meta?.changes});
   }
   await deps.db.prepare('UPDATE njc_router_box_jobs SET request=NULL, answer=NULL WHERE id=?').bind(id).run();
   let j = null; try { j = JSON.parse(row.answer || 'null'); } catch {}
   const text = j?.choices?.[0]?.message?.content;
-  if (row.status !== 'done' || typeof text !== 'string') throw fail(`The seller did not answer${row.why ? ` (${String(row.why).slice(0, 120)})` : ''}. Nothing was charged; try again.`, 502);
+  // The box asked the seller either way (done, or failed after asking): the order counts as spent.
+  if (row.status !== 'done' || typeof text !== 'string') throw fail(`The seller did not answer${row.why ? ` (${String(row.why).slice(0, 120)})` : ''}. Nothing was charged; try again.`, 502, {spent: true});
   return {id: typeof j.id === 'string' ? j.id.slice(0, 80) : null, choices: [{index: 0, message: {role: 'assistant', content: text}, finish_reason: j.choices[0].finish_reason || 'stop'}],
     usage: j.usage && typeof j.usage === 'object' ? {prompt_tokens: Number(j.usage.prompt_tokens) || 0, completion_tokens: Number(j.usage.completion_tokens) || 0, total_tokens: Number(j.usage.total_tokens) || 0} : null};
 }
 
 // ---- who fronts a model-text order, and the daily caps -------------------------------------------------------------------
+// Statuses that count against the caps: reserved, filled, unclear, and spent (the seller was asked but the buyer's payment
+// didn't settle). Only an order no seller was asked for gives its reservation back.
+const COUNTED = "'filling','filled','check','spent'";
 export function frontCap(fee, cfg) {
   if (fee.house) return {cat: cfg.catDailyMicro, city: cfg.cityDailyMicro};
   const out = cfg.outsideFrontMicro < cfg.catDailyMicro ? cfg.outsideFrontMicro : cfg.catDailyMicro;
@@ -261,7 +273,7 @@ export function frontCap(fee, cfg) {
 }
 // The order row is the reservation: inserted only when the Cat's and the City's fronted cost today stay within their caps.
 export async function reserveFronted(db, o, cap) {
-  const live = "lane='fronted' AND day=? AND status IN ('filling','filled','check')";
+  const live = `lane='fronted' AND day=? AND status IN (${COUNTED})`;
   const r = await db.prepare(`INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,day,at)
     SELECT ?,?,'cat:'||?,?,?,?,?,?,?,?,?,?,'filling',?,? WHERE
       (SELECT COALESCE(SUM(cost_micro),0) FROM njc_cat_market_orders WHERE cat=? AND ${live}) + ? <= ? AND
@@ -271,7 +283,7 @@ export async function reserveFronted(db, o, cap) {
   return !!r?.meta?.changes;
 }
 async function frontedToday(db, cat, day) {
-  const live = "lane='fronted' AND day=? AND status IN ('filling','filled','check')";
+  const live = `lane='fronted' AND day=? AND status IN (${COUNTED})`;
   const [c, a] = await Promise.all([db.prepare(`SELECT COALESCE(SUM(cost_micro),0) s FROM njc_cat_market_orders WHERE cat=? AND ${live}`).bind(cat, day).first(),
     db.prepare(`SELECT COALESCE(SUM(cost_micro),0) s FROM njc_cat_market_orders WHERE ${live}`).bind(day).first()]);
   return {cat: BigInt(c?.s || 0), city: BigInt(a?.s || 0)};
@@ -296,7 +308,7 @@ export async function chatQuote(cat, body, payer, deps) {
   return {cat, req, inputTokens, src, fee, tier, day, cap, costMicro: src.costMicro, feeMicro: f.feeMicro, fullFeeMicro: f.fullMicro, priceMicro: src.costMicro + f.feeMicro,
     payTo: payeeOf(cat), payer};
 }
-export const describeChat = q => `JazzCat #${q.cat} sells ${q.src.model}: up to ${q.req.max_tokens} tokens out, priced at that cap. ` +
+export const describeChat = q => `JazzCat #${q.cat} sells ${q.src.model}: up to ${q.req.max_tokens} tokens out, priced at that cap, and the input priced at its byte count. ` +
   `${usdg(q.priceMicro)} USDG = ${usdg(q.costMicro)} live cost + ${usdg(q.feeMicro)} fee (${q.tier.name} tier). The whole price is paid to the Cat's payee: 90% of it to the Cat's wallet, 10% to the $JAZZ burn auction; the City pays the seller. Charged only when the answer comes back.`;
 export function quoteView(q) {
   return {schema: SCHEMA, cat: q.cat, kind: 'chat', model: q.src.model, maxTokens: q.req.max_tokens, inputTokensPriced: q.inputTokens,
@@ -316,20 +328,24 @@ export async function chatOrder(cat, body, payer, deps) {
     throw fail(`JazzCat #${q.cat} has filled its model-text orders for today. Try again after midnight UTC. Nothing was charged.`, 429, {code: 'daily_cap'});
   const mark = (status, extra = {}) => { const keys = Object.keys(extra);
     return deps.db.prepare(`UPDATE njc_cat_market_orders SET status=?, done_at=?${keys.map(k => `, ${k}=?`).join('')} WHERE id=?`).bind(status, sec(deps.clock()), ...keys.map(k => extra[k]), order.id).run().catch(() => null); };
-  let charged;
+  let charged, spent = false, made = null;
+  const work = async () => { try { made = await chatFill(q.src, q.req, deps, order.id); spent = true; return made; } catch (e) { if (e.spent) spent = true; throw e; } };
+  const answer = (r, settlement, tx) => ({id: 'chatcmpl-' + order.id.slice(3), object: 'chat.completion', created: order.at, model: q.src.model, choices: r.choices, usage: r.usage,
+    njc: {order: order.id, cat: q.cat, paid: usdg(q.priceMicro), cost: usdg(q.costMicro), fee: usdg(q.feeMicro), tier: q.tier.name, payTo: q.payTo, tx: tx || null, settlement}});
   try {
-    charged = await deps.charge({micro: q.priceMicro, payTo: q.payTo, description, exactPayer: q.payer}, async () => chatFill(q.src, q.req, deps, order.id));
+    charged = await deps.charge({micro: q.priceMicro, payTo: q.payTo, description, exactPayer: q.payer}, work);
   } catch (e) {
-    // Paid work ran but the settlement came back unclear: the order is kept (and counted) for checking, never charged twice.
+    // The answer was made, but the settlement came back unclear: the order is kept (and counted) for checking, and the
+    // buyer gets the answer it signed for rather than paying twice for it.
     await mark('check', {why: String(e.message || e).slice(0, 200)});
-    throw fail('The answer was made, but the payment\'s settlement could not be confirmed. Nothing more will be charged for it; check order ' + order.id + '.', 502, {order: order.id});
+    if (made) return {charged: null, body: answer(made, 'unconfirmed: the payment\'s settlement could not be confirmed; nothing more will be charged for this order', null)};
+    throw fail('The payment\'s settlement could not be confirmed. Nothing more will be charged for it; check order ' + order.id + '.', 502, {order: order.id});
   }
-  if (charged instanceof Response) { await mark(charged.status === 402 ? 'unpaid' : 'failed'); return {response: charged}; }
+  // No settlement: the reservation goes back only if no seller was asked.
+  if (charged instanceof Response) { await mark(spent ? 'spent' : charged.status === 402 ? 'unpaid' : 'failed'); return {response: charged}; }
   const tx = String(charged?.st?.transaction || '').toLowerCase();
   await mark('filled', {pay_tx: tx || null});
-  const r = charged.result;
-  return {charged, body: {id: 'chatcmpl-' + order.id.slice(3), object: 'chat.completion', created: order.at, model: q.src.model, choices: r.choices, usage: r.usage,
-    njc: {order: order.id, cat: q.cat, paid: usdg(q.priceMicro), cost: usdg(q.costMicro), fee: usdg(q.feeMicro), tier: q.tier.name, payTo: q.payTo, tx: tx || null}}};
+  return {charged, body: answer(charged.result, 'settled', tx)};
 }
 
 // ---- images, clips, voice: Texel, paid by the buyer directly (EIP-3009, relayed) plus the fee to the seller -----------------
@@ -362,6 +378,13 @@ export async function mediaTerms(a, deps) {
     ...(a.width != null ? {width: Number(a.width)} : {}), ...(a.height != null ? {height: Number(a.height)} : {})};
   const checked = await texelLint(body, {models: list});
   if (!checked.ok) throw fail('The source would not make this as asked: ' + checked.problems.join(' '));
+  // Unpaid quotes are capped before the source is asked (as cat_texel caps them): per payer and City-wide, 10 minutes.
+  await marketTables(deps.db);
+  const since = sec(deps.clock()) - 600;
+  const mine = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND payer=? AND at>?").bind(payer, since).first();
+  if (Number(mine?.n || 0) >= PAYER_QUOTES) throw fail(`This wallet already has ${PAYER_QUOTES} unpaid media quotes from the last 10 minutes. Sign one of them or wait.`, 429);
+  const all = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND at>?").bind(since).first();
+  if (Number(all?.n || 0) >= CITY_QUOTES) throw fail('The markets have too many unpaid media quotes right now. Try again in a few minutes.', 429);
   const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
   if (!res) throw fail('The media source did not answer. Nothing was quoted; try again.', 503);
   if (res.status !== 402) throw fail(`The media source answered ${res.status} instead of a price. Nothing was quoted.`, 502);
@@ -375,13 +398,16 @@ export const signView = (payer, amount, auth) => ({what: `Authorize exactly ${us
   method: 'eth_signTypedData_v4', signer: payer,
   typedData: {domain: USDG_DOMAIN, types: {EIP712Domain: [{name: 'name', type: 'string'}, {name: 'version', type: 'string'}, {name: 'chainId', type: 'uint256'}, {name: 'verifyingContract', type: 'address'}], ...AUTH_TYPES},
     primaryType: 'TransferWithAuthorization', message: auth}});
-// Store a quoted media order. market is 'cat:N' or 'name:<market>'.
-export async function saveMediaOrder(deps, {cat, market, mt, feeMicro, tier, extra = {}}) {
+// Store a quoted media order. market is 'cat:N' or 'name:<market>'; ctl binds it to the seller's terms at quote time (the
+// Cat's control fingerprint, or the named market's lister). Expired quotes are swept here: their prompt and signing terms
+// are dropped (user data kept only while it is needed).
+export async function saveMediaOrder(deps, {cat, market, mt, feeMicro, tier, ctl, extra = {}}) {
   const id = newId();
   await marketTables(deps.db);
-  await deps.db.prepare('INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,quote,day,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', quote=NULL, done_at=? WHERE lane='direct' AND status='quoted' AND at<?").bind(mt.now, mt.now - 600).run();
+  await deps.db.prepare('INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,quote,ctl,nonce,day,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, cat, market, mt.kind, 'direct', mt.payer, mt.model, 'texel', Number(mt.t.amount), Number(feeMicro), Number(mt.t.amount + feeMicro), tier, 'quoted',
-      JSON.stringify({body: mt.body, required: mt.t.required, accepted: mt.t.accepted, auth: mt.auth, ...extra}), dayOf(mt.now), mt.now).run();
+      JSON.stringify({body: mt.body, required: mt.t.required, accepted: mt.t.accepted, auth: mt.auth, ...extra}), lower(ctl), lower(mt.auth.nonce), dayOf(mt.now), mt.now).run();
   return id;
 }
 export async function mediaQuote(cat, a, deps) {
@@ -389,7 +415,7 @@ export async function mediaQuote(cat, a, deps) {
   const fee = await feeOf(cat, deps);
   if (!fee) throw fail(`JazzCat #${cat}'s market is closed: its holder hasn't set a fee. Nothing was quoted.`, 404, {code: 'market_closed'});
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
-  const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level});
+  const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint});
   return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted',
     price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: fee.feeBps / 100},
     tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100, by: tier.by},
@@ -399,24 +425,29 @@ export async function mediaQuote(cat, a, deps) {
       (f.feeMicro > 0n ? `, paying the ${usdg(f.feeMicro)} USDG fee over x402 (the first POST answers 402 with the exact terms).` : '. Your tier pays no fee.') +
       ' The cost goes to the source from your wallet; the fee goes to the Cat\'s payee and settles only after the source accepts the order.'};
 }
-// A quoted order, checked: still quoted, in time, signed by its payer. Returns {row, q} or a status body when it's past quoting.
+// An order ready to pay: a quote that is in time and signed by its payer, or an order whose source already took it and
+// whose fee is still due (fee_due: the fee is collected again without asking the source twice). Anything else answers
+// with its status.
 export async function quotedOrder(market, orderId, signature, deps) {
   if (!ORDER.test(String(orderId || ''))) throw fail('order is the id the media quote returned (mo_…).');
   await marketTables(deps.db);
   const row = await deps.db.prepare('SELECT * FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
+  if (row.status === 'fee_due') return {row, q: null, feeDue: true};
   if (row.status !== 'quoted') return {done: await orderStatus(market, orderId, deps)};
   const q = JSON.parse(row.quote), now = sec(deps.clock());
   if (now > Number(q.auth.validBefore) - RELAY_MARGIN_S) {
-    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', done_at=? WHERE id=? AND status='quoted'").bind(now, orderId).run();
+    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', quote=NULL, done_at=? WHERE id=? AND status='quoted'").bind(now, orderId).run();
     throw fail('This quote expired before it came back signed. Nothing was paid; ask again.', 410);
   }
   if (!SIG.test(String(signature || '')) || authSigner(q.auth, signature) !== lower(row.payer)) throw fail(`That signature is not ${row.payer}'s over this order's authorization (sign the typedData exactly as returned). Nothing was paid.`, 401);
   return {row, q};
 }
-// Relay the buyer's own authorization to the source. Throws (after marking the order failed) when no output comes back.
-export async function relayMedia(row, q, signature, deps) {
-  const claimed = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='paying' WHERE id=? AND status='quoted'").bind(row.id).run();
+// Relay the buyer's own authorization to the source, under this request's claim on the order. The source answering 402
+// is a refusal (nothing settled: failed). Anything else without an output is unknown: the payment may have settled, so the
+// order keeps its authorization nonce and the status read looks the payment up on chain. Never reported as refused.
+export async function relayMedia(row, q, signature, deps, claim) {
+  const claimed = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='paying', claim=? WHERE id=? AND status='quoted'").bind(claim, row.id).run();
   if (!claimed?.meta?.changes) throw fail('This order is already being paid.', 409);
   const header = btoa(JSON.stringify({x402Version: 2, resource: q.required.resource, accepted: q.accepted, payload: {signature, authorization: q.auth}}));
   const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json', 'PAYMENT-SIGNATURE': header}, body: JSON.stringify(q.body), signal: AbortSignal.timeout(60000)}).catch(() => null);
@@ -424,49 +455,71 @@ export async function relayMedia(row, q, signature, deps) {
   const answer = res ? await res.json().catch(() => ({})) : {};
   const output = [answer.id, answer.data?.id, answer.output?.id].find(x => OUTPUT_ID.test(String(x || ''))) || null;
   const supplyTx = /^0x[0-9a-fA-F]{64}$/.test(String(st?.transaction || '')) ? lower(st.transaction) : null;
-  if (!res || res.status >= 300 || !output) {
-    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='failed', supply_tx=?, why=?, done_at=? WHERE id=?")
-      .bind(supplyTx, `the source answered ${res?.status ?? 'nothing'} without an output`, sec(deps.clock()), row.id).run();
-    throw fail(`The media source did not take the order (${res?.status ?? 'no answer'}). The fee was not charged.${supplyTx ? ` Its own payment did settle (${supplyTx}); the source keeps it as credit for your wallet.` : ''}`, 502);
+  const done = sec(deps.clock());
+  if (res?.status === 402 && !supplyTx) {
+    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='failed', quote=NULL, why=?, done_at=? WHERE id=? AND claim=?").bind('the source refused the payment', done, row.id, claim).run();
+    throw fail('The media source refused the payment, so nothing was paid and the fee was not charged. Ask again for a new quote.', 502);
   }
-  await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=? WHERE id=?').bind(supplyTx, output, row.id).run();
+  if (!res || res.status >= 300 || !output) {
+    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='unknown', quote=NULL, supply_tx=?, why=?, done_at=? WHERE id=? AND claim=?")
+      .bind(supplyTx, `the source answered ${res?.status ?? 'nothing'} without an output`, done, row.id, claim).run();
+    throw fail(`The media source didn't confirm the order (${res?.status ?? 'no answer'}). The fee was not charged. Your own payment to the source may still have settled: read this order (GET /…/v1/media/${row.id}) before ordering again.`, 502);
+  }
+  await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, row.id, claim).run();
   return {output, supplyTx};
 }
+export const claimToken = () => 'c_' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
 export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   cat = catOf(cat);
   const got = await quotedOrder('cat:' + cat, orderId, signature, deps);
   if (got.done) return {body: got.done};
-  const {row, q} = got;
-  // The Cat's market is still open (the same holder) at payment time.
-  if (!(await feeOf(cat, deps))) throw fail(`JazzCat #${cat}'s market closed after this quote. Nothing was paid.`, 409);
-  const feeMicro = BigInt(row.fee_micro), payTo = payeeOf(cat);
-  let charged = null;
+  const {row, q, feeDue} = got, feeMicro = BigInt(row.fee_micro), payTo = payeeOf(cat), claim = claimToken();
+  // A fresh order goes to the source only under the terms it was quoted on: the same holder's open market (Codex b7479b4:
+  // a market reopened by a new holder doesn't carry the old holder's quotes). A fee already due is owed to the payee,
+  // which goes with the Cat.
+  if (!feeDue) { const fee = await feeOf(cat, deps); if (!fee || fee.ctl.fingerprint !== lower(row.ctl)) throw fail(`JazzCat #${cat}'s market changed after this quote. Nothing was paid; ask again.`, 409); }
+  let ranHere = false, charged = null;
+  const work = feeDue ? async () => ({output: row.output, supplyTx: row.supply_tx}) : async () => { ranHere = true; return relayMedia(row, q, signature, deps, claim); };
+  // Only this request's own claim moves the order on (two requests racing on one quote never undo each other).
+  const mine = feeDue ? "status='fee_due'" : 'claim=?', mineArgs = feeDue ? [] : [claim];
   if (feeMicro > 0n) {
     const description = `JazzCat #${cat}'s fee on one ${row.kind} (${row.model}): ${usdg(feeMicro)} USDG to the Cat's payee (90% of the fee to its wallet, 10% to the $JAZZ burn auction). The source is paid from your own wallet; this fee settles only after the source accepts the order.`;
     if (!deps.paying) return {response: await deps.charge({micro: feeMicro, payTo, description, exactPayer: row.payer}, null)};
-    try { charged = await deps.charge({micro: feeMicro, payTo, description, exactPayer: row.payer}, () => relayMedia(row, q, signature, deps)); }
+    try { charged = await deps.charge({micro: feeMicro, payTo, description, exactPayer: row.payer}, work); }
     catch (e) {
-      await deps.db.prepare("UPDATE njc_cat_market_orders SET status='check', why=?, done_at=? WHERE id=? AND status='paying'").bind(String(e.message || e).slice(0, 200), sec(deps.clock()), row.id).run();
-      throw fail('The source took the order, but the fee\'s settlement could not be confirmed. Check order ' + row.id + '.', 502);
+      // Unclear settlement after the source took the order: checked by hand; the output is shown (the fee may have settled).
+      if (feeDue || ranHere) await deps.db.prepare(`UPDATE njc_cat_market_orders SET status='check', why=?, done_at=? WHERE id=? AND ${mine}`).bind(String(e.message || e).slice(0, 200), sec(deps.clock()), row.id, ...mineArgs).run();
+      throw fail('The source took the order, but the fee\'s settlement could not be confirmed. Nothing more will be charged; read order ' + row.id + '.', 502);
     }
     if (charged instanceof Response) {
-      // A fee that didn't settle: before the relay the order is still quoted; after it, the output stands and it's checked.
-      const r = await deps.db.prepare('SELECT status, output FROM njc_cat_market_orders WHERE id=?').bind(row.id).first();
-      if (r?.status === 'paying') await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, done_at=? WHERE id=?').bind(r.output ? 'check' : 'quoted', sec(deps.clock()), row.id).run();
+      // The fee didn't settle. If this request's relay made the output, the fee is due: the output is held back until a
+      // fee-only payment on the same order settles. A rejection before any relay leaves the order as it was.
+      if (ranHere) await deps.db.prepare(`UPDATE njc_cat_market_orders SET status='fee_due', done_at=? WHERE id=? AND claim=? AND status='paying' AND output IS NOT NULL`).bind(sec(deps.clock()), row.id, claim).run();
       return {response: charged};
     }
-  } else await relayMedia(row, q, signature, deps);
+  } else if (!feeDue) await work();
   const tx = String(charged?.st?.transaction || '').toLowerCase() || null;
-  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=?").bind(tx, sec(deps.clock()), row.id).run();
+  await deps.db.prepare(`UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND ${mine}`).bind(tx, sec(deps.clock()), row.id, ...mineArgs).run();
   return {charged, body: {...(await orderStatus('cat:' + cat, row.id, deps)), feeTx: tx}};
 }
+// An order's status. A fee still due holds the output back. An unknown supply payment is looked up on chain by the
+// authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.
 export async function orderStatus(market, orderId, deps) {
   await marketTables(deps.db);
-  const row = await deps.db.prepare('SELECT id,cat,market,kind,lane,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
+  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,nonce,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
+  if (row.status === 'unknown' && !row.supply_tx && deps.rpc && row.nonce) {
+    const tx = await payTxByNonce(row.payer, row.nonce, calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)))).catch(() => null);
+    if (tx) { await deps.db.prepare("UPDATE njc_cat_market_orders SET status='source_paid', supply_tx=? WHERE id=? AND status='unknown'").bind(tx, orderId).run(); row = {...row, status: 'source_paid', supply_tx: tx}; }
+  }
+  const notes = {fee_due: 'The source made this; the Cat\'s fee is still due. POST to this order again (no new signature needed) and pay the fee over x402 to get the output.',
+    unknown: 'The source did not confirm this order. If your payment to it settled, it shows here once it is found on chain.',
+    source_paid: 'Your payment to the source settled but it returned no output; the source keeps it as credit for your wallet. The Cat\'s fee was not charged.',
+    check: 'The fee\'s settlement could not be confirmed; nothing more will be charged for this order.'};
+  const show = row.output && row.status !== 'fee_due';
   return {schema: SCHEMA, market: row.market, order: row.id, kind: row.kind, model: row.model, status: row.status, cost: usdg(row.cost_micro), fee: usdg(row.fee_micro),
-    ...(row.output ? {output: row.output, read: `${TEXEL_OUTPUTS}/${row.output}`, file: `${TEXEL_OUTPUTS}/${row.output}/file`, note: 'The file opens without a key for 24 hours; save it.'} : {}),
-    supplyTx: row.supply_tx, feeTx: row.pay_tx};
+    ...(show ? {output: row.output, read: `${TEXEL_OUTPUTS}/${row.output}`, file: `${TEXEL_OUTPUTS}/${row.output}/file`, note: 'The file opens without a key for 24 hours; save it.'} : {}),
+    ...(notes[row.status] ? {note: notes[row.status]} : {}), supplyTx: row.supply_tx, feeTx: row.pay_tx};
 }
 export const mediaStatus = (cat, orderId, deps) => orderStatus('cat:' + catOf(cat), orderId, deps);
 
@@ -476,12 +529,15 @@ export async function catModels(cat, deps) {
   const fee = await feeOf(cat, deps), cfg = deps.config || DEFAULT_CONFIG, live = await chatLive(deps).catch(() => false);
   const chat = fee && frontCap(fee, cfg) && live ? await chatModels(deps) : [];
   const media = fee ? await mediaCatalog(deps) : [];
-  const kinds = kindsOf(fee, cfg, live);
+  const kinds = kindsOf(fee, cfg, live, fee ? await seatedNow(cat, deps) : false);
   return {object: 'list', data: [...chat.map(m => ({...m, kind: 'chat'})), ...media], njc: {schema: SCHEMA, cat, open: !!fee, ...(fee ? {feePct: fee.feeBps / 100, lanes: lanesOf(kinds)} : {}),
-    payTo: payeeOf(cat), kinds, gpu: `GPU hours: compute_quote, then compute_job with viaCat ${cat} once the Cat is seated (compute_seat).`}};
+    payTo: payeeOf(cat), kinds, ...(kinds.includes('gpu') ? {gpu: `GPU hours: compute_quote, then compute_job with viaCat ${cat}.`} : {})}};
 }
-export const kindsOf = (fee, cfg, live = chatOpen(cfg)) => !fee ? [] : [...(frontCap(fee, cfg) && live ? ['chat'] : []), 'image', 'video', 'voice', 'gpu'];
-export const lanesOf = kinds => [...(kinds.includes('chat') ? [{kinds: ['chat'], ...SPLIT.fronted}] : []), {kinds: kinds.filter(k => MEDIA[k]), ...SPLIT.direct}, {kinds: ['gpu'], ...SPLIT.gpu}];
+// What a market sells right now: model text only while it is fronted and live; GPU hours only for a Cat seated on the
+// Compute Desk now (Codex b7479b4: never advertise what an order would be refused for).
+export const kindsOf = (fee, cfg, live = chatOpen(cfg), seated = false) => !fee ? [] : [...(frontCap(fee, cfg) && live ? ['chat'] : []), 'image', 'video', 'voice', ...(seated ? ['gpu'] : [])];
+const seatedNow = async (cat, deps) => !!(deps.seatFor && await deps.seatFor(cat).catch(() => null));
+export const lanesOf = kinds => [...(kinds.includes('chat') ? [{kinds: ['chat'], ...SPLIT.fronted}] : []), {kinds: kinds.filter(k => MEDIA[k]), ...SPLIT.direct}, ...(kinds.includes('gpu') ? [{kinds: ['gpu'], ...SPLIT.gpu}] : [])];
 export {tierFor};
 export async function catQuote(cat, a = {}, deps) {
   cat = catOf(cat);
@@ -490,8 +546,9 @@ export async function catQuote(cat, a = {}, deps) {
   const payer = payerOf(a.payer);
   if (kind === 'chat') {
     const max = a.max_tokens != null ? Number(a.max_tokens) : MAX_TOKENS_DEFAULT, inT = a.input_tokens != null ? Number(a.input_tokens) : 1000;
-    if (!Number.isInteger(inT) || inT < 1 || inT > Math.ceil(MAX_INPUT_CHARS / CHARS_PER_TOKEN)) throw fail(`input_tokens is 1 to ${Math.ceil(MAX_INPUT_CHARS / CHARS_PER_TOKEN)}.`);
-    const body = {model: a.model, messages: [{role: 'user', content: 'x'.repeat(Math.max(1, (inT - 8) * CHARS_PER_TOKEN))}], max_tokens: max};
+    // input_tokens here means input bytes (the price basis): one ASCII character is one byte.
+    if (!Number.isInteger(inT) || inT < 1 || inT > MAX_INPUT_BYTES) throw fail(`input_tokens (priced as input bytes) is 1 to ${MAX_INPUT_BYTES}.`);
+    const body = {model: a.model, messages: [{role: 'user', content: 'x'.repeat(inT)}], max_tokens: max};
     return quoteView(await chatQuote(cat, body, payer, deps));
   }
   if (kind === 'gpu') {
@@ -512,27 +569,36 @@ export async function catQuote(cat, a = {}, deps) {
 }
 
 // ---- the board and the totals -------------------------------------------------------------------------------------------------
+// Gross is what buyers paid the Cat's payee (the whole price on fronted orders, the fee on direct ones). CatPayees splits
+// it 90% to the Cat's wallet and 10% to the burn auction when it is flushed (shown here per order, rounded down to the
+// auction). Counts cover text, images, video and voice; GPU bookings through a Cat are the Compute Desk's (compute_seat).
+const GROSS = "CASE WHEN lane='fronted' THEN price_micro ELSE fee_micro END";
+export const SCOPE = 'text, images, video and voice orders (GPU bookings through a Cat are counted by the Compute Desk)';
 export async function marketRows(deps) {
   await marketTables(deps.db);
   const cfg = deps.config || DEFAULT_CONFIG;
-  const fees = (await deps.db.prepare('SELECT cat FROM njc_cat_market_fees ORDER BY at DESC LIMIT 100').all()).results || [];
-  const stats = (await deps.db.prepare(`SELECT cat, COUNT(*) n, COALESCE(SUM(CASE WHEN lane='fronted' THEN price_micro ELSE fee_micro END),0) earned, MAX(at) last
-    FROM njc_cat_market_orders WHERE status='filled' GROUP BY cat`).all()).results || [];
+  const fees = (await deps.db.prepare('SELECT cat FROM njc_cat_market_fees WHERE fee_bps>0 ORDER BY at DESC LIMIT 100').all()).results || [];
+  const stats = (await deps.db.prepare(`SELECT cat, COUNT(*) n, COALESCE(SUM(${GROSS}),0) gross, COALESCE(SUM((${GROSS}) / 10),0) city, MAX(at) last
+    FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'cat:%' GROUP BY cat`).all()).results || [];
   const by = new Map(stats.map(s => [Number(s.cat), s]));
   const cats = [...new Set([...cfg.houseCats, ...fees.map(f => Number(f.cat))])].slice(0, 100);
   const live = await chatLive(deps).catch(() => false);
   const rows = (await Promise.all(cats.map(async cat => {
     const fee = await feeOf(cat, deps).catch(() => null);
     if (!fee) return null;
-    const s = by.get(cat), kinds = kindsOf(fee, cfg, live);
+    const s = by.get(cat), kinds = kindsOf(fee, cfg, live, await seatedNow(cat, deps)), gross = BigInt(s?.gross || 0), city = BigInt(s?.city || 0);
     return {market: `JazzCat #${cat}`, cat, address: `/cat/${cat}/v1`, feePct: fee.feeBps / 100, kinds, lanes: lanesOf(kinds), ordersFilled: Number(s?.n || 0),
-      usdgEarned: usdg(s?.earned || 0), payTo: payeeOf(cat), lastOrderAt: s?.last ? new Date(Number(s.last) * 1000).toISOString() : null};
+      usdgGross: usdg(gross), usdgToSeller: usdg(gross - city), usdgToBurnAuction: usdg(city), payTo: payeeOf(cat),
+      lastOrderAt: s?.last ? new Date(Number(s.last) * 1000).toISOString() : null};
   }))).filter(Boolean);
   return rows.sort((a, b) => b.ordersFilled - a.ordersFilled || a.cat - b.cat);
 }
 export async function orderTotals(db) {
   await marketTables(db);
-  const t = await db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN lane='fronted' THEN price_micro ELSE fee_micro END),0) paid,
+  const t = await db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(${GROSS}),0) gross,
+    COALESCE(SUM(CASE WHEN market LIKE 'name:%' THEN (fee_micro + 9) / 10 ELSE (${GROSS}) / 10 END),0) city,
     COALESCE(SUM(CASE WHEN lane='direct' THEN cost_micro ELSE 0 END),0) direct FROM njc_cat_market_orders WHERE status='filled'`).first();
-  return {ordersFilled: Number(t?.n || 0), usdgPaidToCats: usdg(t?.paid || 0), usdgPaidToSources: usdg(t?.direct || 0)};
+  const gross = BigInt(t?.gross || 0), city = BigInt(t?.city || 0);
+  return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
+    usdgPaidToSources: usdg(t?.direct || 0)};
 }

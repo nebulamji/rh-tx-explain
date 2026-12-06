@@ -11,6 +11,7 @@ import {authDigest} from './texel.mjs';
 import {jazzForFee, microUsdgPerJazz, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {listMessage, listMarket, listQuote, listingRows, listingTotals, namedQuote, namedOrder, shares, listConfig, LIST_DEFAULTS} from './market-listings.mjs';
 import {marketConfig, _resetTexel} from './cat-market.mjs';
+import {claimBurn} from './burn-claims.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -25,8 +26,10 @@ const isqrt = n => { let x = n, y = (x + 1n) / 2n; while (y < x) { x = y; y = (x
 const SQRT = isqrt(40n * (1n << 192n) / 10n ** 18n), PRICE = microUsdgPerJazz(SQRT); // about 0.00004 USDG a $JAZZ
 const NEED = jazzForFee(25_000_000n, [PRICE]).wei * 10_000n / JAZZ_BUFFER_BPS;
 const tx = n => '0x' + n.toString(16).padStart(64, '0');
+// D1's batch is one transaction: statements in order, all or nothing.
 function d1(raw) {
-  return {prepare(sql) { const run = args => { const r = raw.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
+  return {batch: async stmts => { raw.exec('BEGIN'); try { const out = []; for (const st of stmts) out.push(await st.run()); raw.exec('COMMIT'); return out; } catch (e) { raw.exec('ROLLBACK'); throw e; } },
+    prepare(sql) { const run = args => { const r = raw.prepare(sql).run(...args); return {meta: {changes: Number(r.changes)}}; };
     return {bind: (...args) => ({first: async () => raw.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: raw.prepare(sql).all(...args)})}),
       run: async () => { if (/^\s*(CREATE|DROP|ALTER)/i.test(sql)) { raw.exec(sql); return {meta: {changes: 0}}; } return run([]); },
       first: async () => raw.prepare(sql).get() ?? null, all: async () => ({results: raw.prepare(sql).all()})}; }};
@@ -85,13 +88,13 @@ test('the burn check: valid lists for a season; wrong token, too small, stale an
   await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(5)}), w.deps), /No \$JAZZ/, 'someone else\'s burn');
   const ok = await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
   assert.equal(ok.via, 'burn');
-  assert.equal(ok.ends, new Date((NOW + 90 * 86400) * 1000).toISOString());
+  assert.equal(ok.paidUntil, new Date((NOW + 90 * 86400) * 1000).toISOString());
   await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar-2', fee: 10, burnTx: tx(1)}), w.deps), e => e.status === 409 && /already paid/.test(e.message), 'reused');
   const stale = world(t, {receipts, blockAt: NOW - 2 * 86400});
   await assert.rejects(listMarket(await signedList(stale, {name: 'old-burn', fee: 10, burnTx: tx(4)}), stale.deps), /more than a day old/);
   // a second burn while listed adds a season
   const again = await listMarket(await signedList(w, {name: 'gpu-bar', fee: 12, burnTx: tx(4)}), w.deps);
-  assert.equal(again.ends, new Date((NOW + 180 * 86400) * 1000).toISOString());
+  assert.equal(again.paidUntil, new Date((NOW + 180 * 86400) * 1000).toISOString());
   assert.deepEqual({...await listingTotals(w.deps.db)}.listingBurns, 2);
 });
 
@@ -101,7 +104,7 @@ test('the listing is the lister\'s: signature required, the name stays theirs wh
   await assert.rejects(listMarket({...forged, lister: LISTER.address}, w.deps), e => e.status === 401, 'only the burner can list with its burn');
   await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
   await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar', fee: 5, burnTx: tx(2)}, OTHER), w.deps), e => e.status === 409);
-  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_router_listing_burns').get().n, 1, 'the refused listing gave its burn back');
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims').get().n, 1, 'the refused listing did not take its burn');
   const fee = await listMarket(await signedList(w, {name: 'gpu-bar', fee: 30}), w.deps);
   assert.equal(fee.changed, 'fee');
   await assert.rejects(listMarket(await signedList(w, {name: 'new-one', fee: 30}), w.deps), e => e.status === 402);
@@ -112,7 +115,11 @@ test('the holder exemption: a wallet holding a JazzCat lists free, checked by ow
   const w = world(t, {owners});
   const ok = await listMarket(await signedList(w, {name: 'cat-589-bar', fee: 15, cat: 589}, CATHOLDER), w.deps);
   assert.equal(ok.via, 'cat');
-  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_router_listing_burns').get().n, 0, 'no burn');
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims').get().n, 0, 'no burn');
+  // replaying the same signed request never stacks seasons: the free time is now + one season
+  const req = await signedList(w, {name: 'cat-589-bar', fee: 15, cat: 589}, CATHOLDER);
+  await listMarket(req, w.deps); await listMarket(req, w.deps);
+  assert.equal(w.raw.prepare("SELECT free_until FROM njc_router_listings WHERE name='cat-589-bar'").get().free_until, NOW + 90 * 86400);
   await assert.rejects(listMarket(await signedList(w, {name: 'not-mine', fee: 15, cat: 589}, LISTER), w.deps), e => e.status === 403);
   assert.equal((await listingRows(w.deps)).length, 1);
   owners[589] = LISTER.address;
@@ -144,7 +151,7 @@ test('a named market\'s order: the fee is two transfers (90% lister, 10% JazzFee
   await assert.rejects(namedOrder('gpu-bar', q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message), feeTxs: [tx(10), tx(11)]}, w.deps), e => e.status === 409, 'a fee pays once');
   const rows = await listingRows(w.deps);
   assert.equal(rows[0].ordersFilled, 1);
-  assert.equal(rows[0].usdgEarned, '0.001890');
+  assert.deepEqual([rows[0].usdgGross, rows[0].usdgToSeller, rows[0].usdgToBurnAuction], ['0.001890', '0.001701', '0.000189']);
   // the source refuses: the fee transactions are free for a new quote
   const r = world(t, {receipts, relay: 500});
   await listMarket(await signedList(r, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), r.deps);
@@ -156,4 +163,32 @@ test('a named market\'s order: the fee is two transfers (90% lister, 10% JazzFee
   await listMarket(await signedList(old, {name: 'gpu-bar', fee: 10, cat: null, burnTx: tx(1)}), {...old.deps, rpc: async (m, p) => m === 'eth_getBlockByNumber' ? {timestamp: '0x' + (NOW - 60).toString(16)} : old.deps.rpc(m, p)});
   const q4 = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, old.deps);
   await assert.rejects(namedOrder('gpu-bar', q4.order, {signature: BUYER.signAuth(q4.sign.typedData.message), feeTxs: [tx(10), tx(11)]}, old.deps), /30 minutes/);
+});
+
+test('two renewals at once each add a season; a burn and its extension are one transaction', async t => {
+  const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(2)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(3)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}};
+  const w = world(t, {receipts});
+  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
+  const [a, b] = await Promise.all([listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(2)}), w.deps), listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(3)}), w.deps)]);
+  assert.ok(a && b);
+  assert.equal(w.raw.prepare("SELECT paid_until FROM njc_router_listings WHERE name='gpu-bar'").get().paid_until, NOW + 3 * 90 * 86400, 'three burns, three seasons');
+  // a name held by another wallet: its burn is not claimed and nothing is written
+  const other = world(t, {receipts: {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(9)]: {logs: [log(JAZZ, OTHER.address, ZERO, NEED)]}}});
+  await listMarket(await signedList(other, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), other.deps);
+  await assert.rejects(listMarket(await signedList(other, {name: 'gpu-bar', fee: 10, burnTx: tx(9)}, OTHER), other.deps), e => e.status === 409);
+  assert.equal(other.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims WHERE tx=?').get(tx(9)).n, 0, 'the burn stays free for its owner');
+});
+
+test('one burn pays for one thing across the City: a listing burn can\'t pay a Compute Desk booking, and a booked burn can\'t list', async t => {
+  const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(2)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}};
+  const w = world(t, {receipts});
+  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
+  assert.equal(await claimBurn(w.deps.db, tx(1), 'compute_fill:cf_x', {who: LISTER.address}), false, 'listing first: the booking is refused');
+  assert.equal(await claimBurn(w.deps.db, tx(2), 'compute_fill:cf_y', {who: LISTER.address}), true);
+  await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar-2', fee: 10, burnTx: tx(2)}), w.deps), /already paid for something else/, 'booking first: the listing is refused');
+  // a burn a fill took before the shared claims existed counts too
+  const legacy = world(t, {receipts: {[tx(5)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}}});
+  legacy.raw.exec('CREATE TABLE njc_compute_fills(id TEXT PRIMARY KEY, fee_tx TEXT UNIQUE)');
+  legacy.raw.prepare('INSERT INTO njc_compute_fills(id, fee_tx) VALUES (?,?)').run('cf_old', tx(5));
+  await assert.rejects(listMarket(await signedList(legacy, {name: 'gpu-bar', fee: 10, burnTx: tx(5)}), legacy.deps), /already paid for something else/);
 });

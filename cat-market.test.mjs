@@ -11,7 +11,7 @@ import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
 import {authDigest} from './texel.mjs';
 import {tick} from './router-box.mjs';
-import {feeFor, chatRequest, chatOrder, catQuote, catModels, feeText, setFee, mediaQuote, mediaOrder, marketConfig, marketTables, marketRows, orderTotals,
+import {feeFor, chatRequest, chatOrder, catQuote, catModels, feeText, setFee, mediaQuote, mediaOrder, mediaStatus, marketConfig, marketTables, marketRows, orderTotals,
   _resetSupply, _resetTexel, TIER_KEEP_BPS, SPLIT} from './cat-market.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
@@ -42,7 +42,7 @@ const required = amount => btoa(JSON.stringify({x402Version: 2, resource: {url: 
   accepts: [{scheme: 'exact', network: 'eip155:4663', amount, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', payTo: CREDITS, maxTimeoutSeconds: 120, extra: {name: 'Global Dollar', version: '1'}}]}));
 
 // One world per test: the City's D1, AntSeed's market, Texel, the box's gateway, and an x402 that settles after work.
-function world(t, {gateway = 'ok', relay = 201, tiers = {}, holders = {}, cfg = {}} = {}) {
+function world(t, {gateway = 'ok', relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null} = {}) {
   _resetSupply(); _resetTexel();
   const raw = new DatabaseSync(':memory:'); t.after(() => raw.close());
   const db = d1(raw), forwarded = [], relayed = [], charges = [];
@@ -66,10 +66,15 @@ function world(t, {gateway = 'ok', relay = 201, tiers = {}, holders = {}, cfg = 
     return Response.json({id: 'up-1', choices: [{message: {content: 'Downbeat.'}, finish_reason: 'stop'}], usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}});
   };
   const box = (beat = false) => tick({d1: boxD1(raw), key: 'test-key', fetcher: gw, now: NOW * 1000, beat});
+  // x402Charge's shape: the 402 offer with no work; with work, verify (or a rejection before any work), the work, then
+  // settle: ok, refused (a fresh 402 after the work ran) or unclear (it throws after the work ran).
+  const mode = {settle};
   const charge = async (terms, work) => {
     const c = {terms, settled: false}; charges.push(c);
-    if (!work) return new Response(JSON.stringify({x402Version: 1, error: 'Payment required', accepts: [{payTo: terms.payTo, maxAmountRequired: String(terms.micro)}]}), {status: 402});
+    if (!work || mode.settle === 'prework') return new Response(JSON.stringify({x402Version: 1, error: 'Payment required', accepts: [{payTo: terms.payTo, maxAmountRequired: String(terms.micro)}]}), {status: 402});
     let result; try { result = await work(); } catch (e) { return new Response(JSON.stringify({error: e.message, paid: false}), {status: 503}); }
+    if (mode.settle === 'refuse') return new Response(JSON.stringify({x402Version: 1, error: 'The payment was refused.'}), {status: 402});
+    if (mode.settle === 'unclear') throw Error('Settlement needs checking.');
     c.settled = true;
     return {st: {transaction: '0x' + 'ee'.repeat(32), payer: terms.exactPayer || BUYER.address}, paidTo: terms.payTo, network: 'robinhood', result};
   };
@@ -77,8 +82,9 @@ function world(t, {gateway = 'ok', relay = 201, tiers = {}, holders = {}, cfg = 
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000', ROUTER_CHAT: 'on', ...cfg}),
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0}),
-    isKey: async () => true, charge, boxWaitMs: 2000, boxPollMs: 400, sleep: () => box(false)};
-  return {raw, db, deps, forwarded, relayed, charges, box};
+    isKey: async () => true, charge, boxWaitMs: 2000, boxPollMs: 400, sleep: () => box(false), seatFor: async cat => seated[cat] || null,
+    rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
+  return {raw, db, deps, forwarded, relayed, charges, box, mode};
 }
 const ask = (extra = {}) => ({model: 'deepseek-v3', messages: [{role: 'user', content: 'hello'}], max_tokens: 512, ...extra});
 
@@ -94,7 +100,10 @@ test('per-tier pricing: the holder\'s fee is cut by the buyer\'s $JAZZ tier, nev
 test('the chat request: the model only (tools and tool roles never pass, no stream, input and output capped)', () => {
   const {req, inputTokens} = chatRequest(ask({tools: [{type: 'function', function: {name: 'x'}}], tool_choice: 'auto', user: 'holder-pref', temperature: 0.2}));
   assert.deepEqual(Object.keys(req).sort(), ['max_tokens', 'messages', 'model', 'temperature']);
-  assert.equal(inputTokens, 10);
+  assert.equal(inputTokens, 5 + 8 + 16, 'input priced at its UTF-8 bytes, plus framing and the template margin');
+  // an upper bound for any byte-level tokenizer: 100 CJK characters are 300 bytes, not 34 "tokens" (characters / 3)
+  assert.equal(chatRequest(ask({messages: [{role: 'user', content: '漢'.repeat(100)}]})).inputTokens, 300 + 8 + 16);
+  assert.throws(() => chatRequest(ask({messages: [{role: 'user', content: '漢'.repeat(8001)}]})), e => e.status === 413, '24,003 bytes');
   assert.throws(() => chatRequest(ask({messages: [{role: 'tool', content: 'x'}]})), /system, user or assistant/);
   assert.throws(() => chatRequest(ask({stream: true})), /stream/);
   assert.throws(() => chatRequest(ask({max_tokens: 4096})), /max_tokens/);
@@ -109,13 +118,14 @@ test('a house Cat\'s 402: payTo is payeeOf(cat), the price is the cheapest live 
   assert.equal(none.response.status, 402);
   const c0 = w.charges[0].terms;
   assert.equal(c0.payTo, payeeOf(1));
-  assert.equal(c0.micro, 515n + 1000n, 'seller b2: 0.3 x 10 in + 1 x 512 out = 515 micro; 20% fee is under the 0.001 floor');
+  assert.equal(c0.micro, 521n + 1000n, 'seller b2: 0.3 x 29 in + 1 x 512 out = 520.7, so 521 micro; 20% fee is under the 0.001 floor');
   assert.equal(c0.exactPayer, null, 'no payer declared: full fee, nothing to bind');
   await chatOrder(1, ask(), RICH.address, {...w.deps, paying: false});
   const c1 = w.charges[1].terms;
-  assert.equal(c1.micro, 515n + 500n, 'a Player keeps half the fee; the cost is unchanged');
+  assert.equal(c1.micro, 521n + 500n, 'a Player keeps half the fee; the cost is unchanged');
   assert.equal(c1.exactPayer, RICH.address, 'the tiered price binds to the payer');
   assert.match(c1.description, /90% of it to the Cat's wallet/);
+  assert.match(c1.description, /input priced at its byte count/);
   assert.equal(w.forwarded.length, 0, 'nothing reaches a seller before payment');
 });
 
@@ -134,10 +144,13 @@ test('a paid order: the box fills it, the payment settles after the answer, the 
   const text = JSON.stringify(out.body);
   for (const secret of [HOUSE.address, FP, 'holder']) assert.ok(!text.toLowerCase().includes(secret.toLowerCase()), 'no holder data in the answer: ' + secret);
   const row = w.raw.prepare('SELECT status, lane, cost_micro, price_micro, pay_tx FROM njc_cat_market_orders').get();
-  assert.deepEqual({...row}, {status: 'filled', lane: 'fronted', cost_micro: 515, price_micro: 1515, pay_tx: '0x' + 'ee'.repeat(32)});
+  assert.deepEqual({...row}, {status: 'filled', lane: 'fronted', cost_micro: 521, price_micro: 1521, pay_tx: '0x' + 'ee'.repeat(32)});
+  assert.equal(out.body.njc.settlement, 'settled');
   const job = w.raw.prepare('SELECT status, request, answer FROM njc_router_box_jobs').get();
   assert.deepEqual({...job}, {status: 'done', request: null, answer: null}, 'the prompt and the answer are deleted once read');
-  assert.deepEqual(await orderTotals(w.db), {ordersFilled: 1, usdgPaidToCats: '0.001515', usdgPaidToSources: '0.000000'});
+  const tot = await orderTotals(w.db);
+  assert.deepEqual([tot.ordersFilled, tot.usdgGross, tot.usdgToSellers, tot.usdgToBurnAuction, tot.usdgPaidToSources], [1, '0.001521', '0.001369', '0.000152', '0.000000']);
+  assert.match(tot.scope, /text, images, video and voice/);
 });
 
 test('settlement only on success: a seller that fails, or a box that never answers, charges nothing and frees the day\'s cap', async t => {
@@ -147,7 +160,7 @@ test('settlement only on success: a seller that fails, or a box that never answe
   const r = await chatOrder(1, ask(), BUYER.address, {...w.deps, paying: true});
   assert.equal(r.response.status, 503);
   assert.equal(w.charges[0].settled, false);
-  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'failed');
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'spent', 'the box asked the seller: it counts against the caps');
   const slow = world(t);
   await marketTables(slow.db);
   slow.raw.prepare("INSERT INTO njc_router_box(name,at,info) VALUES ('antseed',?,'{}')").run(NOW);
@@ -156,6 +169,7 @@ test('settlement only on success: a seller that fails, or a box that never answe
   assert.match(await r2.response.text(), /did not answer in time/);
   assert.equal(slow.charges[0].settled, false);
   assert.equal(slow.raw.prepare('SELECT status FROM njc_router_box_jobs').get().status, 'expired', 'the box never takes an order the buyer was not charged for');
+  assert.equal(slow.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'failed', 'never taken by the box: nothing spent, the reservation goes back');
 });
 
 test('model text is dark until ROUTER_CHAT is on and the box has checked in; it never offers a 402 it can\'t fill', async t => {
@@ -181,11 +195,11 @@ test('an outside holder\'s Cat is never fronted: its signed fee opens images, cl
   await setFee(7, {fee: 15, at: text.at, signature: await HOLDER.signMessage(text.sign)}, w.deps);
   await assert.rejects(chatOrder(7, ask(), null, {...w.deps, paying: false}), e => e.code === 'no_live_source');
   const models = await catModels(7, w.deps);
-  assert.deepEqual(models.njc.kinds, ['image', 'video', 'voice', 'gpu']);
+  assert.deepEqual(models.njc.kinds, ['image', 'video', 'voice'], 'no GPU hours: the Cat is not seated');
   assert.ok(models.data.every(m => m.kind !== 'chat'));
   assert.deepEqual(models.njc.lanes.find(l => l.kinds.includes('image')).appliesTo, SPLIT.direct.appliesTo);
-  const house = await catModels(1, w.deps);
-  assert.deepEqual(house.njc.kinds, ['chat', 'image', 'video', 'voice', 'gpu']);
+  const house = await catModels(1, {...w.deps, seatFor: async cat => cat === 1 ? {cat: 1, markup_bps: 500} : null});
+  assert.deepEqual(house.njc.kinds, ['chat', 'image', 'video', 'voice', 'gpu'], 'seated: GPU hours too');
   assert.equal(house.njc.lanes[0].appliesTo, 'the whole price (cost + fee)');
   assert.ok(!JSON.stringify(house).includes(HOUSE.address) && !JSON.stringify(models).includes(HOLDER.address), 'the catalog shows no holder');
   // with outside fronting turned on by config, the outside Cat's cap is the smaller of the two
@@ -207,8 +221,17 @@ test('the holder\'s fee: signed by the current holder, recent, and void once con
   assert.equal((await catModels(7, w.deps)).njc.feePct, 20);
   const sold = {...w.deps, control: async cat => cat === 7 ? {root: BUYER.address, fingerprint: FP2} : w.deps.control(cat)};
   assert.equal((await catModels(7, sold)).njc.open, false, 'the Cat changed hands: its market closes');
+  // opens and closes apply in signed order: an older open can't revive a market its holder closed later
+  const older = {fee: 25, at: NOW - 100}, olderText = (await feeText(7, {fee: 25}, {...w.deps, clock: () => older.at * 1000})).sign;
   const close = await feeText(7, {close: true}, w.deps);
-  assert.equal((await setFee(7, {close: true, at: close.at, signature: await HOLDER.signMessage(close.sign)}, w.deps)).removed, true);
+  assert.equal((await setFee(7, {close: true, at: close.at, signature: await HOLDER.signMessage(close.sign)}, w.deps)).closed, true);
+  assert.equal((await catModels(7, w.deps)).njc.open, false);
+  const stale = await setFee(7, {...older, signature: await HOLDER.signMessage(olderText)}, w.deps);
+  assert.equal(stale.applied, false);
+  assert.equal((await catModels(7, w.deps)).njc.open, false, 'still closed');
+  // a house Cat in config sells at the configured fee: a signed change would not take effect, so it is refused
+  const h = await feeText(1, {fee: 5}, w.deps);
+  await assert.rejects(setFee(1, {fee: 5, at: h.at, signature: await HOUSE.signMessage(h.sign)}, w.deps), e => e.status === 409);
 });
 
 test('the daily caps: fronted cost per Cat and City-wide, refused before any 402', async t => {
@@ -226,8 +249,8 @@ test('the daily caps: fronted cost per Cat and City-wide, refused before any 402
 test('the quote: chat priced live, media estimated, GPU through the Desk; the 90/10 is stated for each lane', async t => {
   const w = world(t, {tiers: {[RICH.address]: 4}});
   await marketTables(w.db); await w.box(true);
-  const q = await catQuote(1, {kind: 'chat', model: 'deepseek-v3', max_tokens: 512, input_tokens: 10, payer: RICH.address}, w.deps);
-  assert.equal(q.price.cost, '0.000515');
+  const q = await catQuote(1, {kind: 'chat', model: 'deepseek-v3', max_tokens: 512, input_tokens: 5, payer: RICH.address}, w.deps);
+  assert.equal(q.price.cost, '0.000521');
   assert.equal(q.price.fee, '0.000000', 'Headliner: the cost only');
   assert.equal(q.payTo, payeeOf(1));
   assert.deepEqual(q.split, SPLIT.fronted);
@@ -261,20 +284,24 @@ test('the media lane: the buyer pays the source from its own wallet, and only th
   assert.equal(w.charges[1].settled, true);
   assert.equal(done.body.status, 'filled');
   assert.equal(done.body.output, 'img_abcdef12');
-  assert.deepEqual(await orderTotals(w.db), {ordersFilled: 1, usdgPaidToCats: '0.003780', usdgPaidToSources: '0.018900'});
+  const tot = await orderTotals(w.db);
+  assert.deepEqual([tot.ordersFilled, tot.usdgGross, tot.usdgToSellers, tot.usdgToBurnAuction, tot.usdgPaidToSources], [1, '0.003780', '0.003402', '0.000378', '0.018900']);
+  assert.equal(w.raw.prepare('SELECT quote FROM njc_cat_market_orders').get().quote, null, 'the prompt is dropped once relayed');
   const rows = await marketRows(w.deps);
   assert.equal(rows[0].ordersFilled, 1);
-  assert.equal(rows[0].usdgEarned, '0.003780');
+  assert.equal(rows[0].usdgGross, '0.003780');
+  assert.equal(rows[0].usdgToSeller, '0.003402');
 });
 
 test('the media lane, refused: a source that won\'t take the order leaves the fee unsettled; an expired quote relays nothing', async t => {
-  const w = world(t, {relay: 500});
+  const w = world(t, {relay: 402});
   await marketTables(w.db);
   const q = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   assert.equal(r.response.status, 503);
+  assert.match(await r.response.text(), /refused the payment/);
   assert.equal(w.charges[0].settled, false);
-  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'failed');
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'failed', 'a 402 from the source is a refusal: nothing settled');
   const late = world(t);
   await marketTables(late.db);
   const q2 = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, late.deps);
@@ -288,4 +315,88 @@ test('the media lane, refused: a source that won\'t take the order leaves the fe
   const d3 = await mediaOrder(1, q3.order, {signature: BUYER.signAuth(q3.sign.typedData.message)}, {...top.deps, paying: false});
   assert.equal(d3.body.status, 'filled');
   assert.equal(top.charges.length, 0);
+});
+
+test('the caps keep what the City spent: a buyer\'s settlement refused after the box answered still counts, and refuses the next order', async t => {
+  const w = world(t, {settle: 'refuse', cfg: {ROUTER_CAT_DAILY_USDG: '0.0006'}});
+  await marketTables(w.db); await w.box(true);
+  const r = await chatOrder(1, ask(), BUYER.address, {...w.deps, paying: true});
+  assert.equal(r.response.status, 402);
+  assert.equal(w.forwarded.length, 1, 'the seller was asked');
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'spent');
+  await assert.rejects(chatOrder(1, ask(), BUYER.address, {...w.deps, paying: false}), e => e.code === 'daily_cap', 'the spent order still holds the cap');
+});
+
+test('an unclear settlement after the answer: the buyer gets the answer marked unconfirmed, the order is kept for checking', async t => {
+  const w = world(t, {settle: 'unclear'});
+  await marketTables(w.db); await w.box(true);
+  const r = await chatOrder(1, ask(), BUYER.address, {...w.deps, paying: true});
+  assert.equal(r.body.choices[0].message.content, 'Downbeat.');
+  assert.match(r.body.njc.settlement, /^unconfirmed/);
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'check');
+});
+
+test('a media fee refused after the source made the output: fee_due, the output held back, and a fee-only retry finishes it without asking the source again', async t => {
+  const w = world(t, {settle: 'refuse'});
+  await marketTables(w.db);
+  const q = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
+  const signature = BUYER.signAuth(q.sign.typedData.message);
+  const r = await mediaOrder(1, q.order, {signature}, {...w.deps, paying: true});
+  assert.equal(r.response.status, 402);
+  assert.equal(w.relayed.length, 1);
+  const st = await mediaStatus(1, q.order, w.deps);
+  assert.equal(st.status, 'fee_due');
+  assert.equal(st.output, undefined, 'the output is held back until the fee is paid');
+  w.mode.settle = 'ok';
+  const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
+  assert.equal(done.body.status, 'filled');
+  assert.equal(done.body.output, 'img_abcdef12');
+  assert.equal(w.relayed.length, 1, 'the source was not asked twice');
+  assert.deepEqual([w.charges.at(-1).terms.payTo, w.charges.at(-1).terms.micro, w.charges.at(-1).terms.exactPayer], [payeeOf(1), 3780n, BUYER.address]);
+});
+
+test('two requests on one quote: a rejection before any relay changes nothing, and never undoes the other request\'s relay', async t => {
+  const w = world(t);
+  await marketTables(w.db);
+  const q = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
+  // This request read the order as quoted; while its payment was being verified, the other request claimed it. Then this
+  // request's payment was rejected before any work ran.
+  const charge = async () => { w.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_other' WHERE id=?").run(q.order);
+    return new Response('{"error":"This payment is already in use"}', {status: 409}); };
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true, charge});
+  assert.equal(r.response.status, 409);
+  assert.deepEqual({...w.raw.prepare('SELECT status, claim FROM njc_cat_market_orders WHERE id=?').get(q.order)}, {status: 'paying', claim: 'c_other'});
+  assert.equal(w.relayed.length, 0);
+});
+
+test('a source that answers without an output is unknown, not refused; the status read finds the payment by its nonce', async t => {
+  const w = world(t, {relay: 500, nonceTx: '0x' + 'cd'.repeat(32)});
+  await marketTables(w.db);
+  const q = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal(r.response.status, 503);
+  assert.match(await r.response.text(), /may still have settled/);
+  assert.equal(w.charges[0].settled, false, 'the fee is not charged');
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'unknown');
+  const st = await mediaStatus(1, q.order, w.deps);
+  assert.deepEqual([st.status, st.supplyTx], ['source_paid', '0x' + 'cd'.repeat(32)]);
+});
+
+test('a media quote is bound to the holder it was quoted under; quotes are capped before the source is asked, and swept', async t => {
+  const w = world(t);
+  await marketTables(w.db);
+  const ft = await feeText(7, {fee: 10}, w.deps);
+  await setFee(7, {fee: 10, at: ft.at, signature: await HOLDER.signMessage(ft.sign)}, w.deps);
+  const q = await mediaQuote(7, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
+  // the Cat sells; its new holder opens a market of their own before the old quote expires
+  const sold = {...w.deps, control: async cat => cat === 7 ? {root: RICH.address, fingerprint: FP2} : w.deps.control(cat)};
+  const nt = await feeText(7, {fee: 50}, sold);
+  await setFee(7, {fee: 50, at: nt.at, signature: await RICH.signMessage(nt.sign)}, sold);
+  await assert.rejects(mediaOrder(7, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...sold, paying: true}), e => e.status === 409);
+  assert.equal(w.relayed.length, 0);
+  const posts = () => w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_orders WHERE payer=?').get(BUYER.address).n;
+  for (let i = posts(); i < 10; i++) await mediaQuote(1, {kind: 'image', prompt: 'a cat ' + i, payer: BUYER.address}, w.deps);
+  await assert.rejects(mediaQuote(1, {kind: 'image', prompt: 'one more', payer: BUYER.address}, w.deps), e => e.status === 429);
+  await mediaQuote(1, {kind: 'image', prompt: 'later', payer: RICH.address}, {...w.deps, clock: () => (NOW + 700) * 1000});
+  assert.equal(w.raw.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE status='expired' AND quote IS NULL").get().n, 10, 'ten quotes older than 10 minutes swept, prompts dropped');
 });
