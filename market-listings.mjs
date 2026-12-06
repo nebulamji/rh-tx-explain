@@ -3,19 +3,15 @@
 // holder lists free (ownerOf, read live). The City checks the burn on chain the way compute_job checks a member's burn:
 // a JAZZ Transfer from the lister to the zero address, at least the USDG amount at the lower of the last trade and the
 // hour's median, recent, and used once. No contract, no custody, nothing paid back: a listing fee, not a stake.
-// A named market sells what a Cat's direct lanes sell (images, clips, voice): the buyer pays the source from its own
-// wallet, and pays the lister's fee as two unsigned transfers it sends itself, 90% to the lister and 10% to JazzFeeFlow
-// (the $JAZZ burn auction), checked on chain before the order goes to the source (as compute_job checks a seat's markup).
-// Model text stays with house Cats: nothing fronts a named market's supply.
+// Orders on a named market (the lister's fee paid as two transfers, 90% to the lister and 10% to JazzFeeFlow) are a
+// follow-up (branch box/named-market-orders); listing stays dark until they ship (ROUTER_NAMED_MARKETS).
 import {jazzForFee, jazzTrades, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {moved} from './compute-job.mjs';
-import {SCHEMA, SPLIT, TIER_KEEP_BPS, MEDIA, feeBpsOf, feeFor, tierFor, mediaTerms, saveMediaOrder, signView, quotedOrder, relayMedia, orderStatus,
-  marketTables, mediaCatalog, usdg, claimToken} from './cat-market.mjs';
-import {PLAN_S, RELAY_MARGIN_S} from './texel.mjs';
+import {MEDIA, feeBpsOf, marketTables, usdg} from './cat-market.mjs';
 import {BURN_CLAIMS_SQL, burnTakenBefore} from './burn-claims.mjs';
 
 export const LIST_DEFAULTS = Object.freeze({listMicro: 25_000_000n, seasonDays: 90});
-export const BURN_FRESH_S = 86_400, FEE_TX_FRESH_S = 1_800, SIGN_WINDOW_S = 900, CITY_SHARE_BPS = 1_000n;
+export const BURN_FRESH_S = 86_400, SIGN_WINDOW_S = 900;
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
 const ADDR = /^0x[0-9a-fA-F]{40}$/, HASH = /^0x[0-9a-fA-F]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{2,31}$/;
 const lower = a => String(a || '').toLowerCase();
@@ -37,8 +33,7 @@ export function listConfig(env = {}) {
 // holds that Cat. The burn and the extension are written in one D1 batch (one transaction).
 export const LISTINGS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_listings(name TEXT PRIMARY KEY, lister TEXT NOT NULL, fee_bps INTEGER NOT NULL, cat INTEGER, ' +
   'paid_until INTEGER NOT NULL, free_until INTEGER NOT NULL, starts INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
-export const FEE_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_fee_claims(tx TEXT PRIMARY KEY, order_id TEXT NOT NULL, at INTEGER NOT NULL)';
-export async function listingTables(db) { await marketTables(db); for (const q of [LISTINGS_SQL, FEE_CLAIMS_SQL, BURN_CLAIMS_SQL]) await db.prepare(q).run(); }
+export async function listingTables(db) { await marketTables(db); for (const q of [LISTINGS_SQL, BURN_CLAIMS_SQL]) await db.prepare(q).run(); }
 // D1 runs a batch as one transaction; a binding without batch (tests) runs the statements in order.
 const batch = async (db, stmts) => typeof db.batch === 'function' ? db.batch(stmts) : (async () => { const out = []; for (const st of stmts) out.push(await st.run()); return out; })();
 // Held by someone else: listed (paid or free) by another wallet until later than now.
@@ -192,65 +187,4 @@ export async function listingTotals(db) {
   await listingTables(db);
   const rows = (await db.prepare("SELECT wei FROM njc_burn_claims WHERE use LIKE 'listing:%'").all()).results || [];
   return {listingBurns: rows.length, jazzBurnedToList: jazz(rows.reduce((s, r) => s + BigInt(r.wei || '0'), 0n))};
-}
-
-// ---- a named market's orders (images, clips, voice) -------------------------------------------------------------------------
-const transfer = (from, to, amount) => ({chainId: 4663, from, to: USDG, value: '0', data: '0xa9059cbb' + lower(to).slice(2).padStart(64, '0') + word(amount)});
-export const shares = feeMicro => { const city = ceilDiv(BigInt(feeMicro) * CITY_SHARE_BPS, 10_000n); return {city, lister: BigInt(feeMicro) - city}; };
-export async function namedQuote(name, a, deps) {
-  open(deps);
-  const l = await listingOf(name, deps);
-  if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
-  const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, Number(l.fee_bps), tier.level), sh = shares(f.feeMicro);
-  const id = await saveMediaOrder(deps, {cat: 0, market: 'name:' + l.name, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: l.lister});
-  const steps = f.feeMicro > 0n ? [transfer(mt.payer, l.lister, sh.lister), transfer(mt.payer, JAZZ_FEE_FLOW, sh.city)] : [];
-  return {schema: SCHEMA, market: l.name, kind: mt.kind, model: mt.model, order: id, status: 'quoted',
-    price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: Number(l.fee_bps) / 100},
-    tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100, by: tier.by}, split: splitNamed(),
-    feeSteps: steps, sign: signView(mt.payer, mt.t.amount, mt.auth), expiresAt: new Date((mt.now + PLAN_S) * 1000).toISOString(),
-    next: (steps.length ? `Send both fee transfers from ${mt.payer} (${usdg(sh.lister)} USDG to the lister, ${usdg(sh.city)} USDG to JazzFeeFlow), then ` : '') +
-      `sign the typedData and POST {signature${steps.length ? ', feeTxs: [tx, tx]' : ''}} to /market/${l.name}/v1/media/${id} within ${PLAN_S - RELAY_MARGIN_S} seconds. ` +
-      'The City checks the fee on chain before the order goes to the source; if the source then refuses it, the same fee transactions pay for a new quote within 30 minutes.'};
-}
-export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) {
-  open(deps);
-  const market = 'name:' + lower(name), got = await quotedOrder(market, orderId, signature, deps);
-  if (got.done) return {body: got.done};
-  // The quote is honored while it is valid (quotedOrder checks its expiry), paid to the lister it named (Codex a89e838):
-  // a listing that lapses or changes hands after the quote doesn't void fees the buyer already sent as instructed.
-  const {row, q} = got, claim = claimToken(), l = {lister: lower(row.ctl)};
-  if (!q) throw fail('This order is not waiting for a payment.', 409);
-  const feeMicro = BigInt(row.fee_micro), sh = shares(feeMicro), txs = [...new Set((Array.isArray(feeTxs) ? feeTxs : feeTxs ? [feeTxs] : []).map(lower))];
-  const now = sec(deps.clock());
-  if (feeMicro > 0n) {
-    if (!txs.length || txs.length > 2 || !txs.every(t => HASH.test(t))) throw fail('feeTxs is the one or two transactions that sent the fee (0x + 64 hex each).');
-    const rcs = await Promise.all(txs.map(t => deps.rpc('eth_getTransactionReceipt', [t]).catch(() => null)));
-    if (rcs.some(r => r?.status !== '0x1')) throw fail('A fee transaction isn\'t confirmed on chain yet; wait a moment and send it again.', 409);
-    const blocks = await Promise.all(rcs.map(r => deps.rpc('eth_getBlockByNumber', [r.blockNumber, false]).catch(() => null)));
-    // Only a block time read from chain can say a fee is stale; an unread one is a retry, never "send it again".
-    if (blocks.some(b => !b?.timestamp)) throw fail('The fee transactions\' times could not be read just now. Nothing was used; send the same request again in a moment.', 503);
-    if (blocks.some(b => now - Number(BigInt(b.timestamp)) > FEE_TX_FRESH_S)) throw fail('A fee transaction is more than 30 minutes old. Send the fee again for this quote.');
-    const toLister = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, l.lister), 0n), toCity = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, JAZZ_FEE_FLOW), 0n);
-    if (toLister < sh.lister) throw fail(`The fee sent to the lister is ${usdg(toLister)} USDG; this order needs ${usdg(sh.lister)}.`);
-    if (toCity < sh.city) throw fail(`The fee sent to JazzFeeFlow is ${usdg(toCity)} USDG; this order needs ${usdg(sh.city)}.`);
-    // Each fee transaction pays for one order: claimed now, given back if the source refuses the order.
-    const claimed = [];
-    for (const t of txs) {
-      const c = await deps.db.prepare('INSERT OR IGNORE INTO njc_router_fee_claims(tx,order_id,at) VALUES (?,?,?)').bind(t, row.id, now).run();
-      if (!c?.meta?.changes) { for (const x of claimed) await deps.db.prepare('DELETE FROM njc_router_fee_claims WHERE tx=?').bind(x).run().catch(() => null);
-        throw fail('That fee transaction already paid for an order.', 409); }
-      claimed.push(t);
-    }
-    try { await relayMedia(row, q, signature, deps, claim); }
-    catch (e) { for (const x of claimed) await deps.db.prepare('DELETE FROM njc_router_fee_claims WHERE tx=?').bind(x).run().catch(() => null); throw e; }
-  } else await relayMedia(row, q, signature, deps, claim);
-  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(txs.join(',') || null, sec(deps.clock()), row.id, claim).run();
-  return {body: {...(await orderStatus(market, row.id, deps)), feeTxs: txs}};
-}
-export const namedStatus = (name, orderId, deps) => orderStatus('name:' + lower(name), orderId, deps);
-export async function namedModels(name, deps) {
-  open(deps);
-  const l = await listingOf(name, deps);
-  if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
-  return {object: 'list', data: await mediaCatalog(deps), njc: {schema: SCHEMA, market: l.name, feePct: Number(l.fee_bps) / 100, kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}]}};
 }

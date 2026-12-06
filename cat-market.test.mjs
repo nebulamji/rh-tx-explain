@@ -70,7 +70,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000', ...cfg}),
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0}),
-    isKey: async () => true, charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}),
+    isKey: async () => true, charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}), renderWaitMs: 0,
     rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
   return {raw, db, deps, relayed, charges, mode, made, asked};
 }
@@ -354,4 +354,21 @@ test('the prompt is the only free text that reaches the maker: other fields are 
   const ok = await mediaQuote(1, {kind: 'video', prompt: 'a cat', payer: BUYER.address, aspectRatio: '16:9'}, w.deps);
   assert.equal(ok.kind, 'video');
   assert.deepEqual(Object.keys(w.asked[0]).sort(), ['aspectRatio', 'model', 'prompt']);
+});
+
+test('a fresh order\'s fee settles only for a finished output: still rendering waits as fee_due (not charged), a failed render is never charged', async t => {
+  const w = world(t, {made: 'rendering'});
+  const q = await quoteOf(w);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal(r.response.status, 202);
+  assert.deepEqual([(await r.response.json()).status, w.charges[0].settled], ['fee_due', false]);
+  assert.equal(w.relayed.length, 1);
+  w.made.status = 'ready';
+  const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
+  assert.deepEqual([done.body.status, done.body.output, w.charges.at(-1).settled, w.relayed.length], ['filled', 'img_abcdef12', true, 1]);
+  const f = world(t, {made: 'failed'});
+  const q2 = await quoteOf(f);
+  const r2 = await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...f.deps, paying: true});
+  assert.deepEqual([r2.response.status, (await r2.response.json()).status, f.charges[0].settled], [200, 'render_failed', false]);
+  assert.equal((await mediaStatus(1, q2.order, f.deps)).status, 'render_failed');
 });

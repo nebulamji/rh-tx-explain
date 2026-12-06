@@ -9,7 +9,7 @@ import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {authDigest} from './texel.mjs';
 import {jazzForFee, microUsdgPerJazz, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
-import {listMessage, listMarket, listQuote, listingRows, listingTotals, namedQuote, namedOrder, shares, listConfig, LIST_DEFAULTS} from './market-listings.mjs';
+import {listMessage, listMarket, listQuote, listingRows, listingTotals, listConfig, LIST_DEFAULTS} from './market-listings.mjs';
 import {marketConfig, _resetTexel} from './cat-market.mjs';
 import {claimBurn, claimBurnWith} from './burn-claims.mjs';
 import {catMarket} from './cat-market-tool.mjs';
@@ -127,45 +127,6 @@ test('the holder exemption: a wallet holding a JazzCat lists free, checked by ow
   assert.equal((await listingRows(w.deps)).length, 0, 'the Cat changed hands: the free listing is off the board');
 });
 
-test('a named market\'s order: the fee is two transfers (90% lister, 10% JazzFeeFlow), checked on chain, used once, given back if the source refuses', async t => {
-  assert.deepEqual(shares(3780n), {city: 378n, lister: 3402n});
-  const sh = shares(1890n);
-  const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]},
-    [tx(10)]: {logs: [log(USDG, BUYER.address, LISTER.address, sh.lister)]}, [tx(11)]: {logs: [log(USDG, BUYER.address, JAZZ_FEE_FLOW, sh.city)]},
-    [tx(12)]: {logs: [log(USDG, BUYER.address, LISTER.address, sh.lister - 1n), log(USDG, BUYER.address, JAZZ_FEE_FLOW, sh.city)]}};
-  const w = world(t, {receipts});
-  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
-  const q = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
-  assert.equal(q.price.fee, '0.001890');
-  assert.deepEqual(q.feeSteps.map(s => s.to), [USDG, USDG]);
-  assert.equal(q.feeSteps[0].data.slice(34, 74), LISTER.address.slice(2));
-  assert.equal(q.feeSteps[1].data.slice(34, 74), JAZZ_FEE_FLOW.slice(2));
-  assert.equal(q.split.appliesTo, 'the fee only');
-  const signature = BUYER.signAuth(q.sign.typedData.message);
-  await assert.rejects(namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(12)]}, w.deps), /needs 0.001701/, 'short to the lister');
-  await assert.rejects(namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10)]}, w.deps), /JazzFeeFlow/, 'missing the City\'s 10%');
-  assert.equal(w.relayed.length, 0);
-  const done = await namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10), tx(11)]}, w.deps);
-  assert.equal(done.body.status, 'filled');
-  assert.equal(w.relayed.length, 1);
-  const q2 = await namedQuote('gpu-bar', {kind: 'image', prompt: 'another', payer: BUYER.address}, w.deps);
-  await assert.rejects(namedOrder('gpu-bar', q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message), feeTxs: [tx(10), tx(11)]}, w.deps), e => e.status === 409, 'a fee pays once');
-  const rows = await listingRows(w.deps);
-  assert.equal(rows[0].ordersFilled, 1);
-  assert.deepEqual([rows[0].usdgGross, rows[0].usdgToSeller, rows[0].usdgToBurnAuction], ['0.001890', '0.001701', '0.000189']);
-  // the source refuses: the fee transactions are free for a new quote
-  const r = world(t, {receipts, relay: 500});
-  await listMarket(await signedList(r, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), r.deps);
-  const q3 = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, r.deps);
-  await assert.rejects(namedOrder('gpu-bar', q3.order, {signature: BUYER.signAuth(q3.sign.typedData.message), feeTxs: [tx(10), tx(11)]}, r.deps), e => e.status === 502);
-  assert.equal(r.raw.prepare('SELECT COUNT(*) n FROM njc_router_fee_claims').get().n, 0);
-  // and a fee sent more than 30 minutes ago doesn't count
-  const old = world(t, {receipts, blockAt: b => b === '0x10' ? NOW - 3600 : NOW});
-  await listMarket(await signedList(old, {name: 'gpu-bar', fee: 10, cat: null, burnTx: tx(1)}), {...old.deps, rpc: async (m, p) => m === 'eth_getBlockByNumber' ? {timestamp: '0x' + (NOW - 60).toString(16)} : old.deps.rpc(m, p)});
-  const q4 = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, old.deps);
-  await assert.rejects(namedOrder('gpu-bar', q4.order, {signature: BUYER.signAuth(q4.sign.typedData.message), feeTxs: [tx(10), tx(11)]}, old.deps), /30 minutes/);
-});
-
 test('two renewals at once each add a season; a burn and its extension are one transaction', async t => {
   const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(2)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}, [tx(3)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}};
   const w = world(t, {receipts});
@@ -207,24 +168,6 @@ test('a burn claim and the booking it pays for go in together: a booking that fa
   assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims WHERE tx=?').get(tx(7)).n, 1);
 });
 
-test('a named quote is honored while valid even if the listing lapses; an unread fee block is a retry, never "send it again"', async t => {
-  const sh = shares(1890n);
-  const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]},
-    [tx(10)]: {logs: [log(USDG, BUYER.address, LISTER.address, sh.lister)]}, [tx(11)]: {logs: [log(USDG, BUYER.address, JAZZ_FEE_FLOW, sh.city)]}};
-  const w = world(t, {receipts});
-  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
-  const q = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
-  const signature = BUYER.signAuth(q.sign.typedData.message);
-  // the block times can't be read: retryable, and nothing is claimed
-  const blind = {...w.deps, rpc: async (m, p) => m === 'eth_getBlockByNumber' ? null : w.deps.rpc(m, p)};
-  await assert.rejects(namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10), tx(11)]}, blind), e => e.status === 503 && /send the same request again/.test(e.message));
-  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_router_fee_claims').get().n, 0);
-  // the listing lapses after the quote: the buyer followed the quote, so it is honored, paid to the lister it named
-  w.raw.prepare("UPDATE njc_router_listings SET paid_until=? WHERE name='gpu-bar'").run(NOW - 1);
-  const done = await namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10), tx(11)]}, w.deps);
-  assert.equal(done.body.status, 'filled');
-});
-
 test('the MCP list flow: a burn step only for a valid, free (or own) name; a held name or an unreadable one is refused before any burn', async t => {
   const w = world(t, {receipts: {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}}});
   await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
@@ -246,7 +189,6 @@ test('markets of your own are dark until ROUTER_NAMED_MARKETS is on: no listing,
   const off = {...w.deps, namedOn: false};
   await assert.rejects(listQuote(off), e => e.status === 503 && e.code === 'not_open');
   await assert.rejects(listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), off), e => e.code === 'not_open');
-  await assert.rejects(namedQuote('gpu-bar', {kind: 'image', prompt: 'x', payer: BUYER.address}, off), e => e.code === 'not_open');
   assert.deepEqual(await listingRows(off), []);
   await assert.rejects(catMarket({action: 'list', name: 'gpu-bar', lister: LISTER.address, fee: 10}, off), e => e.code === 'not_open');
   assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM sqlite_master WHERE name=?').get('njc_receipt_claims').n + w.raw.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='njc_burn_claims'").get().n, 0, 'nothing was claimed or created');

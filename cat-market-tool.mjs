@@ -1,20 +1,19 @@
 // cat_market (tg/briefs/monday-router.md step 4): one MCP tool for the Cat markets. quote, buy, set_fee and list, over the
 // same functions as the HTTP routes (cat-market.mjs, market-listings.mjs). The MCP can't carry an x402 payment, so "buy"
-// returns the exact HTTP request for a Cat's x402 orders; a named market's order (paid by transfers) completes here.
+// returns the exact HTTP request for a Cat's x402 orders.
 import {catQuote, mediaQuote, feeText, setFee, mediaStatus} from './cat-market.mjs';
-import {listQuote, listMarket, listMessage, nameHolder, namedQuote, namedOrder, namedStatus, NOT_OPEN} from './market-listings.mjs';
+import {listQuote, listMarket, listMessage, nameHolder, NOT_OPEN} from './market-listings.mjs';
 
 export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'s AI and compute market, or run your own',
   description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: images, video clips and voice at the maker\'s live price, and GPU hours through a Cat seated on the Compute Desk. ' +
     'The Cat adds its holder\'s fee; a JazzCat or $JAZZ from 100,000 up cuts that fee, never the cost. ' +
-    'action "quote": the price for one order (cat or market, kind, model; payer = your wallet to price at your $JAZZ tier). Add prompt and payer to get the exact price and the one payment to sign. ' +
+    'action "quote": the price for one order (cat, kind, model; payer = your wallet to price at your $JAZZ tier). Add prompt and payer to get the exact price and the one payment to sign. ' +
     'action "buy": how to pay and receive the result. ' +
     'action "set_fee": a holder opens or changes their Cat\'s market (fee in percent), or closes it; without a signature it returns the text to sign. ' +
     'action "list": the live markets.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: {type: 'string', enum: ['quote', 'buy', 'set_fee', 'list']},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'the JazzCat whose market (quote, buy, set_fee), or the Cat a holder lists with for free (list)'},
-    market: {type: 'string', description: 'a named market (from list) instead of a Cat'},
     kind: {type: 'string', enum: ['image', 'video', 'voice', 'gpu']},
     model: {type: 'string'}, prompt: {type: 'string', description: 'what to make (voice: the words)'},
     payer: {type: 'string', description: 'the 0x wallet that will pay'},
@@ -28,14 +27,12 @@ const ORIGIN = 'https://njc-tx-explain.departmentofjazz.workers.dev';
 export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
   const fail = m => Object.assign(Error(m), {status: 400});
   if (a.action === 'quote') {
-    if (a.market) return namedQuote(a.market, a, deps);
-    if (a.cat == null) throw fail('quote needs cat (or market).');
-    if (['image', 'video', 'voice'].includes(a.kind) && a.prompt && a.payer) return mediaQuote(a.cat, a, deps);
+    if (a.cat == null) throw fail('quote needs cat.');
+    if (a.prompt && a.payer) return mediaQuote(a.cat, {...a, kind: a.kind || 'image'}, deps);
     return catQuote(a.cat, a, deps);
   }
   if (a.action === 'buy') {
-    if (a.market && a.order) return a.signature ? (await namedOrder(a.market, a.order, a, deps)).body : namedStatus(a.market, a.order, deps);
-    if (a.cat == null) throw fail('buy needs cat (or market).');
+    if (a.cat == null) throw fail('buy needs cat.');
     if (a.order && !a.signature) return mediaStatus(a.cat, a.order, deps);
     if (a.order) {
       // Built from the order's own fee (Codex c9a9b50): with no fee, the first POST is the purchase itself, not a price check.
@@ -53,13 +50,7 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
       request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media`, body: {kind, model: a.model, prompt: a.prompt || '…', payer: a.payer || '0x… (your wallet)'}}};
   }
   if (a.action === 'set_fee') {
-    if (a.market) {
-      if (!deps.namedOn) throw NOT_OPEN();
-      if (!a.signature) return {sign: listMessage({name: String(a.market).toLowerCase(), lister: String(a.lister || ''), feeBps: Math.round(Number(a.fee) * 100), at: a.at || Math.floor(deps.clock() / 1000)}),
-        post: 'set_fee again with market, lister, fee, at and signature'};
-      return listMarket({name: a.market, lister: a.lister, fee: a.fee, at: a.at, signature: a.signature}, deps);
-    }
-    if (a.cat == null) throw fail('set_fee needs cat (or market).');
+    if (a.cat == null) throw fail('set_fee needs cat.');
     return a.signature ? setFee(a.cat, a, deps) : feeText(a.cat, {fee: a.fee, close: a.close}, deps);
   }
   if (a.action === 'list') {

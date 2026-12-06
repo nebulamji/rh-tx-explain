@@ -101,7 +101,7 @@ import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
 import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals} from './cat-market.mjs';
-import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, namedQuote, namedOrder, namedStatus, namedModels, NOT_OPEN} from './market-listings.mjs';
+import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
 import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
@@ -2375,8 +2375,8 @@ export const ACTION_MODES = Object.freeze({
   cat_intel: {arg: 'price', on: v => v != null && v !== '', destructive: false, says: 'a price (it prepares the holder\'s signed sale offer)'},
   // Codex b7479b4: cat_market reads (catalog, estimate, board, order status) need no opt-in; a quote that prepares a payment
   // to sign, a fee or listing change, and a buy that relays a signature are actions.
-  cat_market: {arg: '*', destructive: false, says: 'a media quote with prompt and payer, a named-market quote, set_fee, a listing with name, or buy with a signature',
-    on: a => (a.action === 'quote' && (!!a.market || (['image', 'video', 'voice'].includes(a.kind) && !!a.prompt && !!a.payer))) || a.action === 'set_fee' ||
+  cat_market: {arg: '*', destructive: false, says: 'a quote with prompt and payer, set_fee, a listing with name, or buy with a signature',
+    on: a => (a.action === 'quote' && !!a.prompt && !!a.payer) || a.action === 'set_fee' ||
       (a.action === 'list' && !!a.name) || (a.action === 'buy' && !!a.signature)},
   // Merged with main 11-28: cat_name reads a Cat's name with {cat}; with name, clear or a reservation tx it prepares the
   // holder's Sign-In-with-Ethereum signature and the unsigned $JAZZ transfer to the burn (it spends the holder's $JAZZ).
@@ -3460,8 +3460,8 @@ async function routeRequest(req, env, ctx) {
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
     if (url.pathname === '/cat/guard' && req.method === 'POST') return catGuard(req, env);
-    // Cat markets and named markets (marketRoute above): /cat/N/v1/*, /cat/N/market, /market/<name>/v1/*, /routers, /router/*.
-    if (/^\/(cat\/\d{1,4}\/(market|v1\/)|market\/|routers$|router\/)/.test(url.pathname)) { const r = await marketRoute(req, url, env, ctx); if (r) return r; }
+    // Cat markets (marketRoute above): /cat/N/v1/*, /cat/N/market, /routers, /router/*.
+    if (/^\/(cat\/\d{1,4}\/(market|v1\/)|routers$|router\/)/.test(url.pathname)) { const r = await marketRoute(req, url, env, ctx); if (r) return r; }
     // KB 12-04 "hire a Cat to mint": signed public mints stored for the box sender (mint-queue.mjs). Dark until MINT_JOBS = on.
     // Compute exchange fills (KB 12-04): every booked result, newest first; the index is priced from these. Public, read-only.
     // The compute index (KB 12-04): one price per unit of compute, labelled LIST until the exchange has fills. Cached 5 minutes.
@@ -5047,17 +5047,6 @@ async function marketRoute(req, url, env, ctx) {
         return noStore(json({sign: listMessage({name: q.name, lister: q.lister, feeBps, burnTx: q.burnTx || null, cat: q.cat ? Number(q.cat) : null, at}), at, signWith: q.lister.toLowerCase(),
           post: 'POST /router/list {name, lister, fee, burnTx | cat, at, signature} within 15 minutes'})); }
     } catch (e) { return plainError(e); }
-  }
-  const nm = p.match(/^\/market\/([a-z0-9][a-z0-9-]{2,31})\/v1\/(models|media)(?:\/(mo_[0-9a-f]{24}))?$/);
-  if (nm) { count(env, ctx, 'named-market');
-    const deps = marketDeps(env, ctx), [, name, what, order] = nm;
-    try {
-      if (what === 'models' && !order && req.method === 'GET') return noStore(json(await namedModels(name, deps)));
-      if (what === 'media' && !order && req.method === 'POST') return noStore(json(await namedQuote(name, await req.json().catch(() => ({})), deps)));
-      if (what === 'media' && order && req.method === 'POST') { try { return noStore(json((await namedOrder(name, order, await req.json().catch(() => ({})), deps)).body)); } catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } }
-      if (what === 'media' && order && req.method === 'GET') return noStore(json(await namedStatus(name, order, deps)));
-    } catch (e) { return plainError(e); }
-    return plainError(Object.assign(Error('Not found.'), {status: 404}));
   }
   const cm = p.match(/^\/cat\/(\d{1,4})\/(market|v1\/models|v1\/quote|v1\/chat\/completions|v1\/media)(?:\/(mo_[0-9a-f]{24}))?$/);
   if (!cm) return null;
