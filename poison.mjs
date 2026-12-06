@@ -3,11 +3,13 @@
 // with invisible characters, a USDC that is not USDC's contract), and counterparties that share the first and last
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-import {proxyFetch} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, keyedFailed, keyedOk} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
+// Whale room 12-06: from Cloudflare both free nodes refused, so a send check stayed PENDING for good (its background read
+// failed every time and cached nothing). The City's keyed nodes come first now, as in income.mjs; a keyed node that fails rests.
 const RPC_ALT = 'https://rpc.mainnet.chain.robinhood.com';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const REAL = {'0x5fc5360d0400a0fd4f2af552add042d716f1d168': 'USDG'}; // canonical tokens on Robinhood Chain, by contract
@@ -33,15 +35,16 @@ export async function readChain(calls) {
 // single call that keeps failing means the chain is unreachable.
 async function batch(calls) {
   if (!calls.length) return [];
-  let rested = false;   // the proxy refused (resting): splitting would only send more requests when it wakes (review 08dc1ae P2-2)
+  let rested = false, url = null;   // rested: the proxy refused (resting): splitting would only send more requests when it wakes (review 08dc1ae P2-2)
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
     try {
-      const r = await proxyFetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      url = withKeyed([RPC_ALT, RPC])[i % withKeyed([RPC_ALT, RPC]).length];
+      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
       // HEY Research F-3: only an execution revert is an answer (null); any other per-call error fails the attempt (retry, split, then throw).
       if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');
-      const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out;
-    } catch (e) { if (e?.proxyRest) rested = true; await new Promise(res => setTimeout(res, 300 * (i + 1))); }
+      const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; keyedOk(url); return out;
+    } catch (e) { keyedFailed(url); if (e?.proxyRest) rested = true; await new Promise(res => setTimeout(res, 300 * (i + 1))); }
   }
   if (calls.length > 1 && !rested) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
