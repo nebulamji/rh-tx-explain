@@ -4,7 +4,7 @@
 // GPU on Akash at whatever it costs then: if the price rose, the City covers the difference; if it fell, the City keeps it.
 // The City backs every open reservation, capped in total (default 100 USDG) so it never owes more than it can deliver.
 // A reservation not delivered within its window expires and the payment stays with the City (it was the price of the lock).
-import {claimBurn, releaseBurn, burnUse} from './burn-claims.mjs';
+import {claimBurnWith, burnUse} from './burn-claims.mjs';
 import {jazzForFee, jazzTrades, membership, memberBurnMicro, akashGpus, MEMBERS_ONLY, JAZZ, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {moved, FILLS_SQL} from './compute-job.mjs';
 
@@ -88,12 +88,13 @@ export async function computeReserve(a = {}, {fetcher = fetch, rpc, db, clock = 
     if (burned < need) throw fail(`the $JAZZ burn is ${(Number(burned) / 1e18).toFixed(4)} $JAZZ; this reservation needs at least ${(Number(need) / 1e18).toFixed(4)}`);
     const id = 'cr_' + low(a.paymentTx).slice(2, 26);
     // One burn pays for one thing (burn-claims.mjs): claimed across the City before the reservation is written.
-    if (!await claimBurn(db, a.feeTx, 'compute_reserve:' + id, {who: a.payer, wei: burned.toString(), usdgMicro: Number(memberBurnMicro(paid)), at: Math.floor(clock() / 1000)}))
-      throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_reserve') ? 'that payment or burn already holds a reservation' : 'that burn already paid for something else in the City', 409);
-    try {
-      await db.prepare('INSERT INTO njc_compute_reservations(id,buyer,family,hours,locked_micro_per_hour,paid_micro,deliver_on,pay_tx,burn_tx,burned,status,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id, low(a.payer), t.family, t.hours, Number(paid / BigInt(t.hours)), Number(paid), t.deliverOn, low(a.paymentTx), low(a.feeTx), burned.toString(), 'open', Math.floor(clock() / 1000)).run();
-    } catch { await releaseBurn(db, a.feeTx, 'compute_reserve:' + id); throw fail('that payment or burn already holds a reservation', 409); }
+    // The burn's claim and the reservation go in together (burn-claims.mjs claimBurnWith): one transaction.
+    const reservation = db.prepare('INSERT INTO njc_compute_reservations(id,buyer,family,hours,locked_micro_per_hour,paid_micro,deliver_on,pay_tx,burn_tx,burned,status,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, low(a.payer), t.family, t.hours, Number(paid / BigInt(t.hours)), Number(paid), t.deliverOn, low(a.paymentTx), low(a.feeTx), burned.toString(), 'open', Math.floor(clock() / 1000));
+    if (!await claimBurnWith(db, a.feeTx, 'compute_reserve:' + id, {who: a.payer, wei: burned.toString(), usdgMicro: Number(memberBurnMicro(paid)), at: Math.floor(clock() / 1000)}, reservation)) {
+      const use = String(await burnUse(db, a.feeTx));
+      throw fail(use.startsWith('compute_reserve') || use === 'null' ? 'that payment or burn already holds a reservation' : 'that burn already paid for something else in the City', 409);
+    }
     return {schema: 'njc-compute-reserve/v1', reserved: true, reservation: id, gpu: t.family, hours: t.hours, deliverOn: t.deliverOn, paidUsdg: usdg(paid), lockedPerHour: usdg(paid / BigInt(t.hours)),
       window: quote.window, next: `On ${t.deliverOn} (Eastern Time), call compute_reserve with action "deliver", this reservation, your payer wallet and the public SSH key that will log in.`};
   }

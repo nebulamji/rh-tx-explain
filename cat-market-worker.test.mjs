@@ -38,8 +38,9 @@ test('a house Cat\'s market: open at the City\'s fee; model text dark (no 402 it
   assert.equal(j.error.type, 'server_error');
   const closed = await (await get('/cat/9/v1/models')).json();
   assert.equal(closed.njc.open, false);
-  const bad = await worker.fetch(new Request(origin + '/cat/1/v1/chat/completions', {method: 'POST', headers: {'x-payer': 'nope'}, body: '{}'}), env, {waitUntil() {}});
-  assert.equal(bad.status, 400);
+  const paying = await worker.fetch(new Request(origin + '/cat/1/v1/chat/completions', {method: 'POST', headers: {'x-payer': 'nope', 'x-payment': 'e30='}, body: '{}'}), env, {waitUntil() {}});
+  assert.equal(paying.status, 503, 'model text is a stub: even a request carrying a payment gets the plain answer, never a charge');
+  assert.equal((await paying.json()).error.code, 'no_live_source');
 });
 
 test('/routers and /router/stats answer 200; the board says what the 90/10 applies to on each lane', async () => {

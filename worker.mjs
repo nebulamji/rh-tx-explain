@@ -100,7 +100,7 @@ import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
-import {marketConfig, catModels, catQuote, chatOrder, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, payerOf, marketRows, orderTotals} from './cat-market.mjs';
+import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals} from './cat-market.mjs';
 import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, namedQuote, namedOrder, namedStatus, namedModels} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
@@ -5071,11 +5071,8 @@ async function marketRoute(req, url, env, ctx) {
     if (what === 'v1/models' && !order && req.method === 'GET') return noStore(json(await catModels(cat, deps)));
     if (what === 'v1/quote' && !order && req.method === 'GET') { const q = Object.fromEntries(url.searchParams);
       return noStore(json(await catQuote(cat, {...q, payer: q.payer || req.headers.get('x-payer') || undefined}, deps))); }
-    if (what === 'v1/chat/completions' && !order && req.method === 'POST') {
-      const payer = payerOf(req.headers.get('x-payer'));
-      const out = await chatOrder(cat, await req.json().catch(() => null), payer, deps);
-      return out.response ? noStore(out.response) : paidOut(out);
-    }
+    // Model text is a follow-up (box/cat-market-chat): until a seller is funded the address answers this, never a payment.
+    if (what === 'v1/chat/completions' && !order && req.method === 'POST') return v1Error(NO_TEXT());
     if (what === 'v1/media' && !order && req.method === 'POST') return noStore(json(await mediaQuote(cat, await req.json().catch(() => ({})), deps)));
     if (what === 'v1/media' && order && req.method === 'POST') { const out = await mediaOrder(cat, order, await req.json().catch(() => ({})), deps); return out.response ? noStore(out.response) : paidOut(out); }
     if (what === 'v1/media' && order && req.method === 'GET') return noStore(json(await mediaStatus(cat, order, deps)));

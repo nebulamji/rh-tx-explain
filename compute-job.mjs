@@ -4,7 +4,7 @@
 // JAZZ.burn (a real supply burn; $JAZZ has no permit, so it's a transaction the buyer sends). The City checks both on chain
 // before it asks Latens for access, records the fill (venue, GPU, hours, price, fee, transactions) for the compute index,
 // and never holds a key or the money. A fee transaction counts for one fill only.
-import {claimBurn, releaseBurn, burnUse} from './burn-claims.mjs';
+import {claimBurnWith, burnUse} from './burn-claims.mjs';
 import {jazzForFee, jazzTrades, familyOf, membership, memberBurnMicro, akashGpus, MEMBERS_ONLY, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {seatFor, outsiderCharges} from './compute-seat.mjs';
 
@@ -101,12 +101,12 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
     const id = 'cf_' + low(a.feeTx).slice(2, 26), now = Math.floor(clock() / 1000);
     // The fee transaction is the fill's key: it can unlock one fill only, even if two claims race. A $JAZZ burn is also
     // claimed across the City first (burn-claims.mjs), so a burn that listed a market can't also pay for a fill.
-    if (feeIn === 'JAZZ' && !await claimBurn(db, a.feeTx, 'compute_fill:' + id, {who: a.payer, wei: feeAmount, usdgMicro: Number(feeMicro), at: now}))
-      throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_fill') ? 'that fee transaction already paid for a fill' : 'that burn already paid for something else in the City', 409);
-    try {
-      await db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id, 'gpu_hours', 'Latens', 'vast', familyOf(a.gpu) || a.offerId, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'claiming', JSON.stringify(extra), now).run();
-    } catch { if (feeIn === 'JAZZ') await releaseBurn(db, a.feeTx, 'compute_fill:' + id); throw fail('that fee transaction already paid for a fill', 409); }
+    const fill = db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, 'gpu_hours', 'Latens', 'vast', familyOf(a.gpu) || a.offerId, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'claiming', JSON.stringify(extra), now);
+    if (feeIn === 'JAZZ') {
+      if (!await claimBurnWith(db, a.feeTx, 'compute_fill:' + id, {who: a.payer, wei: feeAmount, usdgMicro: Number(feeMicro), at: now}, fill))
+        throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_fill') ? 'that fee transaction already paid for a fill' : 'that burn already paid for something else in the City', 409);
+    } else { try { await fill.run(); } catch { throw fail('that fee transaction already paid for a fill', 409); } }
     const r = await latens(spec, fetcher, {quoteId: a.quoteId, txHash: a.paymentTx}).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     if (!r?.ok) {
@@ -179,12 +179,12 @@ async function akashJob(a, family, member, seat, {fetcher, rpc, db, clock, city,
     await db.prepare(FILLS_SQL).run();
     const id = 'cf_' + low(a.feeTx).slice(2, 26), now = Math.floor(clock() / 1000);
     const order = {ssh: a.sshPublicKey, gpu: family, hours: a.hours, capUsdPerHour: Number(paid) / 1e6 / a.hours};
-    if (feeIn === 'JAZZ' && !await claimBurn(db, a.feeTx, 'compute_fill:' + id, {who: a.payer, wei: feeAmount, usdgMicro: Number(feeMicro), at: now}))
-      throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_fill') ? 'that fee transaction already paid for a fill' : 'that burn already paid for something else in the City', 409);
-    try {
-      await db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id, 'gpu_hours', 'Akash', 'akash', family, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'paid', JSON.stringify({...extra, order}), now).run();
-    } catch { if (feeIn === 'JAZZ') await releaseBurn(db, a.feeTx, 'compute_fill:' + id); throw fail('that burn transaction already paid for a fill', 409); }
+    const fill = db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, 'gpu_hours', 'Akash', 'akash', family, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'paid', JSON.stringify({...extra, order}), now);
+    if (feeIn === 'JAZZ') {
+      if (!await claimBurnWith(db, a.feeTx, 'compute_fill:' + id, {who: a.payer, wei: feeAmount, usdgMicro: Number(feeMicro), at: now}, fill))
+        throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_fill') ? 'that burn transaction already paid for a fill' : 'that burn already paid for something else in the City', 409);
+    } else { try { await fill.run(); } catch { throw fail('that burn transaction already paid for a fill', 409); } }
     return {schema: 'njc-compute-job/v1', claimed: true, fill: id, status: 'paid', venue: 'Akash', gpu: family, hours: a.hours, paidUsdg: usdg(paid),
       fee: {asset: feeIn, amount: feeIn === 'JAZZ' ? `${(Number(feeAmount) / 1e18).toFixed(4)} $JAZZ burned` : `${usdg(feeMicro)} USDG to the $JAZZ buyback`}, member, ...(seat ? {viaCat: seat.cat} : {}),
       next: 'The City is renting your GPU on Akash now. In a few minutes call compute_job with action "status", this fill and your payer wallet for the SSH host and port.'};

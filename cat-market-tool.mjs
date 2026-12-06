@@ -2,12 +2,12 @@
 // same functions as the HTTP routes (cat-market.mjs, market-listings.mjs). The MCP can't carry an x402 payment, so "buy"
 // returns the exact HTTP request for a Cat's x402 orders; a named market's order (paid by transfers) completes here.
 import {catQuote, mediaQuote, feeText, setFee, mediaStatus} from './cat-market.mjs';
-import {listQuote, listMarket, listMessage, listingOf, namedQuote, namedOrder, namedStatus} from './market-listings.mjs';
+import {listQuote, listMarket, listMessage, nameHolder, namedQuote, namedOrder, namedStatus} from './market-listings.mjs';
 
 export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'s AI and compute market, or run your own',
-  description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: text from many models, images, video clips, voice, and GPU hours. ' +
-    'The Cat fills each order at the lowest live price and adds its holder\'s fee; holding $JAZZ cuts that fee, never the cost. ' +
-    'action "quote": the price for one order (cat or market, kind, model; payer = your wallet to price at your $JAZZ tier). For an image, clip or voice line, add prompt and payer to get the exact price and the one payment to sign. ' +
+  description: 'Every JazzCat can be its own market for AI and compute. Anyone buys from it: images, video clips and voice at the maker\'s live price, and GPU hours through a Cat seated on the Compute Desk. ' +
+    'The Cat adds its holder\'s fee; a JazzCat or $JAZZ from 100,000 up cuts that fee, never the cost. ' +
+    'action "quote": the price for one order (cat or market, kind, model; payer = your wallet to price at your $JAZZ tier). Add prompt and payer to get the exact price and the one payment to sign. ' +
     'action "buy": how to pay and receive the result (for a named market, send order, signature and feeTxs to finish here). ' +
     'action "set_fee": a holder opens or changes their Cat\'s market (fee in percent), or closes it; without a signature it returns the text to sign. ' +
     'action "list": the live markets; or, with name, lister and fee, list a market of your own: burn $JAZZ worth 25 USDG at the live price for a 90-day season (burnTx), or list free as a JazzCat holder (cat).',
@@ -15,9 +15,8 @@ export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'
     action: {type: 'string', enum: ['quote', 'buy', 'set_fee', 'list']},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'the JazzCat whose market (quote, buy, set_fee), or the Cat a holder lists with for free (list)'},
     market: {type: 'string', description: 'a named market (from list) instead of a Cat'},
-    kind: {type: 'string', enum: ['chat', 'image', 'video', 'voice', 'gpu']},
-    model: {type: 'string'}, prompt: {type: 'string', description: 'image, video, voice: what to make (voice: the words)'},
-    max_tokens: {type: 'integer', minimum: 1, maximum: 2048}, input_tokens: {type: 'integer', minimum: 1},
+    kind: {type: 'string', enum: ['image', 'video', 'voice', 'gpu']},
+    model: {type: 'string'}, prompt: {type: 'string', description: 'what to make (voice: the words)'},
     payer: {type: 'string', description: 'the 0x wallet that will pay'},
     order: {type: 'string', description: 'buy: the order id a media quote returned (mo_…)'},
     signature: {type: 'string'}, feeTxs: {type: 'array', items: {type: 'string'}, maxItems: 2},
@@ -40,12 +39,9 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
     if (a.order && !a.signature) return mediaStatus(a.cat, a.order, deps);
     if (a.order) return {schema: 'njc-cat-market/v1', cat: a.cat, order: a.order, pay: 'x402 (USDG on Robinhood Chain) on this request: the first POST answers 402 with the exact fee and payee; pay it and POST again.',
       request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media/${a.order}`, body: {signature: a.signature}}};
-    const kind = a.kind || 'chat';
+    const kind = a.kind || 'image';
     if (kind === 'gpu') return catQuote(a.cat, {kind: 'gpu'}, deps);
-    if (kind === 'chat') return {schema: 'njc-cat-market/v1', cat: a.cat, kind, pay: 'x402 (USDG on Robinhood Chain): the first POST answers 402 with the exact price and the Cat\'s payee; pay it and POST again. Charged only when the answer comes back.',
-      request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/chat/completions`, headers: a.payer ? {'X-PAYER': a.payer} : {},
-        body: {model: a.model || '<a model from /v1/models>', messages: [{role: 'user', content: '…'}], max_tokens: a.max_tokens || 512}},
-      note: 'Send X-PAYER with your wallet to be priced at your $JAZZ tier; the price is then bound to that wallet.'};
+    if (kind === 'chat') throw Object.assign(Error('No live source sells model text through New Jazz City yet.'), {status: 503});
     return {schema: 'njc-cat-market/v1', cat: a.cat, kind, steps: ['quote with prompt and payer (action "quote") for the exact price and the payment to sign', 'sign it, then buy with order and signature'],
       request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media`, body: {kind, model: a.model, prompt: a.prompt || '…', payer: a.payer || '0x… (your wallet)'}}};
   }
@@ -59,17 +55,21 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
     return a.signature ? setFee(a.cat, a, deps) : feeText(a.cat, {fee: a.fee, close: a.close}, deps);
   }
   if (a.action === 'list') {
-    if (!a.name) return {...(board ? await board() : {}), list: await listQuote(deps, {lister: a.lister})};
+    // No name: the board and the listing price (no wallet-specific transaction on a read; Codex a89e838).
+    if (!a.name) return {...(board ? await board() : {}), list: await listQuote(deps)};
     if (!a.signature) {
       const at = Math.floor(deps.clock() / 1000), feeBps = Math.round(Number(a.fee) * 100), name = String(a.name).toLowerCase();
+      if (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(name)) throw fail('name is 3 to 32 characters: a-z, 0-9 and dashes.');
       if (!(feeBps >= 100 && feeBps <= 10_000)) throw fail('fee is a percent over the live cost, 1 to 100.');
       if (!/^0x[0-9a-fA-F]{40}$/.test(String(a.lister || ''))) throw fail('lister is the 0x wallet that lists.');
+      const lister = String(a.lister).toLowerCase();
+      // Before a burn is suggested, the name must be free or the lister's own (Codex a89e838): a name held by another
+      // wallet is refused, and a failed read refuses too, since a burn can't be undone.
+      let held; try { held = await nameHolder(name, deps); } catch { throw Object.assign(Error('The market name could not be checked just now; try again before burning anything.'), {status: 503}); }
+      if (held && held !== lister) throw Object.assign(Error(`The market name ${name} is listed by another wallet. Pick another name; nothing was prepared.`), {status: 409});
       // A new non-holder listing burns first: the text to sign names the burn, so it comes once burnTx is known (Codex b7479b4).
-      if (a.cat == null && !a.burnTx) {
-        const cur = await listingOf(name, deps).catch(() => null);
-        if (!cur || cur.lister !== String(a.lister).toLowerCase())
-          return {burn: await listQuote(deps, {lister: a.lister}), next: 'Send the burn from the lister wallet, then call list again with name, lister, fee and burnTx to get the text to sign.'};
-      }
+      if (a.cat == null && !a.burnTx && !held)
+        return {burn: await listQuote(deps, {lister}), next: 'Send the burn from the lister wallet, then call list again with name, lister, fee and burnTx to get the text to sign.'};
       return {sign: listMessage({name, lister: a.lister, feeBps, burnTx: a.cat == null ? a.burnTx : null, cat: a.cat ?? null, at}), at, signWith: String(a.lister).toLowerCase(),
         next: 'list again with the same fields plus at and signature'};
     }

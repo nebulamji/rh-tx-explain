@@ -11,7 +11,8 @@ import {authDigest} from './texel.mjs';
 import {jazzForFee, microUsdgPerJazz, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {listMessage, listMarket, listQuote, listingRows, listingTotals, namedQuote, namedOrder, shares, listConfig, LIST_DEFAULTS} from './market-listings.mjs';
 import {marketConfig, _resetTexel} from './cat-market.mjs';
-import {claimBurn} from './burn-claims.mjs';
+import {claimBurn, claimBurnWith} from './burn-claims.mjs';
+import {catMarket} from './cat-market-tool.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -191,4 +192,51 @@ test('one burn pays for one thing across the City: a listing burn can\'t pay a C
   legacy.raw.exec('CREATE TABLE njc_compute_fills(id TEXT PRIMARY KEY, fee_tx TEXT UNIQUE)');
   legacy.raw.prepare('INSERT INTO njc_compute_fills(id, fee_tx) VALUES (?,?)').run('cf_old', tx(5));
   await assert.rejects(listMarket(await signedList(legacy, {name: 'gpu-bar', fee: 10, burnTx: tx(5)}), legacy.deps), /already paid for something else/);
+});
+
+test('a burn claim and the booking it pays for go in together: a booking that fails leaves the burn free', async t => {
+  const w = world(t);
+  const db = w.deps.db;
+  w.raw.exec('CREATE TABLE njc_compute_fills(id TEXT PRIMARY KEY, fee_tx TEXT UNIQUE)');
+  w.raw.prepare('INSERT INTO njc_compute_fills(id, fee_tx) VALUES (?,?)').run('cf_taken', '0xother');
+  const failing = db.prepare('INSERT INTO njc_compute_fills(id, fee_tx) VALUES (?,?)').bind('cf_taken', tx(7)); // duplicate id: the insert fails
+  assert.equal(await claimBurnWith(db, tx(7), 'compute_fill:cf_taken', {who: LISTER.address}, failing), false);
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims WHERE tx=?').get(tx(7)).n, 0, 'rolled back with the booking');
+  const ok = db.prepare('INSERT INTO njc_compute_fills(id, fee_tx) VALUES (?,?)').bind('cf_new', tx(7));
+  assert.equal(await claimBurnWith(db, tx(7), 'compute_fill:cf_new', {who: LISTER.address}, ok), true);
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_burn_claims WHERE tx=?').get(tx(7)).n, 1);
+});
+
+test('a named quote is honored while valid even if the listing lapses; an unread fee block is a retry, never "send it again"', async t => {
+  const sh = shares(1890n);
+  const receipts = {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]},
+    [tx(10)]: {logs: [log(USDG, BUYER.address, LISTER.address, sh.lister)]}, [tx(11)]: {logs: [log(USDG, BUYER.address, JAZZ_FEE_FLOW, sh.city)]}};
+  const w = world(t, {receipts});
+  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
+  const q = await namedQuote('gpu-bar', {kind: 'image', prompt: 'a cat', payer: BUYER.address}, w.deps);
+  const signature = BUYER.signAuth(q.sign.typedData.message);
+  // the block times can't be read: retryable, and nothing is claimed
+  const blind = {...w.deps, rpc: async (m, p) => m === 'eth_getBlockByNumber' ? null : w.deps.rpc(m, p)};
+  await assert.rejects(namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10), tx(11)]}, blind), e => e.status === 503 && /send the same request again/.test(e.message));
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_router_fee_claims').get().n, 0);
+  // the listing lapses after the quote: the buyer followed the quote, so it is honored, paid to the lister it named
+  w.raw.prepare("UPDATE njc_router_listings SET paid_until=? WHERE name='gpu-bar'").run(NOW - 1);
+  const done = await namedOrder('gpu-bar', q.order, {signature, feeTxs: [tx(10), tx(11)]}, w.deps);
+  assert.equal(done.body.status, 'filled');
+});
+
+test('the MCP list flow: a burn step only for a valid, free (or own) name; a held name or an unreadable one is refused before any burn', async t => {
+  const w = world(t, {receipts: {[tx(1)]: {logs: [log(JAZZ, LISTER.address, ZERO, NEED)]}}});
+  await listMarket(await signedList(w, {name: 'gpu-bar', fee: 10, burnTx: tx(1)}), w.deps);
+  await assert.rejects(catMarket({action: 'list', name: 'gpu-bar', lister: OTHER.address, fee: 10}, w.deps), e => e.status === 409, 'held by another wallet');
+  await assert.rejects(catMarket({action: 'list', name: 'No Spaces', lister: OTHER.address, fee: 10}, w.deps), /a-z, 0-9 and dashes/);
+  const broken = {...w.deps, db: {...w.deps.db, prepare: sql => /FROM njc_router_listings WHERE name=\?/.test(sql) ? {bind: () => ({first: async () => { throw Error('D1 down'); }})} : w.deps.db.prepare(sql)}};
+  await assert.rejects(catMarket({action: 'list', name: 'free-name', lister: OTHER.address, fee: 10}, broken), e => e.status === 503);
+  const free = await catMarket({action: 'list', name: 'free-name', lister: OTHER.address, fee: 10}, w.deps);
+  assert.equal(free.burn.step.to, JAZZ);
+  assert.equal(free.sign, undefined, 'no text to sign before the burn');
+  const own = await catMarket({action: 'list', name: 'gpu-bar', lister: LISTER.address, fee: 12}, w.deps);
+  assert.ok(own.sign && /fee change only/.test(own.sign), 'the lister\'s own name: a fee change, no burn');
+  const read = await catMarket({action: 'list', lister: OTHER.address}, w.deps);
+  assert.equal(read.list.step, undefined, 'a read never carries a wallet-specific transaction');
 });

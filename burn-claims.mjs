@@ -28,6 +28,19 @@ export async function burnUse(db, tx) {
   }
   return null;
 }
+// Claim a burn and write the row it pays for in one D1 batch (one transaction): an interrupted request can't leave a
+// claim with no booking behind it (Codex a89e838). A plain INSERT, so a burn already claimed rolls the whole batch back.
+// true when both went in; false when the burn was already used (by anything) or the row already existed.
+export async function claimBurnWith(db, tx, use, {who = '', wei = '0', usdgMicro = 0, at = Math.floor(Date.now() / 1000)} = {}, row) {
+  await db.prepare(BURN_CLAIMS_SQL).run();
+  if (await burnTakenBefore(db, tx)) return false;
+  const claim = db.prepare('INSERT INTO njc_burn_claims(tx,use,who,wei,usdg_micro,at) VALUES (?,?,?,?,?,?)').bind(low(tx), use, low(who), String(wei), Number(usdgMicro), at);
+  try {
+    if (typeof db.batch === 'function') await db.batch([claim, row]);
+    else { await claim.run(); try { await row.run(); } catch (e) { await releaseBurn(db, tx, use); throw e; } }
+  } catch (e) { if (/UNIQUE|constraint/i.test(String(e?.message || e))) return false; throw e; }
+  return true;
+}
 // Give a claim back (only the use that took it can).
 export async function releaseBurn(db, tx, use) {
   await db.prepare('DELETE FROM njc_burn_claims WHERE tx=? AND use=?').bind(low(tx), use).run().catch(() => null);

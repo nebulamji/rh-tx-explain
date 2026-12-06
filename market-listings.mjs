@@ -150,6 +150,13 @@ export async function listMarket(a = {}, deps) {
 export const splitNamed = () => ({lane: 'direct', appliesTo: 'the fee only', lister: '90% of the fee, sent by the buyer to the lister', jazzBurnAuction: '10% of the fee, sent by the buyer to JazzFeeFlow', source: 'the cost goes from the buyer\'s wallet to the source'});
 
 const activeNow = async (r, now, deps) => Number(r.paid_until) > now || (Number(r.free_until) > now && r.cat != null && lower(await deps.ownerOf(Number(r.cat)).catch(() => '')) === r.lister);
+// Who holds a name now (the lister of an unexpired listing, paid or free), or null. Throws when it can't be read.
+export async function nameHolder(name, deps) {
+  await listingTables(deps.db);
+  const r = await deps.db.prepare('SELECT lister, paid_until, free_until FROM njc_router_listings WHERE name=?').bind(lower(name)).first();
+  const now = sec(deps.clock());
+  return r && (Number(r.paid_until) > now || Number(r.free_until) > now) ? r.lister : null;
+}
 export async function listingOf(name, deps) {
   await listingTables(deps.db);
   const r = await deps.db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(lower(name)).first();
@@ -198,9 +205,10 @@ export async function namedQuote(name, a, deps) {
 export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) {
   const market = 'name:' + lower(name), got = await quotedOrder(market, orderId, signature, deps);
   if (got.done) return {body: got.done};
-  const {row, q} = got, l = await listingOf(name, deps), claim = claimToken();
+  // The quote is honored while it is valid (quotedOrder checks its expiry), paid to the lister it named (Codex a89e838):
+  // a listing that lapses or changes hands after the quote doesn't void fees the buyer already sent as instructed.
+  const {row, q} = got, claim = claimToken(), l = {lister: lower(row.ctl)};
   if (!q) throw fail('This order is not waiting for a payment.', 409);
-  if (!l || l.lister !== lower(row.ctl)) throw fail('This market\'s listing changed after the quote. Nothing was paid; ask again.', 409);
   const feeMicro = BigInt(row.fee_micro), sh = shares(feeMicro), txs = [...new Set((Array.isArray(feeTxs) ? feeTxs : feeTxs ? [feeTxs] : []).map(lower))];
   const now = sec(deps.clock());
   if (feeMicro > 0n) {
@@ -208,7 +216,9 @@ export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) 
     const rcs = await Promise.all(txs.map(t => deps.rpc('eth_getTransactionReceipt', [t]).catch(() => null)));
     if (rcs.some(r => r?.status !== '0x1')) throw fail('A fee transaction isn\'t confirmed on chain yet; wait a moment and send it again.', 409);
     const blocks = await Promise.all(rcs.map(r => deps.rpc('eth_getBlockByNumber', [r.blockNumber, false]).catch(() => null)));
-    if (blocks.some(b => !b?.timestamp || now - Number(BigInt(b.timestamp)) > FEE_TX_FRESH_S)) throw fail('A fee transaction is more than 30 minutes old. Send the fee again for this quote.');
+    // Only a block time read from chain can say a fee is stale; an unread one is a retry, never "send it again".
+    if (blocks.some(b => !b?.timestamp)) throw fail('The fee transactions\' times could not be read just now. Nothing was used; send the same request again in a moment.', 503);
+    if (blocks.some(b => now - Number(BigInt(b.timestamp)) > FEE_TX_FRESH_S)) throw fail('A fee transaction is more than 30 minutes old. Send the fee again for this quote.');
     const toLister = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, l.lister), 0n), toCity = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, JAZZ_FEE_FLOW), 0n);
     if (toLister < sh.lister) throw fail(`The fee sent to the lister is ${usdg(toLister)} USDG; this order needs ${usdg(sh.lister)}.`);
     if (toCity < sh.city) throw fail(`The fee sent to JazzFeeFlow is ${usdg(toCity)} USDG; this order needs ${usdg(sh.city)}.`);

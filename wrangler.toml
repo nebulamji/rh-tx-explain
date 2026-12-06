@@ -44,13 +44,9 @@ LIQUIDITY_LOCK = "0x63F78d8609baB6B1D1584407684dD7Ac8554DDBB"
 # Montra builder code (registered 2026-11-27 by the City's Montra wallet 0x8761224f8Da75728810aE0BB386A9aA59A5D27bB, no KB signature):
 # montra_launch appends it as an ERC-8021 suffix; Montra credits New Jazz City under its builder terms (2026-11-01).
 MONTRA_BUILDER_CODE = "newjazzcity"
-# Cat markets (cat-market.mjs, laptop 12-06 gates): house Cats the City fronts model text for, at the City's fee; fronted cost
-# caps per Cat and City-wide a day (USDG); outside holders' Cats are never fronted (ROUTER_OUTSIDE_FRONT_USDG unset = 0).
-# Model text stays dark until ROUTER_CHAT = "on" (after JWP funds the AntSeed buyer wallet and the box poller runs).
+# Cat markets (cat-market.mjs): house Cats that sell at the City's fee (bps over the live cost), without a signed holder fee.
 ROUTER_HOUSE_CATS = "1"
 ROUTER_HOUSE_FEE_BPS = "2000"
-ROUTER_CAT_DAILY_USDG = "5"
-ROUTER_CITY_DAILY_USDG = "20"
 # Burn to list (JWP yes 12-06): $JAZZ worth this many USDG at the live price lists a named market for one season.
 ROUTER_LIST_USDG = "25"
 ROUTER_SEASON_DAYS = "90"
