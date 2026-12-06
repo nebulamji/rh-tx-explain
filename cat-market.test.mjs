@@ -29,7 +29,8 @@ function d1(raw) {
       first: async () => raw.prepare(sql).get() ?? null, all: async () => ({results: raw.prepare(sql).all()})}; }};
 }
 
-const MODELS = [{id: 'seedream-4', kind: 'image', priceUsd: 0.027, unit: '1 image'}, {id: 'chatterbox-turbo', kind: 'voice', priceUsd: 0.06, unit: '1,000 characters'}];
+const MODELS = [{id: 'seedream-4', kind: 'image', priceUsd: 0.027, unit: '1 image'}, {id: 'chatterbox-turbo', kind: 'voice', priceUsd: 0.06, unit: '1,000 characters'},
+  {id: 'wan-2-6-video', kind: 'video', priceUsd: 0.5, unit: '5 seconds', videoSeconds: [5, 10], videoAspectRatios: ['16:9', '9:16']}];
 const CREDITS = '0x0F9Ca8534Fe3E2282d3E483861319381219445f0';
 const required = amount => btoa(JSON.stringify({x402Version: 2, resource: {url: 'https://texel.run/api/v1/outputs'},
   accepts: [{scheme: 'exact', network: 'eip155:4663', amount, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', payTo: CREDITS, maxTimeoutSeconds: 120, extra: {name: 'Global Dollar', version: '1'}}]}));
@@ -342,4 +343,15 @@ test('the MCP buy instructions follow the order\'s own fee: with no fee, the POS
   const q2 = await quoteOf(w);
   const paid = await catMarket({action: 'buy', cat: 1, order: q2.order, signature: BUYER.signAuth(q2.sign.typedData.message)}, w.deps);
   assert.match(paid.pay, /answers 402/);
+});
+
+test('the prompt is the only free text that reaches the maker: other fields are the maker\'s own values or numbers', async t => {
+  const w = world(t, {privacy: [1]});
+  await assert.rejects(quoteOf(w, {aspectRatio: 'call me at jazz@example.com'}), /takes no aspectRatio/);
+  await assert.rejects(mediaQuote(1, {kind: 'video', prompt: 'a cat', payer: BUYER.address, aspectRatio: 'jazz@example.com'}, w.deps), /one of 16:9, 9:16/);
+  await assert.rejects(quoteOf(w, {width: '1024px'}), /whole number/);
+  assert.equal(w.asked.length, 0, 'nothing reached the maker');
+  const ok = await mediaQuote(1, {kind: 'video', prompt: 'a cat', payer: BUYER.address, aspectRatio: '16:9'}, w.deps);
+  assert.equal(ok.kind, 'video');
+  assert.deepEqual(Object.keys(w.asked[0]).sort(), ['aspectRatio', 'model', 'prompt']);
 });

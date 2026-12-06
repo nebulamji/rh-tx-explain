@@ -159,7 +159,12 @@ export async function mediaTerms(a, deps) {
   if (!m || m.kind !== MEDIA[kind] || m.listed === false) throw fail(`model for ${kind} is one of: ${list.filter(x => x.kind === MEDIA[kind] && x.listed !== false).map(x => x.id).join(', ')}.`);
   const prompt = typeof a.prompt === 'string' ? a.prompt.trim().slice(0, 2000) : '';
   if (!prompt) throw fail(kind === 'voice' ? 'prompt is the words to say.' : 'prompt says what to make.');
-  const body = {model, prompt, ...(a.seconds != null ? {seconds: Number(a.seconds)} : {}), ...(a.aspectRatio ? {aspectRatio: String(a.aspectRatio)} : {}),
+  // The prompt is the only free text sent to the maker (Codex ce2015b: it is the field privacy mode redacts). The model
+  // comes from the maker's own list; numbers are numbers; an aspect ratio only where the model lists its values.
+  if (a.aspectRatio != null && !(Array.isArray(m.videoAspectRatios) && m.videoAspectRatios.includes(String(a.aspectRatio))))
+    throw fail(Array.isArray(m.videoAspectRatios) ? `aspectRatio for ${model} is one of ${m.videoAspectRatios.join(', ')}.` : `${model} takes no aspectRatio.`);
+  for (const k of ['seconds', 'width', 'height']) if (a[k] != null && !(Number.isInteger(Number(a[k])) && Number(a[k]) > 0)) throw fail(`${k} is a whole number.`);
+  const body = {model, prompt, ...(a.seconds != null ? {seconds: Number(a.seconds)} : {}), ...(a.aspectRatio != null ? {aspectRatio: String(a.aspectRatio)} : {}),
     ...(a.width != null ? {width: Number(a.width)} : {}), ...(a.height != null ? {height: Number(a.height)} : {})};
   const checked = await texelLint(body, {models: list});
   if (!checked.ok) throw fail('The source would not make this as asked: ' + checked.problems.join(' '));
