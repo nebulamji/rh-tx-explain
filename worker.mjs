@@ -101,7 +101,7 @@ import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
 import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals} from './cat-market.mjs';
-import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, namedQuote, namedOrder, namedStatus, namedModels} from './market-listings.mjs';
+import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, namedQuote, namedOrder, namedStatus, namedModels, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
 import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
@@ -5036,6 +5036,7 @@ async function marketRoute(req, url, env, ctx) {
     try { const r = json(await routerStats(env, ctx)); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
   if (p === '/router/list' || p === '/router/list/text') { count(env, ctx, 'router-list');
     const deps = marketDeps(env, ctx);
+    if (!deps.namedOn) return plainError(NOT_OPEN());
     try {
       if (p === '/router/list' && req.method === 'GET') return noStore(json(await listQuote(deps, {lister: url.searchParams.get('lister')})));
       if (p === '/router/list' && req.method === 'POST') return noStore(json(await listMarket(await req.json().catch(() => ({})), deps)));

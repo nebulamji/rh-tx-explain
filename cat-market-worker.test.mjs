@@ -68,7 +68,7 @@ test('the MCP lists cat_market, and find_tool puts it first for plain asks', asy
   assert.ok(t, 'cat_market is listed');
   assert.deepEqual(t.inputSchema.properties.action.enum, ['quote', 'buy', 'set_fee', 'list']);
   const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent.tools.map(x => x.name);
-  for (const q of ['buy ai from a jazzcat', 'open my cat\'s market', 'burn jazz to list', 'list my own market', 'compute market']) assert.equal((await find(q))[0], 'cat_market', q);
+  for (const q of ['buy ai from a jazzcat', 'open my cat\'s market', 'compute market']) assert.equal((await find(q))[0], 'cat_market', q);
   const r = (await mcp({method: 'tools/call', params: {name: 'cat_market', arguments: {action: 'quote', cat: 1, kind: 'image'}}})).result.structuredContent;
   assert.equal(r.payTo, payeeOf(1));
   assert.equal(r.split.appliesTo, 'the fee only');

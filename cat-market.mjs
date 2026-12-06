@@ -31,7 +31,8 @@ export const SPLIT = Object.freeze({
   direct: {lane: 'direct', appliesTo: 'the fee only', catWallet: '90% of the fee', jazzBurnAuction: '10% of the fee', source: 'the cost goes from your wallet to the source'},
   gpu: {lane: 'gpu', appliesTo: 'the Cat\'s markup', catWallet: 'the markup, straight to the Cat\'s wallet', jazzBurnAuction: '0.5% of the venue price to the $JAZZ buyback', source: 'you pay the venue directly'}});
 export const DEFAULT_CONFIG = Object.freeze({houseCats: [], houseFeeBps: 0});
-const ADDR = /^0x[0-9a-fA-F]{40}$/, SIG = /^0x[0-9a-fA-F]{130}$/, ORDER = /^mo_[0-9a-f]{24}$/, OUTPUT_ID = /^[a-z]{3}_[A-Za-z0-9_-]{6,80}$/;
+// The output id contract is the existing Texel integration's (texel.mjs, vendor/jazzcat/proof.js): 1 to 128 safe characters.
+const ADDR = /^0x[0-9a-fA-F]{40}$/, SIG = /^0x[0-9a-fA-F]{130}$/, ORDER = /^mo_[0-9a-f]{24}$/, OUTPUT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const lower = a => String(a || '').toLowerCase();
 const sec = ms => Math.floor(ms / 1000);
 const ceilDiv = (a, b) => (a + b - 1n) / b;
@@ -247,7 +248,7 @@ export async function relayMedia(row, q, signature, deps, claim) {
   const done = sec(deps.clock());
   if (res?.status === 402 && !supplyTx) {
     await deps.db.prepare("UPDATE njc_cat_market_orders SET status='failed', quote=NULL, why=?, done_at=? WHERE id=? AND claim=?").bind('the source refused the payment', done, row.id, claim).run();
-    throw fail('The media source refused the payment, so nothing was paid and the fee was not charged. Ask again for a new quote.', 502);
+    throw fail('The media source refused the payment, so nothing was paid and the fee was not charged. Ask again for a new quote.', 502, {definitive: true});
   }
   if (!res || res.status >= 300 || !output) {
     await deps.db.prepare("UPDATE njc_cat_market_orders SET status='unknown', quote=NULL, supply_tx=?, why=?, done_at=? WHERE id=? AND claim=?")
@@ -270,12 +271,22 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   // Inside the verified payment, before it settles, this request claims the order (Codex a89e838): a fresh order by
   // relaying it under this claim; a fee-due order by moving it to fee_paying. A second request finds it claimed, throws,
   // and its payment is released without settling.
-  let ranHere = false, charged = null;
+  // A fee that is due is collected only for an output the maker finished (Codex beb9390): a render still running is a
+  // retry later, and a failed one is never charged.
+  if (feeDue) {
+    const o = await readMade(row.output, deps);
+    if (o === 'failed') {
+      await deps.db.prepare("UPDATE njc_cat_market_orders SET status='render_failed', done_at=? WHERE id=? AND status='fee_due'").bind(sec(deps.clock()), row.id).run();
+      throw fail('The maker could not make this output, so its fee is not collected. Nothing more will be charged.', 410);
+    }
+    if (o !== 'ready') throw fail('The maker is still making this output (or did not answer). Nothing was charged; pay the fee once it is ready.', 409);
+  }
+  let ranHere = false, charged = null, workErr = null;
   const work = feeDue ? async () => {
     const c = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim=?, claim_at=? WHERE id=? AND status='fee_due'").bind(claim, sec(deps.clock()), row.id).run();
     if (!c?.meta?.changes) throw fail('This order\'s fee is already being paid.', 409);
     ranHere = true; return {output: row.output, supplyTx: row.supply_tx};
-  } : async () => { ranHere = true; return relayMedia(row, q, signature, deps, claim); };
+  } : async () => { ranHere = true; try { return await relayMedia(row, q, signature, deps, claim); } catch (e) { workErr = e; throw e; } };
   if (feeMicro > 0n) {
     const description = `JazzCat #${cat}'s fee on one ${row.kind} (${row.model}): ${usdg(feeMicro)} USDG to the Cat's payee (90% of the fee to its wallet, 10% to the $JAZZ burn auction). The source is paid from your own wallet; this fee settles only after the source accepts the order.`;
     if (!deps.paying) return {response: await deps.charge({micro: feeMicro, payTo, description, exactPayer: row.payer}, null)};
@@ -286,16 +297,30 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       throw fail('The source took the order, but the fee\'s settlement could not be confirmed. Nothing more will be charged; read order ' + row.id + '.', 502);
     }
     if (charged instanceof Response) {
+      // The relay ran and failed in a way that doesn't prove the maker's payment didn't settle (anything but its own
+      // refusal, including our bookkeeping failing after it accepted): the buyer is sent to the order, never told
+      // "not paid" (Codex beb9390).
+      if (ranHere && workErr && !workErr.definitive && !/already being paid/.test(workErr.message || '')) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)};
       // The fee didn't settle. If this request's claim produced the output (or holds a fee-due order), the fee is due:
       // the output is held back until a fee-only payment on the same order settles. A rejection before any claim leaves
       // the order as it was.
       if (ranHere) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_due', done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND output IS NOT NULL").bind(sec(deps.clock()), row.id, claim).run();
       return {response: charged};
     }
-  } else if (!feeDue) await work();
+  } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)}; throw e; } }
   const tx = String(charged?.st?.transaction || '').toLowerCase() || null;
   await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(tx, sec(deps.clock()), row.id, claim).run();
   return {charged, body: {...(await orderStatus('cat:' + cat, row.id, deps)), feeTx: tx}};
+}
+// The answer when an order's outcome can't be told: its id, and read it before paying again.
+export const unconfirmedResponse = (order, path) => new Response(JSON.stringify({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${path}).`, type: 'server_error', code: 'unconfirmed'}, order, paid: 'unknown'}),
+  {status: 502, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
+// What the maker says about an output now: 'ready', 'failed', or 'pending' (still making it, or no answer).
+export async function readMade(output, deps) {
+  if (!OUTPUT_ID.test(String(output || ''))) return 'pending';
+  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {signal: AbortSignal.timeout(15000)}).catch(() => null);
+  const o = r?.ok ? await r.json().catch(() => null) : null;
+  return o?.id === output && o.status === 'ready' ? 'ready' : o?.id === output && o.status === 'failed' ? 'failed' : 'pending';
 }
 // An order's status. A fee still due holds the output back. An unknown supply payment is looked up on chain by the
 // authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.
@@ -317,6 +342,7 @@ export async function orderStatus(market, orderId, deps) {
   if (row.status === 'fee_due' && sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) row = {...row, status: 'lapsed'};
   const notes = {fee_due: 'The source made this; the Cat\'s fee is still due. POST to this order again (no new signature needed) and pay the fee over x402 to get the output.',
     lapsed: 'The maker no longer serves this output, so its fee is not collected. Nothing more will be charged.',
+    render_failed: 'The maker could not make this output, so its fee is not collected. Nothing more will be charged.',
     unknown: 'The source did not confirm this order. If your payment to it settled, it shows here once it is found on chain.',
     source_paid: 'Your payment to the source settled but it returned no output; the source keeps it as credit for your wallet. The Cat\'s fee was not charged.',
     check: 'The fee\'s settlement could not be confirmed; nothing more will be charged for this order.'};

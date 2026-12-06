@@ -35,13 +35,14 @@ const required = amount => btoa(JSON.stringify({x402Version: 2, resource: {url: 
   accepts: [{scheme: 'exact', network: 'eip155:4663', amount, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', payTo: CREDITS, maxTimeoutSeconds: 120, extra: {name: 'Global Dollar', version: '1'}}]}));
 
 // One world per test: the City's D1, AntSeed's market, Texel, the box's gateway, and an x402 that settles after work.
-function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null} = {}) {
+function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null, made = 'ready'} = {}) {
   _resetTexel();
   const raw = new DatabaseSync(':memory:'); t.after(() => raw.close());
   const db = d1(raw), relayed = [], charges = [];
   const fetcher = async (url, init = {}) => {
     url = String(url);
     if (url === 'https://texel.run/api/v1/models') return Response.json({data: MODELS});
+    if (url.startsWith('https://texel.run/api/v1/outputs/') && !init.method) return Response.json({id: url.split('/').pop(), status: made.status ?? made});
     if (url === 'https://texel.run/api/v1/outputs' && init.method === 'POST') {
       const pay = init.headers['PAYMENT-SIGNATURE'];
       if (!pay) return new Response('{}', {status: 402, headers: {'payment-required': required('18900')}});
@@ -53,7 +54,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   };
   // x402Charge's shape: the 402 offer with no work; with work, verify (or a rejection before any work), the work, then
   // settle: ok, refused (a fresh 402 after the work ran) or unclear (it throws after the work ran).
-  const mode = {settle};
+  const mode = {settle}; made = {status: made};
   const charge = async (terms, work) => {
     const c = {terms, settled: false}; charges.push(c);
     if (!work || mode.settle === 'prework') return new Response(JSON.stringify({x402Version: 1, error: 'Payment required', accepts: [{payTo: terms.payTo, maxAmountRequired: String(terms.micro)}]}), {status: 402});
@@ -69,7 +70,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0}),
     isKey: async () => true, charge, seatFor: async cat => seated[cat] || null,
     rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
-  return {raw, db, deps, relayed, charges, mode};
+  return {raw, db, deps, relayed, charges, mode, made};
 }
 const secretsOf = () => [HOUSE.address, HOLDER.address, FP, FP2];
 const noHolderData = (obj, what) => { const t = JSON.stringify(obj).toLowerCase(); for (const x of secretsOf()) assert.ok(!t.includes(x.toLowerCase()), `${what} shows holder data: ${x}`); };
@@ -239,8 +240,9 @@ test('a maker that answers without an output is unknown, not refused; the status
   const w = world(t, {relay: 500, nonceTx: '0x' + 'cd'.repeat(32)});
   const q = await quoteOf(w);
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
-  assert.equal(r.response.status, 503);
-  assert.match(await r.response.text(), /may still have settled/);
+  assert.equal(r.response.status, 502);
+  const j = await r.response.json();
+  assert.deepEqual([j.error.code, j.order, j.paid], ['unconfirmed', q.order, 'unknown'], 'sent to the order, never told it was not paid');
   assert.equal(w.charges[0].settled, false);
   assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'unknown');
   const st = await mediaStatus(1, q.order, w.deps);
@@ -274,4 +276,38 @@ test('a fee still due after the maker\'s file window lapses: never collected for
   await assert.rejects(mediaOrder(1, q.order, {}, late), e => e.status === 410);
   assert.equal(w.charges.filter(c => c.settled).length, 0, 'no fee was collected');
   assert.equal((await mediaStatus(1, q.order, late)).status, 'lapsed');
+});
+
+test('the maker accepted but our bookkeeping failed: the buyer is sent to the order, never told "not paid"', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  // the D1 write that records the output fails after the maker took the order
+  const db = {...w.deps.db, prepare: sql => /SET supply_tx=\?, output=\?/.test(sql) ? {bind: () => ({run: async () => { throw Error('D1 write failed'); }})} : w.deps.db.prepare(sql)};
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, db, paying: true});
+  assert.equal(r.response.status, 502);
+  assert.equal((await r.response.json()).error.code, 'unconfirmed');
+  assert.equal(w.relayed.length, 1);
+  assert.equal(w.charges[0].settled, false, 'the fee was not settled');
+});
+
+test('output ids follow the existing maker contract (short ids like img_abc are real outputs)', async t => {
+  const w = world(t);
+  w.deps.fetcher = (orig => async (url, init = {}) => url === 'https://texel.run/api/v1/outputs' && init.headers?.['PAYMENT-SIGNATURE']
+    ? Response.json({id: 'img_abc'}, {status: 201}) : orig(url, init))(w.deps.fetcher);
+  const q = await quoteOf(w);
+  const d = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.deepEqual([d.body.status, d.body.output], ['filled', 'img_abc']);
+});
+
+test('a fee that is due is collected only for an output the maker finished: still making it is a retry, a failed render is never charged', async t => {
+  const w = world(t, {settle: 'refuse'});
+  const q = await quoteOf(w);
+  await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  w.mode.settle = 'ok';
+  w.made.status = 'rendering';
+  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 409);
+  w.made.status = 'failed';
+  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 410);
+  assert.equal(w.charges.filter(c => c.settled).length, 0);
+  assert.equal((await mediaStatus(1, q.order, w.deps)).status, 'render_failed');
 });
