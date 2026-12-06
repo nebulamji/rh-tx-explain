@@ -105,6 +105,7 @@ import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
 import {computeSeat, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
+import {holderProof} from './holder-proof.mjs';
 import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
@@ -3538,6 +3539,12 @@ async function routeRequest(req, env, ctx) {
         if (r.status !== 200) return json({error: r.error, paid: false}, r.status);
         return new Response(JSON.stringify(r.body), {headers: {...H402, 'x-payment-response': b64(r.charged.st), 'payment-response': b64(r.charged.st)}});
       } }
+    // Holder proof (holder-proof.mjs, JWP 12-06): a self-send of the exact amount for a name proves a wallet without connecting
+    // or signing; the answer reads the wallet's Cats and $JAZZ live. Reads only.
+    if (url.pathname === '/v1/proof' && req.method === 'GET') { count(env, ctx, 'holder-proof');
+      try { const r = await holderProof({name: url.searchParams.get('name'), tx: url.searchParams.get('tx')}, {rpc: calls => rpcBatch(calls, OFFICIAL)});
+        const out = json(r); out.headers.set('cache-control', 'no-store'); return out; }
+      catch (e) { return json({error: e.message}, e.status && e.status < 500 ? e.status : 503); } }
     // Cat services (cat-services.mjs, KB 12-05 whale room): a holder lists a Discord bot sold per server; the bot asks /pass.
     if (url.pathname === '/v1/services' || url.pathname.startsWith('/v1/services/')) { count(env, ctx, 'services');
       if (!env.QDB) return json({error: 'Cat services are not available right now. Try again in a moment.'}, 503);
