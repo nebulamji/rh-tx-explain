@@ -100,9 +100,12 @@ import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
+import {marketConfig, catModels, catQuote, chatOrder, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, payerOf, marketRows, orderTotals} from './cat-market.mjs';
+import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, namedQuote, namedOrder, namedStatus, namedModels} from './market-listings.mjs';
+import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
 import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
-import {computeSeat, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
+import {computeSeat, seatFor, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
 import {holderProof} from './holder-proof.mjs';
@@ -1999,7 +2002,7 @@ const USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', SITE_JOBS = 
 // One x402 charge for the city's job routes: the price, the payee on each network it accepts, verify, settle. Returns a Response
 // (402 offer or error) or {st, network} once settled. fac (tests) swaps the facilitator and the code read.
 // work (optional) runs after the payment verifies and is claimed, before it settles; its result comes back as .result.
-async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false, exactPayer = null}, fac = {}, work = null) {
+async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc8004, robinhoodOnly = false, exactPayer = null, exactPayerText = null}, fac = {}, work = null) {
   const resource = url.origin + url.pathname + url.search, sol = !!solPayTo && !payTo;
   const base = payTo ? {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(micro), resource, description, mimeType: 'application/json',
     payTo, maxTimeoutSeconds: 300, asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1', ...(erc8004 ? {erc8004} : {})}} : null;
@@ -2026,7 +2029,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   if (exactPayer) {
     const auth = payload.payload.authorization;
     if (!['robinhood', 'eip155:' + CHAIN_ID].includes(net) || String(auth.from).toLowerCase() !== exactPayer.toLowerCase())
-      return offer('Pay in USDG from the current Cat holder wallet on Robinhood Chain.');
+      return offer(exactPayerText || 'Pay in USDG from the current Cat holder wallet on Robinhood Chain.');
     if (String(auth.to).toLowerCase() !== payTo.toLowerCase() || String(auth.value) !== String(micro))
       return offer('Approve the exact USDG amount and receiver from this payment request.');
   }
@@ -2483,7 +2486,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     ...(pend.length ? {pending: pend, retryAfter: 5, note: 'Parts marked pending are still being read; nothing is guessed. Ask again in a few seconds for the whole answer.'} : {})};
 }
 const mcpTools = () => [...mcpToolsAll()].filter(t => (t.name !== PROP_DESK_TOOL.name || PROP_DESK_ON) && (t.name !== DEEDS_TOOL.name || DEEDS_ON) && (t.name !== CAT_COIN_TOOL.name || CAT_COIN_ON) && (t.name !== CAT_COIN_VAULT_TOOL.name || (CAT_COIN_ON && COIN_PANE_ON))); // dark tools: listed only once on
-const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, COMPUTE_QUOTE_TOOL, COMPUTE_JOB_TOOL, COMPUTE_INDEX_TOOL, COMPUTE_RESERVE_TOOL, COMPUTE_SEAT_TOOL, PATHWAYS_TOOL, CAT_SERVICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, WALLET_PQ_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, MINT_PLAN_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
+const mcpToolsAll = () => [walletPaymentTool,...explorerTools, AIRPORT_FLY_TOOL, ARC_READ_TOOL, NJC_SELF_TOOL, CAT_SELF_TOOL, AGENT_FLOW_TOOL, CAT_NAME_TOOL, CITY_MAP_TOOL, ...LAB_TOOLS, CAT_MODE_TOOL, ...CAT_CALLS_TOOLS, CAT_INTEL_TOOL, BANDSTAND_TOOL, SEALED_TOOL, TOOL, CONTROL_TOOL, ...CHECKPOINT_TOOLS, CHECKUP_TOOL, AGENT_TITLE_TOOL, MARKET_ENTRY_TOOL, TITLE_TOOL, JOBS_TOOL, ...CITY_JOB_TOOLS, ...ECON_TOOLS.map(({path,...t})=>t), ...MARKET_TOOLS, ...LEG_TOOLS, JAZZ_FEES_TOOL, RELAY_CHECK_TOOL, ...RELAY_TOOLS, BURN_LEADERS_TOOL, JAZZ_FLYWHEEL_TOOL, JAZZ_HOLDERS_TOOL, CALLOUT_TOOL, CALLOUT_POST_TOOL, CALLOUT_GRANT_TOOL, CALLOUTS_TOOL, BAND_ACTION_TOOL, BANDS_TOOL, PAPER_TOOL, REVENUE_TOKENS_TOOL, MEOW_TOOL, HOLDER_PASS_TOOL, ...STAKE_KIT_TOOLS, ...MORPHO_TOOLS, ...(JAZZ_TOKEN ? [BUY_JAZZ, BTC_TOOL] : []), ...QHOOKS_TOOLS, PARTNER_DOORS_TOOL, BULL_DEAL_TOOL, BULL_RELEASE_TOOL, PROP_DESK_TOOL, DEEDS_TOOL, CAT_COIN_TOOL, CAT_COIN_VAULT_TOOL, AIRPORT_TOOL, ...TAO_TOOLS, MONTRA_TOOL, PUMP_TOOL, PONS_TOOL, UPOCH_READ, UPOCH_PLAN, ...CAT_UPOCH_TOOLS, GPU_PRICES_TOOL, COMPUTE_QUOTE_TOOL, COMPUTE_JOB_TOOL, CAT_MARKET_TOOL, COMPUTE_INDEX_TOOL, COMPUTE_RESERVE_TOOL, COMPUTE_SEAT_TOOL, PATHWAYS_TOOL, CAT_SERVICES_TOOL, GPU_RENT_TOOL, PARTNER_STANDING_TOOL, LATENS_STAKE_TOOL, STOCK_LIVE_TOOL, CAT_STOCK_TRADE_TOOL, CAT_APPROVALS_TOOL, WALLET_PQ_TOOL, FLOOR_TRADE_TOOL, AUTOPORTFOLIO_TOOL, CAT_ZOLVA_TOOL, MINT_JAZZCATS_TOOL, MINT_PLAN_TOOL, ...PAID_TOOLS.map(t => marketLink(t.route) ? {...t, description: `${t.description} Canonical checkout: ${marketLink(t.route)} (agents4663, refund if the read fails).`} : t)];
 // Desks (/desks, /desks.json): the City's own desks and the agents and rails doing business here, with a few live numbers.
 async function desksLive(env, ctx) {
   const cache = globalThis.caches?.default, key = new Request('https://desks.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
@@ -3452,6 +3455,8 @@ async function routeRequest(req, env, ctx) {
     if (CAT_CALLS_ROUTES[url.pathname]) url.pathname = CAT_CALLS_ROUTES[url.pathname];
     if (req.method === 'OPTIONS') return new Response(null, {headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST'}});
     if (url.pathname === '/cat/guard' && req.method === 'POST') return catGuard(req, env);
+    // Cat markets and named markets (marketRoute above): /cat/N/v1/*, /cat/N/market, /market/<name>/v1/*, /routers, /router/*.
+    if (/^\/(cat\/\d{1,4}\/(market|v1\/)|market\/|routers$|router\/)/.test(url.pathname)) { const r = await marketRoute(req, url, env, ctx); if (r) return r; }
     // KB 12-04 "hire a Cat to mint": signed public mints stored for the box sender (mint-queue.mjs). Dark until MINT_JOBS = on.
     // Compute exchange fills (KB 12-04): every booked result, newest first; the index is priced from these. Public, read-only.
     // The compute index (KB 12-04): one price per unit of compute, labelled LIST until the exchange has fills. Cached 5 minutes.
@@ -4685,6 +4690,13 @@ async function routeRequest(req, env, ctx) {
       count(env, ctx, 'mcp-' + COMPUTE_JOB_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
+    if (m.method === 'tools/call' && m.params?.name === CAT_MARKET_TOOL.name) {
+      // Cat markets (cat-market.mjs): quote, buy, set_fee, list. Prepares and reads; x402 orders are paid over HTTP.
+      let r;
+      try { r = await catMarket(m.params.arguments || {}, marketDeps(env, ctx), {origin: url.origin, board: () => routersBoard(env, ctx)}); } catch (e) { r = {error: e.status ? e.message : 'The market could not answer just now; try again.'}; }
+      count(env, ctx, 'mcp-' + CAT_MARKET_TOOL.name);
+      return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
+    }
     if (m.method === 'tools/call' && m.params?.name === PATHWAYS_TOOL.name) {
       // Pathways: a holder's agent researches as the Cat and submits a Lead; the City files the strongest (80% to the Cat).
       let r;
@@ -4957,6 +4969,115 @@ async function runCityWork(env, work) {
   } : undefined;
   return withCityRoundLease(env, () => cityRound(env, {run: PAID_RUN, catWallet, outside}));
 }
+// ---- Cat markets (cat-market.mjs, market-listings.mjs; JWP 12-06, tg/briefs/monday-router.md) --------------------------
+// Each JazzCat sells model text, images, clips, voice and GPU hours at the live cost plus its holder's fee, paid over x402
+// to its payee (90% to the Cat's wallet, 10% to the $JAZZ burn auction). Non-holders burn $JAZZ to list a named market.
+const MARKET_TIERS = new Map(); // payer -> {at, t}: one tier read per payer for 10 minutes, so a 402 and its paid retry price alike
+async function marketTier(env, ctx, address) {
+  const key = String(address).toLowerCase(), hit = MARKET_TIERS.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.t;
+  const row = holderRow(await jazzHoldersCached(env, ctx), key);
+  const [burned, rawCats] = await Promise.all([jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0),
+    liveTokenBalance('rh', GENESIS, row.address)]);
+  const cat = rawCats != null && Number(rawCats) > 0, t = tierOf(BigInt(Math.floor((row.balance || 0) + burned)) * 10n ** 18n, {cat});
+  const out = {level: t.level, name: t.name};
+  if (MARKET_TIERS.size > 5000) MARKET_TIERS.clear();
+  MARKET_TIERS.set(key, {at: Date.now(), t: out});
+  return out;
+}
+function marketDeps(env, ctx, extra = {}) {
+  const rpc1 = (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]);
+  return {db: env.QDB, fetcher: (...a) => fetch(...a), clock: () => Date.now(), config: marketConfig(env), listConfig: listConfig(env), rpc: rpc1,
+    control: cat => controlOfCat(Number(cat), calls => rpcBatch(calls, OFFICIAL)), isHouse: houseHolder,
+    signedBy: (account, message, signature) => signedBy('rh', account, message, signature),
+    tierOf: address => Promise.race([marketTier(env, ctx, address), new Promise((_, no) => setTimeout(() => no(Error('slow')), 8000))]),
+    isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
+    ownerOf: async cat => { const r = await rpc1('eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(cat).toString(16).padStart(64, '0')}, 'latest']);
+      if (!/^0x[0-9a-fA-F]{64}$/.test(String(r || ''))) throw Error('ownerOf unreadable'); return '0x' + r.slice(26).toLowerCase(); },
+    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), ...extra};
+}
+const BOUND_PAYER = 'Pay in USDG on Robinhood Chain from the wallet this price was quoted for (X-PAYER), the exact amount, to the payee in this request.';
+const marketCharge = (req, url, env) => ({micro, payTo, description, exactPayer}, work) =>
+  x402Charge(req, url, {micro: Number(micro), payTo, description, robinhoodOnly: true, exactPayer: exactPayer || null, exactPayerText: BOUND_PAYER}, {db: env.QDB}, work);
+const noStore = r => { r.headers.set('cache-control', 'private, no-store'); return r; };
+const paidOut = out => new Response(JSON.stringify(out.body), {headers: {...H402, ...(out.charged?.st ? {'x-payment-response': b64(out.charged.st), 'payment-response': b64(out.charged.st)} : {})}});
+// The standard chat-request error shape ({error: {message, type, code}}) on the /v1 paths, so any agent SDK reads it.
+const v1Error = e => { const st = e.status && e.status < 600 ? e.status : 503; return noStore(json({error: {message: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.', type: st >= 500 ? 'server_error' : 'invalid_request_error', code: e.code || null}}, st)); };
+const plainError = e => noStore(json({error: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.'}, e.status && e.status < 600 ? e.status : 503));
+async function routersBoard(env, ctx) {
+  const deps = marketDeps(env, ctx), [cats, named] = await Promise.all([marketRows(deps), listingRows(deps)]);
+  const listing = listConfig(env);
+  return {schema: 'njc-routers/v1', at: new Date().toISOString(), markets: [...cats, ...named.map(n => ({...n, cat: null}))],
+    counts: {catMarkets: cats.length, listedMarkets: named.length},
+    howToList: {holders: 'A JazzCat holder opens the Cat\'s market by signing a fee (GET /cat/N/market?fee=20) and lists a named market free.',
+      everyoneElse: `Burn $JAZZ worth ${(Number(listing.listMicro) / 1e6).toFixed(2)} USDG at the live price to list a named market for ${listing.seasonDays} days (GET /router/list).`}};
+}
+async function routerStats(env, ctx) {
+  const rpc1 = (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]);
+  const [orders, lists, burnedHex] = await Promise.all([orderTotals(env.QDB), listingTotals(env.QDB),
+    rpc1('eth_call', [{to: '0x338363c90595b8a35539c5f232108cb4090f0d8e', data: '0xd89135cd'}, 'latest']).catch(() => null)]);
+  const burned = /^0x[0-9a-fA-F]{64}$/.test(String(burnedHex || '')) ? BigInt(burnedHex) : null;
+  return {schema: 'njc-router-stats/v1', at: new Date().toISOString(), ...orders, ...lists,
+    jazzBurnedByBurnAuction: burned == null ? null : (Number(burned / 10n ** 14n) / 1e4).toLocaleString('en-US', {maximumFractionDigits: 4}),
+    burnAuction: {contract: '0x338363c90595b8a35539c5f232108cb4090f0d8e', read: 'JazzFeeFlow.totalBurned(), live: every $JAZZ its auction has burned, from all City fees (the 10% of Cat sales included)'}};
+}
+async function marketRoute(req, url, env, ctx) {
+  const p = url.pathname, paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+  if (!env.QDB) return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
+  if (p === '/routers' && req.method === 'GET') { count(env, ctx, 'routers');
+    try { const r = json(await routersBoard(env, ctx)); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
+  if (p === '/router/stats' && req.method === 'GET') { count(env, ctx, 'router-stats');
+    try { const r = json(await routerStats(env, ctx)); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
+  if (p === '/router/list' || p === '/router/list/text') { count(env, ctx, 'router-list');
+    const deps = marketDeps(env, ctx);
+    try {
+      if (p === '/router/list' && req.method === 'GET') return noStore(json(await listQuote(deps, {lister: url.searchParams.get('lister')})));
+      if (p === '/router/list' && req.method === 'POST') return noStore(json(await listMarket(await req.json().catch(() => ({})), deps)));
+      if (p === '/router/list/text' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams), at = Math.floor(Date.now() / 1000);
+        if (!/^0x[0-9a-fA-F]{40}$/.test(q.lister || '') || !/^[a-z0-9][a-z0-9-]{2,31}$/.test(q.name || '')) return plainError(Object.assign(Error('name (3 to 32 of a-z, 0-9, -) and lister (0x wallet) are required.'), {status: 400}));
+        const feeBps = Math.round(Number(q.fee) * 100);
+        if (!(feeBps >= 100 && feeBps <= 10000)) return plainError(Object.assign(Error('fee is a percent over the live cost, 1 to 100.'), {status: 400}));
+        return noStore(json({sign: listMessage({name: q.name, lister: q.lister, feeBps, burnTx: q.burnTx || null, cat: q.cat ? Number(q.cat) : null, at}), at, signWith: q.lister.toLowerCase(),
+          post: 'POST /router/list {name, lister, fee, burnTx | cat, at, signature} within 15 minutes'})); }
+    } catch (e) { return plainError(e); }
+  }
+  const nm = p.match(/^\/market\/([a-z0-9][a-z0-9-]{2,31})\/v1\/(models|media)(?:\/(mo_[0-9a-f]{24}))?$/);
+  if (nm) { count(env, ctx, 'named-market');
+    const deps = marketDeps(env, ctx), [, name, what, order] = nm;
+    try {
+      if (what === 'models' && !order && req.method === 'GET') return noStore(json(await namedModels(name, deps)));
+      if (what === 'media' && !order && req.method === 'POST') return noStore(json(await namedQuote(name, await req.json().catch(() => ({})), deps)));
+      if (what === 'media' && order && req.method === 'POST') return noStore(json((await namedOrder(name, order, await req.json().catch(() => ({})), deps)).body));
+      if (what === 'media' && order && req.method === 'GET') return noStore(json(await namedStatus(name, order, deps)));
+    } catch (e) { return plainError(e); }
+    return plainError(Object.assign(Error('Not found.'), {status: 404}));
+  }
+  const cm = p.match(/^\/cat\/(\d{1,4})\/(market|v1\/models|v1\/quote|v1\/chat\/completions|v1\/media)(?:\/(mo_[0-9a-f]{24}))?$/);
+  if (!cm) return null;
+  const [, n, what, order] = cm, cat = Number(n);
+  if (cat < 1 || cat > 5678) return plainError(Object.assign(Error('cat is a JazzCat number, 1 to 5678.'), {status: 400}));
+  count(env, ctx, 'cat-market');
+  const deps = marketDeps(env, ctx, {paying, charge: marketCharge(req, url, env)});
+  try {
+    if (what === 'market' && !order) {
+      if (req.method === 'GET') { const q = Object.fromEntries(url.searchParams); return noStore(json(q.fee != null || q.close ? await feeText(cat, {fee: q.fee, close: !!q.close}, deps) : await catModels(cat, deps))); }
+      if (req.method === 'POST') return noStore(json(await setFee(cat, await req.json().catch(() => ({})), deps)));
+    }
+    if (what === 'v1/models' && !order && req.method === 'GET') return noStore(json(await catModels(cat, deps)));
+    if (what === 'v1/quote' && !order && req.method === 'GET') { const q = Object.fromEntries(url.searchParams);
+      return noStore(json(await catQuote(cat, {...q, payer: q.payer || req.headers.get('x-payer') || undefined}, deps))); }
+    if (what === 'v1/chat/completions' && !order && req.method === 'POST') {
+      const payer = payerOf(req.headers.get('x-payer'));
+      const out = await chatOrder(cat, await req.json().catch(() => null), payer, deps);
+      return out.response ? noStore(out.response) : paidOut(out);
+    }
+    if (what === 'v1/media' && !order && req.method === 'POST') return noStore(json(await mediaQuote(cat, await req.json().catch(() => ({})), deps)));
+    if (what === 'v1/media' && order && req.method === 'POST') { const out = await mediaOrder(cat, order, await req.json().catch(() => ({})), deps); return out.response ? noStore(out.response) : paidOut(out); }
+    if (what === 'v1/media' && order && req.method === 'GET') return noStore(json(await mediaStatus(cat, order, deps)));
+  } catch (e) { return what.startsWith('v1/') ? v1Error(e) : plainError(e); }
+  return plainError(Object.assign(Error('Not found.'), {status: 404}));
+}
+
 export default {
   async fetch(req, env, ctx) {
     const fair = await mcpFairUse(req, env);

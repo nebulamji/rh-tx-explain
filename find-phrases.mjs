@@ -14,6 +14,9 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
   'schedule when they end. Manual mode is the opposite: your own agent drives the Cat and nothing runs unless you call it.';
 
 export const PHRASES = [
+  // Cat markets (12-06): buying AI or compute from a Cat, a holder opening their Cat's market, or listing a market by burning $JAZZ.
+  {id: 'cat-market', re: /\b(?:(?:ai|compute|gpu|inference|model)\s+market|router)s?\b|\bbuy\s+(?:ai|compute|gpu\s+hours|inference|tokens|images?|video|voice)\s+from\b|\b(?:my|a|the|our)\s+(?:jazz)?cat'?s?\s+(?:market|router|fee)\b|\bburn\s+(?:\$?jazz\s+)?to\s+list\b|\blist\s+(?:my|a|our)\s+(?:own\s+)?market\b/i,
+    tools: ['cat_market', 'compute_quote', 'compute_job'], note: 'Every JazzCat can be its own market for AI and compute: quote shows the price (live cost plus the holder\u2019s fee; $JAZZ holders pay less of the fee), set_fee opens a Cat\u2019s market, and list shows the live markets or lists a market of your own (burn $JAZZ, or free for a JazzCat holder).'},
   // Pathways (KB 12-05): "have my Cat enter Pathways" must land on the Pathways tool, not auto mode.
   {id: 'cat-services', re: /\b(?:subscribe|subscription)\b.{0,40}\bbot\b|\b(?:list|sell)\s+(?:my|our|a)\s+(?:cat'?s\s+)?(?:discord\s+)?(?:bot|service)s?\b|\bcat\s+services?\b/i,
     tools: ['cat_services'], note: 'Discord bots JazzCat holders sell per server: action "list" shows them; "buy" with a server id gives the payment link (each payment adds one period); a holder lists their own with "sell".'},

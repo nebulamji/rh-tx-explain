@@ -1,0 +1,203 @@
+// Burn to list (JWP 12-06, laptop gates 12-06): anyone who isn't selling through a JazzCat runs a market of their own by
+// burning $JAZZ worth a fixed USDG amount at the live price, once per season (25 USDG per 90 days, config). A JazzCat
+// holder lists free (ownerOf, read live). The City checks the burn on chain the way compute_job checks a member's burn:
+// a JAZZ Transfer from the lister to the zero address, at least the USDG amount at the lower of the last trade and the
+// hour's median, recent, and used once. No contract, no custody, nothing paid back: a listing fee, not a stake.
+// A named market sells what a Cat's direct lanes sell (images, clips, voice): the buyer pays the source from its own
+// wallet, and pays the lister's fee as two unsigned transfers it sends itself, 90% to the lister and 10% to JazzFeeFlow
+// (the $JAZZ burn auction), checked on chain before the order goes to the source (as compute_job checks a seat's markup).
+// Model text stays with house Cats: nothing fronts a named market's supply.
+import {jazzForFee, jazzTrades, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
+import {moved} from './compute-job.mjs';
+import {SCHEMA, SPLIT, TIER_KEEP_BPS, MEDIA, feeBpsOf, feeFor, tierFor, mediaTerms, saveMediaOrder, signView, quotedOrder, relayMedia, orderStatus,
+  marketTables, mediaCatalog, usdg} from './cat-market.mjs';
+import {PLAN_S, RELAY_MARGIN_S} from './texel.mjs';
+
+export const LIST_DEFAULTS = Object.freeze({listMicro: 25_000_000n, seasonDays: 90});
+export const BURN_FRESH_S = 86_400, FEE_TX_FRESH_S = 1_800, SIGN_WINDOW_S = 900, CITY_SHARE_BPS = 1_000n;
+const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
+const ADDR = /^0x[0-9a-fA-F]{40}$/, HASH = /^0x[0-9a-fA-F]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{2,31}$/;
+const lower = a => String(a || '').toLowerCase();
+const sec = ms => Math.floor(ms / 1000);
+const ceilDiv = (a, b) => (a + b - 1n) / b;
+const fail = (message, status = 400, extra = {}) => Object.assign(new Error(message), {status}, extra);
+const word = n => BigInt(n).toString(16).padStart(64, '0');
+const jazz = wei => (Number(BigInt(wei) / 10n ** 14n) / 1e4).toLocaleString('en-US', {maximumFractionDigits: 4});
+
+export function listConfig(env = {}) {
+  const usd = Number(env.ROUTER_LIST_USDG), days = Number(env.ROUTER_SEASON_DAYS);
+  return {listMicro: Number.isFinite(usd) && usd > 0 ? BigInt(Math.round(usd * 1e6)) : LIST_DEFAULTS.listMicro,
+    seasonDays: Number.isInteger(days) && days >= 1 && days <= 366 ? days : LIST_DEFAULTS.seasonDays};
+}
+
+export const LISTINGS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_listings(name TEXT PRIMARY KEY, lister TEXT NOT NULL, fee_bps INTEGER NOT NULL, cat INTEGER, ' +
+  'via TEXT NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL, burned_wei TEXT NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
+export const BURNS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_listing_burns(burn_tx TEXT PRIMARY KEY, name TEXT NOT NULL, lister TEXT NOT NULL, wei TEXT NOT NULL, usdg_micro INTEGER NOT NULL, at INTEGER NOT NULL)';
+export const FEE_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS njc_router_fee_claims(tx TEXT PRIMARY KEY, order_id TEXT NOT NULL, at INTEGER NOT NULL)';
+export async function listingTables(db) { await marketTables(db); for (const q of [LISTINGS_SQL, BURNS_SQL, FEE_CLAIMS_SQL]) await db.prepare(q).run(); }
+
+export const listMessage = ({name, lister, feeBps, burnTx, cat, at}) => ['New Jazz City: list my market', `Market: ${name}`,
+  `Fee: ${(feeBps / 100).toFixed(2)}% over the live cost of each order`, `Paid to: ${lower(lister)} (90% of each fee) and JazzFeeFlow ${JAZZ_FEE_FLOW} (10%)`,
+  `Lister: ${lower(lister)}`, cat != null ? `By: JazzCat #${cat}, held by this wallet` : burnTx ? `By: $JAZZ burned in ${lower(burnTx)}` : 'By: fee change only', `At: ${at}`].join('\n');
+
+// What listing costs right now, and the one transaction to send: JAZZ.burn from the lister's own wallet.
+export async function listQuote(deps, {lister} = {}) {
+  const cfg = deps.listConfig || LIST_DEFAULTS;
+  let priced = null; try { priced = jazzForFee(cfg.listMicro, await jazzTrades(deps.rpc)); } catch {}
+  return {schema: 'njc-router-listing/v1', price: {usdg: usdg(cfg.listMicro), seasonDays: cfg.seasonDays, ...(priced ? {jazz: jazz(priced.wei), wei: priced.wei.toString()} : {})},
+    holders: 'A JazzCat holder lists free: name the Cat (cat) and sign from the wallet that holds it.',
+    ...(priced && ADDR.test(String(lister || '')) ? {step: {chainId: 4663, from: lower(lister), to: JAZZ, value: '0', data: '0x42966c68' + word(priced.wei)}} : {}),
+    how: 'Burn the $JAZZ (JAZZ.burn, from your own wallet; priced at the lower of the last trade and the hour\'s median, plus 5%), then sign the listing text and send it with burnTx within a day. One burn lists one season; a burn while listed adds a season.',
+    ...(priced ? {} : {note: 'No recent $JAZZ trade to price the burn from right now; try again in a minute.'})};
+}
+
+const fresh = async (deps, now, t) => { const n = sec(deps.clock()), x = Number(t); if (!Number.isSafeInteger(x) || x > n + 60 || n - x > SIGN_WINDOW_S) throw fail('at is the unix time in the text you signed, within the last 15 minutes.', 401); return x; };
+// The burn, checked on chain: $JAZZ (not another token) from the lister to the zero address, at least the listing price
+// at today's price (the 5% buffer the quote adds is not required), and recent.
+export async function checkBurn(burnTx, lister, deps) {
+  if (!HASH.test(String(burnTx || ''))) throw fail('burnTx is the transaction that burned the $JAZZ (0x + 64 hex).');
+  const rc = await deps.rpc('eth_getTransactionReceipt', [burnTx]).catch(() => null);
+  if (!rc) throw fail('That burn isn\'t on chain yet; wait a moment and send it again.', 409);
+  if (rc.status !== '0x1') throw fail('That burn transaction failed on chain.');
+  const burned = moved(rc, JAZZ, lister, ZERO);
+  if (burned <= 0n) throw fail(`No $JAZZ (${JAZZ}) was burned from ${lower(lister)} in that transaction. Burn $JAZZ itself, from the listing wallet.`);
+  const block = await deps.rpc('eth_getBlockByNumber', [rc.blockNumber, false]).catch(() => null);
+  const t = block?.timestamp ? Number(BigInt(block.timestamp)) : NaN;
+  if (!Number.isFinite(t) || sec(deps.clock()) - t > BURN_FRESH_S) throw fail('That burn is more than a day old. List with a burn from the last 24 hours.');
+  const cfg = deps.listConfig || LIST_DEFAULTS;
+  let need; try { need = jazzForFee(cfg.listMicro, await jazzTrades(deps.rpc)).wei * 10_000n / JAZZ_BUFFER_BPS; }
+  catch { throw fail('No recent $JAZZ trade to price the listing from right now; send it again in a minute.', 503); }
+  if (burned < need) throw fail(`That burn is ${jazz(burned)} $JAZZ; a listing needs at least ${jazz(need)} $JAZZ (${usdg(cfg.listMicro)} USDG) at today's price.`);
+  return {wei: burned, at: t};
+}
+
+export async function listMarket(a = {}, deps) {
+  const name = String(a.name || '').toLowerCase();
+  if (!NAME.test(name)) throw fail('name is 3 to 32 characters: a-z, 0-9 and dashes.');
+  if (!ADDR.test(String(a.lister || ''))) throw fail('lister is the 0x wallet that lists (and is paid 90% of each fee).');
+  const lister = lower(a.lister), feeBps = feeBpsOf(a.fee), at = await fresh(deps, null, a.at);
+  const cat = a.cat != null ? Number(a.cat) : null;
+  if (cat != null && !(Number.isInteger(cat) && cat >= 1 && cat <= 5678)) throw fail('cat is a JazzCat number, 1 to 5678.');
+  const burnTx = cat == null && a.burnTx ? lower(a.burnTx) : null;
+  if (!(await deps.signedBy(lister, listMessage({name, lister, feeBps, burnTx, cat, at}), a.signature))) throw fail('Sign the listing text (listing_text) with the lister wallet.', 401);
+  await listingTables(deps.db);
+  const now = sec(deps.clock()), cfg = deps.listConfig || LIST_DEFAULTS, season = cfg.seasonDays * 86_400;
+  const cur = await deps.db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(name).first();
+  const active = cur && Number(cur.ends) > now;
+  if (active && cur.lister !== lister) throw fail(`The market name ${name} is listed by another wallet until ${new Date(Number(cur.ends) * 1000).toISOString()}.`, 409);
+  if (cat == null && !burnTx) {
+    if (!active) throw fail('To list, burn $JAZZ (burnTx) or name a JazzCat this wallet holds (cat).', 402);
+    await deps.db.prepare('UPDATE njc_router_listings SET fee_bps=?, signature=?, at=? WHERE name=? AND lister=?').bind(feeBps, String(a.signature), now, name, lister).run();
+    return {schema: 'njc-router-listing/v1', name, feePct: feeBps / 100, ends: new Date(Number(cur.ends) * 1000).toISOString(), changed: 'fee'};
+  }
+  let via, wei = 0n;
+  if (cat != null) {
+    const owner = lower(await deps.ownerOf(cat).catch(() => ''));
+    if (!ADDR.test(owner)) throw fail(`JazzCat #${cat}'s holder could not be read just now; try again.`, 503);
+    if (owner !== lister) throw fail(`JazzCat #${cat} isn't held by ${lister}, so this listing isn't free. Burn $JAZZ to list (burnTx).`, 403);
+    via = 'cat';
+  } else {
+    const b = await checkBurn(burnTx, lister, deps);
+    wei = b.wei; via = 'burn';
+    // One burn lists once: the burn is claimed before the listing is written, and given back if the listing isn't.
+    const claimed = await deps.db.prepare('INSERT OR IGNORE INTO njc_router_listing_burns(burn_tx,name,lister,wei,usdg_micro,at) VALUES (?,?,?,?,?,?)')
+      .bind(burnTx, name, lister, wei.toString(), Number(cfg.listMicro), now).run();
+    if (!claimed?.meta?.changes) throw fail('That burn already paid for a listing.', 409);
+  }
+  const starts = active ? Number(cur.starts) : now, ends = (active ? Number(cur.ends) : now) + season;
+  const total = ((active ? BigInt(cur.burned_wei || '0') : 0n) + wei).toString();
+  try {
+    await deps.db.prepare(`INSERT INTO njc_router_listings(name,lister,fee_bps,cat,via,starts,ends,burned_wei,signature,at) VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET lister=excluded.lister, fee_bps=excluded.fee_bps, cat=excluded.cat, via=excluded.via, starts=excluded.starts, ends=excluded.ends,
+        burned_wei=excluded.burned_wei, signature=excluded.signature, at=excluded.at WHERE njc_router_listings.lister=excluded.lister OR njc_router_listings.ends<=?`)
+      .bind(name, lister, feeBps, cat, via, starts, ends, total, String(a.signature), now, now).run();
+    const back = await deps.db.prepare('SELECT lister, ends FROM njc_router_listings WHERE name=?').bind(name).first();
+    if (back?.lister !== lister || Number(back.ends) !== ends) throw fail(`The market name ${name} was just listed by another wallet.`, 409);
+  } catch (e) {
+    if (burnTx) await deps.db.prepare('DELETE FROM njc_router_listing_burns WHERE burn_tx=?').bind(burnTx).run().catch(() => null);
+    throw e.status ? e : fail('The listing could not be saved; the burn was not used. Send it again.', 503);
+  }
+  return {schema: 'njc-router-listing/v1', name, lister, feePct: feeBps / 100, via, ...(via === 'burn' ? {burned: jazz(wei), burnTx} : {cat}),
+    starts: new Date(starts * 1000).toISOString(), ends: new Date(ends * 1000).toISOString(), address: `/market/${name}/v1`, split: splitNamed(),
+    note: `Listed for ${cfg.seasonDays} days. Buyers pay the source from their own wallet and your fee as two transfers: 90% to you, 10% to the $JAZZ burn auction.`};
+}
+export const splitNamed = () => ({lane: 'direct', appliesTo: 'the fee only', lister: '90% of the fee, sent by the buyer to the lister', jazzBurnAuction: '10% of the fee, sent by the buyer to JazzFeeFlow', source: 'the cost goes from the buyer\'s wallet to the source'});
+
+export async function listingOf(name, deps) {
+  await listingTables(deps.db);
+  const r = await deps.db.prepare('SELECT * FROM njc_router_listings WHERE name=?').bind(lower(name)).first();
+  if (!r || Number(r.ends) <= sec(deps.clock())) return null;
+  if (r.via === 'cat') { const owner = lower(await deps.ownerOf(Number(r.cat)).catch(() => '')); if (owner !== r.lister) return null; }
+  return r;
+}
+export async function listingRows(deps) {
+  await listingTables(deps.db);
+  const now = sec(deps.clock());
+  const rows = (await deps.db.prepare('SELECT * FROM njc_router_listings WHERE ends>? ORDER BY at DESC LIMIT 100').bind(now).all()).results || [];
+  const stats = (await deps.db.prepare("SELECT market, COUNT(*) n, COALESCE(SUM(fee_micro),0) earned FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'name:%' GROUP BY market").all()).results || [];
+  const by = new Map(stats.map(s => [s.market, s]));
+  const live = await Promise.all(rows.map(async r => r.via !== 'cat' || lower(await deps.ownerOf(Number(r.cat)).catch(() => '')) === r.lister));
+  return rows.filter((r, i) => live[i]).map(r => { const s = by.get('name:' + r.name);
+    return {market: r.name, address: `/market/${r.name}/v1`, lister: r.lister, feePct: Number(r.fee_bps) / 100, via: r.via === 'cat' ? `JazzCat #${r.cat} holder (free)` : '$JAZZ burned',
+      burned: jazz(r.burned_wei || '0'), kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}], ordersFilled: Number(s?.n || 0), usdgEarned: usdg(s?.earned || 0),
+      ends: new Date(Number(r.ends) * 1000).toISOString()}; });
+}
+export async function listingTotals(db) {
+  await listingTables(db);
+  const rows = (await db.prepare('SELECT wei FROM njc_router_listing_burns').all()).results || [];
+  return {listingBurns: rows.length, jazzBurnedToList: jazz(rows.reduce((s, r) => s + BigInt(r.wei || '0'), 0n))};
+}
+
+// ---- a named market's orders (images, clips, voice) -------------------------------------------------------------------------
+const transfer = (from, to, amount) => ({chainId: 4663, from, to: USDG, value: '0', data: '0xa9059cbb' + lower(to).slice(2).padStart(64, '0') + word(amount)});
+export const shares = feeMicro => { const city = ceilDiv(BigInt(feeMicro) * CITY_SHARE_BPS, 10_000n); return {city, lister: BigInt(feeMicro) - city}; };
+export async function namedQuote(name, a, deps) {
+  const l = await listingOf(name, deps);
+  if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
+  const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, Number(l.fee_bps), tier.level), sh = shares(f.feeMicro);
+  const id = await saveMediaOrder(deps, {cat: 0, market: 'name:' + l.name, mt, feeMicro: f.feeMicro, tier: tier.level, extra: {lister: l.lister}});
+  const steps = f.feeMicro > 0n ? [transfer(mt.payer, l.lister, sh.lister), transfer(mt.payer, JAZZ_FEE_FLOW, sh.city)] : [];
+  return {schema: SCHEMA, market: l.name, kind: mt.kind, model: mt.model, order: id, status: 'quoted',
+    price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: Number(l.fee_bps) / 100},
+    tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100, by: tier.by}, split: splitNamed(),
+    feeSteps: steps, sign: signView(mt.payer, mt.t.amount, mt.auth), expiresAt: new Date((mt.now + PLAN_S) * 1000).toISOString(),
+    next: (steps.length ? `Send both fee transfers from ${mt.payer} (${usdg(sh.lister)} USDG to the lister, ${usdg(sh.city)} USDG to JazzFeeFlow), then ` : '') +
+      `sign the typedData and POST {signature${steps.length ? ', feeTxs: [tx, tx]' : ''}} to /market/${l.name}/v1/media/${id} within ${PLAN_S - RELAY_MARGIN_S} seconds. ` +
+      'The City checks the fee on chain before the order goes to the source; if the source then refuses it, the same fee transactions pay for a new quote within 30 minutes.'};
+}
+export async function namedOrder(name, orderId, {signature, feeTxs} = {}, deps) {
+  const market = 'name:' + lower(name), got = await quotedOrder(market, orderId, signature, deps);
+  if (got.done) return {body: got.done};
+  const {row, q} = got, l = await listingOf(name, deps);
+  if (!l || l.lister !== q.lister) throw fail('This market\'s listing changed after the quote. Nothing was paid; ask again.', 409);
+  const feeMicro = BigInt(row.fee_micro), sh = shares(feeMicro), txs = [...new Set((Array.isArray(feeTxs) ? feeTxs : feeTxs ? [feeTxs] : []).map(lower))];
+  const now = sec(deps.clock());
+  if (feeMicro > 0n) {
+    if (!txs.length || txs.length > 2 || !txs.every(t => HASH.test(t))) throw fail('feeTxs is the one or two transactions that sent the fee (0x + 64 hex each).');
+    const rcs = await Promise.all(txs.map(t => deps.rpc('eth_getTransactionReceipt', [t]).catch(() => null)));
+    if (rcs.some(r => r?.status !== '0x1')) throw fail('A fee transaction isn\'t confirmed on chain yet; wait a moment and send it again.', 409);
+    const blocks = await Promise.all(rcs.map(r => deps.rpc('eth_getBlockByNumber', [r.blockNumber, false]).catch(() => null)));
+    if (blocks.some(b => !b?.timestamp || now - Number(BigInt(b.timestamp)) > FEE_TX_FRESH_S)) throw fail('A fee transaction is more than 30 minutes old. Send the fee again for this quote.');
+    const toLister = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, l.lister), 0n), toCity = rcs.reduce((s, r) => s + moved(r, USDG, row.payer, JAZZ_FEE_FLOW), 0n);
+    if (toLister < sh.lister) throw fail(`The fee sent to the lister is ${usdg(toLister)} USDG; this order needs ${usdg(sh.lister)}.`);
+    if (toCity < sh.city) throw fail(`The fee sent to JazzFeeFlow is ${usdg(toCity)} USDG; this order needs ${usdg(sh.city)}.`);
+    // Each fee transaction pays for one order: claimed now, given back if the source refuses the order.
+    const claimed = [];
+    for (const t of txs) {
+      const c = await deps.db.prepare('INSERT OR IGNORE INTO njc_router_fee_claims(tx,order_id,at) VALUES (?,?,?)').bind(t, row.id, now).run();
+      if (!c?.meta?.changes) { for (const x of claimed) await deps.db.prepare('DELETE FROM njc_router_fee_claims WHERE tx=?').bind(x).run().catch(() => null);
+        throw fail('That fee transaction already paid for an order.', 409); }
+      claimed.push(t);
+    }
+    try { await relayMedia(row, q, signature, deps); }
+    catch (e) { for (const x of claimed) await deps.db.prepare('DELETE FROM njc_router_fee_claims WHERE tx=?').bind(x).run().catch(() => null); throw e; }
+  } else await relayMedia(row, q, signature, deps);
+  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=?").bind(txs.join(',') || null, sec(deps.clock()), row.id).run();
+  return {body: {...(await orderStatus(market, row.id, deps)), feeTxs: txs}};
+}
+export const namedStatus = (name, orderId, deps) => orderStatus('name:' + lower(name), orderId, deps);
+export async function namedModels(name, deps) {
+  const l = await listingOf(name, deps);
+  if (!l) throw fail(`No market named ${lower(name)} is listed right now.`, 404);
+  return {object: 'list', data: await mediaCatalog(deps), njc: {schema: SCHEMA, market: l.name, feePct: Number(l.fee_bps) / 100, kinds: Object.keys(MEDIA), lanes: [{kinds: Object.keys(MEDIA), ...splitNamed()}]}};
+}
