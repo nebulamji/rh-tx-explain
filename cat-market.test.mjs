@@ -333,9 +333,12 @@ test('a fee that is due is collected only for an output the maker finished: stil
   await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   w.mode.settle = 'ok';
   w.made.status = 'rendering';
-  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 409);
+  const still = (await mediaOrder(1, q.order, {}, {...w.deps, paying: true})).response;
+  const sj = await still.json();
+  assert.deepEqual([still.status, sj.order, sj.status, sj.makerPayment.sent, sj.catFee.paid], [202, q.order, 'fee_due', true, false], 'the retry says the same: this order, maker paid, fee outstanding');
   w.made.status = 'failed';
-  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 410);
+  const gone = (await mediaOrder(1, q.order, {}, {...w.deps, paying: true})).response;
+  assert.deepEqual([gone.status, (await gone.json()).status], [200, 'render_failed']);
   assert.equal(w.charges.filter(c => c.settled).length, 0);
   assert.equal((await mediaStatus(1, q.order, w.deps)).status, 'render_failed');
 });
@@ -538,7 +541,7 @@ test('ready means the file itself can be fetched: a ready record whose file is m
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   assert.equal(r.response.status, 202);
   assert.deepEqual([(await r.response.json()).status, w.charges[0].settled], ['fee_due', false]);
-  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 409, 'a fee-only retry waits for the file too');
+  assert.equal((await mediaOrder(1, q.order, {}, {...w.deps, paying: true})).response.status, 202, 'a fee-only retry waits for the file too');
   w.made.file = 'ok';
   const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
   assert.deepEqual([done.body.status, w.charges.at(-1).settled], ['filled', true]);
@@ -561,4 +564,15 @@ test('settlement and stale-claim recovery fence each other: a request whose clai
   assert.ok(r.response);
   const row = w.raw.prepare('SELECT status, claim, settle_at FROM njc_cat_market_orders').get();
   assert.deepEqual({...row}, {status: 'fee_due', claim: null, settle_at: null}, 'the order waits for one fee-only payment');
+});
+
+test('a key or recovery phrase in a prompt never leaves the City, privacy mode or not', async t => {
+  const w = world(t);
+  await assert.rejects(quoteOf(w, {prompt: 'private key: 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'}), e => e.status === 400);
+  await assert.rejects(quoteOf(w, {prompt: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'}), e => e.status === 400);
+  assert.equal(w.asked.length, 0);
+  assert.equal(w.raw.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='njc_cat_market_orders'").get().n ? w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_orders').get().n : 0, 0, 'nothing stored');
+  const ok = await quoteOf(w, {prompt: 'a poster for jazz@example.com'});
+  assert.equal(w.asked[0].prompt, 'a poster for jazz@example.com', 'privacy off: ordinary details go as written');
+  assert.ok(ok.order);
 });

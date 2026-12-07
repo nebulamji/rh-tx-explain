@@ -241,7 +241,10 @@ export async function mediaQuote(cat, a, deps) {
   if (typeof deps.privacyOf !== 'function') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
   const priv = await deps.privacyOf(cat).catch(() => null);
   if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
-  if (priv.on) a = {...a, prompt: redact(String(a.prompt ?? ''), vault(), 'the prompt')};
+  // A key or recovery phrase never leaves the City, privacy mode or not (Codex f7f2217): redact() refuses them. Privacy
+  // mode also replaces emails, phones and API keys in what is sent.
+  const scrubbed = redact(String(a.prompt ?? ''), vault(), 'the prompt');
+  if (priv.on) a = {...a, prompt: scrubbed};
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
   const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint, extra: {privacy: priv.on}});
   return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted', ...(priv.on ? {privacy: 'on: the prompt was redacted before it went to the maker', prompt: mt.body.prompt} : {}),
@@ -330,17 +333,21 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   // and its payment is released without settling.
   // A fee that is due is collected only for an output the maker finished (Codex beb9390): a render still running is a
   // retry later, and a failed one is never charged.
+  const sent = async () => { const r = await deps.db.prepare('SELECT supply_tx FROM njc_cat_market_orders WHERE id=?').bind(row.id).first().catch(() => null);
+    return {sent: true, tx: r?.supply_tx || null}; };
+  // A fee-only retry answers in the same shape as the first order (Codex f7f2217): this order, the maker already paid,
+  // only the Cat's fee outstanding, so no one starts a second paid render.
   if (feeDue) {
     const o = await readMade(row.output, deps);
     if (o === 'failed') {
       await deps.db.prepare("UPDATE njc_cat_market_orders SET status='render_failed', done_at=? WHERE id=? AND status='fee_due'").bind(sec(deps.clock()), row.id).run();
-      throw fail('The maker could not make this output, so its fee is not collected. Nothing more will be charged.', 410);
+      return {response: plainResponse(200, {order: row.id, status: 'render_failed', makerPayment: await sent(), catFee: {paid: false},
+        note: 'Your payment to the maker went through, but it could not make this output; the Cat\'s fee is not collected. Nothing more will be charged.'})};
     }
-    if (o !== 'ready') throw fail('The maker is still making this output (or did not answer). Nothing was charged; pay the fee once it is ready.', 409);
+    if (o !== 'ready') return {response: plainResponse(202, {order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false},
+      note: 'Your payment to the maker went through and it is still making the output (or didn\'t answer just now). Don\'t order again: POST to this order again in a little while; nothing more is charged until it is ready.'})};
   }
   let ranHere = false, charged = null, workErr = null;
-  const sent = async () => { const r = await deps.db.prepare('SELECT supply_tx FROM njc_cat_market_orders WHERE id=?').bind(row.id).first().catch(() => null);
-    return {sent: true, tx: r?.supply_tx || null}; };
   // The moment this request hands the fee to settlement (Codex 8ddc7db): a request that stops before it leaves the fee
   // due (never collected, never given away); one that stops after it is checked by hand.
   // Entering settlement is one conditional step (Codex ed1897f): this request's claim, still open, not yet settling. If
@@ -568,6 +575,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 
