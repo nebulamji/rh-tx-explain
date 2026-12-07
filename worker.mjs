@@ -5017,10 +5017,14 @@ const plainError = e => noStore(json({error: e.status ? e.message : 'The market 
 // One read of the board and the totals per isolate every 30 seconds (launch traffic: workers.dev doesn't cache, and the
 // site page polls both every 30 s per open tab, so each read would otherwise reach the chain). Requests that arrive while
 // a read is running share it (Codex b24282c); a failed or incomplete read is not kept, so the next request reads again.
-const BOARD_MEMO = new Map(), BOARD_MEMO_MS = 30_000;
+// A read still pending after 15 s is abandoned (its request may have been cancelled), so it never blocks the route.
+const BOARD_MEMO = new Map(), BOARD_MEMO_MS = 30_000, BOARD_PENDING_MS = 15_000;
 async function memoized(key, read, complete = () => true) {
   const hit = BOARD_MEMO.get(key), now = Date.now();
-  if (hit && (hit.pending || now - hit.at < BOARD_MEMO_MS)) return {value: await hit.promise, ageMs: hit.pending ? 0 : now - hit.at};
+  if (hit && (hit.pending ? now - hit.at < BOARD_PENDING_MS : now - hit.at < BOARD_MEMO_MS)) {
+    const value = await hit.promise;
+    return {value, ageMs: hit.pending ? 0 : Math.max(0, Date.now() - hit.at)}; // age from when the shared read finished
+  }
   const entry = {pending: true, at: now, promise: read()};
   BOARD_MEMO.set(key, entry);
   try {
@@ -5033,8 +5037,9 @@ async function memoized(key, read, complete = () => true) {
 const memoOut = ({value, ageMs}) => { const r = json(value); r.headers.set('cache-control', `public, max-age=${Math.max(0, Math.floor((BOARD_MEMO_MS - ageMs) / 1000))}`); return r; };
 async function routersBoard(env, ctx) {
   const deps = marketDeps(env, ctx), [cats, named] = await Promise.all([marketRows(deps), listingRows(deps)]);
+  const partial = !!cats.partial;
   return {schema: 'njc-routers/v1', at: new Date().toISOString(), markets: [...cats, ...named.map(n => ({...n, cat: null}))],
-    counts: {catMarkets: cats.length, listedMarkets: named.length},
+    counts: {catMarkets: cats.length, listedMarkets: named.length}, ...(partial ? {partial: true, note: 'Some markets could not be read just now; this board may be missing them.'} : {}),
     howToList: {holders: 'A JazzCat holder opens the Cat\'s market by signing a fee (GET /cat/N/market?fee=20).',
     }};
 }
@@ -5056,7 +5061,7 @@ async function marketRoute(req, url, env, ctx) {
     return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
   }
   if (p === '/routers' && req.method === 'GET') { count(env, ctx, 'routers');
-    try { return memoOut(await memoized('routers', () => routersBoard(env, ctx))); } catch (e) { return plainError(e); } }
+    try { return memoOut(await memoized('routers', () => routersBoard(env, ctx), v => !v.partial)); } catch (e) { return plainError(e); } }
   if (p === '/router/stats' && req.method === 'GET') { count(env, ctx, 'router-stats');
     try { return memoOut(await memoized('stats', () => routerStats(env, ctx), v => v.jazzBurnedByBurnAuction != null)); } catch (e) { return plainError(e); } }
   if (p === '/router/list' || p === '/router/list/text') { count(env, ctx, 'router-list');

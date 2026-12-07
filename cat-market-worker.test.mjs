@@ -126,5 +126,5 @@ test('the totals are read once per 30 seconds per isolate, and concurrent misses
   const again = await coldGet('/router/stats');
   assert.equal(again.status, 200);
   assert.equal(burnReads, 1, 'a read within 30 s is the memo');
-  assert.match(again.headers.get('cache-control'), /max-age=([0-9]|[12][0-9]|30)$/);
+  for (const r of [...rs, again]) { const m = /max-age=(\d+)$/.exec(r.headers.get('cache-control')); assert.ok(m && Number(m[1]) <= 30, r.headers.get('cache-control')); }
 });

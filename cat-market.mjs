@@ -601,15 +601,18 @@ export async function marketRows(deps) {
     FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'cat:%' GROUP BY cat`).all()).results || [];
   const by = new Map(stats.map(s => [Number(s.cat), s]));
   const cats = [...new Set([...cfg.houseCats, ...fees.map(f => Number(f.cat))])].slice(0, 100);
+  let unread = 0;
   const rows = (await Promise.all(cats.map(async cat => {
-    const fee = await feeOf(cat, deps).catch(() => null);
+    const fee = await feeOf(cat, deps).catch(() => { unread++; return null; });
     if (!fee) return null;
     const s = by.get(cat), kinds = kindsOf(fee, await seatedNow(cat, deps)), gross = BigInt(s?.gross || 0), city = BigInt(s?.city || 0);
     return {market: `JazzCat #${cat}`, cat, address: `/cat/${cat}/v1`, feePct: fee.feeBps / 100, kinds, lanes: lanesOf(kinds), ordersFilled: Number(s?.n || 0),
       usdgGross: usdg(gross), usdgToSeller: usdg(gross - city), usdgToBurnAuction: usdg(city), payTo: payeeOf(cat),
       lastOrderAt: s?.last ? new Date(Number(s.last) * 1000).toISOString() : null};
   }))).filter(Boolean);
-  return rows.sort((a, b) => b.ordersFilled - a.ordersFilled || a.cat - b.cat);
+  const out = rows.sort((a, b) => b.ordersFilled - a.ordersFilled || a.cat - b.cat);
+  if (unread) Object.defineProperty(out, 'partial', {value: true}); // a market that couldn't be read, not a closed one
+  return out;
 }
 export async function orderTotals(db) {
   await marketTables(db);

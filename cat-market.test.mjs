@@ -684,3 +684,13 @@ test('stale-claim recovery never hides an output recorded after it read the orde
   assert.notEqual(row.status, 'unknown', 'not moved to unknown on a decision made without the output');
   assert.equal(row.output, 'img_abcdef12');
 });
+
+test('a market that can\'t be read marks the board partial (not closed), so it is never cached as the live count', async t => {
+  const w = world(t);
+  const ok = await marketRows(w.deps);
+  assert.equal(ok.length, 1);
+  assert.equal(ok.partial, undefined);
+  const blind = await marketRows({...w.deps, control: async () => { throw Error('rpc down'); }});
+  assert.equal(blind.length, 0);
+  assert.equal(blind.partial, true);
+});
