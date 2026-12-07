@@ -401,3 +401,22 @@ test('only a complete, fresh standing read is a tier: an incomplete one is price
   const q2 = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, {...w.deps, tierOf: async () => { throw Error('down'); }});
   assert.equal(q2.tier.level, 0);
 });
+
+test('stale-claim recovery moves only the claim it read, and a refused fee leaves no settlement marker behind', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  w.raw.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim='c_old', claim_at=?, output='img_abcdef12' WHERE id=?").run(NOW, q.order);
+  // a reader holding the old claim, while a newer fee-only attempt has since claimed the order
+  const db = {...w.deps.db, prepare: sql => {
+    const st = w.deps.db.prepare(sql);
+    if (!/^UPDATE njc_cat_market_orders SET status=\?, quote=NULL/.test(sql)) return st;
+    return {bind: (...args) => ({run: async () => { w.raw.prepare("UPDATE njc_cat_market_orders SET claim='c_new', claim_at=?, settle_at=? WHERE id=?").run(NOW + 300, NOW + 300, q.order); return st.bind(...args).run(); }})};
+  }};
+  const st = await mediaStatus(1, q.order, {...w.deps, db, clock: () => (NOW + STALE_CLAIM_S + 1) * 1000});
+  assert.equal(st.status, 'fee_paying', 'the newer attempt is left alone');
+  assert.equal(w.raw.prepare('SELECT claim FROM njc_cat_market_orders').get().claim, 'c_new');
+  const r = world(t, {settle: 'refuse'});
+  const q2 = await quoteOf(r);
+  await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...r.deps, paying: true});
+  assert.deepEqual({...r.raw.prepare('SELECT status, settle_at FROM njc_cat_market_orders').get()}, {status: 'fee_due', settle_at: null});
+});

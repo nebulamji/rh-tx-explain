@@ -301,7 +301,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   // due (never collected, never given away); one that stops after it is checked by hand.
   const settling = () => deps.db.prepare('UPDATE njc_cat_market_orders SET settle_at=? WHERE id=? AND claim=?').bind(sec(deps.clock()), row.id, claim).run();
   const work = feeDue ? async () => {
-    const c = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim=?, claim_at=? WHERE id=? AND status='fee_due'").bind(claim, sec(deps.clock()), row.id).run();
+    const c = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim=?, claim_at=?, settle_at=NULL WHERE id=? AND status='fee_due'").bind(claim, sec(deps.clock()), row.id).run();
     if (!c?.meta?.changes) throw fail('This order\'s fee is already being paid.', 409);
     ranHere = true; await settling(); return {output: row.output, supplyTx: row.supply_tx};
   } : async () => {
@@ -343,7 +343,8 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       // The fee didn't settle. If this request's claim produced the output (or holds a fee-due order), the fee is due:
       // the output is held back until a fee-only payment on the same order settles. A rejection before any claim leaves
       // the order as it was.
-      if (ranHere) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_due', done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND output IS NOT NULL").bind(sec(deps.clock()), row.id, claim).run();
+      // The refused attempt's settlement marker goes with it (Codex 13fa398): the next attempt starts from nothing.
+      if (ranHere) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_due', settle_at=NULL, done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND output IS NOT NULL").bind(sec(deps.clock()), row.id, claim).run();
       return {response: charged};
     }
   } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)}; throw e; } }
@@ -379,14 +380,18 @@ export async function readMade(output, deps, ms = RENDER_READ_MS) {
 // authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.
 export async function orderStatus(market, orderId, deps) {
   await marketTables(deps.db);
-  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,settle_at,nonce,claim_at,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
+  const SELECT = 'SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,settle_at,nonce,claim,claim_at,at FROM njc_cat_market_orders WHERE id=?';
+  let row = await deps.db.prepare(SELECT).bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
   // A claim that never finished (the request stopped mid-way): without an output the source's answer is unknown and is
   // looked up below; with one, the fee is due again if its settlement never started, and checked by hand if it did.
   if ((row.status === 'paying' || row.status === 'fee_paying') && sec(deps.clock()) - Number(row.claim_at || row.at) > STALE_CLAIM_S) {
     const to = !row.output ? 'unknown' : row.settle_at ? 'check' : Number(row.fee_micro) > 0 ? 'fee_due' : 'filled';
-    await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL WHERE id=? AND status=?').bind(to, orderId, row.status).run();
-    row = {...row, status: to};
+    // Only the claim that was read (its token and time) is recovered (Codex 13fa398); if another request moved the
+    // order on meanwhile, the order is read again as it now stands.
+    const moved = await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL WHERE id=? AND status=? AND claim IS ? AND claim_at IS ?')
+      .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null).run();
+    row = moved?.meta?.changes ? {...row, status: to} : await deps.db.prepare(SELECT).bind(orderId).first();
   }
   if (row.status === 'unknown' && !row.supply_tx && deps.rpc && row.nonce) {
     const tx = await payTxByNonce(row.payer, row.nonce, calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)))).catch(() => null);
@@ -480,3 +485,4 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
