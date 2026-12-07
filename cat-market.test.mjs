@@ -576,3 +576,21 @@ test('a key or recovery phrase in a prompt never leaves the City, privacy mode o
   assert.equal(w.asked[0].prompt, 'a poster for jazz@example.com', 'privacy off: ordinary details go as written');
   assert.ok(ok.order);
 });
+
+test('an API key in a prompt is always replaced before the maker sees it; emails stay unless the Cat is private', async t => {
+  const w = world(t);
+  await quoteOf(w, {prompt: 'use sk-live-' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6' + ' and mail jazz@example.com'});
+  assert.ok(!/sk-live-/.test(w.asked[0].prompt), 'the API key was replaced: ' + w.asked[0].prompt);
+  assert.ok(/jazz@example\.com/.test(w.asked[0].prompt), 'privacy off: the email goes as written');
+});
+
+test('a fee-due retry whose fee payment is stopped before any work still names the order and the maker payment', async t => {
+  const w = world(t, {settle: 'refuse'});
+  const q = await quoteOf(w);
+  await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  const ledger = async () => new Response(JSON.stringify({error: 'The payment could not be recorded. Nothing was charged; try again.'}), {status: 503, headers: {'payment-required': 'x'}});
+  const r = (await mediaOrder(1, q.order, {}, {...w.deps, paying: true, charge: ledger})).response;
+  const j = await r.json();
+  assert.deepEqual([r.status, r.headers.get('payment-required'), j.order, j.status, j.makerPayment.sent, j.catFee.paid], [503, 'x', q.order, 'fee_due', true, false]);
+  assert.match(j.note, /Don't order again/);
+});

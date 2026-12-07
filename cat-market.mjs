@@ -241,10 +241,11 @@ export async function mediaQuote(cat, a, deps) {
   if (typeof deps.privacyOf !== 'function') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
   const priv = await deps.privacyOf(cat).catch(() => null);
   if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
-  // A key or recovery phrase never leaves the City, privacy mode or not (Codex f7f2217): redact() refuses them. Privacy
-  // mode also replaces emails, phones and API keys in what is sent.
-  const scrubbed = redact(String(a.prompt ?? ''), vault(), 'the prompt');
-  if (priv.on) a = {...a, prompt: scrubbed};
+  // A key or recovery phrase never leaves the City and an API key is always replaced, privacy mode or not (Codex
+  // f7f2217, 2ab3daf). Privacy mode also replaces emails and phone numbers.
+  const v = vault(), scrubbed = redact(String(a.prompt ?? ''), v, 'the prompt');
+  const outbound = priv.on ? scrubbed : scrubbed.replace(/\[(?:EMAIL|PHONE)_\d+\]/g, l => v.byLabel.get(l) ?? l);
+  a = {...a, prompt: outbound};
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
   const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint, extra: {privacy: priv.on}});
   return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted', ...(priv.on ? {privacy: 'on: the prompt was redacted before it went to the maker', prompt: mt.body.prompt} : {}),
@@ -387,6 +388,10 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       if (ranHere) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='check', why=?, done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying')").bind(String(e.message || e).slice(0, 200), sec(deps.clock()), row.id, claim).run();
       throw fail('The source took the order, but the fee\'s settlement could not be confirmed. Nothing more will be charged; read order ' + row.id + '.', 502);
     }
+    // A fee-due order's maker payment is already made: whatever stops this fee payment (refused before any work, a claim
+    // conflict, a ledger failure), the answer keeps its payment headers and names the order (Codex 2ab3daf).
+    if (charged instanceof Response && feeDue && !ranHere) return {response: await withOrder(charged, {order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false},
+      note: 'Your payment to the maker was already made; only the Cat\'s fee is outstanding. Don\'t order again: retry only the fee on this same order (POST it again, no new signature).'})};
     if (charged instanceof Response) {
       // The relay ran and failed in a way that doesn't prove the maker's payment didn't settle (anything but its own
       // refusal, including our bookkeeping failing after it accepted): the buyer is sent to the order, never told
@@ -420,6 +425,8 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
 // The answer when an order's outcome can't be told: its id, and read it before paying again.
 export const unconfirmedResponse = (order, path) => new Response(JSON.stringify({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${path}).`, type: 'server_error', code: 'unconfirmed'}, order, paid: 'unknown'}),
   {status: 502, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
+// The same response (status and headers, the x402 challenge included) with order facts added to its JSON body.
+const withOrder = async (resp, extra) => new Response(JSON.stringify({...(await resp.clone().json().catch(() => ({}))), ...extra}), {status: resp.status, headers: resp.headers});
 const plainResponse = (status, body) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
 // Wait a little for the maker to finish (images take seconds): 'ready', 'failed' or 'pending'.
 // The whole wait, reads included, is bounded by one deadline (Codex 666e76d), far inside STALE_CLAIM_S, so a render
@@ -575,6 +582,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 
