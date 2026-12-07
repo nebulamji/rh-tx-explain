@@ -5001,7 +5001,9 @@ function marketDeps(env, ctx, extra = {}) {
     isKey: async a => { const [code] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return code === '0x' || keyControlled(String(code || '')); },
     ownerOf: async cat => { const r = await rpc1('eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(cat).toString(16).padStart(64, '0')}, 'latest']);
       if (!/^0x[0-9a-fA-F]{64}$/.test(String(r || ''))) throw Error('ownerOf unreadable'); return '0x' + r.slice(26).toLowerCase(); },
-    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: env.ROUTER_NAMED_MARKETS === 'on', privacyOf: cat => privacyOf(env.QDB, cat), ...extra};
+    // Markets of your own can't be turned on in this version (Codex 07a2cd3): their order routes ship with
+    // box/named-market-orders, so until then nothing here takes a listing burn, whatever the config says.
+    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: false, privacyOf: cat => privacyOf(env.QDB, cat), ...extra};
 }
 const BOUND_PAYER = 'Pay in USDG on Robinhood Chain from the wallet this price was quoted for (X-PAYER), the exact amount, to the payee in this request.';
 const marketCharge = (req, url, env) => ({micro, payTo, description, exactPayer}, work) =>
@@ -5014,11 +5016,10 @@ const unconfirmed = (order, at) => noStore(json({error: {message: `The outcome o
 const plainError = e => noStore(json({error: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.'}, e.status && e.status < 600 ? e.status : 503));
 async function routersBoard(env, ctx) {
   const deps = marketDeps(env, ctx), [cats, named] = await Promise.all([marketRows(deps), listingRows(deps)]);
-  const listing = listConfig(env);
   return {schema: 'njc-routers/v1', at: new Date().toISOString(), markets: [...cats, ...named.map(n => ({...n, cat: null}))],
     counts: {catMarkets: cats.length, listedMarkets: named.length},
     howToList: {holders: 'A JazzCat holder opens the Cat\'s market by signing a fee (GET /cat/N/market?fee=20).',
-      ...(env.ROUTER_NAMED_MARKETS === 'on' ? {everyoneElse: `Burn $JAZZ worth ${(Number(listing.listMicro) / 1e6).toFixed(2)} USDG at the live price to list a named market for ${listing.seasonDays} days (GET /router/list).`} : {})}};
+    }};
 }
 async function routerStats(env, ctx) {
   const rpc1 = (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]);

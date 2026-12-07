@@ -204,7 +204,10 @@ test('a fee refused after the maker made the output: fee_due, output held back; 
   const w = world(t, {settle: 'refuse'});
   const q = await quoteOf(w);
   const signature = BUYER.signAuth(q.sign.typedData.message);
-  assert.equal((await mediaOrder(1, q.order, {signature}, {...w.deps, paying: true})).response.status, 402);
+  const refused = (await mediaOrder(1, q.order, {signature}, {...w.deps, paying: true})).response;
+  assert.equal(refused.status, 402);
+  const rj = await refused.json();
+  assert.deepEqual([rj.order, rj.status, rj.makerPayment.sent, rj.catFee.refused, rj.x402Version], [q.order, 'fee_due', true, true, 1], 'the challenge stays, and names the order and the maker payment');
   const st = await mediaStatus(1, q.order, w.deps);
   assert.deepEqual([st.status, st.output], ['fee_due', undefined]);
   // two fee-only retries race: the first claims the order inside its verified payment; the second's work finds it

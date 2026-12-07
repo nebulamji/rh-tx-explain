@@ -339,6 +339,8 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     if (o !== 'ready') throw fail('The maker is still making this output (or did not answer). Nothing was charged; pay the fee once it is ready.', 409);
   }
   let ranHere = false, charged = null, workErr = null;
+  const sent = async () => { const r = await deps.db.prepare('SELECT supply_tx FROM njc_cat_market_orders WHERE id=?').bind(row.id).first().catch(() => null);
+    return {sent: true, tx: r?.supply_tx || null}; };
   // The moment this request hands the fee to settlement (Codex 8ddc7db): a request that stops before it leaves the fee
   // due (never collected, never given away); one that stops after it is checked by hand.
   const settling = () => deps.db.prepare('UPDATE njc_cat_market_orders SET settle_at=? WHERE id=? AND claim=?').bind(sec(deps.clock()), row.id, claim).run();
@@ -379,8 +381,6 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       // "not paid" (Codex beb9390).
       // The maker was paid either way: these answers say so apart from the Cat's fee (Codex d61fca7), so no one orders
       // (and pays the maker) again.
-      const sent = async () => { const r = await deps.db.prepare('SELECT supply_tx FROM njc_cat_market_orders WHERE id=?').bind(row.id).first().catch(() => null);
-        return {sent: true, tx: r?.supply_tx || null}; };
       if (ranHere && workErr?.deferred) return {response: plainResponse(202, {order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false},
         note: 'Your payment to the maker went through and it is making the output; the Cat\'s fee was not charged yet. Don\'t order again: POST to this order again (no new signature) once it is ready, and the answer carries the output.'})};
       if (ranHere && workErr?.renderFailed) return {response: plainResponse(200, {order: row.id, status: 'render_failed', makerPayment: await sent(), catFee: {paid: false},
@@ -390,7 +390,14 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       // the output is held back until a fee-only payment on the same order settles. A rejection before any claim leaves
       // the order as it was.
       // The refused attempt's settlement marker goes with it (Codex 13fa398): the next attempt starts from nothing.
-      if (ranHere) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_due', settle_at=NULL, done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND output IS NOT NULL").bind(sec(deps.clock()), row.id, claim).run();
+      const due = ranHere ? await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_due', settle_at=NULL, done_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND output IS NOT NULL").bind(sec(deps.clock()), row.id, claim).run() : null;
+      // Only the fee was refused (Codex 07a2cd3): the payment challenge is kept, and its body names the order, says the
+      // maker was paid, and that only the fee is due, so no one orders (and pays the maker) again.
+      if (due?.meta?.changes) {
+        const orig = await charged.clone().json().catch(() => ({}));
+        return {response: new Response(JSON.stringify({...orig, order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false, refused: true},
+          note: 'Your payment to the maker went through; only the Cat\'s fee was refused. Don\'t order again: pay the fee on this same order (POST it again with the payment in this answer, no new signature) to get the output.'}), {status: charged.status, headers: charged.headers})};
+      }
       return {response: charged};
     }
   } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)}; throw e; } }
