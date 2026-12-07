@@ -372,7 +372,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     if (o !== 'ready') return {response: plainResponse(202, {order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false},
       note: 'Your payment to the maker went through and it is still making the output (or didn\'t answer just now). Don\'t order again: POST to this order again in a little while; nothing more is charged until it is ready.'})};
   }
-  let ranHere = false, charged = null, workErr = null;
+  let ranHere = false, charged = null, workErr = null, made = null;
   // The moment this request hands the fee to settlement (Codex 8ddc7db): a request that stops before it leaves the fee
   // due (never collected, never given away); one that stops after it is checked by hand.
   // Entering settlement is one conditional step (Codex ed1897f): this request's claim, still open, not yet settling. If
@@ -388,7 +388,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   } : async () => {
     ranHere = true;
     try {
-      const made = await relayMedia(row, q, signature, deps, claim);
+      made = await relayMedia(row, q, signature, deps, claim);
       // With no fee to collect there is nothing to hold back for the render (Codex 666e76d): the order is filled now.
       if (feeMicro === 0n) return made;
       // The fee settles only for a finished output (Codex 41ed09a): the maker taking the order is not the render. Still
@@ -443,8 +443,20 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     }
   } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`, outputFacts(e))}; throw e; } }
   const tx = String(charged?.st?.transaction || '').toLowerCase() || null;
-  await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(tx, sec(deps.clock()), row.id, claim).run();
-  return {charged, body: {...(await orderStatus('cat:' + cat, row.id, deps)), feeTx: tx}};
+  // The fee (if any) has settled: the order is recorded filled with its receipt (Codex 01ff999). Under this request's
+  // claim first; if that matches nothing, by the order itself; retried if the ledger stumbles. If it still can't be
+  // written, the buyer gets the output and the receipt anyway.
+  let recorded = false;
+  for (let i = 0; i < 3 && !recorded; i++) {
+    try {
+      const a1 = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(tx, sec(deps.clock()), row.id, claim).run();
+      recorded = !!a1?.meta?.changes || !!(await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=COALESCE(?, pay_tx), done_at=? WHERE id=? AND output IS NOT NULL AND status<>'filled'").bind(tx, sec(deps.clock()), row.id).run())?.meta?.changes
+        || (await deps.db.prepare('SELECT status FROM njc_cat_market_orders WHERE id=?').bind(row.id).first())?.status === 'filled';
+    } catch {}
+  }
+  const body = recorded ? await orderStatus('cat:' + cat, row.id, deps).catch(() => null) : null;
+  return {charged, body: body ? {...body, feeTx: tx} : {schema: SCHEMA, market: 'cat:' + cat, order: row.id, status: 'filled', feeTx: tx, ...outputFacts({output: row.output || made?.output, supplyTx: made?.supplyTx}),
+    note: 'Paid and made; the City could not record it just now. Keep this answer: it is your receipt.'}};
 }
 // The answer when an order's outcome can't be told: its id, and read it before paying again.
 const outputFacts = e => e?.output ? {output: e.output, read: `${TEXEL_OUTPUTS}/${e.output}`, file: `${TEXEL_OUTPUTS}/${e.output}/file`, ...(e.supplyTx ? {supplyTx: e.supplyTx} : {})} : {};
@@ -607,6 +619,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

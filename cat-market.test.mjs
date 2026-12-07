@@ -647,3 +647,24 @@ test('an output that comes back after the claim was recovered is kept on the ord
   const st2 = await mediaStatus(1, q2.order, top.deps);
   assert.deepEqual([st2.status, st2.output], ['filled', 'img_abcdef12']);
 });
+
+test('after the fee settles the order is recorded filled even if its claim was cleared or the ledger stumbles; the buyer always gets the receipt', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  let fails = 1;
+  const db = {...w.deps.db, prepare: sql => {
+    const st = w.deps.db.prepare(sql);
+    if (!/SET status='filled', pay_tx=\?, done_at=\? WHERE id=\? AND claim=\?/.test(sql)) return st;
+    return {bind: (...args) => ({run: async () => { if (fails-- > 0) throw Error('D1 hiccup'); w.raw.prepare('UPDATE njc_cat_market_orders SET claim=NULL WHERE id=?').run(q.order); return st.bind(...args).run(); }})};
+  }};
+  const done = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, db, paying: true});
+  assert.deepEqual([done.body.status, done.body.output, done.body.feeTx], ['filled', 'img_abcdef12', '0x' + 'ee'.repeat(32)]);
+  assert.deepEqual({...w.raw.prepare('SELECT status, pay_tx FROM njc_cat_market_orders').get()}, {status: 'filled', pay_tx: '0x' + 'ee'.repeat(32)}, 'recorded by the order when the claim matched nothing');
+  // and when the ledger can't take it at all, the answer is still the receipt
+  const x = world(t);
+  const q2 = await quoteOf(x);
+  const dead = {...x.deps.db, prepare: sql => /SET status='filled'/.test(sql) ? {bind: () => ({run: async () => { throw Error('D1 down'); }})} : x.deps.db.prepare(sql)};
+  const d2 = await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...x.deps, db: dead, paying: true});
+  assert.deepEqual([d2.body.status, d2.body.output, d2.body.feeTx], ['filled', 'img_abcdef12', '0x' + 'ee'.repeat(32)]);
+  assert.match(d2.body.note, /receipt/);
+});
