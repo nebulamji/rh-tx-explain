@@ -512,8 +512,9 @@ export async function orderStatus(market, orderId, deps) {
     // order on meanwhile, the order is read again as it now stands.
     // ... and only if it hasn't started settling since; the claim token is cleared, so the stopped request can't go on
     // to settle if it wakes up (Codex ed1897f).
-    const moved = await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL, claim=NULL WHERE id=? AND status=? AND claim IS ? AND claim_at IS ? AND settle_at IS ?')
-      .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null, row.settle_at ?? null).run();
+    // ... and the output it saw (Codex 71b9f11): an output recorded since then is never hidden by a recovery decided without it.
+    const moved = await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL, claim=NULL WHERE id=? AND status=? AND claim IS ? AND claim_at IS ? AND settle_at IS ? AND output IS ?')
+      .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null, row.settle_at ?? null, row.output ?? null).run();
     row = moved?.meta?.changes ? {...row, status: to} : await deps.db.prepare(SELECT).bind(orderId).first();
   }
   // An unknown payment to the maker is settled from chain (Codex 6f25f20): a hash the maker named is checked against this
@@ -619,6 +620,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

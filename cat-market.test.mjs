@@ -668,3 +668,19 @@ test('after the fee settles the order is recorded filled even if its claim was c
   assert.deepEqual([d2.body.status, d2.body.output, d2.body.feeTx], ['filled', 'img_abcdef12', '0x' + 'ee'.repeat(32)]);
   assert.match(d2.body.note, /receipt/);
 });
+
+test('stale-claim recovery never hides an output recorded after it read the order', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  w.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_slow', claim_at=? WHERE id=?").run(NOW, q.order);
+  // between the recovery's read (no output) and its update, the slow request records the maker's output
+  const db = {...w.deps.db, prepare: sql => {
+    const st = w.deps.db.prepare(sql);
+    if (!/^UPDATE njc_cat_market_orders SET status=\?, quote=NULL, claim=NULL/.test(sql)) return st;
+    return {bind: (...args) => ({run: async () => { w.raw.prepare("UPDATE njc_cat_market_orders SET output='img_abcdef12', made_at=? WHERE id=?").run(NOW + 200, q.order); return st.bind(...args).run(); }})};
+  }};
+  await mediaStatus(1, q.order, {...w.deps, db, clock: () => (NOW + STALE_CLAIM_S + 1) * 1000});
+  const row = w.raw.prepare('SELECT status, output FROM njc_cat_market_orders').get();
+  assert.notEqual(row.status, 'unknown', 'not moved to unknown on a decision made without the output');
+  assert.equal(row.output, 'img_abcdef12');
+});
