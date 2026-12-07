@@ -41,6 +41,11 @@ export const usdg = micro => { const n = BigInt(micro); return `${n / 1_000_000n
 const fail = (message, status = 400, extra = {}) => Object.assign(new Error(message), {status}, extra);
 const newId = () => 'mo_' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
 const dayOf = s => new Date(s * 1000).toISOString().slice(0, 10);
+// Who asked, as a short hash of the client address (never the address itself), as texel.mjs counts its quotes.
+export async function callerKey(caller) {
+  const raw = String(caller || 'unknown');
+  return 'c:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('njc-market-caller:' + raw)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 // ---- config (wrangler vars; strings) ---------------------------------------------------------------------------------------
 export function marketConfig(env = {}) {
@@ -53,7 +58,7 @@ export function marketConfig(env = {}) {
 export const FEES_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_fees(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, fee_bps INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const ORDERS_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_orders(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, market TEXT NOT NULL, kind TEXT NOT NULL, lane TEXT NOT NULL, ' +
   'payer TEXT, model TEXT, source TEXT, cost_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, price_micro INTEGER NOT NULL, tier INTEGER NOT NULL, ' +
-  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, settle_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
+  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, settle_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, caller TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
 const ORDERS_INDEX = ['CREATE INDEX IF NOT EXISTS njc_cat_market_orders_day ON njc_cat_market_orders(day, lane, status)',
   'CREATE INDEX IF NOT EXISTS njc_cat_market_orders_cat ON njc_cat_market_orders(cat, status)'];
 export async function marketTables(db) { for (const q of [FEES_SQL, ORDERS_SQL, ...ORDERS_INDEX]) await db.prepare(q).run(); }
@@ -189,11 +194,13 @@ export async function mediaTerms(a, deps) {
     ...(a.width != null ? {width: Number(a.width)} : {}), ...(a.height != null ? {height: Number(a.height)} : {})};
   const checked = await texelLint(body, {models: list});
   if (!checked.ok) throw fail('The source would not make this as asked: ' + checked.problems.join(' '));
-  // Unpaid quotes are capped before the source is asked (as cat_texel caps them): per payer and City-wide, 10 minutes.
+  // Unpaid quotes are capped before the source is asked (as cat_texel caps them): per caller and City-wide, 10 minutes.
+  // The caller is who asked (a short hash of the client address, never the address), not the payer the request names
+  // (Codex f926a1a): naming someone else's wallet can't use up their quotes.
   await marketTables(deps.db);
-  const since = sec(deps.clock()) - 600;
-  const mine = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND payer=? AND at>?").bind(payer, since).first();
-  if (Number(mine?.n || 0) >= PAYER_QUOTES) throw fail(`This wallet already has ${PAYER_QUOTES} unpaid media quotes from the last 10 minutes. Sign one of them or wait.`, 429);
+  const since = sec(deps.clock()) - 600, who = await callerKey(deps.caller);
+  const mine = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND caller=? AND at>?").bind(who, since).first();
+  if (Number(mine?.n || 0) >= PAYER_QUOTES) throw fail(`You already have ${PAYER_QUOTES} unpaid media quotes from the last 10 minutes. Sign one of them or wait.`, 429);
   const all = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND at>?").bind(since).first();
   if (Number(all?.n || 0) >= CITY_QUOTES) throw fail('The markets have too many unpaid media quotes right now. Try again in a few minutes.', 429);
   // Requests to the maker never follow a redirect (Codex c7267b3; Workers support manual, not error): a 3xx is a non-answer,
@@ -205,7 +212,7 @@ export async function mediaTerms(a, deps) {
   if (t.amount > MEDIA_CAP_MAX) throw fail(`This costs ${usdg(t.amount)} USDG at the source, over the ${usdg(MEDIA_CAP_MAX)} USDG an order. Ask for less.`, 402);
   const now = sec(deps.clock()), auth = {from: checksum(payer), to: checksum(TEXEL_CREDITS), value: String(t.amount), validAfter: String(now - 60), validBefore: String(now + PLAN_S),
     nonce: '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')};
-  return {kind, model, payer, body, t, auth, now};
+  return {kind, model, payer, body, t, auth, now, caller: who};
 }
 export const signView = (payer, amount, auth) => ({what: `Authorize exactly ${usdg(amount)} USDG from ${payer} to the media source for this one output. It expires in ${PLAN_S} seconds.`,
   method: 'eth_signTypedData_v4', signer: payer,
@@ -218,9 +225,9 @@ export async function saveMediaOrder(deps, {cat, market, mt, feeMicro, tier, ctl
   const id = newId();
   await marketTables(deps.db);
   await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', quote=NULL, done_at=? WHERE lane='direct' AND status='quoted' AND at<?").bind(mt.now, mt.now - 600).run();
-  await deps.db.prepare('INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,quote,ctl,nonce,day,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  await deps.db.prepare('INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,quote,ctl,nonce,caller,day,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, cat, market, mt.kind, 'direct', mt.payer, mt.model, 'texel', Number(mt.t.amount), Number(feeMicro), Number(mt.t.amount + feeMicro), tier, 'quoted',
-      JSON.stringify({body: mt.body, required: mt.t.required, accepted: mt.t.accepted, auth: mt.auth, ...extra}), lower(ctl), lower(mt.auth.nonce), dayOf(mt.now), mt.now).run();
+      JSON.stringify({body: mt.body, required: mt.t.required, accepted: mt.t.accepted, auth: mt.auth, ...extra}), lower(ctl), lower(mt.auth.nonce), mt.caller, dayOf(mt.now), mt.now).run();
   return id;
 }
 export async function mediaQuote(cat, a, deps) {

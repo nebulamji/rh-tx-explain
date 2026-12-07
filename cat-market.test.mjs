@@ -70,7 +70,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000', ...cfg}),
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0, verified: true}),
-    isKey: async () => true, charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}), renderWaitMs: 0,
+    isKey: async () => true, caller: '198.51.100.7', charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}), renderWaitMs: 0,
     rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
   return {raw, db, deps, relayed, charges, mode, made, asked};
 }
@@ -270,8 +270,11 @@ test('a quote is bound to the holder it was quoted under; unpaid quotes are capp
   const posts = () => w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_orders WHERE payer=?').get(BUYER.address).n;
   for (let i = posts(); i < 10; i++) await quoteOf(w, {prompt: 'a cat ' + i});
   await assert.rejects(quoteOf(w, {prompt: 'one more'}), e => e.status === 429);
+  // the limit is the caller's, not the named payer's: another caller naming the same wallet still gets quotes
+  const other = {...w.deps, caller: '203.0.113.9'};
+  assert.ok((await mediaQuote(1, {kind: 'image', prompt: 'mine', payer: BUYER.address}, other)).order);
   await mediaQuote(1, {kind: 'image', prompt: 'later', payer: RICH.address}, {...w.deps, clock: () => (NOW + 700) * 1000});
-  assert.equal(w.raw.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE status='expired' AND quote IS NULL").get().n, 10);
+  assert.equal(w.raw.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE status='expired' AND quote IS NULL").get().n, 11, 'eleven quotes older than 10 minutes swept, prompts dropped');
 });
 
 test('a fee still due after the maker\'s file window lapses: never collected for a file the buyer can no longer fetch', async t => {

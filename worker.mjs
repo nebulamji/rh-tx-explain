@@ -4698,7 +4698,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === CAT_MARKET_TOOL.name) {
       // Cat markets (cat-market.mjs): quote, buy, set_fee, list. Prepares and reads; x402 orders are paid over HTTP.
       let r;
-      try { r = await catMarket(m.params.arguments || {}, marketDeps(env, ctx), {origin: url.origin, board: () => routersBoard(env, ctx)}); } catch (e) { r = {error: e.status ? e.message : 'The market could not answer just now; try again.'}; }
+      try { r = await catMarket(m.params.arguments || {}, marketDeps(env, ctx, {caller: req.headers.get('cf-connecting-ip')}), {origin: url.origin, board: () => routersBoard(env, ctx)}); } catch (e) { r = {error: e.status ? e.message : 'The market could not answer just now; try again.'}; }
       count(env, ctx, 'mcp-' + CAT_MARKET_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -5055,7 +5055,7 @@ async function marketRoute(req, url, env, ctx) {
   const [, n, what, order] = cm, cat = Number(n);
   if (cat < 1 || cat > 5678) return plainError(Object.assign(Error('cat is a JazzCat number, 1 to 5678.'), {status: 400}));
   count(env, ctx, 'cat-market');
-  const deps = marketDeps(env, ctx, {paying, charge: marketCharge(req, url, env)});
+  const deps = marketDeps(env, ctx, {paying, charge: marketCharge(req, url, env), caller: req.headers.get('cf-connecting-ip')});
   try {
     if (what === 'market' && !order) {
       if (req.method === 'GET') { const q = Object.fromEntries(url.searchParams); return noStore(json(q.fee != null || q.close ? await feeText(cat, {fee: q.fee, close: !!q.close}, deps) : await catModels(cat, deps))); }
