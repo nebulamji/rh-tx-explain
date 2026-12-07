@@ -327,7 +327,11 @@ export async function relayMedia(row, q, signature, deps, claim) {
     if (r?.meta?.changes) break;
     // The claim was recovered while the maker worked (Codex 09f097e): the output is still kept on the order and handed to
     // the buyer, never dropped.
-    await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=COALESCE(supply_tx, ?), output=?, made_at=? WHERE id=? AND output IS NULL').bind(supplyTx, output, done, row.id).run().catch(() => null);
+    // ... and the order moves to where a later read delivers it (Codex 39a2da6): the fee due (a fee-only POST, render
+    // checked), or filled when no fee is owed.
+    await deps.db.prepare(`UPDATE njc_cat_market_orders SET supply_tx=COALESCE(supply_tx, ?), output=?, made_at=?, claim=NULL,
+      status = CASE WHEN status IN ('unknown','source_paid','paying') THEN (CASE WHEN fee_micro > 0 THEN 'fee_due' ELSE 'filled' END) ELSE status END
+      WHERE id=? AND output IS NULL`).bind(supplyTx, output, done, row.id).run().catch(() => null);
     throw Object.assign(Error('The maker took the order after this request\'s claim was recovered.'), {output, supplyTx});
   }
   return {output, supplyTx};
@@ -603,6 +607,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

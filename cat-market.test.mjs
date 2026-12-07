@@ -630,4 +630,20 @@ test('an output that comes back after the claim was recovered is kept on the ord
   assert.deepEqual([j.error.code, j.output], ['unconfirmed', 'img_abcdef12']);
   assert.equal(w.raw.prepare('SELECT output FROM njc_cat_market_orders').get().output, 'img_abcdef12', 'kept on the order');
   assert.equal(w.charges[0].settled, false);
+  // a buyer who lost that answer gets the output through a later read and a fee-only payment
+  const st = await mediaStatus(1, q.order, w.deps);
+  assert.equal(st.status, 'fee_due');
+  const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
+  assert.deepEqual([done.body.status, done.body.output, w.charges.at(-1).settled, w.relayed.length], ['filled', 'img_abcdef12', true, 1]);
+  // with no fee owed, the late output is simply filled and shown
+  const top = world(t, {tiers: {[BUYER.address]: 4}});
+  const q2 = await quoteOf(top);
+  top.deps.fetcher = (orig => async (url, init = {}) => {
+    const r = await orig(url, init);
+    if (url === 'https://texel.run/api/v1/outputs' && init.headers?.['PAYMENT-SIGNATURE']) top.raw.prepare("UPDATE njc_cat_market_orders SET status='unknown', claim=NULL WHERE id=?").run(q2.order);
+    return r;
+  })(top.deps.fetcher);
+  await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...top.deps, paying: true});
+  const st2 = await mediaStatus(1, q2.order, top.deps);
+  assert.deepEqual([st2.status, st2.output], ['filled', 'img_abcdef12']);
 });
