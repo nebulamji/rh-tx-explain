@@ -9,7 +9,7 @@
 import {payeeOf} from './cat-intel.mjs';
 import {TIERS, tierOf as tierOfBalance} from './tiers.mjs';
 import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TYPES, OUTPUTS as TEXEL_OUTPUTS, MODELS as TEXEL_MODELS,
-  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce} from './texel.mjs';
+  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce, exactAuthorizationPayment} from './texel.mjs';
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
 import {checksum} from './vendor/jazzcat/keccak.js';
 import {vault, redact} from './cat-privacy.mjs';
@@ -58,7 +58,7 @@ export function marketConfig(env = {}) {
 export const FEES_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_fees(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, fee_bps INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const ORDERS_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_orders(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, market TEXT NOT NULL, kind TEXT NOT NULL, lane TEXT NOT NULL, ' +
   'payer TEXT, model TEXT, source TEXT, cost_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, price_micro INTEGER NOT NULL, tier INTEGER NOT NULL, ' +
-  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, settle_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, caller TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
+  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, settle_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, caller TEXT, relay_block INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
 const ORDERS_INDEX = ['CREATE INDEX IF NOT EXISTS njc_cat_market_orders_day ON njc_cat_market_orders(day, lane, status)',
   'CREATE INDEX IF NOT EXISTS njc_cat_market_orders_cat ON njc_cat_market_orders(cat, status)'];
 export async function marketTables(db) { for (const q of [FEES_SQL, ORDERS_SQL, ...ORDERS_INDEX]) await db.prepare(q).run(); }
@@ -283,6 +283,9 @@ export async function quotedOrder(market, orderId, signature, deps) {
 export async function relayMedia(row, q, signature, deps, claim) {
   const claimed = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='paying', claim=?, claim_at=? WHERE id=? AND status='quoted'").bind(claim, sec(deps.clock()), row.id).run();
   if (!claimed?.meta?.changes) throw fail('This order is already being paid.', 409);
+  // The chain head before the relay anchors a later search for this payment by its nonce (Codex 6f25f20).
+  const head = deps.rpc ? await deps.rpc('eth_blockNumber', []).catch(() => null) : null;
+  if (/^0x[0-9a-f]+$/i.test(String(head || ''))) await deps.db.prepare('UPDATE njc_cat_market_orders SET relay_block=? WHERE id=? AND claim=?').bind(Number(BigInt(head)), row.id, claim).run();
   const header = btoa(JSON.stringify({x402Version: 2, resource: q.required.resource, accepted: q.accepted, payload: {signature, authorization: q.auth}}));
   const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', redirect: 'manual', headers: {'content-type': 'application/json', 'PAYMENT-SIGNATURE': header}, body: JSON.stringify(q.body), signal: AbortSignal.timeout(60000)}).catch(() => null);
   let st = null; try { const pr = res?.headers.get('payment-response'); st = pr ? JSON.parse(atob(pr)) : null; } catch {}
@@ -418,6 +421,7 @@ export async function orderStatus(market, orderId, deps) {
   await marketTables(deps.db);
   const SELECT = 'SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,settle_at,nonce,claim,claim_at,at FROM njc_cat_market_orders WHERE id=?';
   let row = await deps.db.prepare(SELECT).bind(orderId).first();
+  if (row) row = {...row, ...(await deps.db.prepare('SELECT relay_block FROM njc_cat_market_orders WHERE id=?').bind(orderId).first().catch(() => ({})))};
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
   // A claim that never finished (the request stopped mid-way): without an output the source's answer is unknown and is
   // looked up below; with one, the fee is due again if its settlement never started, and checked by hand if it did.
@@ -429,8 +433,19 @@ export async function orderStatus(market, orderId, deps) {
       .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null).run();
     row = moved?.meta?.changes ? {...row, status: to} : await deps.db.prepare(SELECT).bind(orderId).first();
   }
-  if (row.status === 'unknown' && !row.supply_tx && deps.rpc && row.nonce) {
-    const tx = await payTxByNonce(row.payer, row.nonce, calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)))).catch(() => null);
+  // An unknown payment to the maker is settled from chain (Codex 6f25f20): a hash the maker named is checked against this
+  // order's authorization (payer, maker, amount, nonce); otherwise the nonce is searched from the block of the relay.
+  if (row.status === 'unknown' && deps.rpc && row.nonce) {
+    const rpcB = calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)));
+    const auth = {payer: row.payer, to: TEXEL_CREDITS, amount: BigInt(row.cost_micro), nonce: row.nonce};
+    let tx = null;
+    if (row.supply_tx) tx = await exactAuthorizationPayment(row.supply_tx, auth, rpcB).catch(() => false) ? row.supply_tx : null;
+    else {
+      const from = Number(row.relay_block);
+      const range = Number.isSafeInteger(from) && from > 0 ? {fromBlock: '0x' + Math.max(0, from - 200).toString(16), toBlock: '0x' + (from + 20_000).toString(16)} : undefined;
+      const found = await payTxByNonce(row.payer, row.nonce, rpcB, range).catch(() => null);
+      if (found && await exactAuthorizationPayment(found, auth, rpcB).catch(() => false)) tx = found;
+    }
     if (tx) { await deps.db.prepare("UPDATE njc_cat_market_orders SET status='source_paid', supply_tx=? WHERE id=? AND status='unknown'").bind(tx, orderId).run(); row = {...row, status: 'source_paid', supply_tx: tx}; }
   }
   if (row.status === 'fee_due' && sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) row = {...row, status: 'lapsed'};

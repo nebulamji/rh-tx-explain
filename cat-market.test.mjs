@@ -36,10 +36,10 @@ const required = amount => btoa(JSON.stringify({x402Version: 2, resource: {url: 
   accepts: [{scheme: 'exact', network: 'eip155:4663', amount, asset: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', payTo: CREDITS, maxTimeoutSeconds: 120, extra: {name: 'Global Dollar', version: '1'}}]}));
 
 // One world per test: the City's D1, AntSeed's market, Texel, the box's gateway, and an x402 that settles after work.
-function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null, made = 'ready', privacy = []} = {}) {
+function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok', seated = {}, nonceTx = null, made = 'ready', privacy = [], paidAmount = null} = {}) {
   _resetTexel();
   const raw = new DatabaseSync(':memory:'); t.after(() => raw.close());
-  const db = d1(raw), relayed = [], charges = [], asked = [];
+  const db = d1(raw), relayed = [], charges = [], asked = [], logQueries = [];
   const fetcher = async (url, init = {}) => {
     url = String(url);
     if (url === 'https://texel.run/api/v1/models') return Response.json({data: MODELS});
@@ -49,6 +49,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
       asked.push(JSON.parse(init.body));
       if (!pay) return new Response('{}', {status: 402, headers: {'payment-required': required('18900')}});
       relayed.push(JSON.parse(atob(pay)));
+      if (relay === 'tx-no-output') return new Response('{}', {status: 200, headers: {'payment-response': btoa(JSON.stringify({success: true, transaction: '0x' + 'ab'.repeat(32)}))}});
       if (relay !== 201) return new Response('{}', {status: relay});
       return Response.json({id: 'img_abcdef12'}, {status: 201, headers: {'payment-response': btoa(JSON.stringify({success: true, transaction: '0x' + 'ab'.repeat(32)}))}});
     }
@@ -71,8 +72,19 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
     signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0, verified: true}),
     isKey: async () => true, caller: '198.51.100.7', charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}), renderWaitMs: 0,
-    rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
-  return {raw, db, deps, relayed, charges, mode, made, asked};
+    rpc: async (m, p) => {
+      if (m === 'eth_blockNumber') return '0x100000';
+      if (m === 'eth_getLogs') { logQueries.push(p[0]); return nonceTx ? [{transactionHash: nonceTx, removed: false}] : []; }
+      if (m === 'eth_getTransactionReceipt') {
+        // The maker's payment as USDG logs it: AuthorizationUsed(payer, nonce) then Transfer(payer → maker, amount).
+        const o = raw.prepare('SELECT payer, nonce, cost_micro FROM njc_cat_market_orders ORDER BY at DESC LIMIT 1').get();
+        if (!o) return null;
+        const pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0'), USDGL = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+        return {status: '0x1', logs: [{address: USDGL, topics: ['0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5', pad(o.payer), o.nonce]},
+          {address: USDGL, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad(o.payer), pad(CREDITS)], data: '0x' + BigInt(paidAmount ?? o.cost_micro).toString(16).padStart(64, '0')}]};
+      }
+      return null; }};
+  return {raw, db, deps, relayed, charges, mode, made, asked, logQueries};
 }
 const secretsOf = () => [HOUSE.address, HOLDER.address, FP, FP2];
 const noHolderData = (obj, what) => { const t = JSON.stringify(obj).toLowerCase(); for (const x of secretsOf()) assert.ok(!t.includes(x.toLowerCase()), `${what} shows holder data: ${x}`); };
@@ -477,4 +489,22 @@ test('a redirect from the maker on the paid request is a non-answer: unknown, th
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   assert.equal((await r.response.json()).error.code, 'unconfirmed');
   assert.deepEqual([w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, w.charges[0].settled], ['unknown', false]);
+});
+
+test('an unknown maker payment is settled from chain: a hash the maker named is checked against the order; otherwise the nonce from the relay block', async t => {
+  const w = world(t, {relay: 'tx-no-output'});
+  const q = await quoteOf(w);
+  await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal(w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, 'unknown');
+  const st = await mediaStatus(1, q.order, w.deps);
+  assert.deepEqual([st.status, st.supplyTx], ['source_paid', '0x' + 'ab'.repeat(32)], 'the named hash pays exactly this authorization');
+  const wrong = world(t, {relay: 'tx-no-output', paidAmount: 1});
+  const q2 = await quoteOf(wrong);
+  await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...wrong.deps, paying: true});
+  assert.equal((await mediaStatus(1, q2.order, wrong.deps)).status, 'unknown', 'a hash that paid a different amount is not this order\'s payment');
+  const n = world(t, {relay: 500, nonceTx: '0x' + 'cd'.repeat(32)});
+  const q3 = await quoteOf(n);
+  await mediaOrder(1, q3.order, {signature: BUYER.signAuth(q3.sign.typedData.message)}, {...n.deps, paying: true});
+  assert.equal((await mediaStatus(1, q3.order, n.deps)).status, 'source_paid');
+  assert.equal(n.logQueries.at(-1).fromBlock, '0x' + (0x100000 - 200).toString(16), 'searched from the relay block, not just the latest blocks');
 });

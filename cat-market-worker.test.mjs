@@ -103,3 +103,11 @@ test('an order status that can\'t be read says unconfirmed (read it again), neve
   assert.equal(j.order, order);
   assert.doesNotMatch(JSON.stringify(j), /Nothing was charged/);
 });
+
+test('without its ledger, an order route answers unconfirmed with the order id', async () => {
+  const order = 'mo_' + 'cd'.repeat(12);
+  const r = await worker.fetch(new Request(origin + '/cat/1/v1/media/' + order), {...env, QDB: undefined}, {waitUntil() {}});
+  assert.equal(r.status, 502);
+  const j = await r.json();
+  assert.deepEqual([j.error.code, j.order], ['unconfirmed', order]);
+});

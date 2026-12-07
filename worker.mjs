@@ -5031,7 +5031,12 @@ async function routerStats(env, ctx) {
 }
 async function marketRoute(req, url, env, ctx) {
   const p = url.pathname, paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
-  if (!env.QDB) return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
+  if (!env.QDB) {
+    // Without the ledger an order's outcome can't be read: unconfirmed, never "nothing was charged" (Codex 6f25f20).
+    const om = p.match(/\/v1\/media\/(mo_[0-9a-f]{24})$/);
+    if (om) return unconfirmed(om[1], url.origin + p);
+    return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
+  }
   if (p === '/routers' && req.method === 'GET') { count(env, ctx, 'routers');
     try { const r = json(await routersBoard(env, ctx)); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
   if (p === '/router/stats' && req.method === 'GET') { count(env, ctx, 'router-stats');
