@@ -372,3 +372,17 @@ test('a fresh order\'s fee settles only for a finished output: still rendering w
   assert.deepEqual([r2.response.status, (await r2.response.json()).status, f.charges[0].settled], [200, 'render_failed', false]);
   assert.equal((await mediaStatus(1, q2.order, f.deps)).status, 'render_failed');
 });
+
+test('a zero-fee order is filled when the maker takes it; the render wait is bounded by one deadline, reads included', async t => {
+  const top = world(t, {tiers: {[BUYER.address]: 4}, made: 'rendering'});
+  const q = await quoteOf(top);
+  const d = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...top.deps, paying: true});
+  assert.deepEqual([d.body.status, d.body.output, top.charges.length], ['filled', 'img_abcdef12', 0]);
+  const {waitMade, RENDER_WAIT_MS} = await import('./cat-market.mjs');
+  let now = NOW * 1000, reads = 0;
+  const slow = {clock: () => now, sleep: async ms => { now += ms; }, renderPollMs: 2500,
+    fetcher: async (url, init) => { reads++; now += 8000; return Response.json({id: 'img_x', status: 'rendering'}); }};
+  assert.equal(await waitMade('img_x', slow), 'pending');
+  assert.ok(now - NOW * 1000 <= RENDER_WAIT_MS + 8000, 'the wait ends within one read of its deadline');
+  assert.ok(reads <= 3, `reads stop at the deadline (${reads})`);
+});

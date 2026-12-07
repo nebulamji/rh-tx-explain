@@ -303,6 +303,8 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     ranHere = true;
     try {
       const made = await relayMedia(row, q, signature, deps, claim);
+      // With no fee to collect there is nothing to hold back for the render (Codex 666e76d): the order is filled now.
+      if (feeMicro === 0n) return made;
       // The fee settles only for a finished output (Codex 41ed09a): the maker taking the order is not the render. Still
       // rendering after the wait: the fee is due later (a fee-only POST, checked again). Failed: no fee, ever.
       const state = await waitMade(made.output, deps);
@@ -349,19 +351,22 @@ export const unconfirmedResponse = (order, path) => new Response(JSON.stringify(
   {status: 502, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
 const plainResponse = (status, body) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
 // Wait a little for the maker to finish (images take seconds): 'ready', 'failed' or 'pending'.
-export const RENDER_WAIT_MS = 25_000, RENDER_POLL_MS = 2_500;
+// The whole wait, reads included, is bounded by one deadline (Codex 666e76d), far inside STALE_CLAIM_S, so a render
+// wait can never outlive the payment claim it runs under.
+export const RENDER_WAIT_MS = 25_000, RENDER_POLL_MS = 2_500, RENDER_READ_MS = 8_000;
 export async function waitMade(output, deps) {
-  const wait = deps.renderWaitMs ?? RENDER_WAIT_MS, poll = deps.renderPollMs ?? RENDER_POLL_MS, sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
-  for (let waited = 0; ; waited += poll) {
-    const s = await readMade(output, deps);
-    if (s !== 'pending' || waited >= wait) return s;
+  const end = deps.clock() + (deps.renderWaitMs ?? RENDER_WAIT_MS), poll = deps.renderPollMs ?? RENDER_POLL_MS, sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  for (;;) {
+    const left = end - deps.clock();
+    const s = await readMade(output, deps, Math.max(500, Math.min(RENDER_READ_MS, left)));
+    if (s !== 'pending' || deps.clock() + poll >= end) return s;
     await sleep(poll);
   }
 }
 // What the maker says about an output now: 'ready', 'failed', or 'pending' (still making it, or no answer).
-export async function readMade(output, deps) {
+export async function readMade(output, deps, ms = RENDER_READ_MS) {
   if (!OUTPUT_ID.test(String(output || ''))) return 'pending';
-  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {signal: AbortSignal.timeout(15000)}).catch(() => null);
+  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {signal: AbortSignal.timeout(ms)}).catch(() => null);
   const o = r?.ok ? await r.json().catch(() => null) : null;
   return o?.id === output && o.status === 'ready' ? 'ready' : o?.id === output && o.status === 'failed' ? 'failed' : 'pending';
 }
