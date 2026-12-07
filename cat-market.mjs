@@ -427,7 +427,18 @@ export async function readMade(output, deps, ms = RENDER_READ_MS) {
   if (!OUTPUT_ID.test(String(output || ''))) return 'pending';
   const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {redirect: 'manual', signal: AbortSignal.timeout(ms)}).catch(() => null);
   const o = r?.ok ? await r.json().catch(() => null) : null;
-  return o?.id === output && o.status === 'ready' ? 'ready' : o?.id === output && o.status === 'failed' ? 'failed' : 'pending';
+  if (o?.id === output && o.status === 'failed') return 'failed';
+  // Ready means the file itself can be fetched (Codex e2bacac), as texel.mjs finish checks it: the first byte of
+  // /file comes back. A record that says ready while the file doesn't is still pending; nothing is charged for it.
+  return o?.id === output && o.status === 'ready' && await fileReady(output, deps, ms) ? 'ready' : 'pending';
+}
+// The output's file answers with at least one byte (a range read of the first byte; the stream is closed after it).
+// A public file GET with no payment or prompt in it, so following the maker's file redirect is fine here.
+async function fileReady(output, deps, ms) {
+  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}/file`, {headers: {range: 'bytes=0-0'}, signal: AbortSignal.timeout(ms)}).catch(() => null);
+  if (!r || !(r.status === 200 || r.status === 206) || !r.body) return false;
+  const reader = r.body.getReader();
+  try { const {value} = await reader.read(); return !!value && value.length > 0; } catch { return false; } finally { reader.cancel().catch(() => {}); }
 }
 // An order's status. A fee still due holds the output back. An unknown supply payment is looked up on chain by the
 // authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.

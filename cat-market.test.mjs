@@ -43,6 +43,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   const fetcher = async (url, init = {}) => {
     url = String(url);
     if (url === 'https://texel.run/api/v1/models') return Response.json({data: MODELS});
+    if (url.startsWith('https://texel.run/api/v1/outputs/') && url.endsWith('/file')) return made.file === 'missing' ? new Response('', {status: 404}) : new Response(new Uint8Array([0xff, 0xd8]), {status: 206});
     if (url.startsWith('https://texel.run/api/v1/outputs/') && !init.method) return Response.json({id: url.split('/').pop(), status: made.status ?? made});
     if (url === 'https://texel.run/api/v1/outputs' && init.method === 'POST') {
       const pay = init.headers['PAYMENT-SIGNATURE'];
@@ -483,7 +484,8 @@ test('the tier from the City\'s reads: holdings and the wallet\'s own burns at o
 test('requests to the maker never follow a redirect: the prompt and the signed payment go to the checked host only', async t => {
   const w = world(t);
   const seen = [];
-  w.deps.fetcher = (orig => async (url, init = {}) => { if (String(url).startsWith('https://texel.run/api/v1/outputs')) seen.push(init.redirect); return orig(url, init); })(w.deps.fetcher);
+  // every request that carries the prompt or a payment, and the order record reads (the public file byte-check carries neither)
+  w.deps.fetcher = (orig => async (url, init = {}) => { if (String(url).startsWith('https://texel.run/api/v1/outputs') && !String(url).endsWith('/file')) seen.push(init.redirect); return orig(url, init); })(w.deps.fetcher);
   const q = await quoteOf(w);
   await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   assert.ok(seen.length >= 3 && seen.every(r => r === 'manual'), JSON.stringify(seen));
@@ -527,4 +529,17 @@ test('an expired quote another request already claimed answers with the order as
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, db, paying: true, clock: () => (NOW + 115) * 1000});
   assert.equal(r.body.status, 'paying');
   assert.equal(w.relayed.length, 0);
+});
+
+test('ready means the file itself can be fetched: a ready record whose file is missing leaves the fee uncollected', async t => {
+  const w = world(t);
+  w.made.file = 'missing';
+  const q = await quoteOf(w);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal(r.response.status, 202);
+  assert.deepEqual([(await r.response.json()).status, w.charges[0].settled], ['fee_due', false]);
+  await assert.rejects(mediaOrder(1, q.order, {}, {...w.deps, paying: true}), e => e.status === 409, 'a fee-only retry waits for the file too');
+  w.made.file = 'ok';
+  const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
+  assert.deepEqual([done.body.status, w.charges.at(-1).settled], ['filled', true]);
 });
