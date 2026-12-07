@@ -69,7 +69,7 @@ function world(t, {relay = 201, tiers = {}, holders = {}, cfg = {}, settle = 'ok
   const control = {1: {root: HOUSE.address, fingerprint: FP}, 7: {root: HOLDER.address, fingerprint: FP}, ...holders};
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000', ...cfg}),
     control: async cat => control[cat] || {root: '0x' + '99'.repeat(20), fingerprint: FP}, isHouse: a => a === HOUSE.address,
-    signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0}),
+    signedBy: (account, message, signature) => signedBy('rh', account, message, signature), tierOf: async a => ({level: tiers[a] ?? 0, verified: true}),
     isKey: async () => true, charge, seatFor: async cat => seated[cat] || null, privacyOf: async cat => ({on: privacy.includes(cat)}), renderWaitMs: 0,
     rpc: async (m, p) => m === 'eth_blockNumber' ? '0x100000' : m === 'eth_getLogs' ? (nonceTx ? [{transactionHash: nonceTx, removed: false}] : []) : null};
   return {raw, db, deps, relayed, charges, mode, made, asked};
@@ -215,11 +215,17 @@ test('a fee refused after the maker made the output: fee_due, output held back; 
 test('output is shown only once deliverable; a claim that stopped mid-way is reconciled on read', async t => {
   const w = world(t);
   const q = await quoteOf(w);
-  w.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_x', claim_at=?, output='img_abcdef12' WHERE id=?").run(NOW, q.order);
+  w.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_x', claim_at=?, output='img_abcdef12', settle_at=? WHERE id=?").run(NOW, NOW, q.order);
   assert.equal((await mediaStatus(1, q.order, w.deps)).output, undefined, 'paying: the fee may still fail');
   const later = {...w.deps, clock: () => (NOW + STALE_CLAIM_S + 1) * 1000};
   const st = await mediaStatus(1, q.order, later);
-  assert.deepEqual([st.status, st.output], ['check', 'img_abcdef12'], 'stopped after the maker made it: the fee is unknown, checked by hand');
+  assert.deepEqual([st.status, st.output], ['check', 'img_abcdef12'], 'stopped after the fee went to settlement: checked by hand');
+  // stopped while waiting on the render, before the fee went to settlement: the fee is due, the output held back
+  const w3 = world(t);
+  const q3 = await quoteOf(w3);
+  w3.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_z', claim_at=?, output='img_abcdef12' WHERE id=?").run(NOW, q3.order);
+  const st3 = await mediaStatus(1, q3.order, {...w3.deps, clock: () => (NOW + STALE_CLAIM_S + 1) * 1000});
+  assert.deepEqual([st3.status, st3.output], ['fee_due', undefined], 'never given away without the fee');
   const w2 = world(t, {nonceTx: '0x' + 'cd'.repeat(32)});
   const q2 = await quoteOf(w2);
   w2.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_y', claim_at=? WHERE id=?").run(NOW, q2.order);
@@ -385,4 +391,13 @@ test('a zero-fee order is filled when the maker takes it; the render wait is bou
   assert.equal(await waitMade('img_x', slow), 'pending');
   assert.ok(now - NOW * 1000 <= RENDER_WAIT_MS + 8000, 'the wait ends within one read of its deadline');
   assert.ok(reads <= 3, `reads stop at the deadline (${reads})`);
+});
+
+test('only a complete, fresh standing read is a tier: an incomplete one is priced without a cut and says so', async t => {
+  const w = world(t);
+  const q = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, {...w.deps, tierOf: async () => ({level: 4, verified: false})});
+  assert.deepEqual([q.tier.level, q.price.fee], [0, '0.003780']);
+  assert.match(q.tier.by, /could not be fully read/);
+  const q2 = await mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, {...w.deps, tierOf: async () => { throw Error('down'); }});
+  assert.equal(q2.tier.level, 0);
 });

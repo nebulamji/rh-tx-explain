@@ -53,7 +53,7 @@ export function marketConfig(env = {}) {
 export const FEES_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_fees(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, fingerprint TEXT NOT NULL, fee_bps INTEGER NOT NULL, signature TEXT NOT NULL, at INTEGER NOT NULL)';
 export const ORDERS_SQL = 'CREATE TABLE IF NOT EXISTS njc_cat_market_orders(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, market TEXT NOT NULL, kind TEXT NOT NULL, lane TEXT NOT NULL, ' +
   'payer TEXT, model TEXT, source TEXT, cost_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, price_micro INTEGER NOT NULL, tier INTEGER NOT NULL, ' +
-  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
+  'status TEXT NOT NULL, pay_tx TEXT, supply_tx TEXT, output TEXT, made_at INTEGER, settle_at INTEGER, quote TEXT, why TEXT, ctl TEXT, nonce TEXT, claim TEXT, claim_at INTEGER, day TEXT NOT NULL, at INTEGER NOT NULL, done_at INTEGER)';
 const ORDERS_INDEX = ['CREATE INDEX IF NOT EXISTS njc_cat_market_orders_day ON njc_cat_market_orders(day, lane, status)',
   'CREATE INDEX IF NOT EXISTS njc_cat_market_orders_cat ON njc_cat_market_orders(cat, status)'];
 export async function marketTables(db) { for (const q of [FEES_SQL, ORDERS_SQL, ...ORDERS_INDEX]) await db.prepare(q).run(); }
@@ -128,8 +128,10 @@ const tierName = level => level ? TIERS[level - 1].name : 'none';
 async function tierFor(payer, deps) {
   if (!payer) return {level: 0, name: 'none', by: 'no payer named (name your wallet to be priced at your $JAZZ tier)'};
   const t = await deps.tierOf(payer).catch(() => null);
-  const level = Number.isInteger(t?.level) && t.level >= 0 && t.level <= 4 ? t.level : 0;
-  return {level, name: tierName(level), by: t ? 'live $JAZZ standing' : 'standing unreadable: priced as none'};
+  // Only a complete, fresh read is a tier (Codex 8ddc7db); anything less is priced without a cut, and says so.
+  if (!t || t.verified !== true) return {level: 0, name: 'none', by: 'your $JAZZ standing could not be fully read just now: priced without a tier cut (ask again for one)'};
+  const level = Number.isInteger(t.level) && t.level >= 0 && t.level <= 4 ? t.level : 0;
+  return {level, name: tierName(level), by: 'live $JAZZ standing'};
 }
 export function payerOf(v) { const s = String(v || '').trim(); if (!s) return null; if (!ADDR.test(s)) throw fail('payer is the 0x wallet that will pay.'); return lower(s); }
 
@@ -295,10 +297,13 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     if (o !== 'ready') throw fail('The maker is still making this output (or did not answer). Nothing was charged; pay the fee once it is ready.', 409);
   }
   let ranHere = false, charged = null, workErr = null;
+  // The moment this request hands the fee to settlement (Codex 8ddc7db): a request that stops before it leaves the fee
+  // due (never collected, never given away); one that stops after it is checked by hand.
+  const settling = () => deps.db.prepare('UPDATE njc_cat_market_orders SET settle_at=? WHERE id=? AND claim=?').bind(sec(deps.clock()), row.id, claim).run();
   const work = feeDue ? async () => {
     const c = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim=?, claim_at=? WHERE id=? AND status='fee_due'").bind(claim, sec(deps.clock()), row.id).run();
     if (!c?.meta?.changes) throw fail('This order\'s fee is already being paid.', 409);
-    ranHere = true; return {output: row.output, supplyTx: row.supply_tx};
+    ranHere = true; await settling(); return {output: row.output, supplyTx: row.supply_tx};
   } : async () => {
     ranHere = true;
     try {
@@ -308,7 +313,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       // The fee settles only for a finished output (Codex 41ed09a): the maker taking the order is not the render. Still
       // rendering after the wait: the fee is due later (a fee-only POST, checked again). Failed: no fee, ever.
       const state = await waitMade(made.output, deps);
-      if (state === 'ready') return made;
+      if (state === 'ready') { await settling(); return made; }
       if (state === 'failed') {
         await deps.db.prepare("UPDATE njc_cat_market_orders SET status='render_failed', done_at=? WHERE id=? AND claim=?").bind(sec(deps.clock()), row.id, claim).run();
         throw fail('The maker could not make this output, so the Cat\'s fee was not charged.', 410, {renderFailed: true});
@@ -374,12 +379,12 @@ export async function readMade(output, deps, ms = RENDER_READ_MS) {
 // authorization's nonce (EIP-3009 AuthorizationUsed), the way cat_texel does.
 export async function orderStatus(market, orderId, deps) {
   await marketTables(deps.db);
-  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,nonce,claim_at,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
+  let row = await deps.db.prepare('SELECT id,cat,market,kind,lane,payer,model,cost_micro,fee_micro,status,supply_tx,pay_tx,output,made_at,settle_at,nonce,claim_at,at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
   // A claim that never finished (the request stopped mid-way): without an output the source's answer is unknown and is
-  // looked up below; with one, the fee's settlement is unknown, so it is checked by hand.
+  // looked up below; with one, the fee is due again if its settlement never started, and checked by hand if it did.
   if ((row.status === 'paying' || row.status === 'fee_paying') && sec(deps.clock()) - Number(row.claim_at || row.at) > STALE_CLAIM_S) {
-    const to = row.output ? 'check' : 'unknown';
+    const to = !row.output ? 'unknown' : row.settle_at ? 'check' : Number(row.fee_micro) > 0 ? 'fee_due' : 'filled';
     await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL WHERE id=? AND status=?').bind(to, orderId, row.status).run();
     row = {...row, status: to};
   }

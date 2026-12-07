@@ -4981,11 +4981,15 @@ const MARKET_TIERS = new Map(); // payer -> {at, t}: one tier read per payer for
 async function marketTier(env, ctx, address) {
   const key = String(address).toLowerCase(), hit = MARKET_TIERS.get(key);
   if (hit && Date.now() - hit.at < 600_000) return hit.t;
-  const row = holderRow(await jazzHoldersCached(env, ctx), key);
-  const [burned, rawCats] = await Promise.all([jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0),
+  const snap = await jazzHoldersCached(env, ctx), row = holderRow(snap, key);
+  const [burns, rawCats] = await Promise.all([jazzBurnsCached(env, ctx).then(r => ({ok: true, v: Number(burnsForWallet(r, row.address).lifetimeBurned) || 0}), () => ({ok: false, v: 0})),
     liveTokenBalance('rh', GENESIS, row.address)]);
-  const cat = rawCats != null && Number(rawCats) > 0, t = tierOf(BigInt(Math.floor((row.balance || 0) + burned)) * 10n ** 18n, {cat});
-  const out = {level: t.level, name: t.name};
+  // A tier is verified only from a fresh holder snapshot, a burn read and a Cat balance read (Codex 8ddc7db); an
+  // incomplete read is returned as unverified (priced without a cut) and never cached.
+  const verified = !snap.stale && burns.ok && rawCats != null;
+  const t = tierOf(BigInt(Math.floor((row.balance || 0) + burns.v)) * 10n ** 18n, {cat: rawCats != null && Number(rawCats) > 0});
+  const out = {level: t.level, name: t.name, verified};
+  if (!verified) return out;
   if (MARKET_TIERS.size > 5000) MARKET_TIERS.clear();
   MARKET_TIERS.set(key, {at: Date.now(), t: out});
   return out;
