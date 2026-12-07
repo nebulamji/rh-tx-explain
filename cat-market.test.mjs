@@ -453,6 +453,24 @@ test('the tier from the City\'s reads: holdings and the wallet\'s own burns at o
   assert.equal(seen.length, 2, 'mint block 119,655,290 to 130,000,000 in 9M windows');
   assert.equal(seen.at(-1).toBlock, '0x' + (130_000_000).toString(16));
   assert.equal(seen[0].topics[1], '0x' + who.slice(2).padStart(64, '0'));
+  assert.deepEqual(seen[0].topics[2], ['0x' + '0'.repeat(64), '0x' + '0'.repeat(24) + '000000000000000000000000000000000000dead'], 'to the zero address or to dead');
   assert.equal(total, 200n * M);
   assert.equal(await walletBurnsAt(async calls => calls.map((c, i) => i ? null : []), who, 130_000_000), null, 'a window that fails: no total');
+});
+
+test('requests to the maker never follow a redirect: the prompt and the signed payment go to the checked host only', async t => {
+  const w = world(t);
+  const seen = [];
+  w.deps.fetcher = (orig => async (url, init = {}) => { if (String(url).startsWith('https://texel.run/api/v1/outputs')) seen.push(init.redirect); return orig(url, init); })(w.deps.fetcher);
+  const q = await quoteOf(w);
+  await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.ok(seen.length >= 3 && seen.every(r => r === 'manual'), JSON.stringify(seen));
+});
+
+test('a redirect from the maker on the paid request is a non-answer: unknown, the fee not charged', async t => {
+  const w = world(t, {relay: 307});
+  const q = await quoteOf(w);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal((await r.response.json()).error.code, 'unconfirmed');
+  assert.deepEqual([w.raw.prepare('SELECT status FROM njc_cat_market_orders').get().status, w.charges[0].settled], ['unknown', false]);
 });

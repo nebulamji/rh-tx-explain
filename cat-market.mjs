@@ -134,12 +134,12 @@ export function tierFromReads(holders, burnedWei, rawCats) {
   const t = tierOfBalance(BigInt(Math.floor(Number(holders?.balance) || 0)) * 10n ** 18n + (typeof burnedWei === 'bigint' ? burnedWei : 0n), {cat: rawCats != null && Number(rawCats) > 0});
   return {level: t.level, name: t.name, verified};
 }
-// A wallet's JAZZ burns (Transfer to the zero address) from $JAZZ's mint block through `block`, in 9M-block windows (the
-// official node allows 10M). null when any window can't be read.
+// A wallet's JAZZ burns (Transfers to the zero address or to 0x…dEaD, as the City's burns board counts them) from $JAZZ's
+// mint block through `block`, in 9M-block windows (the official node allows 10M). null when any window can't be read.
 export async function walletBurnsAt(rpcBatchFn, wallet, block, {jazz = '0x1f243c6638a6becd787f326b240227687a3835bc', from = 119655290} = {}) {
   const to = Number(block); if (!Number.isSafeInteger(to) || to < from || !ADDR.test(String(wallet || ''))) return null;
   const T = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0');
-  const calls = []; for (let b = from; b <= to; b += 9_000_000) calls.push(['eth_getLogs', [{address: jazz, fromBlock: '0x' + b.toString(16), toBlock: '0x' + Math.min(to, b + 8_999_999).toString(16), topics: [T, pad(wallet), pad('0x' + '0'.repeat(40))]}]]);
+  const calls = []; for (let b = from; b <= to; b += 9_000_000) calls.push(['eth_getLogs', [{address: jazz, fromBlock: '0x' + b.toString(16), toBlock: '0x' + Math.min(to, b + 8_999_999).toString(16), topics: [T, pad(wallet), [pad('0x' + '0'.repeat(40)), pad('0x000000000000000000000000000000000000dead')]]}]]);
   const out = await rpcBatchFn(calls).catch(() => null);
   if (!Array.isArray(out) || out.length !== calls.length || out.some(x => !Array.isArray(x))) return null;
   return out.flat().filter(l => !l.removed).reduce((s, l) => s + BigInt(l.data), 0n);
@@ -196,7 +196,9 @@ export async function mediaTerms(a, deps) {
   if (Number(mine?.n || 0) >= PAYER_QUOTES) throw fail(`This wallet already has ${PAYER_QUOTES} unpaid media quotes from the last 10 minutes. Sign one of them or wait.`, 429);
   const all = await deps.db.prepare("SELECT COUNT(*) n FROM njc_cat_market_orders WHERE lane='direct' AND status='quoted' AND at>?").bind(since).first();
   if (Number(all?.n || 0) >= CITY_QUOTES) throw fail('The markets have too many unpaid media quotes right now. Try again in a few minutes.', 429);
-  const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
+  // Requests to the maker never follow a redirect (Codex c7267b3; Workers support manual, not error): a 3xx is a non-answer,
+  // so the prompt and any payment go to the checked host only.
+  const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', redirect: 'manual', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
   if (!res) throw fail('The media source did not answer. Nothing was quoted; try again.', 503);
   if (res.status !== 402) throw fail(`The media source answered ${res.status} instead of a price. Nothing was quoted.`, 502);
   const t = texelTerms(res.headers.get('payment-required'));
@@ -274,7 +276,7 @@ export async function relayMedia(row, q, signature, deps, claim) {
   const claimed = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='paying', claim=?, claim_at=? WHERE id=? AND status='quoted'").bind(claim, sec(deps.clock()), row.id).run();
   if (!claimed?.meta?.changes) throw fail('This order is already being paid.', 409);
   const header = btoa(JSON.stringify({x402Version: 2, resource: q.required.resource, accepted: q.accepted, payload: {signature, authorization: q.auth}}));
-  const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json', 'PAYMENT-SIGNATURE': header}, body: JSON.stringify(q.body), signal: AbortSignal.timeout(60000)}).catch(() => null);
+  const res = await deps.fetcher(TEXEL_OUTPUTS, {method: 'POST', redirect: 'manual', headers: {'content-type': 'application/json', 'PAYMENT-SIGNATURE': header}, body: JSON.stringify(q.body), signal: AbortSignal.timeout(60000)}).catch(() => null);
   let st = null; try { const pr = res?.headers.get('payment-response'); st = pr ? JSON.parse(atob(pr)) : null; } catch {}
   const answer = res ? await res.json().catch(() => ({})) : {};
   const output = [answer.id, answer.data?.id, answer.output?.id].find(x => OUTPUT_ID.test(String(x || ''))) || null;
@@ -398,7 +400,7 @@ export async function waitMade(output, deps) {
 // What the maker says about an output now: 'ready', 'failed', or 'pending' (still making it, or no answer).
 export async function readMade(output, deps, ms = RENDER_READ_MS) {
   if (!OUTPUT_ID.test(String(output || ''))) return 'pending';
-  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {signal: AbortSignal.timeout(ms)}).catch(() => null);
+  const r = await deps.fetcher(`${TEXEL_OUTPUTS}/${output}`, {redirect: 'manual', signal: AbortSignal.timeout(ms)}).catch(() => null);
   const o = r?.ok ? await r.json().catch(() => null) : null;
   return o?.id === output && o.status === 'ready' ? 'ready' : o?.id === output && o.status === 'failed' ? 'failed' : 'pending';
 }
@@ -511,6 +513,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 
