@@ -437,15 +437,22 @@ test('privacy mode switched on after the quote: the quoted prompt is never relay
   assert.equal(p.relayed.length, 1);
 });
 
-test('the tier from the City\'s reads: burns count only up to the holder snapshot\'s block; stale or missing reads are unverified', async () => {
-  const {tierFromReads} = await import('./cat-market.mjs');
+test('the tier from the City\'s reads: holdings and the wallet\'s own burns at one block; any missing read is unverified', async () => {
+  const {tierFromReads, walletBurnsAt} = await import('./cat-market.mjs');
   const who = BUYER.address, M = 10n ** 18n;
-  const holders = {stale: false, block: 100, address: who, balance: 600_000};
-  const burns = {stale: false, rows: [{from: who, block: 90, amount: (500_000n * M).toString()}, {from: who, block: 120, amount: (600_000n * M).toString()}]};
-  assert.deepEqual(tierFromReads(holders, burns, '0'), {level: 2, name: 'Player', verified: true}, '600K held + 500K burned before the snapshot = 1.1M; the later burn is not counted twice');
-  assert.equal(tierFromReads(holders, burns, '1').level, 3, 'a Cat adds a tier');
-  assert.equal(tierFromReads({...holders, stale: true}, burns, '0').verified, false);
-  assert.equal(tierFromReads(holders, {...burns, stale: true}, '0').verified, false);
+  const holders = {stale: false, block: 130_000_000, address: who, balance: 600_000};
+  assert.deepEqual(tierFromReads(holders, 500_000n * M, '0'), {level: 2, name: 'Player', verified: true}, '600K held + 500K burned = 1.1M');
+  assert.equal(tierFromReads(holders, 500_000n * M, '1').level, 3, 'a Cat adds a tier');
+  assert.equal(tierFromReads({...holders, stale: true}, 0n, '0').verified, false);
   assert.equal(tierFromReads(holders, null, '0').verified, false);
-  assert.equal(tierFromReads(holders, burns, null).verified, false);
+  assert.equal(tierFromReads(holders, 0n, null).verified, false);
+  // the burns read: every window from the mint block through the snapshot block, the wallet's own transfers to zero
+  const seen = [];
+  const rpc = async calls => calls.map(([m, [f]]) => { seen.push(f); return [{data: '0x' + (100n * M).toString(16), removed: false}]; });
+  const total = await walletBurnsAt(rpc, who, 130_000_000);
+  assert.equal(seen.length, 2, 'mint block 119,655,290 to 130,000,000 in 9M windows');
+  assert.equal(seen.at(-1).toBlock, '0x' + (130_000_000).toString(16));
+  assert.equal(seen[0].topics[1], '0x' + who.slice(2).padStart(64, '0'));
+  assert.equal(total, 200n * M);
+  assert.equal(await walletBurnsAt(async calls => calls.map((c, i) => i ? null : []), who, 130_000_000), null, 'a window that fails: no total');
 });

@@ -126,15 +126,23 @@ export function feeFor(costMicro, feeBps, level = 0) {
 }
 const tierName = level => level ? TIERS[level - 1].name : 'none';
 // A buyer's tier from the City's reads (worker marketTier): the holder snapshot (whole $JAZZ held and staked, at a block),
-// the burns snapshot (rows with block and amount in wei) and the live JazzCat balance. Verified only when both snapshots
-// are fresh and the Cat balance was read. Burns count only up to the holder snapshot's block, so a burn is never counted
-// in both the balance and the burns; a later burn just isn't counted yet.
-export function tierFromReads(holders, burns, rawCats) {
-  const verified = !!holders && holders.stale !== true && Number.isSafeInteger(Number(holders.block)) && !!burns && burns.stale !== true && rawCats != null;
-  const who = String(holders?.address || '').toLowerCase(), at = Number(holders?.block);
-  const burnedWei = (burns?.rows || []).filter(x => x.from === who && Number(x.block) <= at).reduce((s, x) => s + BigInt(x.amount), 0n);
-  const t = tierOfBalance(BigInt(Math.floor(Number(holders?.balance) || 0)) * 10n ** 18n + burnedWei, {cat: rawCats != null && Number(rawCats) > 0});
+// the wallet's own lifetime JAZZ burns read from chain up to that same block (Codex 546ae93: one block for both, and
+// the whole history, not a recent feed), and the live JazzCat balance. Verified only when the snapshot is fresh and
+// both reads came back.
+export function tierFromReads(holders, burnedWei, rawCats) {
+  const verified = !!holders && holders.stale !== true && Number.isSafeInteger(Number(holders.block)) && typeof burnedWei === 'bigint' && rawCats != null;
+  const t = tierOfBalance(BigInt(Math.floor(Number(holders?.balance) || 0)) * 10n ** 18n + (typeof burnedWei === 'bigint' ? burnedWei : 0n), {cat: rawCats != null && Number(rawCats) > 0});
   return {level: t.level, name: t.name, verified};
+}
+// A wallet's JAZZ burns (Transfer to the zero address) from $JAZZ's mint block through `block`, in 9M-block windows (the
+// official node allows 10M). null when any window can't be read.
+export async function walletBurnsAt(rpcBatchFn, wallet, block, {jazz = '0x1f243c6638a6becd787f326b240227687a3835bc', from = 119655290} = {}) {
+  const to = Number(block); if (!Number.isSafeInteger(to) || to < from || !ADDR.test(String(wallet || ''))) return null;
+  const T = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0');
+  const calls = []; for (let b = from; b <= to; b += 9_000_000) calls.push(['eth_getLogs', [{address: jazz, fromBlock: '0x' + b.toString(16), toBlock: '0x' + Math.min(to, b + 8_999_999).toString(16), topics: [T, pad(wallet), pad('0x' + '0'.repeat(40))]}]]);
+  const out = await rpcBatchFn(calls).catch(() => null);
+  if (!Array.isArray(out) || out.length !== calls.length || out.some(x => !Array.isArray(x))) return null;
+  return out.flat().filter(l => !l.removed).reduce((s, l) => s + BigInt(l.data), 0n);
 }
 async function tierFor(payer, deps) {
   if (!payer) return {level: 0, name: 'none', by: 'no payer named (name your wallet to be priced at your $JAZZ tier)'};
