@@ -420,3 +420,32 @@ test('stale-claim recovery moves only the claim it read, and a refused fee leave
   await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...r.deps, paying: true});
   assert.deepEqual({...r.raw.prepare('SELECT status, settle_at FROM njc_cat_market_orders').get()}, {status: 'fee_due', settle_at: null});
 });
+
+test('privacy mode switched on after the quote: the quoted prompt is never relayed; an unreadable setting relays nothing', async t => {
+  const w = world(t);
+  const q = await quoteOf(w, {prompt: 'a poster for jazz@example.com'});
+  const signature = BUYER.signAuth(q.sign.typedData.message);
+  await assert.rejects(mediaOrder(1, q.order, {signature}, {...w.deps, paying: true, privacyOf: async () => ({on: true})}), e => e.status === 409 && /privacy mode/.test(e.message));
+  await assert.rejects(mediaOrder(1, q.order, {signature}, {...w.deps, paying: true, privacyOf: async () => { throw Error('down'); }}), e => e.status === 503);
+  assert.equal(w.relayed.length, 0);
+  assert.equal(w.charges.length, 0);
+  // quoted under privacy, still private: it goes (the stored prompt is the redacted one)
+  const p = world(t, {privacy: [1]});
+  const q2 = await quoteOf(p, {prompt: 'a poster for jazz@example.com'});
+  const d = await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...p.deps, paying: true});
+  assert.equal(d.body.status, 'filled');
+  assert.equal(p.relayed.length, 1);
+});
+
+test('the tier from the City\'s reads: burns count only up to the holder snapshot\'s block; stale or missing reads are unverified', async () => {
+  const {tierFromReads} = await import('./cat-market.mjs');
+  const who = BUYER.address, M = 10n ** 18n;
+  const holders = {stale: false, block: 100, address: who, balance: 600_000};
+  const burns = {stale: false, rows: [{from: who, block: 90, amount: (500_000n * M).toString()}, {from: who, block: 120, amount: (600_000n * M).toString()}]};
+  assert.deepEqual(tierFromReads(holders, burns, '0'), {level: 2, name: 'Player', verified: true}, '600K held + 500K burned before the snapshot = 1.1M; the later burn is not counted twice');
+  assert.equal(tierFromReads(holders, burns, '1').level, 3, 'a Cat adds a tier');
+  assert.equal(tierFromReads({...holders, stale: true}, burns, '0').verified, false);
+  assert.equal(tierFromReads(holders, {...burns, stale: true}, '0').verified, false);
+  assert.equal(tierFromReads(holders, null, '0').verified, false);
+  assert.equal(tierFromReads(holders, burns, null).verified, false);
+});

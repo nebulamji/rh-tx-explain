@@ -7,7 +7,7 @@
 // Outside buyers get the output only: nothing about the holder's setup or preferences, and never the holder's own Orbio
 // grant (Orbio's terms (§6) prohibit standalone resale). The default is off: a Cat sells only after its holder signs a fee.
 import {payeeOf} from './cat-intel.mjs';
-import {TIERS} from './tiers.mjs';
+import {TIERS, tierOf as tierOfBalance} from './tiers.mjs';
 import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TYPES, OUTPUTS as TEXEL_OUTPUTS, MODELS as TEXEL_MODELS,
   CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce} from './texel.mjs';
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
@@ -125,6 +125,17 @@ export function feeFor(costMicro, feeBps, level = 0) {
   return {fullMicro: full, feeMicro: ceilDiv(full * keep, 10_000n), keepBps: Number(keep)};
 }
 const tierName = level => level ? TIERS[level - 1].name : 'none';
+// A buyer's tier from the City's reads (worker marketTier): the holder snapshot (whole $JAZZ held and staked, at a block),
+// the burns snapshot (rows with block and amount in wei) and the live JazzCat balance. Verified only when both snapshots
+// are fresh and the Cat balance was read. Burns count only up to the holder snapshot's block, so a burn is never counted
+// in both the balance and the burns; a later burn just isn't counted yet.
+export function tierFromReads(holders, burns, rawCats) {
+  const verified = !!holders && holders.stale !== true && Number.isSafeInteger(Number(holders.block)) && !!burns && burns.stale !== true && rawCats != null;
+  const who = String(holders?.address || '').toLowerCase(), at = Number(holders?.block);
+  const burnedWei = (burns?.rows || []).filter(x => x.from === who && Number(x.block) <= at).reduce((s, x) => s + BigInt(x.amount), 0n);
+  const t = tierOfBalance(BigInt(Math.floor(Number(holders?.balance) || 0)) * 10n ** 18n + burnedWei, {cat: rawCats != null && Number(rawCats) > 0});
+  return {level: t.level, name: t.name, verified};
+}
 async function tierFor(payer, deps) {
   if (!payer) return {level: 0, name: 'none', by: 'no payer named (name your wallet to be priced at your $JAZZ tier)'};
   const t = await deps.tierOf(payer).catch(() => null);
@@ -214,7 +225,7 @@ export async function mediaQuote(cat, a, deps) {
   if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
   if (priv.on) a = {...a, prompt: redact(String(a.prompt ?? ''), vault(), 'the prompt')};
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
-  const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint});
+  const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint, extra: {privacy: priv.on}});
   return {schema: SCHEMA, cat, kind: mt.kind, model: mt.model, order: id, status: 'quoted', ...(priv.on ? {privacy: 'on: the prompt was redacted before it went to the maker', prompt: mt.body.prompt} : {}),
     price: {usdg: usdg(mt.t.amount + f.feeMicro), cost: usdg(mt.t.amount), fee: usdg(f.feeMicro), feeBeforeTier: usdg(f.fullMicro), feePct: fee.feeBps / 100},
     tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100, by: tier.by},
@@ -282,7 +293,14 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
   // A fresh order goes to the source only under the terms it was quoted on: the same holder's open market (Codex b7479b4:
   // a market reopened by a new holder doesn't carry the old holder's quotes). A fee already due is owed to the payee,
   // which goes with the Cat.
-  if (!feeDue) { const fee = await feeOf(cat, deps); if (!fee || fee.ctl.fingerprint !== lower(row.ctl)) throw fail(`JazzCat #${cat}'s market changed after this quote. Nothing was paid; ask again.`, 409); }
+  if (!feeDue) {
+    const fee = await feeOf(cat, deps); if (!fee || fee.ctl.fingerprint !== lower(row.ctl)) throw fail(`JazzCat #${cat}'s market changed after this quote. Nothing was paid; ask again.`, 409);
+    // Privacy mode is read again before anything is relayed (Codex 0c9d780): a Cat switched to private after the quote
+    // never sends the quoted, unredacted prompt; an unreadable setting sends nothing.
+    const priv = typeof deps.privacyOf === 'function' ? await deps.privacyOf(cat).catch(() => null) : null;
+    if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Nothing was paid; try again in a moment.', 503);
+    if (priv.on && q.privacy !== true) throw fail(`JazzCat #${cat} switched to privacy mode after this quote. Nothing was paid; ask again for a quote under its privacy terms.`, 409);
+  }
   // Inside the verified payment, before it settles, this request claims the order (Codex a89e838): a fresh order by
   // relaying it under this claim; a fee-due order by moving it to fee_paying. A second request finds it claimed, throws,
   // and its payment is released without settling.
@@ -485,4 +503,6 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
+
 

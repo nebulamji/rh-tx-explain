@@ -100,7 +100,7 @@ import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
-import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals} from './cat-market.mjs';
+import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals, tierFromReads} from './cat-market.mjs';
 import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
@@ -4982,13 +4982,13 @@ async function marketTier(env, ctx, address) {
   const key = String(address).toLowerCase(), hit = MARKET_TIERS.get(key);
   if (hit && Date.now() - hit.at < 600_000) return hit.t;
   const snap = await jazzHoldersCached(env, ctx), row = holderRow(snap, key);
-  const [burns, rawCats] = await Promise.all([jazzBurnsCached(env, ctx).then(r => ({ok: true, v: Number(burnsForWallet(r, row.address).lifetimeBurned) || 0}), () => ({ok: false, v: 0})),
-    liveTokenBalance('rh', GENESIS, row.address)]);
-  // A tier is verified only from a fresh holder snapshot, a burn read and a Cat balance read (Codex 8ddc7db); an
-  // incomplete read is returned as unverified (priced without a cut) and never cached.
-  const verified = !snap.stale && burns.ok && rawCats != null;
-  const t = tierOf(BigInt(Math.floor((row.balance || 0) + burns.v)) * 10n ** 18n, {cat: rawCats != null && Number(rawCats) > 0});
-  const out = {level: t.level, name: t.name, verified};
+  const [burns, rawCats] = await Promise.all([jazzBurnsCached(env, ctx).then(r => r, () => null), liveTokenBalance('rh', GENESIS, row.address)]);
+  // A tier is verified only from fresh holder and burn snapshots and a Cat balance read (Codex 8ddc7db, 0c9d780); an
+  // incomplete read is returned as unverified (priced without a cut) and never cached. Burns count only up to the
+  // holder snapshot's block, so a burn is never counted both in the balance and in the burns (a later burn simply
+  // isn't counted yet: never more standing than the wallet had).
+  const out = tierFromReads({stale: snap.stale, block: snap.block, address: row.address, balance: row.balance}, burns, rawCats);
+  const verified = out.verified;
   if (!verified) return out;
   if (MARKET_TIERS.size > 5000) MARKET_TIERS.clear();
   MARKET_TIERS.set(key, {at: Date.now(), t: out});
