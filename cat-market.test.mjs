@@ -594,3 +594,11 @@ test('a fee-due retry whose fee payment is stopped before any work still names t
   assert.deepEqual([r.status, r.headers.get('payment-required'), j.order, j.status, j.makerPayment.sent, j.catFee.paid], [503, 'x', q.order, 'fee_due', true, false]);
   assert.match(j.note, /Don't order again/);
 });
+
+test('any credential the City\'s scanner recognizes is refused before the maker sees the prompt, privacy mode or not', async t => {
+  for (const privacy of [[], [1]]) {
+    const w = world(t, {privacy});
+    await assert.rejects(quoteOf(w, {prompt: 'a cat, and my key moth_sk_' + 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z0123456789AB'}), e => e.status === 400 && /credential/.test(e.message));
+    assert.equal(w.asked.length, 0);
+  }
+});

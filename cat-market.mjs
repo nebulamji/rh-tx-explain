@@ -13,6 +13,7 @@ import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TY
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
 import {checksum} from './vendor/jazzcat/keccak.js';
 import {vault, redact} from './cat-privacy.mjs';
+import {scanFiles} from './secret-scan.mjs';
 
 export const SCHEMA = 'njc-cat-market/v1';
 export const KINDS = Object.freeze(['image', 'video', 'voice', 'gpu']);
@@ -245,6 +246,9 @@ export async function mediaQuote(cat, a, deps) {
   // f7f2217, 2ab3daf). Privacy mode also replaces emails and phone numbers.
   const v = vault(), scrubbed = redact(String(a.prompt ?? ''), v, 'the prompt');
   const outbound = priv.on ? scrubbed : scrubbed.replace(/\[(?:EMAIL|PHONE)_\d+\]/g, l => v.byLabel.get(l) ?? l);
+  // Anything the City's secret scanner still recognizes in what would be sent (a Moth key, any token) is refused
+  // (Codex ba5790a): no credential reaches the maker or the stored quote.
+  if (scanFiles([{path: 'prompt.txt', text: outbound}]).findings.length) throw fail('The prompt holds what looks like a credential or key, so nothing was sent. Never put a key or token in a prompt.', 400);
   a = {...a, prompt: outbound};
   const mt = await mediaTerms(a, deps), tier = await tierFor(mt.payer, deps), f = feeFor(mt.t.amount, fee.feeBps, tier.level);
   const id = await saveMediaOrder(deps, {cat, market: 'cat:' + cat, mt, feeMicro: f.feeMicro, tier: tier.level, ctl: fee.ctl.fingerprint, extra: {privacy: priv.on}});
@@ -582,6 +586,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 
