@@ -543,3 +543,22 @@ test('ready means the file itself can be fetched: a ready record whose file is m
   const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
   assert.deepEqual([done.body.status, w.charges.at(-1).settled], ['filled', true]);
 });
+
+test('settlement and stale-claim recovery fence each other: a request whose claim was recovered can\'t settle a fee', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  // the paying request is slow: while it waits on the render, its claim goes stale and a status read recovers it
+  let recovered = false;
+  w.deps.fetcher = (orig => async (url, init = {}) => {
+    if (!recovered && String(url).startsWith('https://texel.run/api/v1/outputs/') && !String(url).endsWith('/file')) {
+      recovered = true;
+      await mediaStatus(1, q.order, {...w.deps, clock: () => (NOW + STALE_CLAIM_S + 1) * 1000});
+    }
+    return orig(url, init);
+  })(w.deps.fetcher);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  assert.equal(w.charges[0].settled, false, 'its payment was released, never charged');
+  assert.ok(r.response);
+  const row = w.raw.prepare('SELECT status, claim, settle_at FROM njc_cat_market_orders').get();
+  assert.deepEqual({...row}, {status: 'fee_due', claim: null, settle_at: null}, 'the order waits for one fee-only payment');
+});

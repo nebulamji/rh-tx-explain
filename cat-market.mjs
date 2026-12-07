@@ -343,7 +343,12 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
     return {sent: true, tx: r?.supply_tx || null}; };
   // The moment this request hands the fee to settlement (Codex 8ddc7db): a request that stops before it leaves the fee
   // due (never collected, never given away); one that stops after it is checked by hand.
-  const settling = () => deps.db.prepare('UPDATE njc_cat_market_orders SET settle_at=? WHERE id=? AND claim=?').bind(sec(deps.clock()), row.id, claim).run();
+  // Entering settlement is one conditional step (Codex ed1897f): this request's claim, still open, not yet settling. If
+  // stale-claim recovery took the order meanwhile, the step fails and the payment is released, never charged.
+  const settling = async () => {
+    const r = await deps.db.prepare("UPDATE njc_cat_market_orders SET settle_at=? WHERE id=? AND claim=? AND status IN ('paying','fee_paying') AND settle_at IS NULL").bind(sec(deps.clock()), row.id, claim).run();
+    if (!r?.meta?.changes) throw fail('This order moved on while it was being paid; nothing was charged. Read the order.', 409);
+  };
   const work = feeDue ? async () => {
     const c = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='fee_paying', claim=?, claim_at=?, settle_at=NULL WHERE id=? AND status='fee_due'").bind(claim, sec(deps.clock()), row.id).run();
     if (!c?.meta?.changes) throw fail('This order\'s fee is already being paid.', 409);
@@ -454,8 +459,10 @@ export async function orderStatus(market, orderId, deps) {
     const to = !row.output ? 'unknown' : row.settle_at ? 'check' : Number(row.fee_micro) > 0 ? 'fee_due' : 'filled';
     // Only the claim that was read (its token and time) is recovered (Codex 13fa398); if another request moved the
     // order on meanwhile, the order is read again as it now stands.
-    const moved = await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL WHERE id=? AND status=? AND claim IS ? AND claim_at IS ?')
-      .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null).run();
+    // ... and only if it hasn't started settling since; the claim token is cleared, so the stopped request can't go on
+    // to settle if it wakes up (Codex ed1897f).
+    const moved = await deps.db.prepare('UPDATE njc_cat_market_orders SET status=?, quote=NULL, claim=NULL WHERE id=? AND status=? AND claim IS ? AND claim_at IS ? AND settle_at IS ?')
+      .bind(to, orderId, row.status, row.claim ?? null, row.claim_at ?? null, row.settle_at ?? null).run();
     row = moved?.meta?.changes ? {...row, status: to} : await deps.db.prepare(SELECT).bind(orderId).first();
   }
   // An unknown payment to the maker is settled from chain (Codex 6f25f20): a hash the maker named is checked against this
@@ -561,6 +568,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 
