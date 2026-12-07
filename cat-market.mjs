@@ -315,7 +315,12 @@ export async function relayMedia(row, q, signature, deps, claim) {
       .bind(supplyTx, `the source answered ${res?.status ?? 'nothing'} without an output`, done, row.id, claim).run();
     throw fail(`The media source didn't confirm the order (${res?.status ?? 'no answer'}). The fee was not charged. Your own payment to the source may still have settled: read this order (GET /…/v1/media/${row.id}) before ordering again.`, 502);
   }
-  await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, made_at=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, done, row.id, claim).run();
+  // The output id is the buyer's only key to what they paid for (Codex 59e5506): the write is retried, and if the ledger
+  // still can't take it, the id goes back to the buyer in the unconfirmed answer rather than being lost.
+  for (let i = 0; ; i++) {
+    try { await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, made_at=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, done, row.id, claim).run(); break; }
+    catch (e) { if (i >= 2) throw Object.assign(Error('The maker took the order but it could not be recorded.'), {output, supplyTx}); }
+  }
   return {output, supplyTx};
 }
 export const claimToken = () => 'c_' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -408,7 +413,7 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
         note: 'Your payment to the maker went through and it is making the output; the Cat\'s fee was not charged yet. Don\'t order again: POST to this order again (no new signature) once it is ready, and the answer carries the output.'})};
       if (ranHere && workErr?.renderFailed) return {response: plainResponse(200, {order: row.id, status: 'render_failed', makerPayment: await sent(), catFee: {paid: false},
         note: 'Your payment to the maker went through, but it could not make this output; the maker keeps that payment as credit for your wallet. The Cat\'s fee was not charged.'})};
-      if (ranHere && workErr && !workErr.definitive && !/already being paid/.test(workErr.message || '')) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)};
+      if (ranHere && workErr && !workErr.definitive && !/already being paid/.test(workErr.message || '')) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`, outputFacts(workErr))};
       // The fee didn't settle. If this request's claim produced the output (or holds a fee-due order), the fee is due:
       // the output is held back until a fee-only payment on the same order settles. A rejection before any claim leaves
       // the order as it was.
@@ -423,13 +428,14 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       }
       return {response: charged};
     }
-  } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)}; throw e; } }
+  } else if (!feeDue) { try { await work(); } catch (e) { if (!e.definitive && !e.status) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`, outputFacts(e))}; throw e; } }
   const tx = String(charged?.st?.transaction || '').toLowerCase() || null;
   await deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=? WHERE id=? AND claim=?").bind(tx, sec(deps.clock()), row.id, claim).run();
   return {charged, body: {...(await orderStatus('cat:' + cat, row.id, deps)), feeTx: tx}};
 }
 // The answer when an order's outcome can't be told: its id, and read it before paying again.
-export const unconfirmedResponse = (order, path) => new Response(JSON.stringify({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${path}).`, type: 'server_error', code: 'unconfirmed'}, order, paid: 'unknown'}),
+const outputFacts = e => e?.output ? {output: e.output, read: `${TEXEL_OUTPUTS}/${e.output}`, file: `${TEXEL_OUTPUTS}/${e.output}/file`, ...(e.supplyTx ? {supplyTx: e.supplyTx} : {})} : {};
+export const unconfirmedResponse = (order, path, extra = {}) => new Response(JSON.stringify({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${path}).`, type: 'server_error', code: 'unconfirmed'}, order, paid: 'unknown', ...extra}),
   {status: 502, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}});
 // The same response (status and headers, the x402 challenge included) with order facts added to its JSON body.
 const withOrder = async (resp, extra) => new Response(JSON.stringify({...(await resp.clone().json().catch(() => ({}))), ...extra}), {status: resp.status, headers: resp.headers});
@@ -506,7 +512,7 @@ export async function orderStatus(market, orderId, deps) {
     render_failed: 'The maker could not make this output, so its fee is not collected. Nothing more will be charged.',
     rendering: 'The maker is still making this output.',
     unknown: 'The source did not confirm this order. If your payment to it settled, it shows here once it is found on chain.',
-    source_paid: 'Your payment to the source settled but it returned no output; the source keeps it as credit for your wallet. The Cat\'s fee was not charged.',
+    source_paid: 'Your payment to the maker settled, but its answer never reached the City, so delivery is unresolved: the maker may have made the output. The Cat\'s fee was not charged; nothing more will be charged for this order. Keep the payment transaction (supplyTx) to ask the maker.',
     check: 'The fee\'s settlement could not be confirmed; nothing more will be charged for this order.'};
   const show = row.output && (row.status === 'filled' || row.status === 'check' || row.status === 'lapsed');
   return {schema: SCHEMA, market: row.market, order: row.id, kind: row.kind, model: row.model, status: row.status, cost: usdg(row.cost_micro), fee: usdg(row.fee_micro),
@@ -588,6 +594,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

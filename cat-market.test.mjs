@@ -312,10 +312,14 @@ test('the maker accepted but our bookkeeping failed: the buyer is sent to the or
   const w = world(t);
   const q = await quoteOf(w);
   // the D1 write that records the output fails after the maker took the order
-  const db = {...w.deps.db, prepare: sql => /SET supply_tx=\?, output=\?/.test(sql) ? {bind: () => ({run: async () => { throw Error('D1 write failed'); }})} : w.deps.db.prepare(sql)};
+  let tries = 0;
+  const db = {...w.deps.db, prepare: sql => /SET supply_tx=\?, output=\?/.test(sql) ? {bind: () => ({run: async () => { tries++; throw Error('D1 write failed'); }})} : w.deps.db.prepare(sql)};
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, db, paying: true});
   assert.equal(r.response.status, 502);
-  assert.equal((await r.response.json()).error.code, 'unconfirmed');
+  const j = await r.response.json();
+  assert.equal(j.error.code, 'unconfirmed');
+  assert.equal(tries, 3, 'the write is retried');
+  assert.deepEqual([j.output, j.read], ['img_abcdef12', 'https://texel.run/api/v1/outputs/img_abcdef12'], 'the buyer keeps the output id the maker returned');
   assert.equal(w.relayed.length, 1);
   assert.equal(w.charges[0].settled, false, 'the fee was not settled');
 });
