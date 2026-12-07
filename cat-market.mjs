@@ -271,7 +271,10 @@ export async function quotedOrder(market, orderId, signature, deps) {
   if (row.status !== 'quoted') return {done: await orderStatus(market, orderId, deps)};
   const q = JSON.parse(row.quote), now = sec(deps.clock());
   if (now > Number(q.auth.validBefore) - RELAY_MARGIN_S) {
-    await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', quote=NULL, done_at=? WHERE id=? AND status='quoted'").bind(now, orderId).run();
+    // "Nothing was paid" only if this request is the one that expired it (Codex d61fca7): if another request claimed the
+    // order first, its payment may be settling, so the answer is the order as it stands.
+    const ex = await deps.db.prepare("UPDATE njc_cat_market_orders SET status='expired', quote=NULL, done_at=? WHERE id=? AND status='quoted'").bind(now, orderId).run();
+    if (!ex?.meta?.changes) return {done: await orderStatus(market, orderId, deps)};
     throw fail('This quote expired before it came back signed. Nothing was paid; ask again.', 410);
   }
   if (!SIG.test(String(signature || '')) || authSigner(q.auth, signature) !== lower(row.payer)) throw fail(`That signature is not ${row.payer}'s over this order's authorization (sign the typedData exactly as returned). Nothing was paid.`, 401);
@@ -374,10 +377,14 @@ export async function mediaOrder(cat, orderId, {signature} = {}, deps) {
       // The relay ran and failed in a way that doesn't prove the maker's payment didn't settle (anything but its own
       // refusal, including our bookkeeping failing after it accepted): the buyer is sent to the order, never told
       // "not paid" (Codex beb9390).
-      if (ranHere && workErr?.deferred) return {response: plainResponse(202, {order: row.id, status: 'fee_due', paid: false,
-        note: 'The maker took the order and is still making it; the Cat\'s fee was not charged yet. POST to this order again (no new signature) once it is ready: the fee is collected then, and the answer carries the output.'})};
-      if (ranHere && workErr?.renderFailed) return {response: plainResponse(200, {order: row.id, status: 'render_failed', paid: false,
-        note: 'The maker could not make this output, so the Cat\'s fee was not charged. The maker keeps your payment to it as credit for your wallet.'})};
+      // The maker was paid either way: these answers say so apart from the Cat's fee (Codex d61fca7), so no one orders
+      // (and pays the maker) again.
+      const sent = async () => { const r = await deps.db.prepare('SELECT supply_tx FROM njc_cat_market_orders WHERE id=?').bind(row.id).first().catch(() => null);
+        return {sent: true, tx: r?.supply_tx || null}; };
+      if (ranHere && workErr?.deferred) return {response: plainResponse(202, {order: row.id, status: 'fee_due', makerPayment: await sent(), catFee: {paid: false},
+        note: 'Your payment to the maker went through and it is making the output; the Cat\'s fee was not charged yet. Don\'t order again: POST to this order again (no new signature) once it is ready, and the answer carries the output.'})};
+      if (ranHere && workErr?.renderFailed) return {response: plainResponse(200, {order: row.id, status: 'render_failed', makerPayment: await sent(), catFee: {paid: false},
+        note: 'Your payment to the maker went through, but it could not make this output; the maker keeps that payment as credit for your wallet. The Cat\'s fee was not charged.'})};
       if (ranHere && workErr && !workErr.definitive && !/already being paid/.test(workErr.message || '')) return {response: unconfirmedResponse(row.id, `/cat/${cat}/v1/media/${row.id}`)};
       // The fee didn't settle. If this request's claim produced the output (or holds a fee-due order), the fee is due:
       // the output is held back until a fee-only payment on the same order settles. A rejection before any claim leaves

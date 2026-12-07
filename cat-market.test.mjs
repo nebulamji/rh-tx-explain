@@ -383,7 +383,9 @@ test('a fresh order\'s fee settles only for a finished output: still rendering w
   const q = await quoteOf(w);
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
   assert.equal(r.response.status, 202);
-  assert.deepEqual([(await r.response.json()).status, w.charges[0].settled], ['fee_due', false]);
+  const j = await r.response.json();
+  assert.deepEqual([j.status, j.makerPayment.sent, j.makerPayment.tx, j.catFee.paid, w.charges[0].settled], ['fee_due', true, '0x' + 'ab'.repeat(32), false, false]);
+  assert.equal(j.paid, undefined, 'never a bare "not paid" once the maker was paid');
   assert.equal(w.relayed.length, 1);
   w.made.status = 'ready';
   const done = await mediaOrder(1, q.order, {}, {...w.deps, paying: true});
@@ -391,7 +393,8 @@ test('a fresh order\'s fee settles only for a finished output: still rendering w
   const f = world(t, {made: 'failed'});
   const q2 = await quoteOf(f);
   const r2 = await mediaOrder(1, q2.order, {signature: BUYER.signAuth(q2.sign.typedData.message)}, {...f.deps, paying: true});
-  assert.deepEqual([r2.response.status, (await r2.response.json()).status, f.charges[0].settled], [200, 'render_failed', false]);
+  const j2 = await r2.response.json();
+  assert.deepEqual([r2.response.status, j2.status, j2.makerPayment.sent, j2.catFee.paid, f.charges[0].settled], [200, 'render_failed', true, false, false]);
   assert.equal((await mediaStatus(1, q2.order, f.deps)).status, 'render_failed');
 });
 
@@ -507,4 +510,18 @@ test('an unknown maker payment is settled from chain: a hash the maker named is 
   await mediaOrder(1, q3.order, {signature: BUYER.signAuth(q3.sign.typedData.message)}, {...n.deps, paying: true});
   assert.equal((await mediaStatus(1, q3.order, n.deps)).status, 'source_paid');
   assert.equal(n.logQueries.at(-1).fromBlock, '0x' + (0x100000 - 200).toString(16), 'searched from the relay block, not just the latest blocks');
+});
+
+test('an expired quote another request already claimed answers with the order as it stands, never "nothing was paid"', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  // this request read it as quoted; the other request claimed it just before this one could expire it
+  const db = {...w.deps.db, prepare: sql => {
+    const st = w.deps.db.prepare(sql);
+    if (!/SET status='expired', quote=NULL, done_at=\? WHERE id=\? AND status='quoted'/.test(sql)) return st;
+    return {bind: (...args) => ({run: async () => { w.raw.prepare("UPDATE njc_cat_market_orders SET status='paying', claim='c_first', claim_at=? WHERE id=?").run(NOW + 115, q.order); return st.bind(...args).run(); }})};
+  }};
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, db, paying: true, clock: () => (NOW + 115) * 1000});
+  assert.equal(r.body.status, 'paying');
+  assert.equal(w.relayed.length, 0);
 });
