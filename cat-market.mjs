@@ -244,6 +244,9 @@ export async function mediaQuote(cat, a, deps) {
   if (!priv || typeof priv.on !== 'boolean') throw fail('This Cat\'s privacy setting could not be read, so nothing was sent. Try again in a moment.', 503);
   // A key or recovery phrase never leaves the City and an API key is always replaced, privacy mode or not (Codex
   // f7f2217, 2ab3daf). Privacy mode also replaces emails and phone numbers.
+  // A media prompt never needs a 64-hex-digit run, and a raw private key is exactly that (Codex 09f097e; the dataset
+  // scanner lets a bare one through by design), so any is refused before anything is sent or stored.
+  if (/(?:^|[^0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])/.test(String(a.prompt ?? ''))) throw fail('The prompt holds a 64-digit hex string, which looks like a private key, so nothing was sent. Never put a key in a prompt.', 400);
   const v = vault(), scrubbed = redact(String(a.prompt ?? ''), v, 'the prompt');
   const outbound = priv.on ? scrubbed : scrubbed.replace(/\[(?:EMAIL|PHONE)_\d+\]/g, l => v.byLabel.get(l) ?? l);
   // Anything the City's secret scanner still recognizes in what would be sent (a Moth key, any token) is refused
@@ -318,8 +321,14 @@ export async function relayMedia(row, q, signature, deps, claim) {
   // The output id is the buyer's only key to what they paid for (Codex 59e5506): the write is retried, and if the ledger
   // still can't take it, the id goes back to the buyer in the unconfirmed answer rather than being lost.
   for (let i = 0; ; i++) {
-    try { await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, made_at=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, done, row.id, claim).run(); break; }
-    catch (e) { if (i >= 2) throw Object.assign(Error('The maker took the order but it could not be recorded.'), {output, supplyTx}); }
+    let r = null;
+    try { r = await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=?, output=?, made_at=?, quote=NULL WHERE id=? AND claim=?').bind(supplyTx, output, done, row.id, claim).run(); }
+    catch (e) { if (i >= 2) throw Object.assign(Error('The maker took the order but it could not be recorded.'), {output, supplyTx}); continue; }
+    if (r?.meta?.changes) break;
+    // The claim was recovered while the maker worked (Codex 09f097e): the output is still kept on the order and handed to
+    // the buyer, never dropped.
+    await deps.db.prepare('UPDATE njc_cat_market_orders SET supply_tx=COALESCE(supply_tx, ?), output=?, made_at=? WHERE id=? AND output IS NULL').bind(supplyTx, output, done, row.id).run().catch(() => null);
+    throw Object.assign(Error('The maker took the order after this request\'s claim was recovered.'), {output, supplyTx});
   }
   return {output, supplyTx};
 }
@@ -594,6 +603,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

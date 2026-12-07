@@ -608,3 +608,26 @@ test('any credential the City\'s scanner recognizes is refused before the maker 
     assert.equal(w.asked.length, 0);
   }
 });
+
+test('a bare 64-hex string (a raw private key) in a prompt is refused before anything is sent or stored', async t => {
+  const w = world(t);
+  for (const p of ['4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318', 'draw 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318 please'])
+    await assert.rejects(quoteOf(w, {prompt: p}), e => e.status === 400 && /private key/.test(e.message));
+  assert.equal(w.asked.length, 0);
+  assert.ok((await quoteOf(w, {prompt: 'a cat with the number 0x1f243c6638a6becd787f326b240227687a3835bc on a sign'})).order, 'an address (40 hex) is fine');
+});
+
+test('an output that comes back after the claim was recovered is kept on the order and handed to the buyer', async t => {
+  const w = world(t);
+  const q = await quoteOf(w);
+  w.deps.fetcher = (orig => async (url, init = {}) => {
+    const r = await orig(url, init);
+    if (url === 'https://texel.run/api/v1/outputs' && init.headers?.['PAYMENT-SIGNATURE']) w.raw.prepare("UPDATE njc_cat_market_orders SET status='unknown', claim=NULL WHERE id=?").run(q.order);
+    return r;
+  })(w.deps.fetcher);
+  const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
+  const j = await r.response.json();
+  assert.deepEqual([j.error.code, j.output], ['unconfirmed', 'img_abcdef12']);
+  assert.equal(w.raw.prepare('SELECT output FROM njc_cat_market_orders').get().output, 'img_abcdef12', 'kept on the order');
+  assert.equal(w.charges[0].settled, false);
+});
