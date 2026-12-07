@@ -301,9 +301,11 @@ test('a fee still due after the maker\'s file window lapses: never collected for
   assert.equal((await mediaStatus(1, q.order, w.deps)).status, 'fee_due');
   w.mode.settle = 'ok';
   const late = {...w.deps, paying: true, clock: () => (NOW + 20 * 3600 + 1) * 1000};
-  await assert.rejects(mediaOrder(1, q.order, {}, late), e => e.status === 410);
+  const after = await mediaOrder(1, q.order, {}, late);
+  assert.deepEqual([after.body.status, after.body.output], ['lapsed', 'img_abcdef12'], 'the fee lapses and the output is released, not lost');
   assert.equal(w.charges.filter(c => c.settled).length, 0, 'no fee was collected');
-  assert.equal((await mediaStatus(1, q.order, late)).status, 'lapsed');
+  const st = await mediaStatus(1, q.order, late);
+  assert.deepEqual([st.status, st.output], ['lapsed', 'img_abcdef12']);
 });
 
 test('the maker accepted but our bookkeeping failed: the buyer is sent to the order, never told "not paid"', async t => {

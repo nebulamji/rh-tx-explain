@@ -270,9 +270,11 @@ export async function quotedOrder(market, orderId, signature, deps) {
   const row = await deps.db.prepare('SELECT * FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
   if (!row || row.market !== market || row.lane !== 'direct') throw fail(`No media order ${orderId} here.`, 404);
   if (row.status === 'fee_due') {
+    // Past the window the Cat's fee lapses and the output is released without it (Codex db74b36): the buyer paid the
+    // maker, so they keep the output while the maker still serves it; nothing more is charged.
     if (sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) {
       await deps.db.prepare("UPDATE njc_cat_market_orders SET status='lapsed', done_at=? WHERE id=? AND status='fee_due'").bind(sec(deps.clock()), orderId).run();
-      throw fail('The maker no longer serves this output, so its fee is not collected. Nothing more will be charged.', 410);
+      return {done: await orderStatus(market, orderId, deps)};
     }
     return {row, q: null, feeDue: true};
   }
@@ -500,13 +502,13 @@ export async function orderStatus(market, orderId, deps) {
   }
   if (row.status === 'fee_due' && sec(deps.clock()) - Number(row.made_at || row.at) > FEE_DUE_WINDOW_S) row = {...row, status: 'lapsed'};
   const notes = {fee_due: 'The source made this; the Cat\'s fee is still due. POST to this order again (no new signature needed) and pay the fee over x402 to get the output.',
-    lapsed: 'The maker no longer serves this output, so its fee is not collected. Nothing more will be charged.',
+    lapsed: 'The Cat\'s fee lapsed and is not collected; the output is yours (the maker serves the file for 24 hours after it is made). Nothing more will be charged.',
     render_failed: 'The maker could not make this output, so its fee is not collected. Nothing more will be charged.',
     rendering: 'The maker is still making this output.',
     unknown: 'The source did not confirm this order. If your payment to it settled, it shows here once it is found on chain.',
     source_paid: 'Your payment to the source settled but it returned no output; the source keeps it as credit for your wallet. The Cat\'s fee was not charged.',
     check: 'The fee\'s settlement could not be confirmed; nothing more will be charged for this order.'};
-  const show = row.output && (row.status === 'filled' || row.status === 'check');
+  const show = row.output && (row.status === 'filled' || row.status === 'check' || row.status === 'lapsed');
   return {schema: SCHEMA, market: row.market, order: row.id, kind: row.kind, model: row.model, status: row.status, cost: usdg(row.cost_micro), fee: usdg(row.fee_micro),
     ...(show ? {output: row.output, read: `${TEXEL_OUTPUTS}/${row.output}`, file: `${TEXEL_OUTPUTS}/${row.output}/file`, note: 'The file opens without a key for 24 hours; save it.'} : {}),
     ...(notes[row.status] ? {note: notes[row.status]} : {}), supplyTx: row.supply_tx, feeTx: row.pay_tx};
@@ -586,6 +588,7 @@ export async function orderTotals(db) {
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
     usdgPaidToSources: usdg(t?.direct || 0)};
 }
+
 
 
 

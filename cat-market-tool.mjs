@@ -47,7 +47,7 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
     if (kind === 'gpu') return catQuote(a.cat, {kind: 'gpu'}, deps);
     if (kind === 'chat') throw Object.assign(Error('No live source sells model text through New Jazz City yet.'), {status: 503});
     return {schema: 'njc-cat-market/v1', cat: a.cat, kind, steps: ['quote with prompt and payer (action "quote") for the exact price and the payment to sign', 'sign it, then buy with order and signature'],
-      request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media`, body: {kind, model: a.model, prompt: a.prompt || '…', payer: a.payer || '0x… (your wallet)'}}};
+      request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media`, body: {kind, model: a.model, prompt: '…', payer: a.payer || '0x… (your wallet)'}}};
   }
   if (a.action === 'set_fee') {
     if (a.cat == null) throw fail('set_fee needs cat.');
