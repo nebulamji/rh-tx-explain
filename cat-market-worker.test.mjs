@@ -111,3 +111,10 @@ test('without its ledger, an order route answers unconfirmed with the order id',
   const j = await r.json();
   assert.deepEqual([j.error.code, j.order], ['unconfirmed', order]);
 });
+
+test('the board and the totals are read once per 30 seconds per isolate', async () => {
+  const a = await (await get('/routers')).json(), b = await (await get('/routers')).json();
+  assert.equal(a.at, b.at, 'the second read within 30 s is the memo');
+  const s1 = await (await get('/router/stats')).json(), s2 = await (await get('/router/stats')).json();
+  assert.equal(s1.at, s2.at);
+});
