@@ -5015,16 +5015,22 @@ const v1Error = e => { const st = e.status && e.status < 600 ? e.status : 503; r
 const unconfirmed = (order, at) => noStore(json({error: {message: `The outcome of order ${order} could not be confirmed. Don't pay again: read the order first (GET ${at}).`, type: 'server_error', code: 'unconfirmed'}, order}, 502));
 const plainError = e => noStore(json({error: e.status ? e.message : 'The market could not answer just now. Nothing was charged; try again.'}, e.status && e.status < 600 ? e.status : 503));
 // One read of the board and the totals per isolate every 30 seconds (launch traffic: workers.dev doesn't cache, and the
-// site page polls both every 30 s per open tab, so each read would otherwise reach the chain). Only successful reads are
-// kept; a failed read is not memoized.
+// site page polls both every 30 s per open tab, so each read would otherwise reach the chain). Requests that arrive while
+// a read is running share it (Codex b24282c); a failed or incomplete read is not kept, so the next request reads again.
 const BOARD_MEMO = new Map(), BOARD_MEMO_MS = 30_000;
-async function memoized(key, read) {
-  const hit = BOARD_MEMO.get(key);
-  if (hit && Date.now() - hit.at < BOARD_MEMO_MS) return hit.value;
-  const value = await read();
-  BOARD_MEMO.set(key, {at: Date.now(), value});
-  return value;
+async function memoized(key, read, complete = () => true) {
+  const hit = BOARD_MEMO.get(key), now = Date.now();
+  if (hit && (hit.pending || now - hit.at < BOARD_MEMO_MS)) return {value: await hit.promise, ageMs: hit.pending ? 0 : now - hit.at};
+  const entry = {pending: true, at: now, promise: read()};
+  BOARD_MEMO.set(key, entry);
+  try {
+    const value = await entry.promise;
+    if (complete(value)) Object.assign(entry, {pending: false, at: Date.now()}); else if (BOARD_MEMO.get(key) === entry) BOARD_MEMO.delete(key);
+    return {value, ageMs: 0};
+  } catch (e) { if (BOARD_MEMO.get(key) === entry) BOARD_MEMO.delete(key); throw e; }
 }
+// An answer from the memo is cacheable only for what is left of its 30 seconds.
+const memoOut = ({value, ageMs}) => { const r = json(value); r.headers.set('cache-control', `public, max-age=${Math.max(0, Math.floor((BOARD_MEMO_MS - ageMs) / 1000))}`); return r; };
 async function routersBoard(env, ctx) {
   const deps = marketDeps(env, ctx), [cats, named] = await Promise.all([marketRows(deps), listingRows(deps)]);
   return {schema: 'njc-routers/v1', at: new Date().toISOString(), markets: [...cats, ...named.map(n => ({...n, cat: null}))],
@@ -5050,9 +5056,9 @@ async function marketRoute(req, url, env, ctx) {
     return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
   }
   if (p === '/routers' && req.method === 'GET') { count(env, ctx, 'routers');
-    try { const r = json(await memoized('routers', () => routersBoard(env, ctx))); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
+    try { return memoOut(await memoized('routers', () => routersBoard(env, ctx))); } catch (e) { return plainError(e); } }
   if (p === '/router/stats' && req.method === 'GET') { count(env, ctx, 'router-stats');
-    try { const r = json(await memoized('stats', () => routerStats(env, ctx))); r.headers.set('cache-control', 'public, max-age=30'); return r; } catch (e) { return plainError(e); } }
+    try { return memoOut(await memoized('stats', () => routerStats(env, ctx), v => v.jazzBurnedByBurnAuction != null)); } catch (e) { return plainError(e); } }
   if (p === '/router/list' || p === '/router/list/text') { count(env, ctx, 'router-list');
     const deps = marketDeps(env, ctx);
     if (!deps.namedOn) return plainError(NOT_OPEN());

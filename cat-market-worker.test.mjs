@@ -7,13 +7,14 @@ import {d1} from './test-d1.mjs';
 import {payeeOf} from './cat-intel.mjs';
 
 const word = n => BigInt(n).toString(16).padStart(64, '0'), HOUSE = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
+let burnReads = 0;
 globalThis.fetch = async (input, init) => {
   const url = String(input?.url ?? input);
   if (url === 'https://texel.run/api/v1/models') return Response.json({data: [{id: 'seedream-4', kind: 'image', priceUsd: 0.027, unit: '1 image'}]});
   if (!String(init?.body || '').includes('jsonrpc')) return new Response('offline', {status: 404});
   const body = JSON.parse(init.body), one = x => ({jsonrpc: '2.0', id: x.id, result:
     x.method === 'eth_chainId' ? '0x1237' : x.method !== 'eth_call' ? null
-    : x.params[0].data === '0xd89135cd' ? '0x' + word(1_125_431n * 10n ** 18n)
+    : x.params[0].data === '0xd89135cd' ? (burnReads++, '0x' + word(1_125_431n * 10n ** 18n))
     : '0x' + '0'.repeat(24) + HOUSE + '1'.repeat(64) + word(1) + word(1)});
   return Response.json(Array.isArray(body) ? body.map(one) : one(body));
 };
@@ -112,9 +113,18 @@ test('without its ledger, an order route answers unconfirmed with the order id',
   assert.deepEqual([j.error.code, j.order], ['unconfirmed', order]);
 });
 
-test('the board and the totals are read once per 30 seconds per isolate', async () => {
-  const a = await (await get('/routers')).json(), b = await (await get('/routers')).json();
-  assert.equal(a.at, b.at, 'the second read within 30 s is the memo');
-  const s1 = await (await get('/router/stats')).json(), s2 = await (await get('/router/stats')).json();
-  assert.equal(s1.at, s2.at);
+test('the totals are read once per 30 seconds per isolate, and concurrent misses share one read', async () => {
+  // a fresh copy of the worker: its memo is cold
+  const {default: cold} = await import('./worker.mjs?memo-cold');
+  const coldGet = p => cold.fetch(new Request(origin + p), env, {waitUntil() {}});
+  burnReads = 0;
+  const rs = await Promise.all([1, 2, 3, 4, 5].map(() => coldGet('/router/stats')));
+  assert.ok(rs.every(r => r.status === 200));
+  const bodies = await Promise.all(rs.map(r => r.json()));
+  assert.ok(bodies.every(b => b.jazzBurnedByBurnAuction === '1,125,431'));
+  assert.equal(burnReads, 1, `${burnReads} burn reads for 5 concurrent cold requests`);
+  const again = await coldGet('/router/stats');
+  assert.equal(again.status, 200);
+  assert.equal(burnReads, 1, 'a read within 30 s is the memo');
+  assert.match(again.headers.get('cache-control'), /max-age=([0-9]|[12][0-9]|30)$/);
 });
