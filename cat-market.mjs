@@ -81,7 +81,8 @@ async function controlNow(cat, deps) {
 }
 export async function feeText(cat, {fee, close} = {}, deps) {
   cat = catOf(cat);
-  const ctl = await controlNow(cat, deps), at = sec(deps.clock());
+  const ctl = await controlNow(cat, deps), at = sec(deps.clock()), cfg = deps.config || DEFAULT_CONFIG;
+  if (cfg.houseCats.includes(cat) && deps.isHouse(ctl.holder)) throw fail(`JazzCat #${cat}'s market is set by the City's configuration, not by a signed fee.`, 409);
   if (close) return {schema: SCHEMA, cat, sign: closeMessage({cat, ...ctl, at}), at, signWith: ctl.holder,
     how: `The holder personal_signs this exact text and POSTs {close: true, at, signature} to /cat/${cat}/market within 15 minutes.`};
   const feeBps = feeBpsOf(fee);

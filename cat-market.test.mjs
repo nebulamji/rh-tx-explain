@@ -163,7 +163,8 @@ test('the holder\'s fee: signed by the current holder, recent, in signed order, 
   assert.equal((await setFee(7, {close: true, at: close.at, signature: await HOLDER.signMessage(close.sign)}, w.deps)).closed, true);
   assert.equal((await setFee(7, {fee: 25, at: NOW - 100, signature: await HOLDER.signMessage(olderText)}, w.deps)).applied, false, 'an older open can\'t revive a closed market');
   assert.equal((await catModels(7, w.deps)).njc.open, false);
-  const h = await feeText(1, {fee: 5}, w.deps);
+  await assert.rejects(feeText(1, {fee: 5}, w.deps), e => e.status === 409, 'refused before any text to sign');
+  const h = {at: NOW, sign: 'x'};
   await assert.rejects(setFee(1, {fee: 5, at: h.at, signature: await HOUSE.signMessage(h.sign)}, w.deps), e => e.status === 409);
 });
 

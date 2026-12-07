@@ -92,3 +92,14 @@ test('cat_market under MCP_ACTIONS=enforce: reads run on a plain connection; any
   const on = await call({action: 'set_fee', cat: 7, fee: 10}, '?actions=on');
   assert.ok(on.result.structuredContent.sign, 'with the opt-in it prepares the text to sign');
 });
+
+test('an order status that can\'t be read says unconfirmed (read it again), never "nothing was charged"', async () => {
+  const broken = {...env, QDB: {prepare: () => ({run: async () => { throw Error('D1 down'); }, bind: () => ({first: async () => { throw Error('D1 down'); }, run: async () => { throw Error('D1 down'); }, all: async () => { throw Error('D1 down'); }})})}};
+  const order = 'mo_' + 'ab'.repeat(12);
+  const r = await worker.fetch(new Request(origin + '/cat/1/v1/media/' + order), broken, {waitUntil() {}});
+  assert.equal(r.status, 502);
+  const j = await r.json();
+  assert.equal(j.error.code, 'unconfirmed');
+  assert.equal(j.order, order);
+  assert.doesNotMatch(JSON.stringify(j), /Nothing was charged/);
+});

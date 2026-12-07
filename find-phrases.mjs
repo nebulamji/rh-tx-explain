@@ -15,7 +15,7 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
 
 export const PHRASES = [
   // Cat markets (12-06): buying AI or compute from a Cat, or a holder opening their Cat's market.
-  {id: 'cat-market', re: /\b(?:(?:ai|compute|gpu|inference|model)\s+market|router)s?\b|\bbuy\s+(?:ai|compute|gpu\s+hours|inference|tokens|images?|video|voice)\s+from\b|\b(?:my|a|the|our)\s+(?:jazz)?cat'?s?\s+(?:market|router|fee)\b/i,
+  {id: 'cat-market', re: /\b(?:ai|compute|gpu|inference|model)\s+(?:market|router)s?\b|\bbuy\s+(?:ai|compute|gpu\s+hours|inference|tokens|images?|video|voice)\s+from\b|\b(?:my|a|the|our)\s+(?:jazz)?cat'?s?\s+(?:market|router|fee)\b/i,
     tools: ['cat_market', 'compute_quote', 'compute_job'], note: 'Every JazzCat can be its own market for images, video, voice and GPU hours: quote shows the price (the maker\u2019s live price plus the holder\u2019s fee; $JAZZ holders pay less of the fee), set_fee opens a Cat\u2019s market, and list shows the live markets.'},
   // Pathways (KB 12-05): "have my Cat enter Pathways" must land on the Pathways tool, not auto mode.
   {id: 'cat-services', re: /\b(?:subscribe|subscription)\b.{0,40}\bbot\b|\b(?:list|sell)\s+(?:my|our|a)\s+(?:cat'?s\s+)?(?:discord\s+)?(?:bot|service)s?\b|\bcat\s+services?\b/i,

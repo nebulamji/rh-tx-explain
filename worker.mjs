@@ -5071,7 +5071,10 @@ async function marketRoute(req, url, env, ctx) {
     // settled before the bookkeeping failed, so the buyer is sent to the order, not told to pay again.
     if (what === 'v1/media' && order && req.method === 'POST') { let out; try { out = await mediaOrder(cat, order, await req.json().catch(() => ({})), deps); }
       catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } return out.response ? noStore(out.response) : paidOut(out); }
-    if (what === 'v1/media' && order && req.method === 'GET') return noStore(json(await mediaStatus(cat, order, deps)));
+    // An order's status that can't be read is never "not charged" (Codex 6e394b7): it is the read a buyer makes before
+    // deciding whether to pay again.
+    if (what === 'v1/media' && order && req.method === 'GET') { try { return noStore(json(await mediaStatus(cat, order, deps))); }
+      catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } }
   } catch (e) { return what.startsWith('v1/') ? v1Error(e) : plainError(e); }
   return plainError(Object.assign(Error('Not found.'), {status: 404}));
 }
