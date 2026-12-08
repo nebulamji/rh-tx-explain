@@ -88,7 +88,7 @@ function world(t, {key = 'test-key', cap, catCap, keysetAge = 60, privacy = 'off
     if (!work) return new Response(JSON.stringify({x402Version: 1, error: 'Payment required', accepts: [{payTo: terms.payTo, maxAmountRequired: String(terms.micro)}]}), {status: 402});
     if (mode.beforeWork) await mode.beforeWork();
     log.push('work');
-    const authorization = {from: terms.exactPayer, to: terms.payTo, value: String(terms.micro), validAfter: String(NOW - 60), validBefore: String(NOW + (mode.validFor ?? 300)), nonce: '0x' + String(charges.length).padStart(64, '7')};
+    const authorization = {from: terms.exactPayer, to: terms.payTo, value: String(terms.micro), validAfter: String(NOW - 60), validBefore: String(NOW + (mode.validFor ?? 300)), nonce: mode.nonce ?? '0x' + String(charges.length).padStart(64, '7')};
     c.authorization = authorization;
     let result; try { result = await work({id: 'claim-' + charges.length}, authorization); } catch (e) { return new Response(JSON.stringify({error: e.message, paid: false}), {status: 503}); }
     if (mode.settle === 'refuse') return new Response(JSON.stringify({x402Version: 1, error: 'The payment was refused.'}), {status: 402});
@@ -349,6 +349,9 @@ test('nothing that looks like a key or credential is sent: refused before pricin
     await assert.rejects(textOrder(1, {...ASK, messages: [{role: 'user', content: text}]}, BUYER, w.deps), e => e.status === 400 && e.code === 'secret_in_request', text.slice(0, 30));
   }
   await assert.rejects(textOrder(1, {...ASK, stop: ['cd'.repeat(32)]}, BUYER, w.deps), e => e.code === 'secret_in_request', 'a stop string too');
+  const words = phrase.split(' ');
+  await assert.rejects(textOrder(1, {...ASK, messages: [{role: 'user', content: words.slice(0, 6).join(' ')}, {role: 'user', content: words.slice(6).join(' ')}]}, BUYER, w.deps),
+    e => e.code === 'secret_in_request', 'a phrase split across messages is screened as the host would get it');
   assert.equal(w.charges.length, 0);
   assert.equal(w.sent.length, 0);
 });
@@ -385,12 +388,38 @@ test('an unclear settlement is read back from chain by its payment identity and 
   assert.equal((await textStatus(1, o.id, w.deps)).charged, 'unknown');
   w.landed.length = 0;
   w.landed.push({tx: '0x' + '0c'.repeat(32), payer: BUYER, nonce: a.nonce, to: CITY, amount: PRICE});
-  const st = await textStatus(1, o.id, w.deps);
+  // read back against the receiver the payment was signed to, even if the City's wallet setting changed since
+  const st = await textStatus(1, o.id, {...w.deps, cityPayTo: '0x' + '55'.repeat(20)});
   assert.deepEqual([st.status, st.charged, st.payTx], ['filled', 'yes', '0x' + '0c'.repeat(32)]);
   await textStatus(1, o.id, w.deps);
   const p = w.raw.prepare('SELECT * FROM njc_cat_market_payouts').all();
   assert.equal(p.length, 1, 'owed once, however often it is read');
   assert.deepEqual([p[0].payee, p[0].fee_micro, p[0].pay_tx], [payeeOf(1), 1000, '0x' + '0c'.repeat(32)]);
+  const kept = JSON.parse(row(w).quote);
+  assert.deepEqual([kept.receipt, kept.payTo, kept.usage.micro], ['r-1', CITY.toLowerCase(), 3], 'the receipt facts and usage were kept before settlement');
+  assert.equal(row(w).relay_block, 0x100000, 'the read-back searches from the block it was ready in');
+});
+
+test('one payment, one booking: a payment already ready to settle on one order never settles another, and a stopped order is never read back', async t => {
+  const w = world(t);
+  w.mode.nonce = '0x' + '5a'.repeat(32);
+  await pay(w);
+  const first = row(w);
+  assert.equal(first.status, 'filled');
+  const again = await pay(w);
+  assert.equal(again.response.status, 503, 'the same signed payment on a second order');
+  assert.match((await again.response.json()).error, /could not be made ready to settle/);
+  assert.equal(w.log.filter(x => x === 'settle').length, 1);
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_payouts').get().n, 1);
+  // An order left 'filling' (its answer never ready, e.g. a failed status write) is never booked from chain, even when
+  // its payment's nonce later lands for another order.
+  const day = new Date(NOW * 1000).toISOString().slice(0, 10), nonce = '0x' + '6b'.repeat(32);
+  w.raw.prepare("INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,cost_micro,fee_micro,price_micro,tier,status,nonce,quote,day,at) VALUES (?,1,'cat:1','chat','verified',?,38,1000,1038,0,'filling',?,?,?,?)")
+    .run('mo_' + 'cd'.repeat(12), BUYER, nonce, JSON.stringify({payTo: CITY.toLowerCase()}), day, NOW);
+  w.landed.push({tx: '0x' + '0d'.repeat(32), payer: BUYER, nonce, to: CITY, amount: PRICE});
+  const st = await textStatus(1, 'mo_' + 'cd'.repeat(12), w.deps);
+  assert.deepEqual([st.status, st.charged], ['filling', 'unknown']);
+  assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_payouts').get().n, 1, 'no second fee');
 });
 
 test('a keyset past its not_after, or a catalog with nothing sellable, keeps chat off the listing and the board', async t => {
