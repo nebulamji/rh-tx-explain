@@ -109,7 +109,7 @@ import {computeSeat, seatFor, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
 import {holderProof} from './holder-proof.mjs';
-import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
+import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText, ordersOf} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {partnerStanding, PARTNER_STANDING_TOOL} from './partner-tokens.mjs';
@@ -3564,7 +3564,9 @@ async function routeRequest(req, env, ctx) {
         if (url.pathname === '/v1/services' && req.method === 'GET') return json(await listServices(env.QDB, {cat: url.searchParams.get('cat'), origin: url.origin}));
         if (url.pathname === '/v1/services' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishService(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig}); return json(r, r.status); }
         if (url.pathname === '/v1/services/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = listingText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
-        const sm = url.pathname.match(/^\/v1\/services\/([a-z0-9][a-z0-9-]{2,39})(\/pull|\/pass)?$/);
+        const sm = url.pathname.match(/^\/v1\/services\/([a-z0-9][a-z0-9-]{2,39})(\/pull|\/pass|\/orders)?$/);
+        if (sm && sm[2] === '/orders' && req.method === 'GET') { const r = await ordersOf(env.QDB, sm[1]);
+          return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
         if (sm && sm[2] === '/pass' && req.method === 'GET') { const r = await passOf(env.QDB, sm[1], url.searchParams.get('server'));
           return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
         if (sm && !sm[2] && req.method === 'GET') { const info = await serviceInfo(env.QDB, sm[1], {origin: url.origin}); if (!info) return json({error: 'No service with that id.'}, 404);
@@ -3582,12 +3584,12 @@ async function routeRequest(req, env, ctx) {
         let control; try { control = await controlOfCat(info.cat, rpc); } catch (e) { return json({error: e.message, paid: false}, 503); }
         let r;
         try {
-          r = await buyService({db: env.QDB, id: sm[1], server: url.searchParams.get('server'), control,
+          r = await buyService({db: env.QDB, id: sm[1], server: url.searchParams.get('server'), order: url.searchParams.get('order'), control,
             charge: async ({micro, payTo, description}) => { try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}); }
               catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
         } catch { return json({error: 'Cat services could not answer right now. Nothing was charged; try again.', paid: false}, 503); }
         if (r.response) return r.response;
-        if (r.status !== 200) return json({error: r.error, paid: r.status === 500, ...(r.tx ? {tx: r.tx} : {}), ...(r.payer ? {payer: r.payer} : {})}, r.status);
+        if (r.status !== 200) return json({error: r.error, paid: r.status === 500 || (r.status === 409 && !!r.tx), ...(r.tx ? {tx: r.tx} : {}), ...(r.payer ? {payer: r.payer} : {})}, r.status);
         return new Response(JSON.stringify(r.body), {headers: {...H402, 'x-payment-response': b64(r.charged.st), 'payment-response': b64(r.charged.st)}});
       } }
     if (url.pathname === '/x402/intel' && req.method === 'GET') { count(env, ctx, 'x402-intel');

@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, ordersOf} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -100,4 +100,68 @@ test('the MCP tool: list, info, buy link, pass and the text to sign; it moves no
   const sell = await catServices({action: 'sell', ...base, id: 'calls-bot-589b'}, {db, controlOf, origin});
   assert.match(sell.message, /^New Jazz City: list a service from my JazzCat/); assert.equal(sell.signWith, holderA.address.toLowerCase());
   assert.match((await catServices({action: 'sell', ...base, invite: INVITE.replace('2048', '8')}, {db, controlOf, origin})).error, /Administrator/);
+});
+
+// Tasks (box-catpage 12-08, the My Cat page): a name, a price in USDG and a description, signed; each payment is one order.
+const task = {id: 'logo-589', cat: 589, kind: 'task', title: 'A logo by JazzCat #589', about: 'One square logo for your project, delivered within a day.', price: '2.5'};
+
+test('tasks: no invite, a price per order and a description, all in the signed text; a bot stays a bot', async t => {
+  const {db} = fresh(t);
+  const p = parseListing(task);
+  assert.equal(p.service.kind, 'task'); assert.equal(p.service.invite, ''); assert.equal(p.service.micro, 2_500_000);
+  const text = listingMessage(p.service, {holder: holderA.address, epoch: FP1, at: NOW});
+  assert.match(text, /Price: \$2\.50 per order, in USDG on Robinhood Chain/); assert.match(text, /About: One square logo/);
+  assert.match(text, new RegExp('Paid to: ' + payeeOf(589))); assert.match(text, /I deliver each paid order myself/); assert.doesNotMatch(text, /Invite|Discord/);
+  assert.equal(parseListing({...task, about: ''}).status, 400, 'a task says what a buyer gets');
+  assert.equal(parseListing({...task, price: '0'}).status, 400); assert.equal(parseListing({...task, price: '1001'}).status, 400);
+  assert.equal(parseListing({...task, kind: 'nft'}).status, 400);
+  assert.equal(parseListing({...base, kind: 'discord-bot'}).service.kind, 'discord-bot'); assert.equal(parseListing(base).service.kind, 'discord-bot', 'no kind: a bot, as before');
+  const r = await publishService(db, await signed(task, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  assert.equal(r.status, 200, JSON.stringify(r)); assert.equal(r.service.kind, 'task'); assert.equal(r.service.per, 'order'); assert.equal(r.service.buyable, true);
+  assert.equal(r.service.invite, undefined); assert.equal(r.service.ordersPaid, 0);
+  const asBot = await publishService(db, await signed({...base, id: 'logo-589'}, holderA, FP1, NOW + 5), {control: ctlA, signedBy: sig, now: NOW + 5});
+  assert.equal(asBot.status, 409, 'a task never turns into a bot under the same id');
+  await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  const asTask = await publishService(db, await signed({...task, id: 'calls-bot-589'}, holderA, FP1, NOW + 6), {control: ctlA, signedBy: sig, now: NOW + 6});
+  assert.equal(asTask.status, 409, 'nor a bot into a task (its servers keep the passes they paid for)');
+  const list = await listServices(db, {now: NOW + 7});
+  assert.deepEqual(list.services.map(s => s.kind).sort(), ['discord-bot', 'task']); assert.match(list.how, /task/);
+  assert.equal((await passOf(db, 'logo-589', SERVER, {now: NOW})).status, 400, 'a task has no server passes');
+});
+
+test('tasks: each settled payment is one order under the buyer\'s reference, once; a sale stops new orders', async t => {
+  const {db} = fresh(t);
+  await publishService(db, await signed(task, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  let calls = 0; const charge = tx => async x => { calls++; assert.equal(x.micro, 2_500_000); assert.equal(x.payTo, payeeOf(589)); assert.match(x.description, /one order/); return settledBy(tx); };
+  assert.equal((await buyService({db, id: 'logo-589', order: 'Bad Ref!', control: ctlA, charge: charge('0x01'), now: NOW})).status, 400);
+  assert.equal((await buyService({db, id: 'logo-589', control: ctlA, charge: charge('0x01'), now: NOW})).status, 400, 'no reference: refused');
+  assert.equal(calls, 0, 'refused before any charge');
+  const o1 = await buyService({db, id: 'logo-589', order: 'acme-logo-1', control: ctlA, charge: charge('0x' + '01'.repeat(32)), now: NOW + 10});
+  assert.equal(o1.status, 200, JSON.stringify(o1)); assert.equal(o1.body.order, 'acme-logo-1'); assert.equal(o1.body.receipt.price, 2.5); assert.match(o1.body.next, /holder delivers/);
+  const replay = await buyService({db, id: 'logo-589', order: 'another-ref', control: ctlA, charge: charge('0x' + '01'.repeat(32)), now: NOW + 20});
+  assert.equal(replay.status, 200); assert.equal(replay.body.order, 'acme-logo-1', 'a payment already recorded keeps its first order');
+  await buyService({db, id: 'logo-589', order: 'acme-logo-2', control: ctlA, charge: charge('0x' + '02'.repeat(32)), now: NOW + 30});
+  const ords = await ordersOf(db, 'logo-589');
+  assert.equal(ords.status, 200); assert.equal(ords.count, 2); assert.deepEqual(ords.orders.map(o => o.order), ['acme-logo-2', 'acme-logo-1']);
+  assert.equal((await serviceInfo(db, 'logo-589', {now: NOW + 40})).ordersPaid, 2);
+  assert.equal((await ordersOf(db, 'nope-1')).status, 404);
+  await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
+  assert.equal((await ordersOf(db, 'calls-bot-589')).status, 400, 'a bot answers with passes, not orders');
+  await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy('0x' + '03'.repeat(32)), now: NOW + 50});
+  const cross = await buyService({db, id: 'logo-589', order: 'acme-logo-3', control: ctlA, charge: async () => settledBy('0x' + '03'.repeat(32)), now: NOW + 60});
+  assert.equal(cross.status, 409, 'a payment recorded for another service never becomes an order'); assert.equal((await ordersOf(db, 'logo-589')).count, 2);
+  let charged = false;
+  const sold = await buyService({db, id: 'logo-589', order: 'acme-logo-4', control: ctlB, charge: async () => { charged = true; return settledBy('0x09'); }, now: NOW + 70});
+  assert.equal(sold.status, 409); assert.equal(charged, false, 'never charged after the Cat changed hands');
+  assert.equal((await serviceInfo(db, 'logo-589', {control: ctlB})).buyable, false);
+});
+
+test('the MCP tool sells and links tasks: the text to sign, the buy link with the order reference', async t => {
+  const {db} = fresh(t), origin = 'https://example.test', controlOf = async () => ctlA;
+  await publishService(db, await signed(task, holderA, FP1, Math.floor(Date.now() / 1000)), {control: ctlA, signedBy: sig});
+  assert.deepEqual(CAT_SERVICES_TOOL.inputSchema.properties.kind.enum, ['discord-bot', 'task']);
+  assert.equal((await catServices({action: 'buy', service: 'logo-589', order: 'acme-1'}, {db, controlOf, origin})).buy, `${origin}/x402/service/logo-589?order=acme-1`);
+  assert.match((await catServices({action: 'buy', service: 'logo-589'}, {db, controlOf, origin})).error, /order/);
+  const sell = await catServices({action: 'sell', ...task, id: 'logo-589b'}, {db, controlOf, origin});
+  assert.match(sell.message, /per order/); assert.equal(sell.signWith, holderA.address.toLowerCase());
 });
