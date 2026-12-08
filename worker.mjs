@@ -109,7 +109,7 @@ import {computeSeat, seatFor, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
 import {holderProof} from './holder-proof.mjs';
-import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
+import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText, rememberedControl} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {partnerStanding, PARTNER_STANDING_TOOL} from './partner-tokens.mjs';
@@ -3561,7 +3561,7 @@ async function routeRequest(req, env, ctx) {
       const rpc = calls => rpcBatch(calls, OFFICIAL), sig = (account, message, signature) => signedBy('rh', account, message, signature);
       const controlOf = async cat => Number.isInteger(Number(cat)) && Number(cat) >= 1 && Number(cat) <= 5678 ? controlOfCat(Number(cat), rpc).catch(() => null) : null;
       try {
-        if (url.pathname === '/v1/services' && req.method === 'GET') return json(await listServices(env.QDB, {cat: url.searchParams.get('cat'), origin: url.origin}));
+        if (url.pathname === '/v1/services' && req.method === 'GET') return json(await listServices(env.QDB, {cat: url.searchParams.get('cat'), origin: url.origin, controlOf: rememberedControl(controlOf)}));
         if (url.pathname === '/v1/services' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishService(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig}); return json(r, r.status); }
         if (url.pathname === '/v1/services/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = listingText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
         const sm = url.pathname.match(/^\/v1\/services\/([a-z0-9][a-z0-9-]{2,39})(\/pull|\/pass)?$/);

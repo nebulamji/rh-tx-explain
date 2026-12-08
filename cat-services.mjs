@@ -8,8 +8,12 @@
 // A task (box-catpage 12-08, the My Cat page): a holder lists work their Cat does per order, with a name, a price in USDG and a
 // short description, all in the text they sign, and no bot. It shows on /v1/services and the board. Orders for tasks are not
 // open in this version: a buy is refused before any charge (follow-up branch box/my-cat-task-orders). A task is stored with no
-// invite and no period, so the listing table needs no new column.
+// invite and no period, so the listing table needs no new column. Its stored control fingerprint carries a "task:" prefix
+// that never equals a holder's fingerprint, so a worker from before tasks (a rollback) refuses to sell one, before any charge.
+// To agents, a task's holder-written words pass through scrubUntrusted (hidden characters out; text that reads like an
+// order is withheld).
 import {payeeOf, parseUsd} from './cat-intel.mjs';
+import {scrubUntrusted} from './checkup.mjs';
 
 export const SERVICES_SQL = [
   `CREATE TABLE IF NOT EXISTS njc_cat_services(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, invite TEXT NOT NULL,
@@ -24,6 +28,8 @@ const ID = /^[a-z0-9][a-z0-9-]{2,39}$/, SERVER = /^\d{17,20}$/, ADMINISTRATOR = 
 export const TASK_ORDERS_CLOSED = 'Orders for this service are not open yet: it shows what the Cat\'s holder offers. Nothing was charged.';
 export const KINDS = Object.freeze(['discord-bot', 'task']);
 const kindOf = row => row.invite ? 'discord-bot' : 'task';
+const TASK_FP = 'task:';
+const fpOf = row => String(row.fingerprint ?? '').toLowerCase().replace(/^task:/, '');   // the holder's fingerprint, either kind
 const low = s => String(s ?? '').toLowerCase();
 const plain = (s, min, max) => { const t = String(s ?? '').trim(); return t.length >= min && t.length <= max && !/[\u0000-\u001f\u007f<>]/.test(t) ? t : null; };
 // The exact amount, never rounded: at least two decimals, up to the six USDG has ($5.00, $2.50, $0.014).
@@ -73,7 +79,7 @@ export function parseListing(q = {}) {
 /// The text the Cat's holder signs (personal_sign) to list or change a service, bound to the Cat's control fingerprint.
 export function listingMessage(s, {holder, epoch, at}) {
   if (s.kind === 'task') return ['New Jazz City: list a service from my JazzCat', `Service: ${s.id}`, `Cat: #${s.cat}`, `Title: ${s.title}`, `About: ${s.about}`,
-    `Price: ${usd(s.micro)} per order, in USDG on Robinhood Chain`, `Paid to: ${payeeOf(s.cat)} (90% to the Cat's own wallet, 10% to JazzFeeFlow, which burns $JAZZ)`,
+    `Price: ${usd(s.micro)} per order, in USDG on Robinhood Chain (USDG ${USDG}; fake USDG tokens exist)`, `Paid to: ${payeeOf(s.cat)} (90% to the Cat's own wallet, 10% to JazzFeeFlow, the $JAZZ burn auction)`,
     'I deliver each paid order myself; the City records the payment only.', 'Buyable only while I hold this Cat.',
     `Ownership epoch: ${epoch}`, `Holder: ${low(holder)}`, `At: ${at}`].join('\n');
   return ['New Jazz City: list a service from my JazzCat', `Service: ${s.id}`, `Cat: #${s.cat}`, `Title: ${s.title}`, `Invite: ${s.invite}`,
@@ -109,7 +115,7 @@ export async function publishService(db, body = {}, {control, signedBy, now = Ma
     period_days=excluded.period_days, trial_days=excluded.trial_days, holder=excluded.holder, fingerprint=excluded.fingerprint, signature=excluded.signature,
     signed_at=excluded.signed_at, pulled=0, updated=excluded.updated WHERE njc_cat_services.cat = excluded.cat AND excluded.signed_at > njc_cat_services.signed_at
     AND (njc_cat_services.invite = '') = (excluded.invite = '')`)
-    .bind(s.id, s.cat, s.title, s.about, s.invite, s.micro, s.periodDays, s.trialDays, low(control.root), low(control.fingerprint), String(body.signature), at, now).run();
+    .bind(s.id, s.cat, s.title, s.about, s.invite, s.micro, s.periodDays, s.trialDays, low(control.root), (s.kind === 'task' ? TASK_FP : '') + low(control.fingerprint), String(body.signature), at, now).run();
   if (Number(w?.meta?.changes) !== 1) return {status: 409, error: 'A newer change to this service, or another Cat\'s service with this id, is already signed. Sign again.'};
   return {status: 200, service: await serviceInfo(db, s.id, {control, now})};
 }
@@ -130,7 +136,7 @@ export async function pullService(db, id, body = {}, {control, signedBy, now = M
 }
 
 function shape(row, {control = null, active = 0, origin = 'https://njc-tx-explain.departmentofjazz.workers.dev'} = {}) {
-  const pulled = !!Number(row.pulled), lapsed = control ? low(control.fingerprint) !== low(row.fingerprint) : null;
+  const pulled = !!Number(row.pulled), lapsed = control ? low(control.fingerprint) !== fpOf(row) : null;
   if (kindOf(row) === 'task') return {id: row.id, cat: Number(row.cat), kind: 'task', title: row.title, about: row.about,
     price: Number(row.micro) / 1e6, per: 'order', currency: 'USDG on Robinhood Chain', ...ASSET, payee: payeeOf(Number(row.cat)), split: {catWallet: '90%', jazzFeeFlow: '10% (burns $JAZZ)'},
     ...(control ? {listed: !pulled && !lapsed, ...(pulled ? {why: 'Its holder pulled it.'} : lapsed ? {why: 'The Cat changed hands; its new holder lists it again.'} : {})} : {pulled}),
@@ -156,12 +162,33 @@ export async function serviceInfo(db, id, {control = null, now = Math.floor(Date
 }
 
 /// The services not pulled, newest change first. Whether each is still buyable is checked when it is bought.
-export async function listServices(db, {cat = null, now = Math.floor(Date.now() / 1000), origin} = {}) {
+/// A Cat's holder for the public list, remembered for a minute per isolate (the board polls every 30 s); an unread one is
+/// never remembered. A sale shows on the list within that minute; nothing is sold from it (orders for tasks are closed).
+const CONTROL_MEMO = new Map(), CONTROL_MS = 60_000;
+export const rememberedControl = (read, {now = Date.now} = {}) => async cat => {
+  const hit = CONTROL_MEMO.get(cat); if (hit && now() - hit.at < CONTROL_MS) return hit.control;
+  const control = await read(cat).catch(() => null);
+  if (control?.fingerprint) { if (CONTROL_MEMO.size > 2000) CONTROL_MEMO.clear(); CONTROL_MEMO.set(cat, {at: now(), control}); }
+  return control;
+};
+export const _controlMemoReset = () => CONTROL_MEMO.clear();
+/// With controlOf, a task whose Cat changed hands since it was signed is left out (it waits for the new holder), and one
+/// whose holder could not be read says listed: null. Control is read once per Cat per call.
+export async function listServices(db, {cat = null, now = Math.floor(Date.now() / 1000), origin, controlOf = null} = {}) {
   await ensureTables(db);
   const rows = (await db.prepare('SELECT * FROM njc_cat_services WHERE pulled=0' + (cat ? ' AND cat=?' : '') + ' ORDER BY updated DESC LIMIT 100')
     .bind(...(cat ? [Number(cat)] : [])).all()).results ?? [];
-  const services = [];
-  for (const row of rows) { const s = shape(row, {active: await countFor(db, row, now), origin}); delete s.pulled; services.push(s); }
+  const services = [], controls = new Map();
+  const controlFor = c => { if (!controls.has(c)) controls.set(c, Promise.resolve(controlOf ? controlOf(c) : null).catch(() => null)); return controls.get(c); };
+  for (const row of rows) {
+    if (kindOf(row) === 'task' && controlOf) {
+      const control = await controlFor(Number(row.cat));
+      if (control?.fingerprint && low(control.fingerprint) !== fpOf(row)) continue;
+      const s = shape(row, {control: control?.fingerprint ? control : null, origin}); if (!control?.fingerprint) { delete s.pulled; s.listed = null; s.why = 'Its holder could not be read just now.'; }
+      services.push(s); continue;
+    }
+    const s = shape(row, {active: await countFor(db, row, now), origin}); delete s.pulled; services.push(s);
+  }
   return {schema: 'njc-cat-services/v1', services, count: services.length,
     how: 'A Discord bot: pay at buy (x402, USDG on Robinhood Chain) with your Discord server id; each payment adds one period to that server\'s pass, paid to the Cat (90% to its wallet, 10% burns $JAZZ). A task shows what a Cat\'s holder offers per order; orders for tasks are not open yet.'};
 }
@@ -230,16 +257,20 @@ export const CAT_SERVICES_TOOL = {name: 'cat_services', title: 'Cat services: bu
   annotations: {title: 'Cat services', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true}};
 
 /// The MCP tool. Reads and links only; payments go through /x402/service, listings through a signed POST.
+// A task's holder-written words, as an agent reads them.
+const forAgents = s => { if (s.kind !== 'task') return s; const t = scrubUntrusted(s.title, 80), b = scrubUntrusted(s.about, 280);
+  return {...s, title: t.text, about: b.text, ...(t.withheld || b.withheld ? {withheld: true} : {})}; };
 export async function catServices(a = {}, {db, controlOf, origin}) {
   if (!db) return {error: 'Cat services are not available right now. Try again in a moment.'};
   const action = a.action || (a.service ? 'info' : 'list');
-  if (action === 'list') return listServices(db, {cat: a.cat, origin});
+  if (action === 'list') { const l = await listServices(db, {cat: a.cat, origin, controlOf}); return {...l, services: l.services.map(forAgents)}; }
   if (action === 'sell') { const r = listingText(a, {control: await controlOf(Number(a.cat)).catch(() => null), origin}); return r.error ? {error: r.error} : r; }
   const svc = await serviceInfo(db, String(a.service ?? ''), {origin});
   if (!svc) return {error: 'No service with that id. action "list" shows them.'};
+  if (svc.kind === 'task' && action === 'info') return forAgents(svc.pulled ? svc : (await serviceInfo(db, svc.id, {control: await controlOf(svc.cat).catch(() => null), origin})) ?? svc);
   if (action === 'info') return {...svc, ...(svc.pulled ? {} : {buyable: (await serviceInfo(db, svc.id, {control: await controlOf(svc.cat).catch(() => null), origin}))?.buyable ?? null})};
   if (action === 'pass') { const r = await passOf(db, svc.id, a.server); return r.error ? {error: r.error} : r; }
-  if (action === 'buy' && svc.kind === 'task') return {error: TASK_ORDERS_CLOSED, service: svc.id, terms: {title: svc.title, about: svc.about, price: svc.price}};
+  if (action === 'buy' && svc.kind === 'task') return {error: TASK_ORDERS_CLOSED, service: svc.id};
   if (action === 'buy') {
     if (!SERVER.test(String(a.server ?? ''))) return {error: 'server is the Discord server id (17 to 20 digits) the pass is for.'};
     return {service: svc.id, server: String(a.server), price: svc.price, periodDays: svc.periodDays, buy: `${origin}/x402/service/${svc.id}?server=${a.server}`,
