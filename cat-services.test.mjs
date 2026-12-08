@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, ordersOf, ordersMessage, usd} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, ordersOf, ordersMessage, orderOf, usd} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -129,49 +129,54 @@ test('tasks: no invite, a price per order and a description, all in the signed t
   assert.equal((await passOf(db, 'logo-589', SERVER, {now: NOW})).status, 400, 'a task has no server passes');
 });
 
-test('tasks: each payment is one order for the revision the buyer read, once; a stale revision or a sale is never charged', async t => {
+test('tasks: each payment is one order for the revision the buyer read, once, with the terms it bought; a stale revision or a sale is never charged', async t => {
   const {db} = fresh(t);
   await publishService(db, await signed(task, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
   const info = await serviceInfo(db, 'logo-589', {control: ctlA, now: NOW});
-  assert.equal(info.rev, NOW); assert.equal(info.buy, `https://njc-tx-explain.departmentofjazz.workers.dev/x402/service/logo-589?order=<your order reference>&rev=${NOW}`);
+  assert.equal(info.rev, NOW); assert.equal(info.buy, `https://njc-tx-explain.departmentofjazz.workers.dev/x402/service/logo-589?rev=${NOW}`, 'nothing the buyer writes goes into the payment link');
   assert.equal(info.asset, '0x5fc5360d0400a0fd4f2af552add042d716f1d168'); assert.match(info.assetNote, /Fake USDG tokens exist/);
-  let calls = 0; const charge = tx => async x => { calls++; assert.equal(x.micro, 2_500_000); assert.equal(x.payTo, payeeOf(589)); assert.match(x.description, /revision \d+\): one order \([a-z0-9-]+\) at \$2\.50/); return settledBy(tx); };
-  const buy = (order, tx, now, rev = NOW, control = ctlA) => buyService({db, id: 'logo-589', order, rev, control, charge: charge(tx), now});
-  assert.equal((await buy('Bad Ref!', '0x01', NOW)).status, 400);
-  assert.equal((await buyService({db, id: 'logo-589', rev: NOW, control: ctlA, charge: charge('0x01'), now: NOW})).status, 400, 'no reference: refused');
-  assert.equal((await buy('acme-1', '0x01', NOW, null)).status, 409, 'no revision: refused');
+  let calls = 0; const charge = tx => async x => { calls++; assert.equal(x.micro, 2_500_000); assert.equal(x.payTo, payeeOf(589)); assert.equal(x.description, `"A logo by JazzCat #589", a service of JazzCat #589 (revision ${info.rev}): one order at $2.50. Paid to the Cat's payee: 90% to its wallet, 10% burns $JAZZ.`); return settledBy(tx); };
+  const T1 = '0x' + '01'.repeat(32), T2 = '0x' + '02'.repeat(32), T3 = '0x' + '03'.repeat(32);
+  const buy = (tx, now, rev = NOW, control = ctlA, ch = charge(tx)) => buyService({db, id: 'logo-589', rev, control, charge: ch, now});
+  assert.equal((await buy(T1, NOW, null)).status, 409, 'no revision: refused'); assert.equal((await buy(T1, NOW, NOW - 1)).status, 409);
   assert.equal(calls, 0, 'refused before any charge');
-  const o1 = await buy('acme-logo-1', '0x' + '01'.repeat(32), NOW + 10);
-  assert.equal(o1.status, 200, JSON.stringify(o1)); assert.equal(o1.body.order, 'acme-logo-1'); assert.equal(o1.body.rev, NOW); assert.equal(o1.body.receipt.price, 2.5);
-  assert.equal(o1.body.receipt.asset, '0x5fc5360d0400a0fd4f2af552add042d716f1d168'); assert.match(o1.body.next, /holder delivers/);
-  const replay = await buy('another-ref', '0x' + '01'.repeat(32), NOW + 20);
-  assert.equal(replay.status, 200); assert.equal(replay.body.order, 'acme-logo-1', 'a payment already recorded keeps its first order');
-  // the holder changes the description: a buyer holding the old revision is refused before paying
+  const o1 = await buy(T1, NOW + 10);
+  assert.equal(o1.status, 200, JSON.stringify(o1)); assert.equal(o1.body.order.tx, T1); assert.equal(o1.body.order.revision, NOW); assert.deepEqual(o1.body.order.terms, {title: task.title, about: task.about});
+  assert.equal(o1.body.receipt.asset, '0x5fc5360d0400a0fd4f2af552add042d716f1d168'); assert.match(o1.body.next, /Look it up any time at \/v1\/services\/logo-589\/orders\/0x01/);
+  const replay = await buy(T1, NOW + 20);
+  assert.equal(replay.status, 200); assert.equal(replay.body.order.at, o1.body.order.at, 'a payment already recorded is the same order, never a second one');
+  // the holder changes the description: a buyer holding the old revision is refused before paying; the old order keeps its terms
   await publishService(db, await signed({...task, about: 'Two logos, delivered within a week.'}, holderA, FP1, NOW + 25), {control: ctlA, signedBy: sig, now: NOW + 25});
-  const stale = await buy('acme-logo-2', '0x' + '02'.repeat(32), NOW + 30);
+  const stale = await buy(T2, NOW + 30);
   assert.equal(stale.status, 409); assert.match(stale.error, /changed since you read it/); assert.equal(calls, 2, 'the stale buy was never charged');
-  assert.equal((await buy('acme-logo-2', '0x' + '02'.repeat(32), NOW + 31, NOW + 25)).status, 200, 'the new revision buys');
-  // the count is public; the orders are the holder's, read with a signature
+  const o2 = await buy(T2, NOW + 31, NOW + 25, ctlA, async () => settledBy(T2));
+  assert.equal(o2.status, 200); assert.equal(o2.body.order.terms.about, 'Two logos, delivered within a week.');
+  // a buyer who lost the answer finds the order by its transaction
+  const look = await orderOf(db, 'logo-589', T1.toUpperCase().replace('0X', '0x'));
+  assert.equal(look.status, 200); assert.equal(look.order.terms.about, task.about, 'each order keeps the terms it bought'); assert.equal(look.order.payer, undefined, 'the lookup names no payer');
+  assert.equal((await orderOf(db, 'calls-bot-589', T1)).status, 404); assert.equal((await orderOf(db, 'logo-589', '0x12')).status, 400);
+  // the count is public; the list is the holder's, read with a signature
   assert.equal((await serviceInfo(db, 'logo-589', {now: NOW + 40})).ordersPaid, 2);
   const ask = await ordersOf(db, 'logo-589', {}, {control: ctlA, signedBy: sig, now: NOW + 40});
   assert.equal(ask.status, 200); assert.equal(ask.count, 2); assert.equal(ask.orders, undefined, 'no orders without the holder\'s signature');
   assert.equal(ask.signWith, holderA.address.toLowerCase()); assert.match(ask.sign, /^New Jazz City: read my JazzCat's orders/);
   const readAs = async (acct, epoch, control, at, extra = {}) => ordersOf(db, 'logo-589', {at, signature: await acct.signMessage(ordersMessage({id: 'logo-589', cat: 589}, {holder: acct.address, epoch, at})), ...extra}, {control, signedBy: sig, now: at});
   const mine = await readAs(holderA, FP1, ctlA, NOW + 41);
-  assert.equal(mine.status, 200); assert.deepEqual(mine.orders.map(o => [o.order, o.revision]), [['acme-logo-2', NOW + 25], ['acme-logo-1', NOW]]);
+  assert.equal(mine.status, 200); assert.deepEqual(mine.orders.map(o => [o.tx, o.revision, o.terms.about]), [[T2, NOW + 25, 'Two logos, delivered within a week.'], [T1, NOW, task.about]]);
+  assert.equal(mine.orders[0].payer, '0x' + 'ab'.repeat(20)); assert.equal(mine.orders[0].asset, '0x5fc5360d0400a0fd4f2af552add042d716f1d168');
   assert.equal((await readAs(holderB, FP1, ctlA, NOW + 41)).status, 401, 'only the Cat\'s current holder reads them');
   assert.equal((await ordersOf(db, 'logo-589', {at: NOW - 2000, signature: '0x00'}, {control: ctlA, signedBy: sig, now: NOW + 41})).status, 400, 'an old signature is refused');
   assert.equal((await ordersOf(db, 'nope-1', {}, {control: ctlA, signedBy: sig})).status, 404);
   await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
   assert.equal((await ordersOf(db, 'calls-bot-589', {}, {control: ctlA, signedBy: sig})).status, 400, 'a bot answers with passes, not orders');
-  // one payment never counts twice across kinds
-  await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy('0x' + '03'.repeat(32)), now: NOW + 50});
-  assert.equal((await buy('acme-logo-3', '0x' + '03'.repeat(32), NOW + 60, NOW + 25)).status, 409, 'a bot payment never becomes an order');
-  const asPass = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy('0x' + '01'.repeat(32)), now: NOW + 61});
+  // one payment is one order or one pass, never both, in either order
+  await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy(T3), now: NOW + 50});
+  assert.equal((await buy(T3, NOW + 60, NOW + 25, ctlA, async () => settledBy(T3))).status, 409, 'a bot payment never becomes an order');
+  const asPass = await buyService({db, id: 'calls-bot-589', server: SERVER, control: ctlA, charge: async () => settledBy(T1), now: NOW + 61});
   assert.equal(asPass.status, 409, 'an order\'s payment never buys server time'); assert.equal((await serviceInfo(db, 'logo-589')).ordersPaid, 2);
-  // a sale: no new orders, and the new holder never reads the old holder's buyers
+  // a sale: no new orders, and the new holder never reads the old holder's orders
   let charged = false;
-  const sold = await buyService({db, id: 'logo-589', order: 'acme-logo-4', rev: NOW + 25, control: ctlB, charge: async () => { charged = true; return settledBy('0x09'); }, now: NOW + 70});
+  const sold = await buyService({db, id: 'logo-589', rev: NOW + 25, control: ctlB, charge: async () => { charged = true; return settledBy('0x' + '09'.repeat(32)); }, now: NOW + 70});
   assert.equal(sold.status, 409); assert.equal(charged, false, 'never charged after the Cat changed hands');
   assert.equal((await serviceInfo(db, 'logo-589', {control: ctlB})).buyable, false);
   const theirs = await readAs(holderB, FP2, ctlB, NOW + 71);
@@ -181,12 +186,12 @@ test('tasks: each payment is one order for the revision the buyer read, once; a 
 test('tasks: the holder\'s pages of orders, newest first, 50 a page', async t => {
   const {db} = fresh(t);
   await publishService(db, await signed(task, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
-  for (let i = 0; i < 53; i++) await buyService({db, id: 'logo-589', order: 'o-' + String(i).padStart(3, '0'), rev: NOW, control: ctlA, charge: async () => settledBy('0x' + (i + 1).toString(16).padStart(64, '0')), now: NOW + 100 + Math.floor(i / 2)});
+  for (let i = 0; i < 53; i++) await buyService({db, id: 'logo-589', rev: NOW, control: ctlA, charge: async () => settledBy('0x' + (i + 1).toString(16).padStart(64, '0')), now: NOW + 100 + Math.floor(i / 2)});
   const at = NOW + 200, sigOf = async () => holderA.signMessage(ordersMessage({id: 'logo-589', cat: 589}, {holder: holderA.address, epoch: FP1, at}));
   const p1 = await ordersOf(db, 'logo-589', {at, signature: await sigOf()}, {control: ctlA, signedBy: sig, now: at});
-  assert.equal(p1.orders.length, 50); assert.equal(p1.count, 53); assert.ok(p1.before); assert.equal(p1.orders[0].order, 'o-052');
+  assert.equal(p1.orders.length, 50); assert.equal(p1.count, 53); assert.ok(p1.before); assert.equal(p1.orders[0].tx, '0x' + (53).toString(16).padStart(64, '0'));
   const p2 = await ordersOf(db, 'logo-589', {at, signature: await sigOf(), before: p1.before}, {control: ctlA, signedBy: sig, now: at});
-  assert.deepEqual(p2.orders.map(o => o.order), ['o-002', 'o-001', 'o-000']); assert.equal(p2.before, undefined);
+  assert.deepEqual(p2.orders.map(o => Number(BigInt(o.tx))), [3, 2, 1]); assert.equal(p2.before, undefined);
   assert.equal(new Set([...p1.orders, ...p2.orders].map(o => o.tx)).size, 53, 'every order once across pages, ties on time included');
 });
 
@@ -205,13 +210,17 @@ test('the signed price is the exact price charged; a bot never becomes a task, e
   assert.equal(raced.status, 409); assert.deepEqual(raw.prepare('SELECT invite, signed_at FROM njc_cat_services WHERE id=?').get('calls-bot-589'), before);
 });
 
-test('the MCP tool sells and links tasks: the text to sign, the buy link with the order reference', async t => {
+test('the MCP tool sells and links tasks: the text to sign; the buy link only for the revision the buyer read', async t => {
   const {db} = fresh(t), origin = 'https://example.test', controlOf = async () => ctlA;
   await publishService(db, await signed(task, holderA, FP1, Math.floor(Date.now() / 1000)), {control: ctlA, signedBy: sig});
-  assert.deepEqual(CAT_SERVICES_TOOL.inputSchema.properties.kind.enum, ['discord-bot', 'task']);
-  const link = await catServices({action: 'buy', service: 'logo-589', order: 'acme-1'}, {db, controlOf, origin});
-  assert.match(link.buy, new RegExp('^' + origin.replace(/\./g, '\\.') + '/x402/service/logo-589\\?order=acme-1&rev=\\d+$'), 'the buy link names the revision');
-  assert.match((await catServices({action: 'buy', service: 'logo-589'}, {db, controlOf, origin})).error, /order/);
+  assert.deepEqual(CAT_SERVICES_TOOL.inputSchema.properties.kind.enum, ['discord-bot', 'task']); assert.equal(CAT_SERVICES_TOOL.inputSchema.properties.order, undefined);
+  const info = await catServices({action: 'info', service: 'logo-589'}, {db, controlOf, origin});
+  const link = await catServices({action: 'buy', service: 'logo-589', rev: info.rev}, {db, controlOf, origin});
+  assert.equal(link.buy, `${origin}/x402/service/logo-589?rev=${info.rev}`); assert.deepEqual(link.terms, {title: task.title, about: task.about});
+  const none = await catServices({action: 'buy', service: 'logo-589'}, {db, controlOf, origin});
+  assert.match(none.error, /rev is the listing revision/); assert.equal(none.buy, undefined);
+  const old = await catServices({action: 'buy', service: 'logo-589', rev: info.rev - 5}, {db, controlOf, origin});
+  assert.match(old.error, /changed since you read it/); assert.equal(old.buy, undefined, 'a changed listing gets no payment link');
   const sell = await catServices({action: 'sell', ...task, id: 'logo-589b'}, {db, controlOf, origin});
   assert.match(sell.message, /per order/); assert.equal(sell.signWith, holderA.address.toLowerCase());
 });
