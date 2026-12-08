@@ -3565,7 +3565,9 @@ async function routeRequest(req, env, ctx) {
         if (url.pathname === '/v1/services' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await publishService(env.QDB, b, {control: await controlOf(b?.cat), signedBy: sig}); return json(r, r.status); }
         if (url.pathname === '/v1/services/publish' && req.method === 'GET') { const q = Object.fromEntries(url.searchParams); const r = listingText(q, {control: await controlOf(q.cat), origin: url.origin}); return json(r, r.status); }
         const sm = url.pathname.match(/^\/v1\/services\/([a-z0-9][a-z0-9-]{2,39})(\/pull|\/pass|\/orders)?$/);
-        if (sm && sm[2] === '/orders' && req.method === 'GET') { const r = await ordersOf(env.QDB, sm[1]);
+        // A task's orders: GET answers the public count and the text to sign; the holder's signed POST reads their own orders.
+        if (sm && sm[2] === '/orders' && (req.method === 'GET' || req.method === 'POST')) { const info = await serviceInfo(env.QDB, sm[1]); if (!info) return json({error: 'No service with that id.'}, 404);
+          const b = req.method === 'POST' ? await req.json().catch(() => ({})) : {}; const r = await ordersOf(env.QDB, sm[1], {at: b.at, signature: b.signature ?? null, before: b.before}, {control: await controlOf(info.cat), signedBy: sig});
           return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
         if (sm && sm[2] === '/pass' && req.method === 'GET') { const r = await passOf(env.QDB, sm[1], url.searchParams.get('server'));
           return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
@@ -3584,7 +3586,7 @@ async function routeRequest(req, env, ctx) {
         let control; try { control = await controlOfCat(info.cat, rpc); } catch (e) { return json({error: e.message, paid: false}, 503); }
         let r;
         try {
-          r = await buyService({db: env.QDB, id: sm[1], server: url.searchParams.get('server'), order: url.searchParams.get('order'), control,
+          r = await buyService({db: env.QDB, id: sm[1], server: url.searchParams.get('server'), order: url.searchParams.get('order'), rev: url.searchParams.get('rev'), control,
             charge: async ({micro, payTo, description}) => { try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}); }
               catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
         } catch { return json({error: 'Cat services could not answer right now. Nothing was charged; try again.', paid: false}, 503); }
