@@ -14,7 +14,7 @@ export const CAT_MARKET_TOOL = {name: 'cat_market', title: 'Buy from a JazzCat\'
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: {type: 'string', enum: ['quote', 'buy', 'set_fee', 'list']},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'the JazzCat whose market (quote, buy, set_fee), or the Cat a holder lists with for free (list)'},
-    kind: {type: 'string', enum: ['image', 'video', 'voice', 'gpu']},
+    kind: {type: 'string', enum: ['image', 'video', 'voice', 'gpu', 'chat'], description: 'chat: model text, only while the Cat lists verified/* models (GET /cat/N/v1/models); the answer gives the price per million tokens and the HTTP request to buy (X-PAYER, then x402 to the City)'},
     model: {type: 'string'}, prompt: {type: 'string', description: 'what to make (voice: the words)'},
     payer: {type: 'string', description: 'the 0x wallet that will pay'},
     order: {type: 'string', description: 'buy: the order id a media quote returned (mo_…)'},

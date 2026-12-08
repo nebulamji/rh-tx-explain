@@ -52,14 +52,15 @@ function world(t, {key = 'test-key', cap, catCap, keysetAge = 60, privacy = 'off
       log.push('host');
       sent.push({auth: init.headers.authorization, type: init.headers['content-type'], body: init.body});
       if (state.host.status) return new Response('{"error":"busy"}', {status: state.host.status});
+      const askedFor = JSON.parse(new TextDecoder().decode(init.body));
       const answer = JSON.stringify({id: 'chatcmpl-h1', object: 'chat.completion', model: MODEL, provider: 'host-internal',
-        choices: [{index: 0, message: {role: 'assistant', content: 'Hi there.'}, finish_reason: 'stop'}], usage: {prompt_tokens: 12, completion_tokens: 4, total_tokens: 16}});
+        choices: state.host.choices ?? [{index: 0, message: {role: 'assistant', content: 'Hi there.'}, finish_reason: 'stop'}], usage: {prompt_tokens: 12, completion_tokens: 4, total_tokens: 16}});
       session.evidence.digest = await sha(evidence);
       const sid = state.host.badSession ? 'ab'.repeat(32) : await sha256Hex(jcsBytes(session));
-      const receipt = {api_version: 'aci/1', receipt_id: 'r-1', chat_id: 'chatcmpl-h1', model: MODEL, workload_keyset_digest: state.host.digest || DIGEST,
+      const receipt = {api_version: 'aci/1', receipt_id: 'r-1', chat_id: 'chatcmpl-h1', model: state.host.model ?? askedFor.model, workload_keyset_digest: state.host.digest || DIGEST,
         endpoint: '/v1/chat/completions', method: 'POST', served_at: NOW - 1, key_id: KEY_ID,
         event_log: [{type: 'request.received', body_hash: await sha(init.body)},
-          {type: 'upstream.verified', result: state.host.unverified ? 'unverified' : 'verified', required: true, session_id: sid},
+          {type: 'upstream.verified', result: state.host.unverified ? 'unverified' : 'verified', required: askedFor.provider?.aci_verified === true, session_id: sid},
           {type: 'response.returned', body_hash: await sha(state.host.tamper ? answer.replace('Hi', 'Yo') : answer)}]};
       receipt.signature = hex(ed25519.sign(jcsBytes(receipt), state.host.forge ? FORGER : SIGNER));
       state.receipt = receipt; state.session = session;
@@ -69,14 +70,27 @@ function world(t, {key = 'test-key', cap, catCap, keysetAge = 60, privacy = 'off
     if (url.startsWith(API + '/aci/sessions/')) { log.push('session'); assert.equal(init.headers.authorization, undefined, 'the session record is public'); return Response.json(state.session); }
     throw new TypeError('offline: ' + url);
   };
-  const mode = {settle};
+  const mode = {settle, privacy};
+  // The chain as USDG logs a settled x402 payment: AuthorizationUsed(payer, nonce), then Transfer(payer -> City, amount).
+  const landed = [];
+  const pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0'), USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+  const AUTH_USED = '0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5', TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const chain = async (m, p) => {
+    if (m === 'eth_blockNumber') return '0x100000';
+    if (m === 'eth_getLogs') return landed.filter(x => x.nonce === p[0].topics[2]).map(x => ({transactionHash: x.tx, removed: false}));
+    if (m === 'eth_getTransactionReceipt') { const x = landed.find(y => y.tx === p[0]); return x ? {status: '0x1', blockNumber: '0x100', logs: [
+      {address: USDG, topics: [AUTH_USED, pad(x.payer), x.nonce]}, {address: USDG, topics: [TRANSFER, pad(x.payer), pad(x.to)], data: '0x' + BigInt(x.amount).toString(16).padStart(64, '0')}]} : null; }
+    return null;
+  };
   // x402Charge's shape: the 402 offer with no work; with work, the work, then settle (ok, refused, unclear).
   const charge = async (terms, work) => {
     const c = {terms, settled: false}; charges.push(c);
     if (!work) return new Response(JSON.stringify({x402Version: 1, error: 'Payment required', accepts: [{payTo: terms.payTo, maxAmountRequired: String(terms.micro)}]}), {status: 402});
     if (mode.beforeWork) await mode.beforeWork();
     log.push('work');
-    let result; try { result = await work(); } catch (e) { return new Response(JSON.stringify({error: e.message, paid: false}), {status: 503}); }
+    const authorization = {from: terms.exactPayer, to: terms.payTo, value: String(terms.micro), validAfter: String(NOW - 60), validBefore: String(NOW + (mode.validFor ?? 300)), nonce: '0x' + String(charges.length).padStart(64, '7')};
+    c.authorization = authorization;
+    let result; try { result = await work({id: 'claim-' + charges.length}, authorization); } catch (e) { return new Response(JSON.stringify({error: e.message, paid: false}), {status: 503}); }
     if (mode.settle === 'refuse') return new Response(JSON.stringify({x402Version: 1, error: 'The payment was refused.'}), {status: 402});
     if (mode.settle === 'unclear') throw Error('Settlement needs checking.');
     log.push('settle'); c.settled = true;
@@ -85,9 +99,10 @@ function world(t, {key = 'test-key', cap, catCap, keysetAge = 60, privacy = 'off
   const env = {PHALA_API_KEY: key, ...(cap != null ? {PHALA_DAILY_CAP_USDC: cap} : {}), ...(catCap != null ? {ROUTER_CAT_DAILY_USDG: catCap} : {})};
   const deps = {db, fetcher, clock: () => NOW * 1000, config: marketConfig({ROUTER_HOUSE_CATS: '1', ROUTER_HOUSE_FEE_BPS: '2000'}),
     control: async () => ({root: HOUSE, fingerprint: FP}), isHouse: a => a === HOUSE, tierOf: async a => ({level: tiers[a] ?? 0, verified: true}),
-    seatFor: async () => null, privacyOf: async () => { if (privacy === 'unreadable') throw Error('D1 down'); return {on: privacy === 'on'}; },
+    seatFor: async () => null, privacyOf: async () => { if (mode.privacy === 'unreadable') throw Error('D1 down'); return {on: mode.privacy === 'on'}; },
+    rpc: async (m, p) => chain(m, p),
     charge, phala: phalaConfig(env), cityPayTo: CITY, sleep: async () => {}};
-  return {raw, db, deps, log, sent, charges, mode, state};
+  return {raw, db, deps, log, sent, charges, mode, state, landed};
 }
 const pay = (w, body = ASK, payer = BUYER) => textOrder(1, body, payer, {...w.deps, paying: true});
 const row = (w, sql = 'SELECT * FROM njc_cat_market_orders') => w.raw.prepare(sql).get();
@@ -131,7 +146,8 @@ test('live: the Cat lists only the host\'s text models, never under the host\'s 
   const m = await catModels(1, w.deps);
   assert.deepEqual(m.data.filter(x => x.kind === 'chat').map(x => x.id), ['verified/' + MODEL], 'text in and out only; the host\'s own variants left out');
   assert.ok(m.njc.kinds.includes('chat'));
-  assert.deepEqual(m.njc.lanes[0], {kinds: ['chat'], ...SPLIT.verified});
+  assert.deepEqual(m.njc.lanes[0], {kinds: ['chat'], ...SPLIT.verified, payTo: CITY}, 'the text lane names the City as its payee');
+  assert.equal(m.njc.lanes[1].payTo, payeeOf(1), 'media fees go to the Cat\'s payee');
   assert.doesNotMatch(JSON.stringify(m), /phala/i);
   const offer = await textOrder(1, ASK, BUYER, {...w.deps, paying: false});
   assert.equal(offer.response.status, 402);
@@ -153,7 +169,8 @@ test('a paid order: the host is asked with the City key after the payment verifi
   assert.equal(w.sent[0].auth, 'Bearer test-key');
   assert.equal(w.sent[0].type, 'application/json');
   const asked = JSON.parse(new TextDecoder().decode(w.sent[0].body));
-  assert.deepEqual(asked, {model: MODEL, messages: [{role: 'user', content: 'hello'}], max_tokens: 100, stream: false}, 'the model only: no tools, no holder data');
+  assert.deepEqual(asked, {model: MODEL, messages: [{role: 'user', content: 'hello'}], max_tokens: 100, stream: false, provider: {aci_verified: true}},
+    'the model only (no tools, no holder data), with verified serving required');
   assert.equal(out.body.choices[0].message.content, 'Hi there.');
   assert.equal(out.body.model, 'verified/' + MODEL);
   assert.equal(out.body.provider, undefined, 'the host\'s own fields are not passed on');
@@ -162,10 +179,12 @@ test('a paid order: the host is asked with the City key after the payment verifi
   assert.equal(out.body.njc.verified.keyset, DIGEST);
   const o = row(w);
   assert.deepEqual([o.status, o.lane, o.kind, o.payer, o.cost_micro, o.fee_micro, o.price_micro, o.pay_tx], ['filled', 'verified', 'chat', BUYER, 38, 1000, 1038, '0x' + 'ee'.repeat(32)]);
+  assert.deepEqual([o.nonce, o.claim], [w.charges[0].authorization.nonce, 'claim-1'], 'the payment\'s identity is on the row before settlement');
+  assert.deepEqual(JSON.parse(o.quote).usage, {prompt: 12, completion: 4, micro: 3}, 'the host\'s usage at the fill\'s rate, kept apart from the budget');
   const p = row(w, 'SELECT * FROM njc_cat_market_payouts');
   assert.deepEqual([p.order_id, p.cat, p.payee, p.fee_micro, p.status, p.out_tx], [o.id, 1, payeeOf(1), 1000, 'owed', null], 'owed to CatPayees (90/10), paid by a signed payout later');
   const totals = await orderTotals(w.db);
-  assert.deepEqual([totals.ordersFilled, totals.usdgGross, totals.usdgFeesOwedByCity, totals.usdgPaidToSources], [1, '0.001000', '0.001000', '0.000038']);
+  assert.deepEqual([totals.ordersFilled, totals.usdgGross, totals.usdgFeesOwedByCity, totals.usdgPaidToSources], [1, '0.001000', '0.001000', '0.000000'], 'never reported as paid to the host');
   const st = await textStatus(1, o.id, w.deps);
   assert.deepEqual([st.status, st.charged], ['filled', 'yes']);
   const board = await marketRows(w.deps);
@@ -180,13 +199,13 @@ test('a Headliner pays the cost only: no fee, so nothing is owed to the payee', 
 });
 
 test('a tampered or forged receipt, unverified serving or a session that doesn\'t check out: never settles; the order stays counted', async t => {
-  for (const host of [{tamper: true}, {tamperAfter: true}, {forge: true}, {unverified: true}, {badSession: true}]) {
+  for (const host of [{tamper: true}, {tamperAfter: true}, {forge: true}, {unverified: true}, {badSession: true}, {model: 'qwen/qwen-2.5-7b-instruct'}]) {
     const w = world(t, {host});
     const r = await pay(w);
     assert.equal(r.response.status, 503, JSON.stringify(host));
     assert.match((await r.response.json()).error, /signed receipt did not check out/);
     assert.ok(!w.log.includes('settle'), `${JSON.stringify(host)}: no settlement`);
-    assert.equal(row(w).status, 'spent', 'the host was asked: counted against the caps');
+    assert.equal(row(w).status, 'host_failed', 'the host was asked: counted against the caps');
     assert.equal(w.raw.prepare('SELECT COUNT(*) n FROM njc_cat_market_payouts').get().n, 0);
   }
 });
@@ -206,6 +225,7 @@ test('the receipt check itself: each field it binds', async t => {
   const base = {receipt: w.state.receipt, keyset: w.raw.prepare('SELECT * FROM njc_phala_keyset').get(), session: w.state.session, sent: w.sent[0].body,
     got: new TextEncoder().encode(JSON.stringify({id: 'chatcmpl-h1', object: 'chat.completion', model: MODEL, provider: 'host-internal',
       choices: [{index: 0, message: {role: 'assistant', content: 'Hi there.'}, finish_reason: 'stop'}], usage: {prompt_tokens: 12, completion_tokens: 4, total_tokens: 16}})), now: NOW};
+  base.model = MODEL;
   assert.equal((await checkReceipt(base)).ok, true);
   const resign = r => { const {signature, ...u} = r; return {...u, signature: hex(ed25519.sign(jcsBytes(u), SIGNER))}; };
   const cases = {
@@ -217,6 +237,7 @@ test('the receipt check itself: each field it binds', async t => {
     api_version: {receipt: resign({...w.state.receipt, api_version: 'aci/2'})},
     'keyset digest': {keyset: {...base.keyset, digest: OLD_DIGEST}},
     'keyset stale': {now: NOW + KEYSET_FRESH_S},
+    model: {model: 'qwen/qwen-2.5-7b-instruct'},
     'receipt key': {keyset: {...base.keyset, keys: JSON.stringify([{key_id: 'other', public_key: '00'.repeat(32)}])}},
     session: {session: {...w.state.session, expires_at: NOW - 10}},
   };
@@ -275,12 +296,17 @@ test('the fill re-reads the live rate and never pays the host above the quoted p
   assert.equal(used, 0);
 });
 
-test('a host error is never settled; the order stays counted (the host may have billed it)', async t => {
-  const w = world(t, {host: {status: 500}});
-  const r = await pay(w);
-  assert.equal(r.response.status, 503);
-  assert.ok(!w.log.includes('settle'));
-  assert.equal(row(w).status, 'spent');
+test('a host error or an unusable answer is never settled; the order stays counted, and the payer is not blamed', async t => {
+  for (const host of [{status: 500}, {choices: [null]}, {choices: [{index: 0, message: {role: 'assistant', content: '  '}, finish_reason: 'length'}]}, {choices: []}]) {
+    const w = world(t, {host});
+    const r = await pay(w);
+    assert.equal(r.response.status, 503, JSON.stringify(host));
+    assert.ok(!w.log.includes('settle'));
+    assert.equal(row(w).status, 'host_failed');
+    w.state.host = {};
+    await pay(w);
+    assert.ok(w.log.includes('settle'), `${JSON.stringify(host)}: the same wallet can order again`);
+  }
 });
 
 test('a payment refused after the answer was made: not charged, counted, and the payer is refused for the rest of the day', async t => {
@@ -314,4 +340,66 @@ test('the request: the model only, text only, bounded', async t => {
     await assert.rejects(textOrder(1, body, BUYER, w.deps), e => e.status >= 400 && re.test(e.message), JSON.stringify(body).slice(0, 80));
   }
   assert.equal(w.charges.length, 0);
+});
+
+test('nothing that looks like a key or credential is sent: refused before pricing, nothing charged', async t => {
+  const w = world(t);
+  const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
+  for (const text of ['my key is 0x' + 'ab'.repeat(32), 'restore with: ' + phrase, 'use sk-ant-api03-' + 'A1b2C3d4'.repeat(10) + 'AA', 'token ghp_' + 'a1B2c3D4e5'.repeat(4)]) {
+    await assert.rejects(textOrder(1, {...ASK, messages: [{role: 'user', content: text}]}, BUYER, w.deps), e => e.status === 400 && e.code === 'secret_in_request', text.slice(0, 30));
+  }
+  await assert.rejects(textOrder(1, {...ASK, stop: ['cd'.repeat(32)]}, BUYER, w.deps), e => e.code === 'secret_in_request', 'a stop string too');
+  assert.equal(w.charges.length, 0);
+  assert.equal(w.sent.length, 0);
+});
+
+test('privacy mode turned on while the payment verifies stops the prompt before it leaves; the reservation is given back', async t => {
+  const w = world(t);
+  w.mode.beforeWork = async () => { w.mode.privacy = 'on'; };
+  const r = await pay(w);
+  assert.equal(r.response.status, 503);
+  assert.match((await r.response.json()).error, /privacy mode/);
+  assert.equal(w.sent.length, 0);
+  assert.equal(row(w).status, 'unasked');
+});
+
+test('a payment that expires before a whole fill could finish is refused before anything is reserved or asked', async t => {
+  const w = world(t);
+  w.mode.validFor = 120;
+  const r = await pay(w);
+  assert.equal(r.response.status, 503);
+  assert.match((await r.response.json()).error, /valid for at least 180 seconds/);
+  assert.equal(w.sent.length, 0);
+  assert.equal(row(w), undefined, 'no reservation');
+});
+
+test('an unclear settlement is read back from chain by its payment identity and booked once: filled, fee owed', async t => {
+  const w = world(t, {settle: 'unclear'});
+  const out = await pay(w);
+  assert.match(out.body.njc.settlement, /^unconfirmed/);
+  const o = row(w);
+  assert.equal((await textStatus(1, o.id, w.deps)).charged, 'unknown', 'nothing on chain yet');
+  const a = w.charges[0].authorization;
+  // a transfer of another amount under the same nonce is not this payment
+  w.landed.push({tx: '0x' + '0b'.repeat(32), payer: BUYER, nonce: a.nonce, to: CITY, amount: 999n});
+  assert.equal((await textStatus(1, o.id, w.deps)).charged, 'unknown');
+  w.landed.length = 0;
+  w.landed.push({tx: '0x' + '0c'.repeat(32), payer: BUYER, nonce: a.nonce, to: CITY, amount: PRICE});
+  const st = await textStatus(1, o.id, w.deps);
+  assert.deepEqual([st.status, st.charged, st.payTx], ['filled', 'yes', '0x' + '0c'.repeat(32)]);
+  await textStatus(1, o.id, w.deps);
+  const p = w.raw.prepare('SELECT * FROM njc_cat_market_payouts').all();
+  assert.equal(p.length, 1, 'owed once, however often it is read');
+  assert.deepEqual([p[0].payee, p[0].fee_micro, p[0].pay_tx], [payeeOf(1), 1000, '0x' + '0c'.repeat(32)]);
+});
+
+test('a keyset past its not_after, or a catalog with nothing sellable, keeps chat off the listing and the board', async t => {
+  const w = world(t);
+  w.raw.prepare('UPDATE njc_phala_keyset SET not_after=?').run(NOW + 60);
+  assert.ok(!(await catModels(1, w.deps)).njc.kinds.includes('chat'));
+  await assert.rejects(pay(w), e => e.code === 'no_live_source');
+  const e = world(t);
+  e.state.models = [MODELS[2]];
+  assert.ok(!(await marketRows(e.deps))[0].kinds.includes('chat'), 'the board');
+  await assert.rejects(catQuote(1, {kind: 'chat'}, e.deps), x => x.code === 'no_live_source', 'no purchase instructions for an empty list');
 });

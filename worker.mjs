@@ -101,7 +101,8 @@ import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
 import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals, tierFromReads, walletBurnsAt, textOrder, textStatus} from './cat-market.mjs';
-import {phalaConfig} from './phala-lane.mjs';
+import {phalaConfig, readCapped} from './phala-lane.mjs';
+const TEXT_BODY_MAX = 64_000;
 import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
@@ -5059,7 +5060,7 @@ async function marketRoute(req, url, env, ctx) {
   const p = url.pathname, paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
   if (!env.QDB) {
     // Without the ledger an order's outcome can't be read: unconfirmed, never "nothing was charged" (Codex 6f25f20).
-    const om = p.match(/\/v1\/media\/(mo_[0-9a-f]{24})$/);
+    const om = p.match(/\/v1\/(?:media|chat\/completions)\/(mo_[0-9a-f]{24})$/);
     if (om) return unconfirmed(om[1], url.origin + p);
     return plainError(Object.assign(Error('The markets are not available right now. Nothing was charged; try again.'), {status: 503}));
   }
@@ -5098,7 +5099,11 @@ async function marketRoute(req, url, env, ctx) {
     // Model text: the verified lane. Without the City's key it answers this, never a payment (even to a paying request).
     if (what === 'v1/chat/completions' && !order && req.method === 'POST') {
       if (!deps.phala.on) return v1Error(NO_TEXT());
-      const out = await textOrder(cat, await req.json().catch(() => null), req.headers.get('x-payer'), deps);
+      // The body is read with a byte cap before it is parsed (Codex dfa9b47).
+      const raw = await readCapped(req, TEXT_BODY_MAX).catch(() => null);
+      if (!raw) return v1Error(Object.assign(Error(`A chat request is up to ${TEXT_BODY_MAX} bytes. Nothing was charged.`), {status: 413}));
+      let body = null; try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { body = null; }
+      const out = await textOrder(cat, body, req.headers.get('x-payer'), deps);
       return out.response ? noStore(out.response) : paidOut(out);
     }
     if (what === 'v1/chat/completions' && order && req.method === 'GET') { try { return noStore(json(await textStatus(cat, order, deps))); }

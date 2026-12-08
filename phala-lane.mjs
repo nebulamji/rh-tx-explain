@@ -77,9 +77,12 @@ export async function phalaModels(deps, {fresh = false} = {}) {
 export const perMillion = femto => (Number(femto) / 1e9).toFixed(6);
 
 // ---- the attested keyset (written by the box) ------------------------------------------------------------------------------
+// A keyset counts only while it is both recently attested and still valid for a whole fill (Codex dfa9b47).
+export const KEYSET_MARGIN_S = 600;
 export async function keysetFresh(deps) {
-  const r = await deps.db.prepare('SELECT MAX(last_at) t FROM njc_phala_keyset').first().catch(() => null);
-  const t = Number(r?.t), now = sec(deps.clock());
+  const now = sec(deps.clock());
+  const r = await deps.db.prepare('SELECT MAX(last_at) t FROM njc_phala_keyset WHERE not_after > ?').bind(now + KEYSET_MARGIN_S).first().catch(() => null);
+  const t = Number(r?.t);
   return Number.isSafeInteger(t) && t > 0 && t <= now + 60 && now - t < KEYSET_FRESH_S;
 }
 // Model text is offered only with the City's key and a fresh attestation pass.
@@ -104,7 +107,7 @@ async function evidenceOk(e) {
 const events = (r, type) => (Array.isArray(r.event_log) ? r.event_log : []).filter(e => e && typeof e === 'object' && e.type === type);
 // Every check must pass. keyset is the D1 row the receipt's digest names; session is the record its upstream event cites;
 // sent and got are the exact request and response bytes; now is in seconds. No I/O.
-export async function checkReceipt({receipt, keyset, session, sent, got, now}) {
+export async function checkReceipt({receipt, keyset, session, sent, got, now, model}) {
   const no = why => ({ok: false, why});
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return no('no receipt');
   if (receipt.api_version !== 'aci/1') return no('api_version');
@@ -124,8 +127,8 @@ export async function checkReceipt({receipt, keyset, session, sent, got, now}) {
   const reqHash = 'sha256:' + await sha256Hex(sent), resHash = 'sha256:' + await sha256Hex(got);
   if (reqEv?.body_hash !== reqHash) return no('request hash');
   if (resEv?.body_hash !== resHash) return no('response hash');
-  // The request bytes (model included) are bound by their hash; a model field, when present, must agree too.
-  if (receipt.model != null && typeof receipt.model !== 'string') return no('model');
+  // The host's signed model field must name the model asked for (Codex dfa9b47: the request hash alone doesn't say what served it).
+  if (typeof model !== 'string' || receipt.model !== model) return no('model');
   const ups = events(receipt, 'upstream.verified');
   if (!ups.length || ups.some(e => e.result !== 'verified')) return no('upstream');
   const up = ups.find(e => e.required === true && typeof e.session_id === 'string' && /^[0-9a-f]{64}$/.test(e.session_id));
@@ -137,6 +140,32 @@ export async function checkReceipt({receipt, keyset, session, sent, got, now}) {
 }
 
 // ---- one answer from the host, checked --------------------------------------------------------------------------------------
+// A body read with a byte cap that holds without Content-Length (Codex dfa9b47); over the cap it stops reading and throws.
+export async function readCapped(r, max) {
+  const len = Number(r.headers?.get?.('content-length'));
+  if (Number.isFinite(len) && len > max) { await r.body?.cancel?.().catch(() => {}); throw fail('too large', 413); }
+  if (!r.body?.getReader) { const b = new Uint8Array(await r.arrayBuffer()); if (b.length > max) throw fail('too large', 413); return b; }
+  const reader = r.body.getReader(), parts = []; let n = 0;
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { await reader.cancel().catch(() => {}); throw fail('too large', 413); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+// A completion the buyer can use: every choice an assistant message with text, the first one not empty (Codex dfa9b47:
+// a signature authenticates malformed output as well as good output).
+export function usableAnswer(a) {
+  if (!a || typeof a !== 'object' || !Array.isArray(a.choices) || !a.choices.length || a.choices.length > 8) return false;
+  for (const c of a.choices) {
+    if (!c || typeof c !== 'object' || !c.message || typeof c.message !== 'object' || typeof c.message.content !== 'string') return false;
+    if (c.message.role != null && c.message.role !== 'assistant') return false;
+  }
+  return a.choices[0].message.content.trim().length > 0;
+}
 // Session records are public and fixed for their id; a checked one is kept for this isolate (bounded).
 const SESSIONS = new Map();
 const wait = (deps, ms) => (deps.sleep || (t => new Promise(r => setTimeout(r, t))))(ms);
@@ -149,21 +178,24 @@ async function artifact(deps, path, auth) {
 // Every error thrown after the request left carries asked: true (the host may have billed it).
 export async function askPhala(model, req, deps) {
   const key = deps.phala?.key;
-  if (!key) throw fail('No live source sells model text through New Jazz City yet. Nothing was charged.', 503, {code: 'no_live_source'});
+  if (!key) throw fail('No live source sells model text through New Jazz City yet. Nothing was charged.', 503, {code: 'no_live_source', asked: false});
   const auth = 'Bearer ' + key;
+  // provider.aci_verified asks the host for verified serving, the constraint its own SDK sends (Codex dfa9b47); it is in
+  // the bytes sent and hashed, and the receipt must record it (upstream.verified, required: true).
   const sent = new TextEncoder().encode(JSON.stringify({model, messages: req.messages, max_tokens: req.max_tokens,
-    ...(req.temperature != null ? {temperature: req.temperature} : {}), ...(req.top_p != null ? {top_p: req.top_p} : {}), ...(req.stop ? {stop: req.stop} : {}), stream: false}));
+    ...(req.temperature != null ? {temperature: req.temperature} : {}), ...(req.top_p != null ? {top_p: req.top_p} : {}), ...(req.stop ? {stop: req.stop} : {}), stream: false,
+    provider: {aci_verified: true}}));
   const asked = (message, status = 502, code = 'no_answer') => fail(message, status, {code, asked: true});
   let r;
   try {
     r = await deps.fetcher(PHALA_API + '/chat/completions', {method: 'POST', headers: {authorization: auth, 'content-type': 'application/json', accept: 'application/json'},
       body: sent, redirect: 'manual', signal: AbortSignal.timeout(deps.askMs ?? ASK_MS)});
   } catch { throw asked('The model did not answer in time. You were not charged; try again.', 504); }
-  const got = new Uint8Array(await r.arrayBuffer().catch(() => new ArrayBuffer(0)));
-  if (r.status !== 200) throw asked(`The model could not answer this request (HTTP ${r.status}). You were not charged.`);
-  if (!got.length || got.length > MAX_ANSWER_BYTES) throw asked('The model\'s answer was empty or too large. You were not charged.');
+  if (r.status !== 200) { await r.body?.cancel?.().catch(() => {}); throw asked(`The model could not answer this request (HTTP ${r.status}). You were not charged.`); }
+  let got;
+  try { got = await readCapped(r, MAX_ANSWER_BYTES); } catch { throw asked('The model\'s answer was too large or could not be read. You were not charged.'); }
   let answer = null; try { answer = JSON.parse(new TextDecoder().decode(got)); } catch { answer = null; }
-  if (!answer || !Array.isArray(answer.choices) || !answer.choices.length) throw asked('The model\'s answer could not be read. You were not charged.');
+  if (!usableAnswer(answer)) throw asked('The model\'s answer was empty or could not be read. You were not charged.');
   const rid = r.headers.get('x-receipt-id') || (typeof answer.id === 'string' ? answer.id : '');
   if (!/^[A-Za-z0-9._:-]{1,200}$/.test(rid)) throw asked('The answer came without a signed receipt. You were not charged.', 502, 'receipt_failed');
   let receipt = null;
@@ -178,7 +210,7 @@ export async function askPhala(model, req, deps) {
   const sid = events(receipt || {}, 'upstream.verified').map(e => e.session_id).find(s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s));
   let session = sid ? SESSIONS.get(sid) || null : null;
   if (sid && !session) { const a = await artifact(deps, 'sessions/' + sid); session = a.status === 200 ? a.body : null; }
-  const check = await checkReceipt({receipt, keyset, session, sent, got, now: sec(deps.clock())});
+  const check = await checkReceipt({receipt, keyset, session, sent, got, now: sec(deps.clock()), model});
   if (!check.ok) throw asked(`The answer's signed receipt did not check out (${check.why}). You were not charged.`, 502, 'receipt_failed');
   if (sid && !SESSIONS.has(sid)) { if (SESSIONS.size > 200) SESSIONS.clear(); SESSIONS.set(sid, session); }
   return {answer, facts: check.facts};

@@ -566,12 +566,16 @@ export const mediaStatus = (cat, orderId, deps) => orderStatus('cat:' + catOf(ca
 //      inside the verified payment's work, never before the payment verifies;
 //   4. every order names its payer (X-PAYER) and is bound to it, so every settlement is strict (x402Charge exactPayer).
 // The answer is handed over only after the host's signed receipt checks out; then the payment settles. An order whose
-// request reached the host stays counted against the caps whatever happens next; one that never reached it gives its
-// reservation back. A payer whose payment failed to settle after an answer was made is refused for the rest of the day.
+// request reached the host stays counted against the caps whatever happens next ('host_failed' when the host failed,
+// 'spent' when the answer was made but the payment didn't settle); one that never reached it gives its reservation back.
+// A payer whose payment failed to settle after an answer was made ('spent') is refused for the rest of the day.
+// Before settlement the order row holds the payment's identity (its EIP-3009 nonce and x402 claim), so an order whose
+// settlement came back unclear is read back from chain and booked once (textStatus).
 export const MAX_TOKENS_CAP = 2_048, MAX_TOKENS_DEFAULT = 512;    // every text order is priced at its max_tokens
 // Input is priced at its UTF-8 byte count (an upper bound on tokens), plus each message's framing and a template margin.
 export const MAX_INPUT_BYTES = 24_000, MAX_MESSAGES = 64, MESSAGE_OVERHEAD = 8, TEMPLATE_MARGIN = 16;
-const TEXT_COUNTED = "'filling','filled','check','spent'";
+const TEXT_COUNTED = "'filling','filled','check','spent','host_failed'";
+export const FILL_S = 180;   // the payment must stay valid for a whole fill: the host's answer, its receipt and the settlement
 const TEXT_LIVE = `lane='verified' AND day=? AND status IN (${TEXT_COUNTED})`;
 // The request: the model and plain text only; anything that would reach past the model (tools, functions) is refused.
 export function chatRequest(body) {
@@ -593,6 +597,7 @@ export function chatRequest(body) {
     if (!parts) throw fail('Each message has text content.');
     const content = parts.join('\n');
     bytes += new TextEncoder().encode(content).length;
+    screenOutbound(content, 'A message');
     return {role, content};
   });
   if (bytes > MAX_INPUT_BYTES) throw fail(`The messages are ${bytes} bytes; an order takes up to ${MAX_INPUT_BYTES}.`, 413);
@@ -604,9 +609,21 @@ export function chatRequest(body) {
   if (body.stop != null) {
     const s = typeof body.stop === 'string' ? [body.stop] : body.stop;
     if (!Array.isArray(s) || !s.length || s.length > 4 || s.some(x => typeof x !== 'string' || !x || x.length > 64)) throw fail('stop is up to 4 strings.');
+    for (const x of s) screenOutbound(x, 'A stop string');
     out.stop = s;
   }
   return {req: out, inputTokens: bytes + MESSAGE_OVERHEAD * messages.length + TEMPLATE_MARGIN};
+}
+// Nothing that looks like a key, recovery phrase or credential leaves the City in a text order (Codex dfa9b47; the media
+// lane's rule): a 64-hex-digit run (a raw private key is exactly that), anything the redactor would refuse or replace as
+// an API key, or anything the secret scanner recognizes is refused before pricing, so nothing is sent or charged.
+function screenOutbound(text, where) {
+  const no = what => fail(`${where} holds what looks like ${what}, so nothing was sent or charged. Never send a key or token to a model.`, 400, {code: 'secret_in_request'});
+  if (/(?:^|[^0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])/.test(text)) throw no('a private key (a 64-digit hex string)');
+  const v = vault();
+  try { redact(text, v, 'the message'); } catch { throw no('a private key or recovery phrase'); }
+  if ([...v.byLabel.keys()].some(l => l.startsWith('[API_KEY_'))) throw no('an API key');
+  if (scanFiles([{path: 'prompt.txt', text}]).findings.length) throw no('a credential or key');
 }
 // Privacy mode refuses model text (finding 1). Only a setting read as off counts as off.
 async function privacyOff(cat, deps) {
@@ -630,11 +647,11 @@ async function textSpent(db, cat, day) {
 }
 // The order row is the reservation: inserted only while the Cat's and the City's spend today stay within their caps (finding 3).
 export async function reserveText(db, o, caps) {
-  const r = await db.prepare(`INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,day,at)
-    SELECT ?,?,?,'chat','verified',?,?,?,?,?,?,?,'filling',?,? WHERE
+  const r = await db.prepare(`INSERT INTO njc_cat_market_orders(id,cat,market,kind,lane,payer,model,source,cost_micro,fee_micro,price_micro,tier,status,nonce,claim,claim_at,day,at)
+    SELECT ?,?,?,'chat','verified',?,?,?,?,?,?,?,'filling',?,?,?,?,? WHERE
       (SELECT COALESCE(SUM(cost_micro),0) FROM njc_cat_market_orders WHERE cat=? AND ${TEXT_LIVE}) + ? <= ? AND
       (SELECT COALESCE(SUM(cost_micro),0) FROM njc_cat_market_orders WHERE ${TEXT_LIVE}) + ? <= ?`)
-    .bind(o.id, o.cat, 'cat:' + o.cat, o.payer, o.model, o.source, Number(o.cost), Number(o.fee), Number(o.price), o.tier, o.day, o.at,
+    .bind(o.id, o.cat, 'cat:' + o.cat, o.payer, o.model, o.source, Number(o.cost), Number(o.fee), Number(o.price), o.tier, o.nonce ?? null, o.claim ?? null, o.claimAt ?? null, o.day, o.at,
       o.cat, o.day, Number(o.cost), Number(caps.cat), o.day, Number(o.cost), Number(caps.city)).run();
   return !!r?.meta?.changes;
 }
@@ -645,10 +662,12 @@ async function textEstimate(cat, payer, deps) {
   if (!(await privacyOff(cat, deps))) throw PRIVATE(cat);
   const fee = await feeOf(cat, deps);
   if (!fee) throw fail(`JazzCat #${cat}'s market is closed: its holder hasn't set a fee.`, 404, {code: 'market_closed'});
+  const models = await textList(cat, deps);
+  if (!models.length) throw NO_TEXT();
   const tier = await tierFor(payer, deps);
   return {schema: SCHEMA, cat, kind: 'chat', estimate: true, verified: 'attested, signed receipt per answer', feePct: fee.feeBps / 100,
     tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100}, payTo: cityPayTo(deps), split: SPLIT.verified,
-    models: (await textList(cat, deps)).map(m => ({model: m.id, ...m.njc.usdgPerMillionTokens, maxTokens: m.njc.maxTokens})),
+    models: models.map(m => ({model: m.id, ...m.njc.usdgPerMillionTokens, maxTokens: m.njc.maxTokens})),
     buy: {method: 'POST', path: `/cat/${cat}/v1/chat/completions`, headers: {'X-PAYER': payer || '0x… (your wallet)'}, body: {model: `${VERIFIED}…`, messages: '…', max_tokens: MAX_TOKENS_DEFAULT},
       note: 'answers 402 with the exact price; pay it from that wallet to get the answer, checked against its signed receipt'}};
 }
@@ -669,11 +688,22 @@ export async function textQuote(cat, body, payerHeader, deps) {
   await marketTables(deps.db);
   const used = await textSpent(deps.db, cat, day);
   if (used.cat + costMicro > caps.cat || used.city + costMicro > caps.city) throw DAILY(cat);
-  if (await deps.db.prepare("SELECT 1 x FROM njc_cat_market_orders WHERE lane='verified' AND day=? AND payer=? AND status='spent' LIMIT 1").bind(day, payer).first())
-    throw fail('This wallet\'s last payment did not settle after its answer was made, so it can order model text again tomorrow (UTC). Nothing was charged.', 429, {code: 'payer_unsettled'});
+  if (await unsettledPayer(deps.db, payer, day)) throw UNSETTLED();
   const tier = await tierFor(payer, deps), f = feeFor(costMicro, fee.feeBps, tier.level);
   return {cat, req, model: m, inputTokens, costMicro, fee, tier, day, caps, feeMicro: f.feeMicro, fullFeeMicro: f.fullMicro, priceMicro: costMicro + f.feeMicro,
     payTo: cityPayTo(deps), payee: payeeOf(cat), payer};
+}
+// Only a refused settlement after a made answer ('spent') marks a payer; a host failure ('host_failed') never does.
+const unsettledPayer = (db, payer, day) => db.prepare("SELECT 1 x FROM njc_cat_market_orders WHERE lane='verified' AND day=? AND payer=? AND status='spent' LIMIT 1").bind(day, payer).first();
+const UNSETTLED = () => fail('This wallet\'s last payment did not settle after its answer was made, so it can order model text again tomorrow (UTC). Nothing was charged.', 429, {code: 'payer_unsettled'});
+// One booking of a paid order: the order filled and its fee owed to the Cat's payee, idempotent (the success path and the
+// chain read-back both use it).
+function bookFilled(db, {id, cat, payee, feeMicro, tx, now, cost, quote}) {
+  const writes = [db.prepare(`UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=?${cost != null ? ', cost_micro=?' : ''}${quote != null ? ', quote=?' : ''} WHERE id=? AND status IN ('filling','check','filled')`)
+    .bind(tx || null, now, ...(cost != null ? [Number(cost)] : []), ...(quote != null ? [quote] : []), id)];
+  if (BigInt(feeMicro) > 0n) writes.push(db.prepare("INSERT INTO njc_cat_market_payouts(order_id,cat,payee,fee_micro,status,pay_tx,at) VALUES (?,?,?,?,'owed',?,?) ON CONFLICT(order_id) DO NOTHING")
+    .bind(id, cat, payee, Number(feeMicro), tx || null, now));
+  return typeof db.batch === 'function' ? db.batch(writes) : (async () => { for (const w of writes) await w.run(); })();
 }
 export const describeText = q => `JazzCat #${q.cat} sells ${q.req.model}: up to ${q.req.max_tokens} tokens out, priced at that cap, and the input priced at its byte count. ` +
   `${usdg(q.priceMicro)} USDG = ${usdg(q.costMicro)} live cost + ${usdg(q.feeMicro)} fee (${q.tier.name} tier), paid to New Jazz City, which pays the attested model host; ` +
@@ -694,9 +724,20 @@ export async function textOrder(cat, body, payerHeader, deps) {
     price: q.priceMicro, tier: q.tier.level, day: q.day, at: sec(deps.clock())};
   const mark = (status, extra = {}) => { const keys = Object.keys(extra);
     return deps.db.prepare(`UPDATE njc_cat_market_orders SET status=?, done_at=?${keys.map(k => `, ${k}=?`).join('')} WHERE id=?`).bind(status, sec(deps.clock()), ...keys.map(k => extra[k]), order.id).run().catch(() => null); };
-  let reserved = false, made = null;
+  // asked is set before the request leaves, independent of any D1 write (Codex dfa9b47): an order that may have reached the
+  // host is never given back to the caps.
+  let reserved = false, asked = false, made = null, rate = q.model;
   // Runs only after the payment verified and was claimed (x402Charge); a throw here releases the claim and nothing settles.
-  const work = async () => {
+  const work = async (claim, authorization) => {
+    const now = sec(deps.clock());
+    // The payment must outlive the whole fill, or the City could pay the host for an answer it can't settle.
+    const until = Number(authorization?.validBefore);
+    if (!Number.isSafeInteger(until) || until - now < FILL_S) throw fail(`The signed payment must stay valid for at least ${FILL_S} seconds. You were not charged; sign a fresh payment.`, 402, {code: 'payment_too_short'});
+    const nonce = String(authorization?.nonce || '').toLowerCase();
+    if (!/^0x[0-9a-f]{64}$/.test(nonce)) throw fail('The signed payment has no 32-byte nonce. You were not charged.', 402);
+    // The caps and the payer check use the day the reservation is made in (Codex dfa9b47), not the quote's.
+    order.day = dayOf(now); order.at = now; order.nonce = nonce; order.claim = claim?.id != null ? String(claim.id) : null; order.claimAt = now;
+    if (await unsettledPayer(deps.db, q.payer, order.day)) throw UNSETTLED();
     if (!(await reserveText(deps.db, order, q.caps))) throw DAILY(q.cat);
     reserved = true;
     // Finding 2: the fill never pays the host more than the buyer was priced at.
@@ -705,8 +746,13 @@ export async function textOrder(cat, body, payerHeader, deps) {
       await mark('unasked', {why: 'live rate above the quoted rate'});
       throw fail('The model\'s live price could not be confirmed at or below the price you were quoted. You were not charged; ask again for a new price.', 409, {code: 'price_changed'});
     }
+    rate = live;
+    // Finding 1, again at the last moment (Codex dfa9b47): a holder who turned privacy mode on while this payment verified
+    // stops the prompt here.
+    if (!(await privacyOff(q.cat, deps))) { await mark('unasked', {why: 'privacy mode'}); throw PRIVATE(q.cat); }
+    asked = true;
     try { made = await askPhala(q.model.id, q.req, deps); }
-    catch (e) { await mark(e.asked ? 'spent' : 'unasked', {why: String(e.message || e).slice(0, 200)}); throw e; }
+    catch (e) { await mark(e.asked === false ? 'unasked' : 'host_failed', {why: String(e.message || e).slice(0, 200)}); throw e; }
     return made;
   };
   let charged;
@@ -716,44 +762,57 @@ export async function textOrder(cat, body, payerHeader, deps) {
     // status the work gave it).
     if (!made) throw fail('The payment could not be completed just now. Nothing was charged; try again.', 503);
     // With one, the settlement came back unclear: the order stays counted for checking, and the buyer gets the answer it
-    // signed for rather than paying twice for it.
+    // signed for rather than paying twice for it. Its payment identity is on the row, so textStatus reads it back from chain.
     await mark('check', {why: String(e.message || e).slice(0, 200)});
-    return {charged: null, body: answerOf(q, order, made, 'unconfirmed: the payment\'s settlement could not be confirmed; nothing more will be charged for this order', null)};
+    return {charged: null, body: answerOf(q, order, made, `unconfirmed: the payment's settlement could not be confirmed; nothing more will be charged for this order (read it: GET /cat/${q.cat}/v1/chat/completions/${order.id})`, null)};
   }
   if (charged instanceof Response) {
-    // Not settled: an answer that was made stays counted, and its payer is refused for the day.
+    // Not settled: an answer that was made stays counted, and its payer is refused for the day. A request that may have
+    // reached the host stays counted; only one that never left gives its reservation back.
     if (made) await mark('spent', {why: 'the answer was made; the payment did not settle'});
-    else if (reserved) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='unpaid', done_at=? WHERE id=? AND status='filling'").bind(sec(deps.clock()), order.id).run().catch(() => null);
+    else if (reserved && !asked) await deps.db.prepare("UPDATE njc_cat_market_orders SET status='unpaid', done_at=? WHERE id=? AND status='filling'").bind(sec(deps.clock()), order.id).run().catch(() => null);
     return {response: charged};
   }
   const tx = String(charged?.st?.transaction || '').toLowerCase(), now = sec(deps.clock());
-  // The City's spend is booked at what the host bills (its usage at the live rate) when that is above the quote.
-  const u = made.answer.usage || {}, live = (await phalaModels(deps).catch(() => [])).find(x => x.id === q.model.id) || q.model;
+  // cost_micro stays the City's budget for the order (the quote, or the host's usage at the fill's rate when that is
+  // higher); the usage itself is kept with the receipt facts (Codex dfa9b47: never reported as paid to the host).
+  const u = made.answer.usage || {};
   const billed = Number.isSafeInteger(u.prompt_tokens) && Number.isSafeInteger(u.completion_tokens) && u.prompt_tokens >= 0 && u.completion_tokens >= 0
-    ? costMicroOf(live, u.prompt_tokens, u.completion_tokens) : q.costMicro;
-  const spent = billed > q.costMicro ? billed : q.costMicro;
-  const writes = [deps.db.prepare("UPDATE njc_cat_market_orders SET status='filled', pay_tx=?, done_at=?, cost_micro=?, quote=? WHERE id=?")
-    .bind(tx || null, now, Number(spent), JSON.stringify({receipt: made.facts.receipt, servedAt: made.facts.servedAt, keyset: made.facts.keyset, session: made.facts.session}), order.id)];
-  if (q.feeMicro > 0n) writes.push(deps.db.prepare("INSERT INTO njc_cat_market_payouts(order_id,cat,payee,fee_micro,status,pay_tx,at) VALUES (?,?,?,?,'owed',?,?) ON CONFLICT(order_id) DO NOTHING")
-    .bind(order.id, q.cat, q.payee, Number(q.feeMicro), tx || null, now));
-  // Paid either way: a ledger write that fails is retried once and never turns a paid answer into an error.
+    ? costMicroOf(rate, u.prompt_tokens, u.completion_tokens) : null;
+  const quote = JSON.stringify({receipt: made.facts.receipt, servedAt: made.facts.servedAt, keyset: made.facts.keyset, session: made.facts.session,
+    usage: billed == null ? null : {prompt: u.prompt_tokens, completion: u.completion_tokens, micro: Number(billed)}});
+  // Paid either way: a ledger write that fails is retried once and never turns a paid answer into an error (the row keeps
+  // its payment identity for the chain read-back).
   for (let i = 0; i < 2; i++) {
-    try { if (typeof deps.db.batch === 'function') await deps.db.batch(writes); else for (const w of writes) await w.run(); break; }
-    catch (e) { if (i) console.warn('verified lane: ledger write failed for ' + order.id); }
+    try { await bookFilled(deps.db, {id: order.id, cat: q.cat, payee: q.payee, feeMicro: q.feeMicro, tx, now, cost: billed != null && billed > q.costMicro ? billed : null, quote}); break; }
+    catch { if (i) console.warn('verified lane: ledger write failed for ' + order.id); }
   }
   return {charged, body: answerOf(q, order, made, 'settled', tx)};
 }
-// An order's state: the read a buyer makes before deciding whether to pay again.
+// An order's state: the read a buyer makes before deciding whether to pay again. An order whose settlement is unknown
+// ('check', or 'filling' left by a request that stopped) is read back from chain by its payment identity (Codex dfa9b47):
+// the payer's EIP-3009 authorization (AuthorizationUsed(payer, nonce) on USDG, then that transaction's transfer of exactly
+// the price to the City). Found, the order is booked filled and its fee owed to the Cat's payee, once.
 export async function textStatus(cat, orderId, deps) {
   cat = catOf(cat);
   if (!ORDER.test(String(orderId || ''))) throw fail('order is mo_ and 24 hex characters.', 400);
   await marketTables(deps.db);
-  const row = await deps.db.prepare('SELECT id,cat,market,lane,model,status,price_micro,pay_tx,at,done_at FROM njc_cat_market_orders WHERE id=?').bind(orderId).first();
+  const SELECT = 'SELECT id,cat,market,lane,payer,model,status,fee_micro,price_micro,pay_tx,nonce,at,done_at FROM njc_cat_market_orders WHERE id=?';
+  let row = await deps.db.prepare(SELECT).bind(orderId).first();
   if (!row || row.market !== 'cat:' + cat || row.lane !== 'verified') throw fail(`No model-text order ${orderId} here.`, 404);
+  if ((row.status === 'check' || row.status === 'filling') && row.nonce && deps.rpc && ADDR.test(String(deps.cityPayTo || ''))) {
+    const rpcB = calls => Promise.all(calls.map(([m, p]) => deps.rpc(m, p)));
+    const auth = {payer: row.payer, to: lower(deps.cityPayTo), amount: BigInt(row.price_micro), nonce: row.nonce};
+    const found = await payTxByNonce(row.payer, row.nonce, rpcB).catch(() => null);
+    if (found && await exactAuthorizationPayment(found, auth, rpcB).catch(() => false)) {
+      await bookFilled(deps.db, {id: row.id, cat, payee: payeeOf(cat), feeMicro: row.fee_micro, tx: lower(found), now: sec(deps.clock())});
+      row = await deps.db.prepare(SELECT).bind(orderId).first();
+    }
+  }
   const charged = row.status === 'filled' ? 'yes' : row.status === 'check' || row.status === 'filling' ? 'unknown' : 'no';
-  const notes = {filled: 'Paid and answered.', check: 'The payment\'s settlement could not be confirmed; nothing more will be charged for this order.',
-    filling: 'This order is still being filled, or stopped mid-way; nothing more will be charged for it.', spent: 'The answer was made but the payment did not settle: not charged.',
-    unasked: 'The model was not asked: not charged.', unpaid: 'The payment did not settle: not charged.'};
+  const notes = {filled: 'Paid and answered.', check: 'The payment\'s settlement could not be confirmed yet; nothing more will be charged for this order. Read it again later.',
+    filling: 'This order is still being filled, or stopped mid-way; nothing more will be charged for it. Read it again later.', spent: 'The answer was made but the payment did not settle: not charged.',
+    host_failed: 'The model host failed this order: not charged.', unasked: 'The model was not asked: not charged.', unpaid: 'The payment did not settle: not charged.'};
   return {schema: SCHEMA, market: row.market, order: row.id, kind: 'chat', model: row.model, status: row.status, charged, price: usdg(row.price_micro), payTx: row.pay_tx || null,
     ...(notes[row.status] ? {note: notes[row.status]} : {})};
 }
@@ -765,7 +824,7 @@ export async function catModels(cat, deps) {
   const media = fee ? await mediaCatalog(deps) : [];
   const text = fee ? await textList(cat, deps) : [];
   const kinds = kindsOf(fee, fee ? await seatedNow(cat, deps) : false, text.length > 0);
-  return {object: 'list', data: [...text, ...media], njc: {schema: SCHEMA, cat, open: !!fee, ...(fee ? {feePct: fee.feeBps / 100, lanes: lanesOf(kinds)} : {}),
+  return {object: 'list', data: [...text, ...media], njc: {schema: SCHEMA, cat, open: !!fee, ...(fee ? {feePct: fee.feeBps / 100, lanes: lanesOf(kinds, {cat, city: deps.cityPayTo})} : {}),
     payTo: payeeOf(cat), kinds, ...(kinds.includes('gpu') ? {gpu: `GPU hours: compute_quote, then compute_job with viaCat ${cat}.`} : {})}};
 }
 // What a market sells right now: images, video and voice once open; GPU hours only for a Cat seated on the Compute Desk
@@ -773,8 +832,10 @@ export async function catModels(cat, deps) {
 // Model text ('chat') only while the verified lane is live and the Cat isn't in privacy mode (which refuses it).
 export const kindsOf = (fee, seated = false, text = false) => !fee ? [] : [...(text ? ['chat'] : []), 'image', 'video', 'voice', ...(seated ? ['gpu'] : [])];
 const seatedNow = async (cat, deps) => !!(deps.seatFor && await deps.seatFor(cat).catch(() => null));
-export const lanesOf = kinds => [...(kinds.includes('chat') ? [{kinds: ['chat'], ...SPLIT.verified}] : []), {kinds: kinds.filter(k => MEDIA[k]), ...SPLIT.direct},
-  ...(kinds.includes('gpu') ? [{kinds: ['gpu'], ...SPLIT.gpu}] : [])];
+// Each lane names where its payment goes (Codex dfa9b47): text to the City (which pays the host), media fees to the Cat's
+// payee; GPU hours are paid per the Compute Desk's quote.
+export const lanesOf = (kinds, {cat, city} = {}) => [...(kinds.includes('chat') ? [{kinds: ['chat'], ...SPLIT.verified, ...(city ? {payTo: city} : {})}] : []),
+  {kinds: kinds.filter(k => MEDIA[k]), ...SPLIT.direct, ...(cat ? {payTo: payeeOf(cat)} : {})}, ...(kinds.includes('gpu') ? [{kinds: ['gpu'], ...SPLIT.gpu}] : [])];
 export {tierFor};
 // Model text isn't sold yet (the follow-up needs a funded seller): asked for, it answers this, never a payment.
 export const NO_TEXT = () => fail('No live source sells model text through New Jazz City yet. Nothing was charged.', 503, {code: 'no_live_source'});
@@ -816,13 +877,14 @@ export async function marketRows(deps) {
   const by = new Map(stats.map(s => [Number(s.cat), s]));
   const cats = [...new Set([...cfg.houseCats, ...fees.map(f => Number(f.cat))])].slice(0, 100);
   let unread = 0;
-  const live = await verifiedLive(deps).catch(() => false);
+  // Chat is advertised only with a sellable model in the host's catalog (Codex dfa9b47), read once per board.
+  const live = await verifiedLive(deps).catch(() => false) && (await phalaModels(deps).catch(() => [])).length > 0;
   const rows = (await Promise.all(cats.map(async cat => {
     const fee = await feeOf(cat, deps).catch(() => { unread++; return null; });
     if (!fee) return null;
     const text = live && await privacyOff(cat, deps);
     const s = by.get(cat), kinds = kindsOf(fee, await seatedNow(cat, deps), text), gross = BigInt(s?.gross || 0), city = BigInt(s?.city || 0);
-    return {market: `JazzCat #${cat}`, cat, address: `/cat/${cat}/v1`, feePct: fee.feeBps / 100, kinds, lanes: lanesOf(kinds), ordersFilled: Number(s?.n || 0),
+    return {market: `JazzCat #${cat}`, cat, address: `/cat/${cat}/v1`, feePct: fee.feeBps / 100, kinds, lanes: lanesOf(kinds, {cat, city: deps.cityPayTo}), ordersFilled: Number(s?.n || 0),
       usdgGross: usdg(gross), usdgToSeller: usdg(gross - city), usdgToBurnAuction: usdg(city), payTo: payeeOf(cat),
       lastOrderAt: s?.last ? new Date(Number(s.last) * 1000).toISOString() : null};
   }))).filter(Boolean);
@@ -834,7 +896,7 @@ export async function orderTotals(db) {
   await marketTables(db);
   const t = await db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(${GROSS}),0) gross,
     COALESCE(SUM(CASE WHEN market LIKE 'name:%' THEN (fee_micro + 9) / 10 ELSE (${GROSS}) / 10 END),0) city,
-    COALESCE(SUM(CASE WHEN lane IN ('direct','verified') THEN cost_micro ELSE 0 END),0) direct FROM njc_cat_market_orders WHERE status='filled'`).first();
+    COALESCE(SUM(CASE WHEN lane='direct' THEN cost_micro ELSE 0 END),0) direct FROM njc_cat_market_orders WHERE status='filled'`).first();
   const owed = await db.prepare("SELECT COALESCE(SUM(fee_micro),0) s FROM njc_cat_market_payouts WHERE status='owed'").first();
   const gross = BigInt(t?.gross || 0), city = BigInt(t?.city || 0);
   return {scope: SCOPE, ordersFilled: Number(t?.n || 0), usdgGross: usdg(gross), usdgToSellers: usdg(gross - city), usdgToBurnAuction: usdg(city),
