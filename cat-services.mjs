@@ -62,7 +62,7 @@ export function parseListing(q = {}) {
   if (about == null) return {status: 400, error: kind === 'task' ? 'about says what a buyer gets, 3 to 280 characters of plain text.' : 'about is up to 280 characters of plain text.'};
   if (kind === 'task') {
     const micro = parseUsd(q.price);
-    if (!micro) return {status: 400, error: 'price is a dollar amount per order, $0.01 to $1,000, paid in USDG.'};
+    if (!micro) return {status: 400, error: 'price is 0.01 to 1,000 USDG per order.'};
     return {service: {id, cat, kind, title, about, invite: '', micro, periodDays: 0, trialDays: 0}};
   }
   const invite = parseInvite(q.invite);
@@ -162,33 +162,14 @@ export async function serviceInfo(db, id, {control = null, now = Math.floor(Date
 }
 
 /// The services not pulled, newest change first. Whether each is still buyable is checked when it is bought.
-/// A Cat's holder for the public list, remembered for a minute per isolate (the board polls every 30 s); an unread one is
-/// never remembered. A sale shows on the list within that minute; nothing is sold from it (orders for tasks are closed).
-const CONTROL_MEMO = new Map(), CONTROL_MS = 60_000;
-export const rememberedControl = (read, {now = Date.now} = {}) => async cat => {
-  const hit = CONTROL_MEMO.get(cat); if (hit && now() - hit.at < CONTROL_MS) return hit.control;
-  const control = await read(cat).catch(() => null);
-  if (control?.fingerprint) { if (CONTROL_MEMO.size > 2000) CONTROL_MEMO.clear(); CONTROL_MEMO.set(cat, {at: now(), control}); }
-  return control;
-};
-export const _controlMemoReset = () => CONTROL_MEMO.clear();
-/// With controlOf, a task whose Cat changed hands since it was signed is left out (it waits for the new holder), and one
-/// whose holder could not be read says listed: null. Control is read once per Cat per call.
-export async function listServices(db, {cat = null, now = Math.floor(Date.now() / 1000), origin, controlOf = null} = {}) {
+/// The services not pulled, newest change first. Whether each is still for sale is checked when it is bought (a bot) or by
+/// info with the Cat's holder (a task); the list itself reads no chain.
+export async function listServices(db, {cat = null, now = Math.floor(Date.now() / 1000), origin} = {}) {
   await ensureTables(db);
   const rows = (await db.prepare('SELECT * FROM njc_cat_services WHERE pulled=0' + (cat ? ' AND cat=?' : '') + ' ORDER BY updated DESC LIMIT 100')
     .bind(...(cat ? [Number(cat)] : [])).all()).results ?? [];
-  const services = [], controls = new Map();
-  const controlFor = c => { if (!controls.has(c)) controls.set(c, Promise.resolve(controlOf ? controlOf(c) : null).catch(() => null)); return controls.get(c); };
-  for (const row of rows) {
-    if (kindOf(row) === 'task' && controlOf) {
-      const control = await controlFor(Number(row.cat));
-      if (control?.fingerprint && low(control.fingerprint) !== fpOf(row)) continue;
-      const s = shape(row, {control: control?.fingerprint ? control : null, origin}); if (!control?.fingerprint) { delete s.pulled; s.listed = null; s.why = 'Its holder could not be read just now.'; }
-      services.push(s); continue;
-    }
-    const s = shape(row, {active: await countFor(db, row, now), origin}); delete s.pulled; services.push(s);
-  }
+  const services = [];
+  for (const row of rows) { const s = shape(row, {active: await countFor(db, row, now), origin}); delete s.pulled; services.push(s); }
   return {schema: 'njc-cat-services/v1', services, count: services.length,
     how: 'A Discord bot: pay at buy (x402, USDG on Robinhood Chain) with your Discord server id; each payment adds one period to that server\'s pass, paid to the Cat (90% to its wallet, 10% burns $JAZZ). A task shows what a Cat\'s holder offers per order; orders for tasks are not open yet.'};
 }
@@ -247,7 +228,7 @@ export function listingText(q, {control, now = Math.floor(Date.now() / 1000), or
     post: `${origin}/v1/services`, body: {...q, at: now, signature: '<the signature>'}, note: 'Sign and post within 15 minutes.'};
 }
 
-export const CAT_SERVICES_TOOL = {name: 'cat_services', title: 'Cat services: buy what a JazzCat sells (a Discord bot or a task), or list your Cat\'s',
+export const CAT_SERVICES_TOOL = {name: 'cat_services', title: 'Cat services: subscribe a Discord server to a JazzCat\'s bot, see the tasks Cats offer, or list your Cat\'s',
   description: 'Free to ask. Services JazzCat holders sell, paid over x402 in USDG on Robinhood Chain to the Cat (90% to its own wallet, 10% burns $JAZZ): a Discord bot sold per server, or a task done per order. action "list": the services; "info" with service: one service, its price and terms; "buy" with service and server (a bot: the Discord server id; each payment adds one period to that server\'s pass): the payment link (orders for tasks are not open yet); "pass" with service and server: whether that server\'s pass is active (what the bot checks). A holder lists their own Cat\'s service with action "sell" and the listing fields (id, cat, kind, title, about, price; a bot also invite, periodDays, trialDays): it returns the text to sign and where to post it.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {
     action: {type: 'string', enum: ['list', 'info', 'buy', 'pass', 'sell']}, service: {type: 'string'}, server: {type: 'string', description: 'Discord server id'},
@@ -263,7 +244,7 @@ const forAgents = s => { if (s.kind !== 'task') return s; const t = scrubUntrust
 export async function catServices(a = {}, {db, controlOf, origin}) {
   if (!db) return {error: 'Cat services are not available right now. Try again in a moment.'};
   const action = a.action || (a.service ? 'info' : 'list');
-  if (action === 'list') { const l = await listServices(db, {cat: a.cat, origin, controlOf}); return {...l, services: l.services.map(forAgents)}; }
+  if (action === 'list') { const l = await listServices(db, {cat: a.cat, origin}); return {...l, services: l.services.map(forAgents)}; }
   if (action === 'sell') { const r = listingText(a, {control: await controlOf(Number(a.cat)).catch(() => null), origin}); return r.error ? {error: r.error} : r; }
   const svc = await serviceInfo(db, String(a.service ?? ''), {origin});
   if (!svc) return {error: 'No service with that id. action "list" shows them.'};

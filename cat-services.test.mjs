@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, rememberedControl, _controlMemoReset} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -144,7 +144,7 @@ test('tasks: listed for all to see, never charged: orders are not open, refused 
   assert.match((await listServices(db)).how, /orders for tasks are not open yet/);
 });
 
-test('tasks: a worker from before tasks (a rollback) can never sell one; lists leave out a task whose Cat changed hands', async t => {
+test('tasks: a worker from before tasks (a rollback) can never sell one', async t => {
   const {db, raw} = fresh(t);
   await publishService(db, await signed(task, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
   await publishService(db, await signed(base, holderA, FP1, NOW), {control: ctlA, signedBy: sig, now: NOW});
@@ -152,13 +152,9 @@ test('tasks: a worker from before tasks (a rollback) can never sell one; lists l
   assert.equal(row.fingerprint, 'task:' + FP1.toLowerCase()); assert.notEqual(row.fingerprint, ctlA.fingerprint.toLowerCase(), 'the check every earlier version runs before charging fails for a task row');
   assert.equal(raw.prepare('SELECT fingerprint FROM njc_cat_services WHERE id=?').get('calls-bot-589').fingerprint, FP1.toLowerCase(), 'bots keep their fingerprint');
   assert.equal((await serviceInfo(db, 'logo-589', {control: ctlA})).listed, true, 'this version reads the holder through the marker');
-  const ids = async controlOf => (await listServices(db, {controlOf})).services.map(x => [x.id, x.listed ?? x.buyable ?? null]);
-  assert.deepEqual((await ids(async () => ctlA)).sort(), [['calls-bot-589', null], ['logo-589', true]]);
-  assert.deepEqual((await ids(async () => ctlB)).map(x => x[0]), ['calls-bot-589'], 'a sold Cat\'s task waits for its new holder');
-  assert.deepEqual((await ids(async () => { throw Error('rpc'); })).sort(), [['calls-bot-589', null], ['logo-589', null]], 'an unread holder is said, not guessed');
-  let reads = 0; _controlMemoReset(); const mem = rememberedControl(async () => { reads++; return ctlA; });
-  await mem(589); await mem(589); assert.equal(reads, 1, 'the board\'s polls read a Cat\'s holder once a minute');
-  const flaky = rememberedControl(async () => { reads++; return null; }); await flaky(590); await flaky(590); assert.equal(reads, 3, 'an unread holder is never remembered');
+  const listed = (await listServices(db)).services.map(x => x.id).sort();
+  assert.deepEqual(listed, ['calls-bot-589', 'logo-589'], 'the public list reads no chain; info says whether the signer still holds the Cat');
+  assert.equal((await serviceInfo(db, 'logo-589', {control: ctlB})).listed, false);
 });
 
 test('the signed price is the exact listed price; a bot never becomes a task, even in a race', async t => {
