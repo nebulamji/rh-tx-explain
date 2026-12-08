@@ -100,7 +100,8 @@ import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
-import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals, tierFromReads, walletBurnsAt} from './cat-market.mjs';
+import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals, tierFromReads, walletBurnsAt, textOrder, textStatus} from './cat-market.mjs';
+import {phalaConfig} from './phala-lane.mjs';
 import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
@@ -5003,7 +5004,9 @@ function marketDeps(env, ctx, extra = {}) {
       if (!/^0x[0-9a-fA-F]{64}$/.test(String(r || ''))) throw Error('ownerOf unreadable'); return '0x' + r.slice(26).toLowerCase(); },
     // Markets of your own can't be turned on in this version (Codex 07a2cd3): their order routes ship with
     // box/named-market-orders, so until then nothing here takes a listing burn, whatever the config says.
-    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: false, privacyOf: cat => privacyOf(env.QDB, cat), ...extra};
+    seatFor: cat => seatFor(cat, {db: env.QDB, rpc: rpc1}), namedOn: false, privacyOf: cat => privacyOf(env.QDB, cat),
+    // The verified text lane (phala-lane.mjs): dark without the secret PHALA_API_KEY; paid to the City, which pays the host.
+    phala: phalaConfig(env), cityPayTo: env.CITY_WALLET || NJC_TREASURY, ...extra};
 }
 const BOUND_PAYER = 'Pay in USDG on Robinhood Chain from the wallet this price was quoted for (X-PAYER), the exact amount, to the payee in this request.';
 const marketCharge = (req, url, env) => ({micro, payTo, description, exactPayer}, work) =>
@@ -5092,8 +5095,14 @@ async function marketRoute(req, url, env, ctx) {
     if (what === 'v1/models' && !order && req.method === 'GET') return noStore(json(await catModels(cat, deps)));
     if (what === 'v1/quote' && !order && req.method === 'GET') { const q = Object.fromEntries(url.searchParams);
       return noStore(json(await catQuote(cat, {...q, payer: q.payer || req.headers.get('x-payer') || undefined}, deps))); }
-    // Model text is a follow-up (box/cat-market-chat): until a seller is funded the address answers this, never a payment.
-    if (what === 'v1/chat/completions' && !order && req.method === 'POST') return v1Error(NO_TEXT());
+    // Model text: the verified lane. Without the City's key it answers this, never a payment (even to a paying request).
+    if (what === 'v1/chat/completions' && !order && req.method === 'POST') {
+      if (!deps.phala.on) return v1Error(NO_TEXT());
+      const out = await textOrder(cat, await req.json().catch(() => null), req.headers.get('x-payer'), deps);
+      return out.response ? noStore(out.response) : paidOut(out);
+    }
+    if (what === 'v1/chat/completions' && order && req.method === 'GET') { try { return noStore(json(await textStatus(cat, order, deps))); }
+      catch (e) { if (e.status) throw e; return unconfirmed(order, url.origin + p); } }
     if (what === 'v1/media' && !order && req.method === 'POST') return noStore(json(await mediaQuote(cat, await req.json().catch(() => ({})), deps)));
     // A payment route never says "nothing was charged" for an error it can't place (Codex 009fcaa): payments may have
     // settled before the bookkeeping failed, so the buyer is sent to the order, not told to pay again.

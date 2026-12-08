@@ -28,7 +28,7 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
   const fail = m => Object.assign(Error(m), {status: 400});
   if (a.action === 'quote') {
     if (a.cat == null) throw fail('quote needs cat.');
-    if (a.prompt && a.payer) return mediaQuote(a.cat, {...a, kind: a.kind || 'image'}, deps);
+    if (a.prompt && a.payer && a.kind !== 'chat') return mediaQuote(a.cat, {...a, kind: a.kind || 'image'}, deps);
     return catQuote(a.cat, a, deps);
   }
   if (a.action === 'buy') {
@@ -45,7 +45,8 @@ export async function catMarket(a = {}, deps, {origin = ORIGIN, board} = {}) {
     }
     const kind = a.kind || 'image';
     if (kind === 'gpu') return catQuote(a.cat, {kind: 'gpu'}, deps);
-    if (kind === 'chat') throw Object.assign(Error('No live source sells model text through New Jazz City yet.'), {status: 503});
+    // Model text: the verified lane's estimate and how to buy it (no live source while it is dark: the same refusal as before).
+    if (kind === 'chat') return catQuote(a.cat, {kind: 'chat', payer: a.payer}, deps);
     return {schema: 'njc-cat-market/v1', cat: a.cat, kind, steps: ['quote with prompt and payer (action "quote") for the exact price and the payment to sign', 'sign it, then buy with order and signature'],
       request: {method: 'POST', url: `${origin}/cat/${a.cat}/v1/media`, body: {kind, model: a.model, prompt: '…', payer: a.payer || '0x… (your wallet)'}}};
   }
