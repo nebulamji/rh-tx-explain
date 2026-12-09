@@ -4769,10 +4769,13 @@ async function routeRequest(req, env, ctx) {
       const fn = {floor_read: floorRead, floor_quote: floorQuote, floor_launch: floorLaunch}[m.params.name];
       // A buy plan only for a token that passes the checks every buy plan here gets (qhooks_trade: QProof, then GoPlus, fail closed).
       const buyGate = async (token, trader) => {
-        const {gate} = await qproofGate({chain: '4663', token, side: 'buy', amountIn: '1', trader}, (n, x) => qhooksCall(n, x, 8000));
+        const {gate, qproof} = await qproofGate({chain: '4663', token, side: 'buy', amountIn: '1', trader}, (n, x) => qhooksCall(n, x, 8000));
         if (gate === 'refuse') return {ok: false, why: 'QProof marks this token Danger'};
-        const g = await goplusGate({chainId: 4663, token, side: 'buy'}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller, secret: HOLDER_ENV?.INDEX_PUSH_KEY})});
-        return g.gate === 'refuse' ? {ok: false, why: goplusRefusalText(g.goplus ?? null)} : {ok: true};
+        // Codex 86020e7 P1: the request's caller (as the public trade route passes it), so a GoPlus miss is queued for a refresh.
+        const g = await goplusGate({chainId: 4663, token, side: 'buy'}, {cache: goplusKv(FLOW_KV, {caller: req.headers.get('cf-connecting-ip') || 'unknown', secret: HOLDER_ENV?.INDEX_PUSH_KEY})});
+        if (g.gate === 'refuse') return {ok: false, why: goplusRefusalText(g.goplus ?? null)};
+        if (g.gate !== 'pass') return {ok: false, why: 'the buy checks gave no verdict'};
+        return {ok: true, reports: {qproof: scrubDeep(qproof ?? null), goplus: scrubDeep(g.goplus ?? null)}};   // P2: a pass can carry warnings
       };
       const r = await fn(m.params.arguments || {}, {rpc: calls => rpcBatch(calls, OFFICIAL), walletOf: catWallet, holderOf: catHolderEOA, buyGate});
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.status === 'refused' ? {isError: true} : {})}); }
