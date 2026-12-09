@@ -7,6 +7,7 @@
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {listed} from './blocklist.mjs';
+import {checksum} from './vendor/jazzcat/keccak.js';
 
 export const BULL_API = 'https://www.bull.family/api/v1';
 export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
@@ -97,6 +98,10 @@ export function checkDealArgs(a = {}) {
   if (!ADDR.test(payer)) throw new Error('payer is the full 0x address (42 characters) of the wallet that pays.');
   if (!ADDR.test(payee)) throw new Error('payee is the full 0x address (42 characters) of the wallet that gets paid.');
   if (arbiter !== null && !ADDR.test(arbiter)) throw new Error('arbiter, when given, is a full 0x address (42 characters).');
+  // One case throughout carries no checksum, so it goes on in lower case (Bull refuses all capitals). Mixed case does: if it
+  // doesn't match, a character is wrong, and the deal would pay someone else.
+  for (const [role, w] of [['payer', payer], ['payee', payee], ['arbiter', arbiter]])
+    if (w && /[a-f]/.test(w.slice(2)) && /[A-F]/.test(w.slice(2)) && checksum(low(w)) !== w) throw new Error(`the ${role} address has a wrong character (its capital letters don't match its checksum). Copy it again from its source.`);
   if (low(payer) === low(payee)) throw new Error('payer and payee are the same wallet.');
   if (arbiter && (low(arbiter) === low(payer) || low(arbiter) === low(payee))) throw new Error('the arbiter is a third wallet, not the payer or the payee.');
   const n = Number(a.amountUsdg);
@@ -123,7 +128,7 @@ export function checkDealArgs(a = {}) {
   }
   const payerChain = a.payerChain == null || a.payerChain === '' ? 'robinhood' : String(a.payerChain).trim().toLowerCase();
   if (!PAYER_CHAINS.includes(payerChain)) throw new Error(`payerChain is where the payer's money is now: ${PAYER_CHAINS.join(', ')} (Solana payers: not yet). The deal itself always settles on Robinhood Chain.`);
-  return {payer, payee, arbiter, amount: String(a.amountUsdg).trim(), terms, hours, kind, window, payerChain};
+  return {payer: low(payer), payee: low(payee), arbiter: arbiter && low(arbiter), amount: String(a.amountUsdg).trim(), terms, hours, kind, window, payerChain};
 }
 
 // The bridge part of a cross-chain deal: Bull's read-only plan (no key, no signature) for the payer, pinned to settle on
@@ -144,10 +149,12 @@ export async function bridgePlan(d, {fetch: f = globalThis.fetch} = {}) {
     ...how, quote: {...how.quote, body: {...how.quote.body, amount}}};
 }
 
+// Bull's own reason, in its words: a string, or {code, message, …} (seen live 12-09, when it read "[object Object]")
+const bullSays = e => [e, e?.message].find(x => typeof x === 'string' && x.trim())?.replace(/\s+/g, ' ').trim().slice(0, 200) || '';
 // Bull's answer is relayed only if it is the deal that was asked for: the same terms hash, every step from the payer, and
 // the last step creating the agreement on Bull's agreements contract.
 export function checkBullSteps(deal, {payer, payee, arbiter = null, amount, terms, hours}, now = Date.now()) {
-  if (!deal || !Array.isArray(deal.steps) || !deal.steps.length) throw new Error('Bull did not build the agreement' + (deal?.error ? `: ${deal.error}` : '.'));
+  if (!deal || !Array.isArray(deal.steps) || !deal.steps.length) throw new Error('Bull did not build the agreement' + (bullSays(deal?.error) ? `: ${bullSays(deal.error)}` : '.'));
   if (low(deal.termsHash) !== termsHash(terms)) throw new Error('Bull returned different terms; nothing to sign.');
   if (low(deal.agreement) !== BULL_AGREEMENTS || low(deal.steps.at(-1)?.transaction?.to) !== BULL_AGREEMENTS) throw new Error('Bull\'s last step does not create the agreement on its agreements contract.');
   if (deal.steps.some(s => s?.transaction?.from && low(s.transaction.from) !== low(payer))) throw new Error('Bull\'s steps are not all from the payer.');
