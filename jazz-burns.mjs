@@ -14,6 +14,7 @@
 //   Ranking only: prizes are rewards for using the City, never a payout for holding.
 import {TIERS, tierOf} from './tiers.mjs';
 import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
+import {feeShares} from './jazz-fees.mjs';
 
 export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
@@ -161,10 +162,10 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
   const sp = slot0 && slot0 !== '0x' ? BigInt(slot0) & ((1n << 160n) - 1n) : 0n;
   const jazzUsd = raw => sp ? usdOf(BigInt(raw || '0x0') * sp * sp / (2n ** 192n)) : null; // raw $JAZZ -> raw USDG at spot
   const usdOf = n => whole(n, 6);
-  const [supplyHex, deadHex, poolUsdg, poolEth, flowUsdg, flowBull, flowBurned, flowAuctions, flowPrice, flowSlot0, recipientRaw] = await rpc([
+  const [supplyHex, deadHex, poolUsdg, poolEth, flowUsdg, flowBull, flowBurned, flowAuctions, flowPrice, flowSlot0, recipientRaw, payeeRaw] = await rpc([
     read(JAZZ, '0x18160ddd'), read(JAZZ, '0x70a08231' + pad(DEAD).slice(2)), read(USDG, '0x70a08231' + pad(SEASON_POOL).slice(2)), ['eth_getBalance', [SEASON_POOL, 'latest']],
     read(USDG, '0x70a08231' + pad(FEE_FLOW).slice(2)), read(BULL, '0x70a08231' + pad(FEE_FLOW).slice(2)), read(FEE_FLOW, '0xd89135cd'), read(FEE_FLOW, '0x85aa6103'),
-    read(FEE_FLOW, '0x98d5fdca'), read(FEE_FLOW, '0xc9ae5e0c'), read(PONS_FACTORY, '0x3cf28b5a' + pad(JAZZ).slice(2))]);
+    read(FEE_FLOW, '0x98d5fdca'), read(FEE_FLOW, '0xc9ae5e0c'), read(PONS_FACTORY, '0x3cf28b5a' + pad(JAZZ).slice(2)), read(OLD_SPLITTER, '0xae90b213')]);
   const supply = supplyHex ? BigInt(supplyHex) : null, deadBal = deadHex ? BigInt(deadHex) : 0n;
   const burnedTotal = supply != null ? INITIAL_SUPPLY - supply + deadBal : null;
   const seasonStartBlock = season.startBlock ?? SEASON1.startBlock;
@@ -198,6 +199,8 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
         price: flowPrice ? whole(BigInt(flowPrice)) : null, epoch: flowSlot0 ? Number(BigInt(flowSlot0.slice(0, 66))) : null,
         basket: {usdg: flowUsdg ? usd(BigInt(flowUsdg)) : '0', bull: flowBull ? whole(BigInt(flowBull)) : '0'},
         how: 'Buyback & burn: fees buy back and burn $JAZZ. The fee basket goes to whoever pays its falling $JAZZ price, and that $JAZZ is burned in the same transaction (call buy() on the contract at feeFlow.address).'},
+      // who each $JAZZ creator fee pays now (the live splitter's payee); null when it could not be read
+      creatorFee: feeShares(payeeRaw && payeeRaw.length >= 66 ? addr('0x' + payeeRaw.slice(2, 66)) : null, {city: CITY}),
       splitter: flywheel ? {address: flywheel, legs: {city: '80%', cityJobsPool: '6%', feeFlowBurn: '5%', seasonPool: '5%', lockedLiquidity: '2%', gas: '2% (JazzGasForwarder 0xf1c125d79CC03140659AB1b91cF40738C8ba8158 to the gas station; $JAZZ\'s gas share goes to buyback & burn)'},
         recipient: recipientRaw && recipientRaw.length >= 2 + 64 * 4 ? addr('0x' + recipientRaw.slice(2 + 64 * 3, 2 + 64 * 4)) : null} : null,
       lock: lock ? {address: lock} : null,
