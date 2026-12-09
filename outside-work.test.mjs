@@ -317,6 +317,8 @@ test('while the Explorer jobs gate is dark, anonymous reads serve the public out
   assert.ok(!calls.includes('/api/explorer/access'), 'the dark gate never asks the closed Explorer');
 
   env.EXPLORER_JOBS = 'on';
-  const gated = await worker.fetch(new Request('https://example.com/jobs/outside'), env, ctx);
-  assert.equal(gated.status, 403);
+  // the gate on: a guest reads the guest board (12-09), never more than the five, and no key means no question to the Explorer
+  const guest = await ext();
+  assert.equal(guest.access, 'guest'); assert.equal(guest.firstLook.holder, false); assert.ok(guest.jobs.length <= 5);
+  assert.ok(!calls.includes('/api/explorer/access'), 'a guest has no credential to check');
 });
