@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sel} from './montra.mjs';
-import {catUpoch, bindUpoch, upochAgentsOf, upochMessage} from './cat-upoch.mjs';
+import {catUpoch, bindUpoch, upochAgentsOf, upochMessage, BATCH} from './cat-upoch.mjs';
 
 const HOLDER = '0xaac70494b8e0a5315176cef5bf996f63a38cde2c', OTHER = '0x' + '11'.repeat(20);
 const w = n => BigInt(n).toString(16).padStart(64, '0'), a = x => x.slice(2).padStart(64, '0');
@@ -85,4 +85,19 @@ test('an Upoch agent owned by the Cat\'s own wallet is the Cat\'s, with no tie',
   assert.deepEqual(r.own.map(a => a.workflow), [4]);
   assert.match(r.note, /owns Upoch agent 4 through its own wallet/);
   assert.deepEqual(r.holderAgents.map(a => a.workflow), [2]);
+});
+
+// 12-09 (feature audit): the City's keyed relay refuses a batch over 40 calls; Upoch had 50 agents, so cat_upoch failed every time.
+test('reads go in batches the relay takes (at most 40 calls), each answer kept at its own workflow id', async () => {
+  assert.ok(BATCH <= 40);
+  const many = {}; for (let id = 1; id <= 95; id++) many[id] = [OTHER, 1, 'w' + id];
+  many[7] = [HOLDER, 2, 'Seven']; many[45] = [HOLDER, 4, 'FortyFive']; many[91] = [HOLDER, 1, 'NinetyOne'];
+  const inner = chain(many, {guardians: {45: [OTHER]}, rollbacks: {91: 2}}), sizes = [];
+  // a relay-shaped fake: refuses a batch over 40; its answers can come back short (a missing last entry stays a hole)
+  const relay = async calls => { sizes.push(calls.length); if (calls.length > 40) throw Error('a batch holds 1 to 40 calls');
+    const r = await inner(calls); return calls.length === 40 ? r.slice(0, 39) : r; };
+  const got = await upochAgentsOf(HOLDER, relay);
+  assert.ok(sizes.every(n => n >= 1 && n <= 40), String(sizes));
+  assert.deepEqual(got.map(x => [x.workflow, x.name, x.checkpoints]), [[91, 'NinetyOne', 1], [45, 'FortyFive', 4], [7, 'Seven', 2]]);
+  assert.deepEqual(got.map(x => [x.guardians, x.rollbacks]), [[0, 2], [1, 0], [0, 0]]);
 });

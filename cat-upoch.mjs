@@ -37,6 +37,20 @@ function decodeWorkflow(raw) {
     checkpoints: num(w[10]), timelockSeconds: num(w[7]), name};
 }
 
+// 12-09 (feature audit: cat_upoch failed 2 of 2 with "Rate limit exceeded" once Upoch passed 40 agents; 50 on 12-09): the City's
+// keyed relay takes a batch of 1 to 40 calls. A bigger batch was refused there (and rested it), so every read fell to the free
+// nodes, which rate-limit Cloudflare. Reads now go in batches of at most BATCH calls, one after another, and each answer is
+// put back at its own position, so a short answer can never shift a workflow onto another id.
+export const BATCH = 40;
+async function inBatches(rpc, calls) {
+  const out = new Array(calls.length).fill(null);
+  for (let i = 0; i < calls.length; i += BATCH) {
+    const got = await rpc(calls.slice(i, i + BATCH));
+    for (let k = 0; k < Math.min(BATCH, calls.length - i); k++) out[i + k] = got?.[k] ?? null;
+  }
+  return out;
+}
+
 const countOf = raw => { const w = words(raw); return w ? num(w[0]) : null; };
 const listLen = raw => { const w = words(raw); return w && w.length >= 2 ? num(w[1]) : null; };
 
@@ -48,10 +62,10 @@ export async function upochAgentsOf(owner, rpc) {
   if (count == null) throw Error('Upoch did not answer on Robinhood Chain; try again shortly.');
   const ids = [];
   for (let id = count; id >= 1 && ids.length < MAX_SCAN; id--) ids.push(id);
-  const raws = ids.length ? await rpc(ids.map(id => call('getWorkflow(uint256)', ['uint'], [id]))) : [];
+  const raws = ids.length ? await inBatches(rpc, ids.map(id => call('getWorkflow(uint256)', ['uint'], [id]))) : [];
   const mine = ids.map((id, i) => ({id, wf: decodeWorkflow(raws[i])})).filter(x => x.wf && owners.has(lower(x.wf.owner)));
   if (!mine.length) return [];
-  const extra = await rpc(mine.flatMap(({id}) => [call('getGuardians(uint256)', ['uint'], [id]), call('rollbackCount(uint256)', ['uint'], [id])]));
+  const extra = await inBatches(rpc, mine.flatMap(({id}) => [call('getGuardians(uint256)', ['uint'], [id]), call('rollbackCount(uint256)', ['uint'], [id])]));
   return mine.map(({id, wf}, i) => describe(id, wf, listLen(extra[2 * i]), countOf(extra[2 * i + 1])));
 }
 
