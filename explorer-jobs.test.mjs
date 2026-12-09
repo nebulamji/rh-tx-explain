@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {holderView,boardAccess} from './explorer-jobs.mjs';
 import worker from './worker.mjs';
-import {readCityWork,projectWorkBoard} from './work-board.mjs';
+import {readCityWork,projectWorkBoard,workKey} from './work-board.mjs';
 
 test('published City payouts lead, then comparable USDG value, then original token groups',async()=>{
   const base={amount:'50',asset:'USDG',asset_token:'0x5fc5360d0400a0fd4f2af552add042d716f1d168',poster:'0xc13d826a266c798062fbdf9376761fbea42c3ad0',status:'open'};
@@ -21,17 +21,45 @@ test('published City payouts lead, then comparable USDG value, then original tok
   assert.deepEqual(scoped.signals,[]);
 });
 
-test('anonymous REST and MCP return a wallet step even after first look expires',async()=>{
-  const env={OUTSIDE_WORK:'on',EXPLORER_JOBS:'on'},ctx={waitUntil(){}};
+// jazz-bot plan 12-09 ("jobs for any agent"): a guest reads the board. Never an early job, never more than the five a $JAZZ holder gets.
+const guestWorld=()=>{
+  const jobs=Array.from({length:7},(_,i)=>({board:'Tokyo Futuro',title:'Job '+i,url:'https://example.com/'+i,pay:(i+1)+' ZENI'}));
+  const work=JSON.stringify({at:new Date().toISOString(),jobs,sources:[{name:'Tokyo Futuro',ok:true,rows:7}]});
+  return {env:{OUTSIDE_WORK:'off',EXPLORER_JOBS:'on',USAGE:{get:async k=>k.startsWith('jobs:board:')?work:null,put:async()=>{},list:async()=>({keys:[],list_complete:true})}},ctx:{waitUntil(){}}};
+};
+test('a guest reads the board: five jobs, marked as the guest board, never cached for others',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:503}));
+  const {env,ctx}=guestWorld();
   for(const path of ['/jobs?format=json','/jobs/outside']){
-    const r=await worker.fetch(new Request('https://example.org'+path),env,ctx);
-    assert.equal(r.status,403);
+    if(path==='/jobs/outside') env.OUTSIDE_WORK='on';
+    const r=await worker.fetch(new Request('https://example.org'+path),env,ctx), b=await r.json();
+    assert.equal(r.status,200,path);
     assert.equal(r.headers.get('cache-control'),'private, no-store');
+    assert.equal(b.access,'guest'); assert.equal(b.schema,'njc-work-board/v2'); assert.match(b.guest,/JazzCat holder sees the whole board/);
+    assert.equal(b.jobs.length,path==='/jobs/outside'?0:5); assert.equal(b.firstLook.holder,false); assert.equal(b.firstLook.early,0);
+    for(const lane of ['signals','assigned','held','expired','participation']) assert.deepEqual(b[lane],[],lane);
   }
   const r=await worker.fetch(new Request('https://example.org/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jobs_board',arguments:{}}})}),env,ctx);
   const result=(await r.json()).result;
-  assert.match(result.content[0].text,/wallet/i);
-  assert.ok(!result.structuredContent?.jobs);
+  assert.ok(!result.isError); assert.equal(result.structuredContent.access,'guest'); assert.match(result.content[0].text,/JazzCat holder sees the whole board/);
+});
+test('the guest board is the five a $JAZZ holder gets, without the new ones held for holders',()=>{
+  const now=Date.now(),rows=Array.from({length:8},(_,i)=>({board:'Tokyo Futuro',title:'Job '+i,url:'https://example.com/'+i,pay:(i+1)+' ZENI'}));
+  const cache={at:new Date(now).toISOString(),jobs:rows,sources:[]};
+  const all=projectWorkBoard(cache,{now,holder:{}}).jobs,firstSeen=Object.fromEntries(all.map(r=>[workKey(r),r.title==='Job 7'?now-60000:now-86400000]));
+  const jazz=holderView(projectWorkBoard(cache,{now,holder:{},firstSeen}),'jazz'),guest=holderView(projectWorkBoard(cache,{now,firstSeen}),'guest');
+  assert.deepEqual(jazz.jobs.map(j=>j.title),['Job 7','Job 6','Job 5','Job 4','Job 3']);
+  assert.deepEqual(guest.jobs.map(j=>j.title),['Job 6','Job 5','Job 4','Job 3','Job 2'],'the new job is the holders\u0027 for now');
+  assert.equal(guest.access,'guest');assert.equal(guest.firstLook.held,1);
+  assert.ok(!('guest' in jazz));
+  assert.throws(()=>holderView(projectWorkBoard(cache,{now}),'stranger'),/holders/);
+});
+test('a refused key reads the guest board; a check that could not be made is still an error',async t=>{
+  let status=403;
+  t.mock.method(globalThis,'fetch',async url=>String(url).includes('/api/explorer/access')?new Response('{}',{status}):new Response(null,{status:503}));
+  const {env,ctx}=guestWorld(),ask=()=>worker.fetch(new Request('https://example.org/jobs?format=json',{headers:{'x-jazz-holder':'jce_'+'a'.repeat(64)}}),env,ctx);
+  assert.equal((await (await ask()).json()).access,'guest');
+  status=503;const r=await ask();assert.equal(r.status,503);assert.match((await r.json()).error,/unavailable/);
 });
 
 test('uses only the holder credential and stops on an unavailable verifier',async t=>{
@@ -51,14 +79,14 @@ test('uses only the holder credential and stops on an unavailable verifier',asyn
   await assert.rejects(()=>boardAccess(req),/unavailable/);
 });
 
-test('both market-entry formats remain private and explain holder-only work',async t=>{
+test('both market-entry formats remain private and read the guest board',async t=>{
   t.mock.method(globalThis,'fetch',async ()=>new Response(null,{status:503}));
   for (const accept of ['application/json','text/html']) {
     const request=new Request('https://example.org/entry?id=1',{headers:{accept}});
     const response=await worker.fetch(request,{EXPLORER_JOBS:'on'},{waitUntil(){}});
     assert.equal(response.status,200);
     assert.equal(response.headers.get('cache-control'),'private, no-store');
-    if (accept==='application/json') assert.equal((await response.json()).work.accessRequired,true);
+    if (accept==='application/json') assert.notEqual((await response.json()).work.accessRequired,true);   // the guest board, not a sign-in wall (12-09)
   }
 });
 

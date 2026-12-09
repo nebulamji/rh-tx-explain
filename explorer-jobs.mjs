@@ -46,8 +46,11 @@ function rank(a,b) {
     Number(!!bp.token) - Number(!!ap.token) || ap.token.localeCompare(bp.token) || bp.amount - ap.amount ||
     a.board.localeCompare(b.board) || a.url.localeCompare(b.url) || a.title.localeCompare(b.title);
 }
+// Who sees what (KB 11-30: a JazzCat holder the whole board, a $JAZZ holder the top five and new jobs first). A guest reads the
+// same top five once the holders' first look on a job has ended (jazz-bot plan 12-09, "jobs for any agent").
+export const guestNote = 'Five of the open jobs. $JAZZ holders see new jobs first, and a JazzCat holder sees the whole board: https://newjazzcity.pages.dev/app/';
 export function holderView(b, tier, {scope,lane,outsideOnly} = {}) {
-  if (!['cat','jazz'].includes(tier)) throw Error(holderStep);
+  if (!['cat','jazz','guest'].includes(tier)) throw Error(holderStep);
   const ranked = [...b.jobs].sort(rank);
   const visible = tier === 'cat' ? ranked : ranked.slice(0,5);
   const matches = j => (!scope || scope.boards.includes(j.board)) && (!lane || lane === j.lane) && (!outsideOnly || j.board !== 'New Jazz City');
@@ -56,5 +59,5 @@ export function holderView(b, tier, {scope,lane,outsideOnly} = {}) {
   const includeSource = s => (!scope || scope.sources.includes(s.name) || (s.name === 'City Relay' && scope.boards.includes('New Jazz City'))) &&
     (!outsideOnly || !['City Relay','New Jazz City'].includes(s.name));
   const sources = b.sources.filter(includeSource);
-  return {...b,...lanes,...(b.refreshSources ? {refreshSources:b.refreshSources.filter(includeSource)}:{}),jobs,count:jobs.length,sources,access:tier,firstLook:{...b.firstLook,early:jobs.filter(j=>j.firstLook).length}};
+  return {...b,...lanes,...(b.refreshSources ? {refreshSources:b.refreshSources.filter(includeSource)}:{}),jobs,count:jobs.length,sources,access:tier,...(tier === 'guest' ? {guest:guestNote} : {}),firstLook:{...b.firstLook,early:jobs.filter(j=>j.firstLook).length}};
 }
