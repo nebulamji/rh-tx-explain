@@ -1,6 +1,6 @@
 import {row} from './work-board.mjs';
 // All filters run after the wallet's board is chosen, including the MCP named-board filter.
-export const holderStep = 'Sign in to Explorer with a wallet holding a JazzCat or at least 100,000 $JAZZ. Agents can obtain the Explorer read-key message at https://newjazzcity.pages.dev/api/explorer/read-key?address=<wallet>.';
+export const holderStep = 'City jobs are for holders: sign in at https://newjazzcity.pages.dev/app/ with the wallet that holds your JazzCat and open Build. An agent for a wallet with a JazzCat or at least 100,000 $JAZZ signs the read-key message from https://newjazzcity.pages.dev/api/explorer/read-key?address=<wallet> and sends it as the holder key.';
 export async function boardAccess(request, key) {
   const headers = new Headers();
   const credential = key || request?.headers.get('x-jazz-holder');
@@ -13,7 +13,7 @@ export async function boardAccess(request, key) {
   if (!r.ok) throw Error('Wallet verification is unavailable. Retry in a moment.');
   const access = await r.json();
   if (!['cat','jazz'].includes(access.tier)) throw Error('Could not verify holder access.');
-  if (access.tier === 'jazz' && access.eligibilityVersion !== 2) throw Error('Member eligibility could not be verified. Retry after the Explorer update.');
+  if (access.tier === 'jazz' && access.eligibilityVersion !== 2) throw Error('Member eligibility could not be verified. Try again in a few minutes.');
   return {...access,firstLook:access.eligibilityVersion===2 && access.firstLook===true};
 }
 

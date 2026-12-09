@@ -286,7 +286,7 @@ export async function mothChat(cat, args, deps) {
   const purpose = String(args?.purpose || 'think').slice(0, 40), ref = String(args?.ref || `moth:${cat}:${now}:${Math.random().toString(36).slice(2, 10)}`).slice(0, 200);
   await ensure(deps.db);
   const live = await liveMoth(cat, deps);
-  if (!live.row) throw fail(live.ended || `JazzCat #${cat} has no Moth key connected. Its holder connects one in Explorer's Brain panel.`, live.ended ? 401 : 409);
+  if (!live.row) throw fail(live.ended || `JazzCat #${cat} has no Moth key connected.`, live.ended ? 401 : 409);
   const day = now - (now % 86400);
   const over = await deps.db.prepare('SELECT COUNT(*) AS n FROM njc_compute_ledger WHERE cat=? AND holder=? AND fingerprint=? AND at>=? AND over=1')
     .bind(Number(cat), lower(live.row.holder), lower(live.row.fingerprint), day).first();
