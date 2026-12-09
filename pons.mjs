@@ -35,9 +35,13 @@ async function rpc(fetcher, calls) {
     try {
       const r = await gated(fetcher)(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(isKeyed ? KEYED_LIMITS.attemptMs : 12000),
         body: JSON.stringify(want.map(([[method, params], id]) => ({jsonrpc: '2.0', id, method, params})))});
-      const out = await r.json(); if (!Array.isArray(out)) throw Error(`${isKeyed ? "the City's node" : new URL(u).host} refused the batch`);
-      for (const [, i] of want) { const x = out.find(y => y.id === i); if (x && ('result' in x || (x.error && /revert|execution/i.test(JSON.stringify(x.error))))) got[i] = x; }
-      if (isKeyed) keyedOk(u);
+      const name = isKeyed ? "the City's node" : new URL(u).host;
+      // review 7cd01e8 P2: a busy relay can still send a JSON list; it is a failure (and rests) unless it answered something
+      if (isKeyed && (r.status === 429 || r.status >= 500)) throw Error(`${name} is busy (HTTP ${r.status})`);
+      const out = await r.json(); if (!Array.isArray(out)) throw Error(`${name} refused the batch`);
+      let answered = 0;
+      for (const [, i] of want) { const x = out.find(y => y.id === i); if (x && ('result' in x || (x.error && /revert|execution/i.test(JSON.stringify(x.error))))) { got[i] = x; answered++; } }
+      if (isKeyed) { if (!answered) throw Error(`${name} answered none of the batch`); keyedOk(u); }
     } catch (e) { if (isKeyed) keyedFailed(u); lastErr = Error(scrub(e?.message || 'network error')); }
   }
   if (got.every(x => !x) && lastErr) throw lastErr;
@@ -86,7 +90,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   try {
     const [s] = await rpc(fetcher, [['eth_call', [{from: tx.from, to: tx.to, data: tx.data, value: tx.value}, 'latest', {[deployer]: {balance: '0x' + (fee * 4n + 10n ** 16n).toString(16)}}]]]);
     const ret = s.result; const tok = ret ? (isCatWallet ? '0x' + ret.slice(2 + 128 + 24, 2 + 128 + 64) : '0x' + ret.slice(26, 66)) : null;
-    simulation = ret ? {ok: true, token: tok, note: 'simulated with the launch fee credited to the deployer; fund it before sending'} : {ok: false, error: String(s.error?.data || s.error?.message || 'reverted').slice(0, 160)};
+    simulation = ret ? {ok: true, token: tok, note: 'simulated with the launch fee credited to the deployer; fund it before sending'} : {ok: false, error: scrub(String(s.error?.data || s.error?.message || 'reverted')).slice(0, 160)};   // review 7cd01e8 P1: node text is scrubbed too
   } catch (e) { simulation = {ok: null, error: 'not simulated: ' + String(e.message).slice(0, 120)}; }
   // 11-27: a contract recipient alone can claim (claim() on the creator fee escrow) and alone can move the stream
   // (transferCreatorFeeRecipient); one that can't make those calls strands the fees until the launch operator redirects them after a

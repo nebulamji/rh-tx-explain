@@ -110,14 +110,42 @@ test('pons_launch: the keyed relay answers first; a failing relay rests, the fre
     assert.equal(ok.status, 'ready'); assert.equal(ok.predictedToken, '0x' + TOKEN);
     assert.deepEqual([...new Set(seen)], [K]);   // both reads (factory batch, simulation) on the relay; no free node asked
 
+    // review 7cd01e8 P3: the free nodes answer an empty list (no usable answer, no error), so the relay's own error is the one shown
     const down = async u => { throw Error(`connect ECONNREFUSED ${u}`); };
-    const r1 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => u === K ? down(u) : new Response('You are using a public node', {status: 429})});
+    const r1 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => u === K ? down(u) : new Response('[]', {status: 200})});
     assert.equal(r1.status, 'refused'); assert.equal(r1.code, 'unavailable');
+    assert.match(r1.error, /ECONNREFUSED \[keyed node\]/);
     assert.ok(!JSON.stringify(r1).includes('tok-abcdef'), 'the relay token never reaches the answer');
 
     const seen2 = [];   // the relay is resting now: the free nodes alone are asked, and the official one answers
     const r2 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => { seen2.push(u); return u === K ? down(u) : inner(RH_RPC, init); }});
     assert.equal(r2.status, 'ready'); assert.ok(!seen2.includes(K));
+  } finally { setKeyed({}); }
+});
+
+// review 7cd01e8: a relay that answers part of the batch hands the rest to the next node under their original ids (a Cat wallet
+// still gets its owner's execute() plan); a busy relay (429 with a JSON list of errors) is not marked healthy and rests.
+test('pons_launch: a partial relay answer is completed by the next node; a busy relay rests', async () => {
+  const K = 'https://relay.example/tok-abcdef0123456789abcdef', inner = rhFetch({catWallet: true});
+  setKeyed({RPC_KEYED: K});
+  try {
+    const partial = async (u, init) => {
+      const res = await (await inner(RH_RPC, init)).json();
+      if (u !== K) return new Response(JSON.stringify(res), {status: 200});
+      // the relay drops both eth_getCode answers (ids 3 and 5 of the factory batch)
+      return new Response(JSON.stringify(res.map(x => [3, 5].includes(x.id) ? {jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'limit'}} : x)), {status: 200});
+    };
+    const r = await ponsLaunch({...base, deployer: CAT}, {fetcher: partial});
+    assert.equal(r.status, 'ready'); assert.equal(r.transaction.from.toLowerCase(), OWNER); assert.equal(r.transaction.to.toLowerCase(), CAT);
+
+    setKeyed({}); setKeyed({RPC_KEYED: K});   // a fresh rest table
+    const asked = [];
+    const busy = async (u, init) => { asked.push(u); if (u === K) return new Response(JSON.stringify(JSON.parse(init.body).map(c => ({jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'rate limited'}}))), {status: 429});
+      return inner(RH_RPC, init); };
+    assert.equal((await ponsLaunch({...base, deployer: OWNER}, {fetcher: busy})).status, 'ready');
+    const first = asked.length; assert.equal(asked.filter(u => u === K).length, 1);   // the simulation skipped the resting relay
+    assert.equal((await ponsLaunch({...base, deployer: OWNER}, {fetcher: busy})).status, 'ready');
+    assert.ok(!asked.slice(first).includes(K), 'a busy relay rests');
   } finally { setKeyed({}); }
 });
 
