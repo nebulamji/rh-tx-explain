@@ -93,11 +93,25 @@ test('reads go in batches the relay takes (at most 40 calls), each answer kept a
   const many = {}; for (let id = 1; id <= 95; id++) many[id] = [OTHER, 1, 'w' + id];
   many[7] = [HOLDER, 2, 'Seven']; many[45] = [HOLDER, 4, 'FortyFive']; many[91] = [HOLDER, 1, 'NinetyOne'];
   const inner = chain(many, {guardians: {45: [OTHER]}, rollbacks: {91: 2}}), sizes = [];
-  // a relay-shaped fake: refuses a batch over 40; its answers can come back short (a missing last entry stays a hole)
-  const relay = async calls => { sizes.push(calls.length); if (calls.length > 40) throw Error('a batch holds 1 to 40 calls');
-    const r = await inner(calls); return calls.length === 40 ? r.slice(0, 39) : r; };
+  // a relay-shaped fake: refuses a batch over 40
+  const relay = async calls => { sizes.push(calls.length); if (calls.length > 40) throw Error('a batch holds 1 to 40 calls'); return inner(calls); };
   const got = await upochAgentsOf(HOLDER, relay);
-  assert.ok(sizes.every(n => n >= 1 && n <= 40), String(sizes));
+  assert.deepEqual(sizes, [1, 40, 40, 15, 6]);   // the count, 95 workflows, then guardians + rollbacks for the holder's 3
   assert.deepEqual(got.map(x => [x.workflow, x.name, x.checkpoints]), [[91, 'NinetyOne', 1], [45, 'FortyFive', 4], [7, 'Seven', 2]]);
   assert.deepEqual(got.map(x => [x.guardians, x.rollbacks]), [[0, 2], [1, 0], [0, 0]]);
+});
+
+// review f1dfa05: a reply the node never sent is not "no such agent": the read fails (retry), never "the holder no longer owns it"
+test('a missing reply fails the read instead of untying the holder\'s agent; the batches share one deadline', async () => {
+  const many = {}; for (let id = 1; id <= 50; id++) many[id] = [OTHER, 1, 'w' + id];
+  many[11] = [HOLDER, 2, 'Tied'];   // newest first: id 11 is the 40th call of the first batch
+  const inner = chain(many);
+  const short = async calls => { const r = await inner(calls); return calls.length === 40 ? r.slice(0, 39) : r; };
+  await assert.rejects(catUpoch(facts, {rpc: short, row: {workflow: 11, epoch: '2', holder: HOLDER, at: 5}}), /incomplete; try again/);
+  const ok = await catUpoch(facts, {rpc: inner, row: {workflow: 11, epoch: '2', holder: HOLDER, at: 5}});
+  assert.equal(ok.tied.workflow, 11); assert.equal(ok.stale, undefined);
+  // a slow chain: each batch takes 20 s, so the third batch would start past the 30 s deadline
+  const many2 = {}; for (let id = 1; id <= 95; id++) many2[id] = [OTHER, 1, 'w' + id];
+  let t = 0; const slow = async calls => { t += 20_000; return chain(many2)(calls); };
+  await assert.rejects(upochAgentsOf(HOLDER, slow, {now: () => t}), /slow right now; try again/);
 });

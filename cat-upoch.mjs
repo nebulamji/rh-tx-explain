@@ -41,12 +41,17 @@ function decodeWorkflow(raw) {
 // keyed relay takes a batch of 1 to 40 calls. A bigger batch was refused there (and rested it), so every read fell to the free
 // nodes, which rate-limit Cloudflare. Reads now go in batches of at most BATCH calls, one after another, and each answer is
 // put back at its own position, so a short answer can never shift a workflow onto another id.
-export const BATCH = 40;
-async function inBatches(rpc, calls) {
+// Review f1dfa05: a reply the node never sent is not "no such agent" (that would read as "the holder no longer owns it"),
+// so a missing reply fails the read; a reverted call (null) is the call's own answer. The batches share one deadline, so
+// the whole read ends well inside an MCP client's minute.
+export const BATCH = 40, READ_MS = 30_000;
+const incomplete = () => Error('Upoch\'s read on Robinhood Chain came back incomplete; try again shortly.');
+async function inBatches(rpc, calls, deadline, now) {
   const out = new Array(calls.length).fill(null);
   for (let i = 0; i < calls.length; i += BATCH) {
+    if (now() > deadline) throw Error('Upoch\'s read on Robinhood Chain is slow right now; try again shortly.');
     const got = await rpc(calls.slice(i, i + BATCH));
-    for (let k = 0; k < Math.min(BATCH, calls.length - i); k++) out[i + k] = got?.[k] ?? null;
+    for (let k = 0; k < Math.min(BATCH, calls.length - i); k++) { if (got?.[k] === undefined) throw incomplete(); out[i + k] = got[k]; }
   }
   return out;
 }
@@ -55,17 +60,17 @@ const countOf = raw => { const w = words(raw); return w ? num(w[0]) : null; };
 const listLen = raw => { const w = words(raw); return w && w.length >= 2 ? num(w[1]) : null; };
 
 /** Every Upoch agent (workflow) owned by `owner` (one address or a list), newest first, with what the chain shows about its seatbelt. */
-export async function upochAgentsOf(owner, rpc) {
-  const owners = new Set([].concat(owner).filter(isAddr).map(lower));
+export async function upochAgentsOf(owner, rpc, {now = Date.now} = {}) {
+  const owners = new Set([].concat(owner).filter(isAddr).map(lower)), deadline = now() + READ_MS;
   const [rawCount] = await rpc([call('workflowCount()', [], [])]);
   const count = countOf(rawCount);
   if (count == null) throw Error('Upoch did not answer on Robinhood Chain; try again shortly.');
   const ids = [];
   for (let id = count; id >= 1 && ids.length < MAX_SCAN; id--) ids.push(id);
-  const raws = ids.length ? await inBatches(rpc, ids.map(id => call('getWorkflow(uint256)', ['uint'], [id]))) : [];
+  const raws = ids.length ? await inBatches(rpc, ids.map(id => call('getWorkflow(uint256)', ['uint'], [id])), deadline, now) : [];
   const mine = ids.map((id, i) => ({id, wf: decodeWorkflow(raws[i])})).filter(x => x.wf && owners.has(lower(x.wf.owner)));
   if (!mine.length) return [];
-  const extra = await inBatches(rpc, mine.flatMap(({id}) => [call('getGuardians(uint256)', ['uint'], [id]), call('rollbackCount(uint256)', ['uint'], [id])]));
+  const extra = await inBatches(rpc, mine.flatMap(({id}) => [call('getGuardians(uint256)', ['uint'], [id]), call('rollbackCount(uint256)', ['uint'], [id])]), deadline, now);
   return mine.map(({id, wf}, i) => describe(id, wf, listLen(extra[2 * i]), countOf(extra[2 * i + 1])));
 }
 
