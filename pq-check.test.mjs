@@ -57,6 +57,7 @@ test('an EOA owner whose key has sent transactions: the old key moves funds, and
   // a JazzCat has a step that closes it: the vault, in the app
   assert.equal(r.today, TODAY_JAZZCAT); assert.match(r.today, /post-quantum vault \(the JAZZ app, Vault: https:\/\/newjazzcity\.pages\.dev\/app\/\)/); assert.doesNotMatch(r.today, /Safe|quantum[- ]?(safe|proof)/i, 'no Safe presented as the fix; no "quantum-safe"');
   assert.match(r.after8141, /EIP-8141, with EIP-7851\) turn off the old key for transactions/); assert.match(r.after8141, /This wallet checks signatures that way\.$/);
+  assert.doesNotMatch(JSON.stringify(r), /quantum[- ]?(safe|proof|secure)/i, 'never "quantum-safe" (house copy rule)');
   assert.deepEqual(r.grantedSigners, [], 'no grants on this wallet'); assert.doesNotMatch(JSON.stringify(r), /\b(soon|years|imminent|Q-day|break(s)? ECDSA by)\b/i, 'no predictions');
   assert.ok(cc.log.every(b => b.length <= 6), 'batches of at most 6');
   // the same key with nonce 0: not shown to be exposed, said carefully
