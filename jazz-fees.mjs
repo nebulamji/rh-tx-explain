@@ -18,8 +18,8 @@ export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 export const JAZZ_SPLITTER = '0x6cf1456958a7853b4e9114e08b723745fcd857a2'; // StakeKitV3 Created, block 121995666
 export const JAZZ_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
 export const STAKE_ROUTER = '0xa9eb5e076910915adf8f4121ebaa7c8ee0ba0298';
-// JazzPayeeSplit (github stakekit, src/JazzPayeeSplit.sol): 9125 / 875 of what reaches it. null until it is deployed.
-export const JAZZ_PAYEE_SPLIT = null;
+// JazzPayeeSplit (github stakekit, src/JazzPayeeSplit.sol): 9125 / 875 of what reaches it.
+export const JAZZ_PAYEE_SPLIT = '0x9ad0d5f3afc1920e0a702079b9c1e6920ab648a8'; // block 134244367
 export const CATS_PAY_WALLET = '0x7fe58713770d6fa2999bc7bcd9255e7a4556b09b';
 export const PUSHED = '0x26ce49ae9bd6f2e4542315b62e156d4e288573fd60293e05e446d61e7d457af6'; // Pushed(asset, amount, city, cats)
 export const CREATOR_TAX_BPS = 330;

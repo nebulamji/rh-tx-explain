@@ -85,7 +85,7 @@ test('a recipient other than the splitter is reported, and a bringer other than 
 test('long histories are read in windows', async () => {
   const {rpc, seen} = fakeRpc({head: JAZZ_MINT_BLOCK + 20_000_000});
   const r = await jazzFees({rpc, city: CITY});
-  assert.equal(seen.filter(m => m === 'eth_getLogs').length, 24); // 3 windows × (4 USDG transfer filters + 2 credit filters + harvests + staker claims)
+  assert.equal(seen.filter(m => m === 'eth_getLogs').length, 27); // 3 windows × (4 USDG transfer filters + 2 credit filters + harvests + staker claims + the fee split's pushes)
   assert.equal(r.creatorTax.sweeps, 6); assert.equal(r.curve.trades, 9); assert.equal(r.route.splitter.harvests, 3);
 });
 
