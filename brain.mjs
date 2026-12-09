@@ -107,7 +107,7 @@ export async function brainStatus(cat, q, deps) {
   if (q?.mothDisconnect) texts.mothDisconnect = {at: now, text: mothDisconnectMessage({cat, holder: ctl.owner, at: now})};
   return {schema: 'njc-cat-brain/v1', cat: Number(cat), holder: ctl.owner, ...brain, moth, ...(today ? {today: spendView(today)} : {}),
     pools: POOLS.map(p => ({pool: p, label: LABEL[p], live: p === 'moth'})), ...(Object.keys(texts).length ? {sign: texts} : {}),
-    how: 'The holder signs a text from ?pool=…&model=… to set the brain (POST /cat/N/brain), and connects a Moth key only in Explorer\'s Brain panel (POST /cat/N/brain/moth with ?mothDigest=<sha256 of the key>; ?mothDisconnect=1 for the disconnect text). Never paste a key in chat.'};
+    how: 'The holder signs a text from ?pool=…&model=… to set the brain (POST /cat/N/brain), and connects a Moth key only with its own signed request (POST /cat/N/brain/moth with ?mothDigest=<sha256 of the key>; ?mothDisconnect=1 for the disconnect text). Never paste a key in chat.'};
 }
 
 /**

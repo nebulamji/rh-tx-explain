@@ -115,7 +115,7 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   let shares = null;
   try { shares = row && low(row.epoch) === low(control) && low(row.holder) === holder ? JSON.parse(row.params)?.shares : null; } catch { shares = null; }
   const pct = shares?.coinStakersPct;
-  if (!Number.isInteger(pct) || pct < 0 || pct > 100) return refuse(`Set JazzCat #${cat}'s shares first (Its coin, in the Explorer): its stakers' share is fixed when its coin launches.`, 'shares-not-set');
+  if (!Number.isInteger(pct) || pct < 0 || pct > 100) return refuse(`Set JazzCat #${cat}'s shares first: its stakers' share is fixed when its coin launches.`, 'shares-not-set');
   const stakersBps = stakersBpsOf(pct);
   { const l = listed(holder); if (l) return refuse(`The Cat's holder ${holder} is on New Jazz City's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
 
