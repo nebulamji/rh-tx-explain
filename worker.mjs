@@ -856,9 +856,19 @@ function siteTitle(n) {
   })().finally(() => siteTitleInflight.delete(k));
   siteTitleInflight.set(k, p); return p;
 }
+// 12-09 (fix lane, relay shapes): a card or cat_self needs only the Cat's agent id, yet a whole title read (~12 chain log
+// calls on the site) ran for it whenever the stored title was over 2 minutes old. The stored copy (KV, kept 10 minutes)
+// answers the agent id first; a fresh title is read only when there is none. A copy from the future is not trusted.
+export const AGENT_FROM_TITLE_MS = 600_000;
+export const catAgentForTests = n => catAgentOf(n);
+export const catAgentCacheReset = () => { catAgentCache.clear(); catAgentPending.clear(); };   // tests
+// A kept title with no agent id is not used (review-2 P3 on 478c631): a Cat turned on minutes ago would read "no agent"
+// for up to ~20 minutes; it reads a fresh title instead.
+const keptTitle = n => sharedGet('title:' + n).then(v => (v?.data && Number.isFinite(v.at) && Date.now() >= v.at && Date.now() - v.at < AGENT_FROM_TITLE_MS
+  && Number(v.data?.transfers?.agent?.erc8004Agent) ? v.data : null)).catch(() => null);
 function catAgentOf(n) {
   if (catAgentPending.has(n)) return catAgentPending.get(n);
-  const p = siteTitle(n)
+  const p = keptTitle(n).then(t => t ?? siteTitle(n))
     .then(t => { const id = Number(t?.transfers?.agent?.erc8004Agent) || null; catAgentCache.set(n, {id, at: Date.now(), ttl: t ? 600_000 : 300_000}); return id ?? CAT_AGENTS[n] ?? null; })
     .finally(() => catAgentPending.delete(n));
   catAgentPending.set(n, p); return p;
