@@ -135,3 +135,17 @@ test('the brief lists every kind of signature and what each allows, including th
   assert.ok(!brief.includes('only three kinds of things'), 'the old, incomplete promise is gone');
   assert.ok(!brief.includes('never ask an agent or a person to sign anything except'));
 });
+
+// group-lab 12-09: the City runtime's backup brain answers a failed plain ask, never a private one (even a malformed flag).
+test('the runtime backup brain never answers an ask that names private', async () => {
+  let ran = 0; const ai = {run: async () => { ran++; return {response: 'backup answer'}; }};
+  const ask = body => worker.fetch(new Request(origin + '/cat/9/orbio/ask', {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer runtime-secret'},
+    body: JSON.stringify(body)}), {...env, AI: ai}, {});
+  const plain = await ask({messages: [{role: 'user', content: 'hi'}]});
+  assert.equal(plain.status, 200); assert.equal((await plain.json()).via, 'city-brain'); assert.equal(ran, 1, 'a plain failed ask falls back (Cat #9 has no connection)');
+  for (const p of [true, 'yes', false]) {
+    const r = await ask({private: p, messages: [{role: 'user', content: 'hi'}]});
+    assert.notEqual(r.status, 200, `private: ${JSON.stringify(p)} is not answered`); assert.notEqual((await r.json()).via, 'city-brain');
+  }
+  assert.equal(ran, 1, 'the backup model never saw a private prompt');
+});
