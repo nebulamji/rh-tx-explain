@@ -55,6 +55,29 @@ export const KNOWN_7702_DELEGATES = Object.freeze({
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';
 export const stakersBpsOf = pct => (10_000 - BURN_BPS) * pct / 100;
 
+// The holder of a Cat whose holderOf() answered null (its holder has code), shared by cat_coin_launch and floor_launch
+// (floor.mjs). Only an EIP-7702 EOA delegating to a known smart-account delegator signs for itself: {holder, delegated}.
+// Anything else answers {error, code} in the caller's words. Read on Robinhood Chain at ONE pinned block (review-2 P3).
+export async function delegatedHolder(cat, rpc) {
+  let holder, ownerR, codeR;
+  // review-2 P3: Robinhood Chain only, and the owner and its code read at ONE pinned block; code "0x" here means the holder
+  // just changed (it had code a moment ago): 'unavailable', never "held by a contract".
+  try {
+    const [chainR, blockR] = await rpc([['eth_chainId', []], ['eth_blockNumber', []]]);
+    if (typeof chainR !== 'string' || BigInt(chainR) !== 4663n || typeof blockR !== 'string' || !/^0x[0-9a-f]+$/i.test(blockR)) throw Error('chain');
+    [ownerR] = await rpc([['eth_call', [{to: GENESIS, data: '0x' + sel('ownerOf(uint256)') + word(cat)}, blockR]]]);
+    const o = asAddr(ownerR);
+    if (isAddr(o)) [codeR] = await rpc([['eth_getCode', [o, blockR]]]);
+    holder = o;
+  } catch { return {error: 'Could not read the Cat\'s holder right now.', code: 'unavailable'}; }
+  if (!isAddr(holder) || zero(holder) || typeof codeR !== 'string' || codeR === '0x') return {error: 'Could not read the Cat\'s holder right now.', code: 'unavailable'};
+  const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
+  if (!m) return {error: `JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, code: 'holder-is-contract'};
+  const delegate = '0x' + m[1].toLowerCase(), name = KNOWN_7702_DELEGATES[delegate];
+  if (!name) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which New Jazz City doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
+  return {holder, delegated: {delegate, name}};
+}
+
 // deps: rpc(calls) -> results (an execution revert is null), walletOf(cat), holderOf(cat), controlOf(cat) -> the Cat's current
 // control fingerprint, modesOf(cat) -> its cat_modes row {holder, epoch, params}, env {CAT_COIN_FACTORY, CAT_COIN_VAULTS}.
 export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, controlOf, modesOf, env = {}} = {}) {
@@ -83,23 +106,9 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   // holderOf answers null when the holder has code: an EIP-7702 EOA to a known delegator still signs; anything else can't.
   let delegated = null;
   if (holder === null) {
-    // review-2 P3: Robinhood Chain only, and the owner and its code read at ONE pinned block; code "0x" here means the holder
-    // just changed (it had code a moment ago): 'unavailable', never "held by a contract".
-    let ownerR, codeR;
-    try {
-      const [chainR, blockR] = await rpc([['eth_chainId', []], ['eth_blockNumber', []]]);
-      if (typeof chainR !== 'string' || BigInt(chainR) !== 4663n || typeof blockR !== 'string' || !/^0x[0-9a-f]+$/i.test(blockR)) throw Error('chain');
-      [ownerR] = await rpc([['eth_call', [{to: GENESIS, data: '0x' + sel('ownerOf(uint256)') + word(cat)}, blockR]]]);
-      const o = asAddr(ownerR);
-      if (isAddr(o)) [codeR] = await rpc([['eth_getCode', [o, blockR]]]);
-      holder = o;
-    } catch { return refuse('Could not read the Cat\'s holder right now.', 'unavailable'); }
-    if (!isAddr(holder) || zero(holder) || typeof codeR !== 'string' || codeR === '0x') return refuse('Could not read the Cat\'s holder right now.', 'unavailable');
-    const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
-    if (!m) return refuse(`JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, 'holder-is-contract');
-    const delegate = '0x' + m[1].toLowerCase(), name = KNOWN_7702_DELEGATES[delegate];
-    if (!name) return refuse(`JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which New Jazz City doesn't recognize as a smart-account contract. Nothing to sign.`, 'holder-delegate-unknown');
-    delegated = {delegate, name};
+    const d = await delegatedHolder(cat, rpc);
+    if (d.error) return refuse(d.error, d.code);
+    ({holder, delegated} = d);
   }
   if (!isAddr(wallet) || !isAddr(holder) || zero(holder)) return refuse('Could not read the Cat\'s wallet or holder right now.', 'unavailable');
   // The stakers' share comes only from the holder's own mandate, signed under the Cat's current control (a sale voids it).
