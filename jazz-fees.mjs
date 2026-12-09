@@ -6,6 +6,8 @@
 //              harvest(): it claims from the escrow and, in the same transaction, sends HOLDER_BPS (20%) to the staking vault
 //              and the rest to the splitter's payee. The vault (QHooks' QStakeModule) takes its builder share (10% of what
 //              it receives, to the StakeFeeRouter) and streams the rest to stakers over a day.
+//   payee    — the splitter's 80%: the City wallet, or (once its payee() reads JazzPayeeSplit, KB 12-09) that contract, whose
+//              push() passes it on: 73% of the fee to the City wallet, 7% to the wallet that pays Cats for their work.
 // Sources: USDG Transfer logs, the escrow's credit events, the splitter's Harvested events, the vault's Claimed events,
 // and contract reads pinned to the block the history was read to.
 export const JAZZ_CURVE = '0xedc210ba50ac7ed9939646e98152898f1f865a6f';
@@ -16,6 +18,10 @@ export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 export const JAZZ_SPLITTER = '0x6cf1456958a7853b4e9114e08b723745fcd857a2'; // StakeKitV3 Created, block 121995666
 export const JAZZ_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d';
 export const STAKE_ROUTER = '0xa9eb5e076910915adf8f4121ebaa7c8ee0ba0298';
+// JazzPayeeSplit (github stakekit, src/JazzPayeeSplit.sol): 9125 / 875 of what reaches it. null until it is deployed.
+export const JAZZ_PAYEE_SPLIT = null;
+export const CATS_PAY_WALLET = '0x7fe58713770d6fa2999bc7bcd9255e7a4556b09b';
+export const PUSHED = '0x26ce49ae9bd6f2e4542315b62e156d4e288573fd60293e05e446d61e7d457af6'; // Pushed(asset, amount, city, cats)
 export const CREATOR_TAX_BPS = 330;
 export const FIRST_FEE_BLOCK = 120815897; // first curve → escrow transfer (2026-11-22)
 export const JAZZ_MINT_BLOCK = 119655290; // $JAZZ minted to the curve, first buy (2026-11-21 05:52 UTC)
@@ -38,8 +44,19 @@ const dataWord = (l, i) => BigInt('0x' + (l.data.slice(2 + 64 * i, 2 + 64 * (i +
 const addrOf = w => w == null ? null : '0x' + w.toString(16).padStart(40, '0');
 const uw = n => BigInt(n).toString(16).padStart(64, '0');
 
+/** Who each creator fee pays now, from the splitter's live payee(): the shares of the whole fee, and one plain sentence.
+ *  null when the payee could not be read; shares null when it is a wallet we don't know. */
+export function feeShares(payee, {city, split = JAZZ_PAYEE_SPLIT} = {}) {
+  const at = String(payee || '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(at)) return null;
+  if (split && at === String(split).toLowerCase()) return {stakersPct: 20, cityPct: 73, catsPct: 7, via: at,
+    text: '73% to the City wallet, 7% to the wallet that pays Cats for their work, 20% to stakers.'};
+  if (at === String(city || '').toLowerCase()) return {stakersPct: 20, cityPct: 80, catsPct: 0, via: null, text: '80% to the City wallet, 20% to stakers.'};
+  return {stakersPct: 20, cityPct: null, catsPct: null, via: at, text: '20% to stakers; the other 80% to ' + at + '.'};
+}
+
 // rpc(calls) -> results in order (null on failure). city = the City wallet (the legacy recipient, and the splitter's payee).
-export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
+export async function jazzFees({rpc, city, quote, split = JAZZ_PAYEE_SPLIT, clock = () => Date.now()}) {
   if (!/^0x[0-9a-f]{40}$/i.test(city || '')) throw Error('City wallet not configured.');
   const [head] = await rpc([['eth_blockNumber', []]]);
   if (typeof head !== 'string') throw Error('Robinhood Chain unavailable.');
@@ -50,7 +67,8 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
     // The splitter is only $JAZZ's recipient, so every credit to it counts, from the curve or (after graduation) the pool.
     creditsSplitter: {address: PONS_FEE_ESCROW, topics: [ESCROW_CREDIT, pad(JAZZ_SPLITTER)]},
     harvests: {address: JAZZ_SPLITTER, topics: [HARVESTED, pad(USDG)]},
-    stakerClaims: {address: JAZZ_VAULT, topics: [CLAIMED]}};
+    stakerClaims: {address: JAZZ_VAULT, topics: [CLAIMED]},
+    ...(split ? {pushes: {address: split, topics: [PUSHED, pad(USDG)]}} : {})};
   const out = Object.fromEntries([...Object.keys(usdgLogs), ...Object.keys(otherLogs)].map(k => [k, []]));
   for (let from = BigInt(JAZZ_MINT_BLOCK); from <= latest; from += WINDOW) {
     const to = from + WINDOW - 1n < latest ? from + WINDOW - 1n : latest, range = {fromBlock: hx(from), toBlock: hx(to)};
@@ -67,8 +85,8 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
     call(PONS_FEE_ESCROW, SEL.balanceOfToken + pad(JAZZ_SPLITTER).slice(2) + pad(USDG).slice(2)), call(PONS_FEE_ESCROW, SEL.balanceOfToken + pad(city).slice(2) + pad(USDG).slice(2)),
     call(JAZZ_VAULT, SEL.builderBps), call(JAZZ_VAULT, SEL.income + uw(1)), call(JAZZ_VAULT, SEL.builderPaid + uw(1)), call(JAZZ_VAULT, SEL.builderOwed + uw(1)),
     call(JAZZ_VAULT, SEL.totalStaked), call(JAZZ_VAULT, SEL.stream + uw(1)), call(STAKE_ROUTER, SEL.bringerOf + pad(JAZZ_VAULT).slice(2)),
-    call(STAKE_ROUTER, SEL.qhooksOwed + pad(USDG).slice(2))]);
-  const [curveUsdg, rec, payee, holderBps, received, toHolders, payeeOwed, waitSplitter, waitCity, builderBps, vIncome, bPaid, bOwed, totalStaked, stream, bringer, qOwed] = reads;
+    call(STAKE_ROUTER, SEL.qhooksOwed + pad(USDG).slice(2)), ...(split ? [call(USDG, SEL.balanceOf + pad(split).slice(2))] : [])]);
+  const [curveUsdg, rec, payee, holderBps, received, toHolders, payeeOwed, waitSplitter, waitCity, builderBps, vIncome, bPaid, bOwed, totalStaked, stream, bringer, qOwed, inSplit] = reads;
   // A contract read that failed is unavailable (null), never zero.
   const n = r => word(r);
   const toEscrow = l => l.topics[2] === pad(PONS_FEE_ESCROW), tax = out.fromCurve.filter(toEscrow), sells = out.fromCurve.filter(l => !toEscrow(l));
@@ -81,6 +99,10 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
   const recipientNow = rec ? addrOf(word(rec, 3)) : null;
   const inc = n(vIncome), bp = n(bPaid), bo = n(bOwed), net = inc != null && bp != null && bo != null ? inc - bp - bo : null;
   const recv = n(received), toH = n(toHolders), hBps = n(holderBps), bBps = n(builderBps);
+  // the splitter's 80% leg past JazzPayeeSplit: what its pushes gave the City and the Cats' pay wallet, and what waits in it
+  const pushes = out.pushes || [], pushedCity = pushes.reduce((t, l) => t + dataWord(l, 1), 0n), pushedCats = pushes.reduce((t, l) => t + dataWord(l, 2), 0n);
+  const splitHeld = split ? n(inSplit) : 0n, owedNow = n(payeeOwed), shares = feeShares(payee ? addrOf(word(payee)) : null, {city, split});
+  const toCity = recv != null && toH != null && owedNow != null && splitHeld != null ? recv - toH - owedNow - pushedCats - splitHeld : null;
   let price = null;
   if (quote) { try { const q = await quote(); if (q?.tokensOut) { const per = Number(BigInt(q.tokensOut) / 10n ** 12n) / 1e6;
     price = {jazzPerUsdg: per, usdgPerJazz: per ? 1 / per : null, impliedFdvUsdg: per ? Math.round(1e9 / per) : null, source: 'native launch curve quote for 1 USDG, after base fee and creator tax; FDV assumes the 1,000,000,000 supply'}; } } catch {} }
@@ -99,7 +121,13 @@ export async function jazzFees({rpc, city, quote, clock = () => Date.now()}) {
         receivedUsdg: u(recv), toVaultUsdg: u(toH), toPayeeUsdg: recv != null && toH != null ? usd(recv - toH) : null, payeeOwedUsdg: u(n(payeeOwed)),
         harvests: hv.length, harvestEventsUsdg: usd(hvAmount), harvestEventsToVaultUsdg: usd(hvHolders),
         lastHarvest: hv.length ? {tx: hv.at(-1).transactionHash, block: Number(BigInt(hv.at(-1).blockNumber))} : null,
-        note: 'harvest() is permissionless: anyone can call it, and each call pays the vault and the payee in the same transaction. The holder share is fixed in the contract; the splitter has no owner and cannot move the fee stream.'},
+        note: 'harvest() is permissionless: anyone can call it, and each call pays the vault and the payee in the same transaction. The holder share is fixed in the contract; the splitter has no owner and cannot move the fee stream. Who the payee\'s 80% goes to now: route.now.'},
+      // who the whole fee pays now, and how the splitter's 80% leg has been passed on
+      now: shares,
+      payeeSplit: split ? {address: split.toLowerCase(), live: shares ? shares.via === split.toLowerCase() : null, cityWallet: city.toLowerCase(), catsWallet: CATS_PAY_WALLET,
+        pushes: pushes.length, toCityUsdg: usd(pushedCity), toCatsUsdg: usd(pushedCats), waitingUsdg: u(splitHeld),
+        note: 'JazzPayeeSplit has no owner. Anyone can call push(): it sends 91.25% of what it holds to the City wallet and 8.75% to the wallet that pays Cats for their work (73% and 7% of the whole fee). The City wallet can point later fees elsewhere; it cannot move what has arrived.'} : null,
+      toCityUsdg: u(toCity), toCatsUsdg: usd(pushedCats),
       vault: {address: JAZZ_VAULT, builderBps: bBps == null ? null : Number(bBps), incomeUsdg: u(inc), builderShareUsdg: bp != null && bo != null ? usd(bp + bo) : null,
         netToStakersUsdg: u(net), claimedByStakersUsdg: usd(stakerClaimed), streamingOrUnclaimedUsdg: stream ? u(word(stream, 2)) : null, stakerClaims: out.stakerClaims.length,
         totalStakedJazz: n(totalStaked) == null ? null : Number(n(totalStaked) / 10n ** 14n) / 1e4,

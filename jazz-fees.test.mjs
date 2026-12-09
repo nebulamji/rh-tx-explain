@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jazzFees, JAZZ_CURVE, PONS_FEE_ESCROW, PONS_FACTORY, USDG, JAZZ, JAZZ_MINT_BLOCK, ESCROW_CREDIT, HARVESTED, CLAIMED, JAZZ_SPLITTER, JAZZ_VAULT, STAKE_ROUTER} from './jazz-fees.mjs';
+import {jazzFees, feeShares, PUSHED, CATS_PAY_WALLET, JAZZ_CURVE, PONS_FEE_ESCROW, PONS_FACTORY, USDG, JAZZ, JAZZ_MINT_BLOCK, ESCROW_CREDIT, HARVESTED, CLAIMED, JAZZ_SPLITTER, JAZZ_VAULT, STAKE_ROUTER} from './jazz-fees.mjs';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', pad = a => '0x' + a.slice(2).padStart(64, '0');
 const w = n => BigInt(Math.round(n * 1e6)).toString(16).padStart(64, '0');
 const log = (from, to, usdg, block = JAZZ_MINT_BLOCK + 5) => ({topics: ['0xddf2', pad(from), pad(to)], data: '0x' + BigInt(Math.round(usdg * 1e6)).toString(16), blockNumber: '0x' + block.toString(16), transactionHash: '0x' + 'ab'.repeat(32)});
 const credit = (to, usdg) => ({...log(PONS_FEE_ESCROW, to, 0), topics: [ESCROW_CREDIT, pad(to), pad('0x' + '9'.repeat(40)), pad(JAZZ_CURVE)], data: '0x' + w(usdg) + '0'.repeat(64)});
 // A fixture with both legs: the City was credited 9 and claimed 5 (4 left), then the splitter was credited 10, harvested 8
 // (1.6 to the vault, 6.4 to the payee) with 2 waiting; the vault took 0.16 builder share and stakers claimed 0.5.
-function fakeRpc({head = JAZZ_MINT_BLOCK + 100, fail = false, failCall = null, recipient = JAZZ_SPLITTER, bringer = CITY} = {}) {
+function fakeRpc({head = JAZZ_MINT_BLOCK + 100, fail = false, failCall = null, recipient = JAZZ_SPLITTER, bringer = CITY, payee = CITY, split = null, splitHeld = 0, pushes = []} = {}) {
   const seen = [];
   const reads = {
     [`${USDG}:0x70a08231`]: w(400), [`${PONS_FACTORY}:0x3cf28b5a`]: [JAZZ, CITY, CITY, recipient, USDG, CITY, CITY, CITY, CITY].map(a => pad(a).slice(2)).join(''),
-    [`${JAZZ_SPLITTER}:0xae90b213`]: pad(CITY).slice(2), [`${JAZZ_SPLITTER}:0x918570c8`]: (2000).toString(16).padStart(64, '0'),
+    [`${JAZZ_SPLITTER}:0xae90b213`]: pad(payee).slice(2), [`${JAZZ_SPLITTER}:0x918570c8`]: (2000).toString(16).padStart(64, '0'),
     [`${JAZZ_SPLITTER}:0xdf0cb934`]: w(8), [`${JAZZ_SPLITTER}:0x03015fe3`]: w(1.6), [`${JAZZ_SPLITTER}:0x307f0ab4`]: w(0),
     [`${PONS_FEE_ESCROW}:0xf59e38b7:${JAZZ_SPLITTER}`]: w(2), [`${PONS_FEE_ESCROW}:0xf59e38b7:${CITY}`]: w(4),
     [`${JAZZ_VAULT}:0xe80c97ce`]: (1000).toString(16).padStart(64, '0'), [`${JAZZ_VAULT}:0x84ed8c56`]: w(1.6), [`${JAZZ_VAULT}:0x4551700e`]: w(0.06), [`${JAZZ_VAULT}:0xe235e29c`]: w(0.1),
@@ -25,6 +25,7 @@ function fakeRpc({head = JAZZ_MINT_BLOCK + 100, fail = false, failCall = null, r
       const {address, topics} = p[0];
       if (address === PONS_FEE_ESCROW) { assert.equal(topics[0], ESCROW_CREDIT); return topics[1] === pad(CITY) ? [credit(CITY, 9)] : [credit(JAZZ_SPLITTER, 6), credit(JAZZ_SPLITTER, 4)]; }
       if (address === JAZZ_SPLITTER) { assert.deepEqual(topics, [HARVESTED, pad(USDG)]); return [{...log(JAZZ_SPLITTER, CITY, 0), data: '0x' + w(8) + w(1.6) + w(6.4)}]; }
+      if (split && address === split) { assert.deepEqual(topics, [PUSHED, pad(USDG)]); return pushes.map(([c, k]) => ({...log(split, CITY, 0), data: '0x' + w(c + k) + w(c) + w(k)})); }
       if (address === JAZZ_VAULT) { assert.deepEqual(topics, [CLAIMED]); return [{...log(JAZZ_VAULT, CITY, 0), data: '0x' + w(0) + w(0.5)}]; }
       const [, from, to] = topics, f = from && '0x' + from.slice(26), t = to && '0x' + to.slice(26);
       if (f === JAZZ_CURVE && !t) return [log(JAZZ_CURVE, PONS_FEE_ESCROW, 9.9), log(JAZZ_CURVE, PONS_FEE_ESCROW, 11), log(JAZZ_CURVE, '0x' + '3'.repeat(40), 50)];
@@ -37,6 +38,7 @@ function fakeRpc({head = JAZZ_MINT_BLOCK + 100, fail = false, failCall = null, r
       const {to, data} = p[0], sel = data.slice(0, 10);
       assert.equal(p[1], '0x' + head.toString(16), 'every read is pinned to the block the history was read to');
       if (failCall && sel === failCall) return null;
+      if (split && sel === '0x70a08231' && data.endsWith(split.slice(2))) return '0x' + w(splitHeld);
       const key = sel === '0xf59e38b7' ? `${to}:${sel}:0x${data.slice(34, 74)}` : `${to}:${sel}`;
       return reads[key] ? '0x' + reads[key] : null;
     }
@@ -85,4 +87,33 @@ test('long histories are read in windows', async () => {
   const r = await jazzFees({rpc, city: CITY});
   assert.equal(seen.filter(m => m === 'eth_getLogs').length, 24); // 3 windows × (4 USDG transfer filters + 2 credit filters + harvests + staker claims)
   assert.equal(r.creatorTax.sweeps, 6); assert.equal(r.curve.trades, 9); assert.equal(r.route.splitter.harvests, 3);
+});
+
+// KB 12-09: 73% City / 20% stakers / 7% Cats, once the splitter's payee() reads JazzPayeeSplit.
+const SPLIT = '0x' + '5b'.repeat(20);
+test('who the fee pays is read from the chain, never assumed', () => {
+  assert.deepEqual(feeShares(CITY, {city: CITY, split: SPLIT}), {stakersPct: 20, cityPct: 80, catsPct: 0, via: null, text: '80% to the City wallet, 20% to stakers.'});
+  assert.deepEqual(feeShares(CITY.toUpperCase().replace('0X', '0x'), {city: CITY, split: null}).cityPct, 80);
+  const after = feeShares(SPLIT, {city: CITY, split: SPLIT});
+  assert.deepEqual([after.stakersPct, after.cityPct, after.catsPct, after.via], [20, 73, 7, SPLIT]);
+  assert.match(after.text, /^73% to the City wallet, 7% to the wallet that pays Cats for their work, 20% to stakers\.$/);
+  const other = feeShares('0x' + '9'.repeat(40), {city: CITY, split: SPLIT});
+  assert.equal(other.cityPct, null); assert.doesNotMatch(other.text, /City|Cats/);
+  assert.equal(feeShares(null, {city: CITY, split: SPLIT}), null); assert.equal(feeShares(SPLIT, {city: CITY, split: null}).cityPct, null);
+});
+test('before the switch the split changes nothing', async () => {
+  const r = await jazzFees({rpc: fakeRpc({split: SPLIT}).rpc, city: CITY, split: SPLIT, clock: () => 0});
+  assert.equal(r.route.now.cityPct, 80); assert.equal(r.route.payeeSplit.live, false); assert.equal(r.route.payeeSplit.pushes, 0);
+  assert.equal(r.route.toCityUsdg, 6.4); assert.equal(r.route.toCatsUsdg, 0); assert.equal(r.route.splitter.toPayeeUsdg, 6.4);
+  const none = await jazzFees({rpc: fakeRpc().rpc, city: CITY, split: null, clock: () => 0});
+  assert.equal(none.route.payeeSplit, null); assert.equal(none.route.now.cityPct, 80); assert.equal(none.route.toCityUsdg, 6.4);
+});
+test('after the switch: what the City got, what the Cats got and what waits add up to the payee part', async () => {
+  const r = await jazzFees({rpc: fakeRpc({split: SPLIT, payee: SPLIT, pushes: [[0.73, 0.07], [1.46, 0.14]], splitHeld: 0.8}).rpc, city: CITY, split: SPLIT, clock: () => 0});
+  const {now, payeeSplit, toCityUsdg, toCatsUsdg, splitter} = r.route;
+  assert.deepEqual([now.stakersPct, now.cityPct, now.catsPct], [20, 73, 7]); assert.equal(payeeSplit.live, true);
+  assert.equal(payeeSplit.pushes, 2); assert.ok(Math.abs(payeeSplit.toCityUsdg - 2.19) < 1e-9); assert.ok(Math.abs(payeeSplit.toCatsUsdg - 0.21) < 1e-9); assert.equal(payeeSplit.waitingUsdg, 0.8);
+  assert.equal(payeeSplit.catsWallet, CATS_PAY_WALLET); assert.ok(Math.abs(toCatsUsdg - 0.21) < 1e-9);
+  assert.ok(Math.abs(toCityUsdg + toCatsUsdg + payeeSplit.waitingUsdg - splitter.toPayeeUsdg) < 1e-9, 'every part of the 80% is accounted for');
+  assert.doesNotMatch(JSON.stringify(r), /\bAPY\b|\bAPR\b|yield|profit|invest/i);
 });

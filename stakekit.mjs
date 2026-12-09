@@ -5,6 +5,7 @@
 // is paid ETH); v1 (Pons, ERC-20 pairs) keeps working. This module finds a coin's launchpad, reads every splitter on both
 // factories and prepares unsigned transactions for the wallet that signs them; it never signs.
 import {keccak_256} from '@noble/hashes/sha3';
+import {JAZZ_PAYEE_SPLIT} from './jazz-fees.mjs';
 export const STAKEKIT = '0xec877e26bc5c69a1045a247b8ad9dd127cb090f5';
 export const STAKEKIT_V2 = '0xd703c119466f217baba49812a7b042044a12f548';
 // StakeKitV3: every vault's builder share goes to the StakeFeeRouter: 70% New Jazz City, 20% the coin's bringer (named on
@@ -171,6 +172,7 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
     const c = info[r.coin], q = info[r.quote], s = words(st) || [0n, 0n, 0n, 0n], [pq, pc, wq, wc] = r.raw;
     out.push({splitter: r.splitter, factory: r.factory, vault: r.vault, coin: r.coin, coinSymbol: c.symbol, quote: r.quote, quoteSymbol: q.symbol,
       vaultPaysIn: r.quote === ETH ? 'WETH' : q.symbol, launchpad: r.launchpad, live: await liveOf(rpc, r), holderBps: r.holderBps, payee: r.payee,
+      ...(JAZZ_PAYEE_SPLIT && r.payee === low(JAZZ_PAYEE_SPLIT) ? {payeePasses: '73% of the fee to the City wallet, 7% to the wallet that pays Cats for their work'} : {}),
       totalStaked: units(words(tot)?.[0] ?? 0n, c.decimals), receivedQuote: units(words(rec)?.[0] ?? 0n, q.decimals), toStakersQuote: units(words(hol)?.[0] ?? 0n, q.decimals),
       streamingQuotePerDay: units((s[0] * 86400n) / 10n ** 18n, q.decimals), streamEnds: s[1] ? new Date(Number(s[1]) * 1000).toISOString() : null,
       waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals),
