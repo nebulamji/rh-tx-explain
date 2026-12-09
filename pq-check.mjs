@@ -66,7 +66,7 @@ const SAYS = {
   unknown_implementation: 'The wallet runs code this check doesn\'t know, so it can\'t say which signatures the wallet accepts.',
   not_token_bound: 'There is no ERC-6551 token-bound account at this address.',
   hash_key_owner: 'The root owner holds this wallet with a key made only from hashes (one-time keys from 24 words), so acting for it takes that key\'s signature. The wallet answers no ECDSA signature from any key, and no granted signer is in force.',
-  hash_key_owner_signers: 'The root owner holds this wallet with a key made only from hashes (one-time keys from 24 words), but this check can\'t say no other key acts for it: see the granted signers.',
+  hash_key_owner_signers: 'The root owner holds this wallet with a key made only from hashes (one-time keys from 24 words), but this check can\'t say no other key acts for it: see the granted signers and the hot key.',
   hash_key_wallet: 'A JazzPQWallet from the City\'s factory: a wallet owned by a key made only from hashes (one-time keys from 24 words), with no ECDSA anywhere. Every action is one execute signed by its current one-time key, and it answers no signature check (no ERC-1271). No owner, no admin, no upgrade.',
   no_owner_on_this_chain: 'The wallet\'s NFT has no owner this chain can read (it lives on another chain, or its contract has no code or no owner for it), so no key on this chain signs for the wallet.',
 };
@@ -75,7 +75,7 @@ const lower = a => String(a ?? '').toLowerCase(), word = v => BigInt(v).toString
 const isAddr = a => /^0x[0-9a-f]{40}$/.test(lower(a)), isHex = h => typeof h === 'string' && /^0x[0-9a-f]*$/i.test(h);
 const sel = s => '0x' + bytesToHex(keccak_256(utf8ToBytes(s))).slice(0, 8);
 const TOKEN = sel('token()'), ENTRY_POINT = sel('entryPoint()'), OWNER_OF = '0x6352211e';
-const PQ_FACTORY_OF = sel('factory()'), PQ_HOME = sel('homeChainId()'), PQ_NONCE = sel('nonce()');
+const PQ_FACTORY_OF = sel('factory()'), PQ_HOME = sel('homeChainId()'), PQ_NONCE = sel('nonce()'), PQ_KEY_OF = sel('keyOf()'), PQ_HANDLE = sel('handle()');
 const VAULT_KEY_OF = sel('keyOf(uint256)'), VAULT_NONCE_OF = sel('nonceOf(uint256)'), VAULT_OPERATOR_OF = sel('operatorOf(uint256)');
 const PROXY_6551 = /^0x363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3([0-9a-f]{64})([0-9a-f]{64})([0-9a-f]{64})([0-9a-f]{64})$/i;
 
@@ -149,12 +149,17 @@ export async function describeSigners(grants, {rpc, knownSigners = {}}) {
   return out;
 }
 
-/// A JazzPQWallet at `address` (its code must be the factory's clone, its factory() ours, its home chain this one), or null.
+/// A JazzPQWallet at `address`, or null. Its code must be the factory's clone, its factory() ours and its home chain this one,
+/// but those are the implementation's immutables: any copy of the clone answers them. So it must also hold a key and a handle,
+/// which only initialize() sets, and only the factory may call it, on a clone the factory itself just created. A copy that
+/// someone else deployed has neither, and nothing sent to it could ever move: no claim is made for it.
 export async function readPqWallet(address, code, {rpc, chainId = 4663}) {
   if (lower(code) !== PQ_WALLET_CODE) return null;
-  const [f, h, n] = await rpc([['eth_call', [{to: address, data: PQ_FACTORY_OF}, 'latest']], ['eth_call', [{to: address, data: PQ_HOME}, 'latest']],
-    ['eth_call', [{to: address, data: PQ_NONCE}, 'latest']]]);
+  const [f, h, n, k, hd] = await rpc([['eth_call', [{to: address, data: PQ_FACTORY_OF}, 'latest']], ['eth_call', [{to: address, data: PQ_HOME}, 'latest']],
+    ['eth_call', [{to: address, data: PQ_NONCE}, 'latest']], ['eth_call', [{to: address, data: PQ_KEY_OF}, 'latest']], ['eth_call', [{to: address, data: PQ_HANDLE}, 'latest']]]);
   if (addrOf(f) !== PQ_WALLET.factory || !isHex(h) || h.length < 3 || BigInt(h) !== BigInt(chainId)) return null;
+  const set = w => isHex(w) && w.length === 66 && !/^0x0{64}$/.test(w);
+  if (!set(k) || !set(hd)) return null;
   return {kind: 'JazzPQWallet', address: lower(address), factory: PQ_WALLET.factory, implementation: PQ_WALLET.implementation,
     actions: isHex(n) && n.length > 2 ? Number(BigInt(n)) : null};
 }
@@ -248,7 +253,8 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), g
       report.hashOwner = hash;
       // the claim holds only when the granted signers were read and none is in force
       const inForce = Array.isArray(report.grantedSigners) ? report.grantedSigners.filter(g => g.effectiveNow) : null;
-      const clear = !deployed || (inForce !== null && inForce.length === 0);
+      // and no hot key named: it is an ordinary key that can move capped payments from the wallet
+      const clear = !hash.hotKey && (!deployed || (inForce !== null && inForce.length === 0));
       const hot = hash.hotKey ? ` Its holder named a hot key, ${hash.hotKey.address}, an ordinary key that can only make capped payments from this wallet to the payees they listed${hash.hotKey.validUntil ? `, until ${new Date(hash.hotKey.validUntil * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ' until revoked'}; it can never move the Cat.` : '';
       const where = hash.kind === 'JazzPQWallet' ? 'Its owner is a JazzPQWallet.' : 'This Cat is in the JazzCats Quantum Vault.';
       const category = clear ? 'hash_key_owner' : 'hash_key_owner_signers';

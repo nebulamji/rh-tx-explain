@@ -253,6 +253,8 @@ function withHash(base, {titles = {}, hot = {}, pq = {}} = {}) {
       if (pq[to] && data === sel('factory()')) return '0x' + aw(pq[to].factory ?? PQ_WALLET.factory);
       if (pq[to] && data === sel('homeChainId()')) return '0x' + word(pq[to].home ?? 4663);
       if (pq[to] && data === sel('nonce()')) return '0x' + word(2);
+      if (pq[to] && data === sel('keyOf()')) return '0x' + (pq[to].keyOf ?? 'e1'.repeat(32));   // set only by the factory's initialize
+      if (pq[to] && data === sel('handle()')) return '0x' + (pq[to].handle ?? 'f2'.repeat(32));
       plain.push([m, p]); idx.push(i); return undefined;
     });
     const got = plain.length ? await base(plain) : [];
@@ -274,7 +276,7 @@ test('a Cat in the Quantum Vault: hash_key_owner, read live; with a hot key it i
   assert.doesNotMatch(JSON.stringify(r.verdict) + r.today, /quantum[- ]?(safe|proof|secure)/i);
   // a hot key the holder named: an ordinary key, capped payments only, said so
   r = await pqCheck({cat: 9}, {rpc: withHash(mk().rpc, {titles: {9n: TITLE}, hot: {9n: {address: HOT, until: 0}}})});
-  assert.equal(r.verdict.category, 'hash_key_owner');
+  assert.equal(r.verdict.category, 'hash_key_owner_signers', 'a hot key in force is another key that moves (capped) funds');
   assert.match(r.verdict.says, new RegExp(`hot key, ${HOT}, an ordinary key that can only make capped payments .* until revoked; it can never move the Cat\\.$`));
   // the vault holds the NFT but no title for it (never deposited with a key): no hash claim, the contract answer stands
   r = await pqCheck({cat: 9}, {rpc: withHash(mk().rpc, {titles: {}})});
@@ -307,6 +309,15 @@ test('a JazzPQWallet: asked directly it is hash_key_wallet; as a Cat\'s owner, h
     ['code', {}, PQ_WALLET_CODE.replace(PQ_WALLET.implementation.slice(2), '11'.repeat(20))]]) {
     r = await pqCheck({wallet: PQ}, {rpc: withHash(chain({code: {[PQ]: code}}).rpc, {pq: {[PQ]: pq}})});
     assert.equal(r.verdict.category, 'not_token_bound', what);
+  }
+  // a copy of the clone that the factory never initialized (anyone can deploy the 44 bytes; factory() and homeChainId() are
+  // the implementation's immutables, so it answers them): no key, no handle, so no claim, asked directly or as a Cat's owner
+  for (const blank of [{keyOf: '0'.repeat(64)}, {handle: '0'.repeat(64)}]) {
+    r = await pqCheck({wallet: PQ}, {rpc: withHash(chain({code: {[PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: blank}})});
+    assert.equal(r.verdict.category, 'not_token_bound', JSON.stringify(Object.keys(blank)));
+    const w0 = catWalletAddress(12);
+    r = await pqCheck({cat: 12}, {rpc: withHash(chain({...base({owners: {[NFT + ':12']: PQ}}), code: {...base().code, [w0]: proxyCode({tokenId: 12}), [PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: blank}})});
+    assert.equal(r.verdict.category, 'owner_contract_checks');
   }
   // a Cat whose owner is a JazzPQWallet
   const w = catWalletAddress(11);
