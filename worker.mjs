@@ -3908,7 +3908,9 @@ async function routeRequest(req, env, ctx) {
           try { return out(await orbioAsk(c[1], body, deps, {runtime: rt})); }
           // A Cat in privacy mode, or any ask that names private (even malformed), never falls back to the backup brain: its
           // prompt stays on a sealed-hardware model or is not sent.
-          catch (e) { if (!rt || !env.AI || body?.private != null || await privacyOf(env.QDB, c[1]).then(p => p.on, () => true)) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
+          // backup: false (qvault 12-09, the holder's own chat in the JAZZ app): the caller wants Orbio's own answer or its refusal
+          // (whether anything ran, what ran out), and answers on the City model itself, through its own meter.
+          catch (e) { if (!rt || !env.AI || body?.private != null || body?.backup === false || await privacyOf(env.QDB, c[1]).then(p => p.on, () => true)) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
         }
         if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: rt}));
         if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
@@ -3948,7 +3950,7 @@ async function routeRequest(req, env, ctx) {
       } catch (e) { return out({error: e.message, custody: false, ...(e.price ? {price: e.price} : {}), ...(e.sign ? {sign: e.sign, at: e.at} : {})},
         [400, 401, 402, 403, 404, 409, 410, 429, 502, 503].includes(e.status) ? e.status : 400); } } }
     if (url.pathname === '/orbio/callback' && req.method === 'GET') { count(env, ctx, 'orbio-callback');
-      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
+      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p><a href="https://newjazzcity.pages.dev/app/">${cat ? `Back to JazzCat #${Number(cat)} in the app` : 'Back to the app'}</a></p></body></html>`, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store'}});
       // Review 2026-11-28 #9: a sign-in on an Orbio account that isn't the Cat's holder is held, and this browser gets a
       // first-party cookie (HttpOnly, SameSite=Lax) that the confirm POST must carry, so only the person who signed in at
       // Orbio, in this browser, after reading whose Cat their balance would pay for, can connect it.
@@ -3961,7 +3963,7 @@ async function routeRequest(req, env, ctx) {
       }
       catch (e) { return page('Not connected', e.message); } }
     if (url.pathname === '/orbio/confirm' && req.method === 'POST') { count(env, ctx, 'orbio-confirm');
-      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p>${cat ? `<a href="https://newjazzcity.pages.dev/orbio/?cat=${Number(cat)}">Back to JazzCat #${Number(cat)}</a> · ` : ''}<a href="https://newjazzcity.pages.dev">New Jazz City</a></p></body></html>`,
+      const page = (title, line, cat) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;background:#0e0d0b;color:#efe7d6}a{color:#e8b44c}</style></head><body><h1>${esc(title)}</h1><p>${esc(line)}</p><p><a href="https://newjazzcity.pages.dev/app/">${cat ? `Back to JazzCat #${Number(cat)} in the app` : 'Back to the app'}</a></p></body></html>`,
         {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', 'set-cookie': 'njc_orbio_browser=; Path=/orbio; Max-Age=0; HttpOnly; Secure; SameSite=Lax'}});
       // A cross-site form can't send the SameSite=Lax cookie with a POST, and the origin, when sent, must be this one.
       const origin = req.headers.get('origin'); if (origin && origin !== url.origin) return page('Not connected', 'This confirmation has to come from the page New Jazz City showed you after Orbio sign-in.');

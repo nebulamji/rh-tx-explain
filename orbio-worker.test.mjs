@@ -148,4 +148,10 @@ test('the runtime backup brain never answers an ask that names private', async (
     assert.notEqual(r.status, 200, `private: ${JSON.stringify(p)} is not answered`); assert.notEqual((await r.json()).via, 'city-brain');
   }
   assert.equal(ran, 1, 'the backup model never saw a private prompt');
+  // qvault 12-09: backup: false gets the Orbio refusal itself (here: no connection), so the caller can say what happened and
+  // answer through its own meter; any other backup value keeps today's fallback
+  const off = await ask({backup: false, messages: [{role: 'user', content: 'hi'}]}), j = await off.json();
+  assert.notEqual(off.status, 200); assert.equal(typeof j.error, 'string'); assert.equal(j.answer, undefined); assert.notEqual(j.via, 'city-brain'); assert.equal(ran, 1, 'no backup call');
+  for (const v of [true, 'false', 0, null]) assert.equal((await (await ask({backup: v, messages: [{role: 'user', content: 'hi'}]})).json()).via, 'city-brain', `backup: ${JSON.stringify(v)}`);
+  assert.equal(ran, 5);
 });
