@@ -80,6 +80,24 @@ test('inputs: full addresses only, sane amounts and terms, and blocklisted parti
   assert.equal(bullRef({BULL_REF: '0xAbCdEf0000000000000000000000000000000001'}), '0xabcdef0000000000000000000000000000000001');
 });
 
+test('addresses (12-09): one case throughout goes to Bull in lower case; a mixed-case one with a wrong checksum is refused, with the reason, before Bull is called', async () => {
+  const GOOD = '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed', deal = over => ({payer: PAYER, payee: PAYEE, amountUsdg: '5', terms: 't', ...over});
+  for (const payee of [PAYEE, '0x' + PAYEE.slice(2).toUpperCase()]) { const b = bull(); await bullDealPlan(deal({payee}), {fetch: b.f}).catch(() => {}); assert.equal(b.calls[0].body.payee, PAYEE); assert.equal(b.calls[0].body.payer, PAYER); }
+  assert.equal(checkDealArgs(deal({payee: GOOD})).payee, GOOD.toLowerCase());
+  for (const [role, over] of [['payee', {payee: GOOD.replace('B5178Ed', 'B5178ED')}], ['payer', {payer: GOOD.replace('68EA', '68Ea')}], ['arbiter', {arbiter: GOOD.replace('103f', '103F')}]]) {
+    const b = bull(); await assert.rejects(bullDealPlan(deal(over), {fetch: b.f}), new RegExp(`the ${role} address has a wrong character`)); assert.equal(b.calls.length, 0); }
+  await assert.rejects(bullDealPlan(deal({payee: '0X' + PAYEE.slice(2).toUpperCase()}), {fetch: bull().f}), /full 0x address/);
+});
+
+test('Bull\'s refusal is told in its own words, never [object Object]', async () => {
+  const says = async error => bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '5', terms: 't'}, {fetch: async () => new Response(JSON.stringify({error}), {status: 400})}).then(() => null, e => e.message);
+  // the live answer, 12-09
+  assert.equal(await says({code: 'bad_request', message: 'payee must be a wallet address.', fix: {action: 'fix_request'}, retryable: false}), 'Bull did not build the agreement: payee must be a wallet address.');
+  assert.equal(await says('busy'), 'Bull did not build the agreement: busy');
+  for (const e of [{}, null, 7, {message: {a: 1}}, ['x']]) assert.doesNotMatch(await says(e), /\[object/);
+  assert.ok((await says({message: 'x'.repeat(5000)})).length < 260);
+});
+
 test('bull_deal is on the open MCP: find_tool finds it, run_tool and a direct call return Bull\'s steps; llms.txt and njc.md list it', async () => {
   const ask = 'hold 20 USDG for my friend';
   const env = {MCP_ACTIONS: 'enforce'};
