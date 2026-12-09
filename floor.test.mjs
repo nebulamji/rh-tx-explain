@@ -57,10 +57,12 @@ function chain(opts = {}) {
         return id >= 1 && id <= 4 ? state({token: '0x' + String(id).repeat(40).slice(0, 40), ...(opts.states?.[id] ?? {})}) : '0x' + '0'.repeat(64 * 19); }
       if (s === sel('launchOf(address)')) { const t = '0x' + arg.slice(24); return '0x' + word(t === TOK ? 4 : /^0x(1{40}|2{40}|3{40}|4{40})$/.test(t) ? Number(t[2]) : 0); }
       if (s === sel('quoteBuy(uint256,uint256,address)')) return opts.badQuote ? '0x' + word(17010659804000000000000n) : '0x' + [17010659804000000000000n, 999999999977774n, 22226n, 1n, 0, 0, 0].map(word).join('');
-      if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(58201725424n);
+      if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(opts.sellZero ? 0n : 58201725424n);
     }
     if (s === sel('balanceOf(address)')) return '0x' + word(opts.tokenBal ?? 10n ** 21n);
     if (opts.decMissing === to && s === sel('decimals()')) return undefined;
+    if (opts.decShort === to && s === sel('decimals()')) return '0x00';
+    if (opts.noSym === to && s === sel('symbol()')) return undefined;
     const nm = opts.names?.[to] ?? ['Floor Cat', 'FCAT'];
     if (opts.noMeta === to && (s === sel('name()') || s === sel('symbol()'))) return undefined;
     if (opts.noName === to && s === sel('name()')) return undefined;
@@ -367,4 +369,22 @@ test('Codex 9041e26 notes: decimals-unknown quotes in raw units, ETH read after 
   assert.equal(r.launches.length, 40);
   assert.equal(r.launches.filter(l => l.raiseTarget === null).length, 30, 'the failed batch (30) has none');
   assert.equal(r.launches.filter(l => l.raiseTarget !== null).length, 10, 'the next batch still read its raise targets');
+});
+
+test('Codex 86cdb42: known partner tickers, native ETH, strict decimals, zero outputs first, partial buys, partner names', async () => {
+  const Q7 = '0x7777777777777777777777777777777777777777', T4 = '0x' + '4'.repeat(40), LTNS = '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9';
+  const orb = await F.floorRead({}, chain({names: {[T4]: ['Orbio', 'ORBIO']}}));
+  assert.equal(orb.launches[0].lookalike, true, 'ORBIO (a known contract) at another address is flagged');
+  const orbSell = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({names: {[T4]: ['Orbio', 'ORBIO']}}));
+  assert.equal(orbSell.status, 'quote-only', 'and gets no plan');
+  const eth = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Ether', 'ETH']}}));
+  assert.equal(eth.launches[0].quote.fake, true); assert.match(eth.launches[0].quote.warning, /native ETH/);
+  const short = await F.floorRead({}, chain({decShort: T4}));
+  assert.equal(short.launches[0].decimals, null, 'a 0x00 decimals reply is not a verified 0');
+  assert.equal((await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4, sellZero: true}))).code, 'no-quote', 'a zero output is refused before the raw fallback');
+  const part = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(part.spent, '0.000999999999977774 ETH'); assert.equal(part.refund, '0.000000000000022226 ETH');
+  const lat = await F.floorRead({}, chain({states: {4: {quote: LTNS}}, names: {[LTNS]: ['Latens', 'x']}, noSym: LTNS}));
+  assert.ok(!lat.launches[0].quote.fake && !lat.launches[0].quote.collision, 'the genuine partner named by name is not flagged');
+  assert.match(lat.launches[0].quote.identity, /partly checked/);
 });
