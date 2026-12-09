@@ -181,10 +181,14 @@ export async function sendCheck(from, to) {
 // send_check within ~10 s (laptop 21:55Z: many MCP clients give up near 60 s). A blocklisted payee answers at once; a read
 // still running after the budget answers PENDING as an error (never a verdict, and never charged), keeps running in the
 // background (waitUntil) and lands in the cache, so asking again shortly gets the full answer.
-const sendInflight = new Map(), sendMemo = new Map();
+// A read in flight is joined only by the request that started it (owner: that request's ctx). A Worker promise settles only
+// in the request that created it: a later request awaiting an earlier one's read got "This promise was created by a request
+// that has since ended, so it can never settle" (feature audit 12-08: send_check failed that way on every read under load).
+// Another request starts its own read; finished answers still pass between requests through sendMemo and the cache.
+const sendInflight = new WeakMap(), sendMemo = new Map();   // owner -> Map(from-to -> the read in flight)
 const SEND_TTL = 5 * 60e3;
 const cacheKey = k => new Request('https://send-check.cache/v1/' + k);
-export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default} = {}) {
+export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
   if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
@@ -192,10 +196,12 @@ export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null
   const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
   const onList = listed(to.toLowerCase());
   if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
-  let p = sendInflight.get(k);
-  if (!p) { p = sendCheck(from, to).then(v => { sendMemo.set(k, {at: Date.now(), value: v}); if (sendMemo.size > 500) sendMemo.clear();
+  let mine = null;   // no owner: nothing to join, a read of its own
+  if (owner) { mine = sendInflight.get(owner); if (!mine) sendInflight.set(owner, mine = new Map()); }
+  let p = mine?.get(k);
+  if (!p) { p = check(from, to).then(v => { sendMemo.set(k, {at: Date.now(), value: v}); if (sendMemo.size > 500) sendMemo.clear();
       if (cache) return cache.put(cacheKey(k), new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}).then(() => v); return v; })
-      .finally(() => sendInflight.delete(k)); sendInflight.set(k, p); }
+      .finally(() => mine?.delete(k)); mine?.set(k, p); }
   waitUntil?.(p.catch(() => {}));
   const v = await Promise.race([p, new Promise(r => setTimeout(() => r(null), budgetMs))]);
   if (v) return v;
