@@ -22,7 +22,7 @@ export const INITIALIZE = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85
 export const MODIFY_LIQUIDITY = '0x' + Buffer.from(keccak_256(new TextEncoder().encode('ModifyLiquidity(bytes32,address,int24,int24,int256,bytes32)'))).toString('hex');
 const WINDOW = 9_000_000;   // the official node answers at most 10M blocks per eth_getLogs with one value per topic position
 const SEL = {ownerOf: '0x6352211e', positionInfo: '0x7ba03aad', liquidity: '0x1efeed33', slot0: '0xc815641c', balanceOf: '0x70a08231'};
-export const POOL_RULE = '$JAZZ you hold in a liquidity pool counts toward your tier like $JAZZ in your wallet: a Uniswap v4 position your wallet owns, in any $JAZZ pool on Robinhood Chain (the Pons JAZZ/USDG pool included). It counts the $JAZZ the position holds right now, not its USDG side or fees not yet collected.';
+export const POOL_RULE = '$JAZZ you put in a $JAZZ pool counts toward your tier like $JAZZ in your wallet: the Pons $JAZZ/USDG pool, and the other $JAZZ pools on the same exchange, when your wallet holds the position itself. It counts the $JAZZ in the position right now, not the USDG side or fees not yet collected.';
 
 const hex = n => '0x' + BigInt(n).toString(16);
 const w = n => BigInt(n).toString(16).padStart(64, '0');
@@ -103,6 +103,11 @@ export async function jazzInPools({rpc, index, address, infra = new Set()}) {
   if (!isAddr(address)) throw Error('address must be a 0x address.');
   const a = address.toLowerCase();
   if (!index || !Array.isArray(index.positions) || !Array.isArray(index.pools)) throw Error('pool index unavailable');
+  const indexed = {block: index.block, observedAt: index.observedAt};
+  // No position indexed for this wallet (nearly every wallet): nothing to read, so no chain read at all. wallet stays null
+  // (not read); a reader adds nothing either way.
+  if (infra.has(a) || !index.positions.some(p => p.owner === a))
+    return {schema: 'njc-jazz-in-pools/v1', address: a, block: Number(index.block) || null, token: JAZZ, wallet: null, inPools: '0', positions: [], infrastructure: infra.has(a), index: indexed, rule: POOL_RULE};
   const block = await headOf(rpc);
   if (block < (Number(index.block) || 0)) throw Error('chain head unavailable');
   const mine = index.positions.filter(p => p.owner === a);
@@ -118,7 +123,7 @@ export async function jazzInPools({rpc, index, address, infra = new Set()}) {
   if (!Array.isArray(got) || got.length !== calls.length || !ok(got[0])) throw Error('pool read unavailable');
   const wallet = word(got[0], 0), slot0 = new Map(poolIds.map((id, i) => [id, got[1 + mine.length * 3 + i]]));
   let total = 0n; const positions = [];
-  if (!infra.has(a)) mine.forEach((p, i) => {
+  mine.forEach((p, i) => {
     const [o, info, liq] = got.slice(1 + i * 3, 4 + i * 3);
     if (!ok(o) || addrWord(o, 0) !== a) return;   // moved or burned since the index: not this wallet's now
     if (!ok(info) || info.length < 2 + 64 * 6 || !ok(liq)) throw Error('position read unavailable');
@@ -137,7 +142,7 @@ export async function jazzInPools({rpc, index, address, infra = new Set()}) {
     positions.push({tokenId: p.tokenId, pool: id, venue: pool.venue, jazz: jazz.toString(), inRange: tick >= tickLower && tick < tickUpper});
   });
   return {schema: 'njc-jazz-in-pools/v1', address: a, block, token: JAZZ, wallet: wallet.toString(), inPools: total.toString(), positions,
-    infrastructure: infra.has(a), index: {block: index.block, observedAt: index.observedAt}, rule: POOL_RULE};
+    infrastructure: false, index: indexed, rule: POOL_RULE};
 }
 // $JAZZ base units -> a $JAZZ number (as jazz_holders' balance: 4 decimals is plenty for tiers).
 export const jazzNumber = wei => Number(BigInt(wei) / 10n ** 14n) / 1e4;

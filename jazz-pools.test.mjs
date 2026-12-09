@@ -112,8 +112,11 @@ test('a position moved to another wallet since the index counts 0 for the old ow
   assert.deepEqual(r.positions.map(p => p.tokenId), ['7']);
   const lock = await jazzInPools({rpc: c.rpc, index: idx, address: LOCK, infra: INFRA});
   assert.equal(lock.inPools, '0'); assert.equal(lock.infrastructure, true);
+  const before = c.calls.length;
   const none = await jazzInPools({rpc: c.rpc, index: idx, address: OTHER, infra: INFRA});   // not indexed for OTHER yet: 0, never more
-  assert.equal(none.inPools, '0');
+  assert.equal(none.inPools, '0'); assert.equal(none.wallet, null);
+  assert.equal(c.calls.length, before, 'a wallet with no indexed position costs no chain read');
+  assert.equal((await jazzInPools({rpc: c.rpc, index: idx, address: LOCK, infra: INFRA})).inPools, '0'); assert.equal(c.calls.length, before, 'nor does infrastructure');
 });
 
 test('a position whose key is not the pool the index found it in is not counted; empty liquidity counts 0', async () => {
