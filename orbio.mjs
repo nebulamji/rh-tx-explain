@@ -709,8 +709,11 @@ export function reasoningOption(r, maxTokens) {
   return Object.keys(out).length ? out : null;
 }
 // restore: false keeps a private Cat's placeholders in the answer (a set's sealed deliverable never holds the real values).
-export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, at, signature} = {}, deps, {runtime = false, restore: putBack = true} = {}) {
+export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, private: askPrivate, at, signature} = {}, deps, {runtime = false, restore: putBack = true} = {}) {
   configured(deps);
+  // A private ask (group-lab 12-09, the JAZZ app's Private toggle): this one call keeps privacy mode's rules whatever the Cat's
+  // own switch says (a sealed-hardware listing only, redacted, keys refused). The route never falls back on it (worker.mjs).
+  if (askPrivate != null && askPrivate !== true) throw fail('private is true or left out.', 400);
   const via = await authorize(cat, {at, signature}, deps, runtime);
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
     throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
@@ -719,8 +722,8 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reas
   const reasoningOpt = reasoningOption(reasoningIn, max_tokens);
   // Privacy mode (cat-privacy.mjs): the model is swapped to a sealed-hardware listing (named in the answer, never silent) and
   // the messages are redacted; a key or recovery phrase refuses the call. All of it before anything is spent or sent.
-  const priv = await privacyOf(deps.db, cat), pv = priv.on ? vault() : null;
-  const pm = priv.on ? await privateModel(want, async id => !!await checkModel(id, deps)) : null;
+  const priv = await privacyOf(deps.db, cat), sealed = priv.on || askPrivate === true, pv = sealed ? vault() : null;
+  const pm = sealed ? await privateModel(want, async id => !!await checkModel(id, deps)) : null;
   if (pm) want = pm.used;
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: pv ? redact(m.content, pv) : m.content}));
@@ -747,7 +750,7 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reas
   // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
   const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens, a capped reasoning.max_tokens, or reasoning.enabled false.` : undefined;
   return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: pv && putBack ? restore(answer, pv) : answer, usage: j.usage ?? null,
-    ...(pm ? {private: {on: true, asked: pm.asked, used: pm.used, swapped: pm.swapped, redacted: redactedCount(pv),
+    ...(pm ? {private: {on: true, asked: pm.asked, used: pm.used, swapped: pm.swapped, redacted: redactedCount(pv), ...(askPrivate === true && !priv.on ? {perCall: true} : {}),
       ...(pm.swapped ? {note: `Privacy mode: ${pm.asked} has no sealed-hardware listing on Orbio, so ${pm.used} answered.`} : {})}} : {}),
     maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }

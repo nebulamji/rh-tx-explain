@@ -1123,6 +1123,34 @@ test('reasoning (laptop 11-29): a capped thinking budget or thinking off is forw
   await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 1000, reasoning: {max_tokens: 1000}}, f.deps, {runtime: true}), /below max_tokens/);
 });
 
+// A private ask (group-lab 12-09, the JAZZ app's Private toggle): one call held to privacy mode's rules on a Cat whose own switch
+// is off (Cat #1 serves the City runtime's turns); the switch itself is untouched, and the next plain ask is open again.
+test('private ask: one call on a sealed-hardware listing, redacted and restored, on a Cat whose switch is off; malformed refused', async t => {
+  const TEE = 'qwen/qwen3.5-27b:tee';
+  MODELS.data.push({id: PRIVATE_MODEL, pricing: {prompt: '0.0000003', completion: '0.0000012'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']},
+    {id: TEE, pricing: {prompt: '0.00000018', completion: '0.0000015'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens']});
+  t.after(() => { MODELS.data = MODELS.data.filter(m => m.id !== PRIVATE_MODEL && m.id !== TEE); });
+  const f = fixture(t); await connected(f);
+  assert.equal((await orbioStatus('7', f.deps)).privacy.on, false, 'the Cat\'s own switch is off');
+  f.state.chat.reply = {content: 'Sent to [EMAIL_1].', usage: {total_tokens: 9}};
+  const r = await orbioAsk('7', {private: true, model: 'deepseek/deepseek-v4.1-flash-1017', messages: [{role: 'user', content: 'mail ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.model, PRIVATE_MODEL, 'a model with no sealed listing is swapped to the sealed default');
+  assert.equal(spent(f).at(-1).body.messages[0].content, 'mail [EMAIL_1]', 'redacted before it left');
+  assert.equal(r.answer, 'Sent to ana@studio.com.', 'restored only in the answer');
+  assert.equal(r.private.on, true); assert.equal(r.private.used, PRIVATE_MODEL); assert.equal(r.private.perCall, true); assert.equal(r.private.redacted, 1);
+  assert.equal(rows(f).at(-1).name, PRIVATE_MODEL, 'the record names the sealed model, never the words');
+  const kept = await orbioAsk('7', {private: true, model: TEE, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.model, TEE, 'a sealed listing asked for is used as asked'); assert.equal(kept.private.swapped, false);
+  const before = spent(f).length;
+  for (const bad of ['yes', 1, false, 'true', {}]) await assert.rejects(orbioAsk('7', {private: bad, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /private is true or left out/);
+  await assert.rejects(orbioAsk('7', {private: true, messages: [{role: 'user', content: 'my private key is 0x' + '4c'.repeat(32)}]}, f.deps, {runtime: true}), /private key or recovery phrase/);
+  assert.equal(spent(f).length, before, 'refused before anything was sent');
+  assert.equal((await orbioStatus('7', f.deps)).privacy.on, false, 'a private ask never turns the Cat\'s switch on');
+  f.state.chat.reply = null;
+  const open = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(open.private, undefined); assert.equal(spent(f).at(-1).body.model, DEFAULT_MODEL, 'the next plain ask is open again');
+});
+
 // Privacy mode (cat-privacy.mjs, KB 12-05): a private Cat's ask runs on a sealed-hardware listing with its messages redacted,
 // and only the caller's answer gets the real values back; tool arguments are redacted; keys are refused before any spend.
 test('privacy mode: the ask swaps to a sealed-hardware model (named), redacts what leaves, restores only the answer; tools redact; keys never leave', async t => {
