@@ -90,15 +90,21 @@ const call = (env, args) => ask(env, 'tools/call', {name: 'qhooks_perps', argume
 const names = async env => (await ask(env, 'tools/list', {}, '?full=1')).result.tools.map(t => t.name);
 async function withFetch(fn, run) { const old = globalThis.fetch; globalThis.fetch = fn; try { return await run(); } finally { globalThis.fetch = old; } }
 
-test('dark: not listed, not found, not on the map, refused by name, 404 on the web, and nothing is read', async () => {
+test('dark: not listed, not found, not on the map, refused by name, and nothing is read', async () => {
   for (const env of [{}, {QHOOKS_PERPS: 'off'}, {QHOOKS_PERPS: 'true'}]) await withFetch(async u => { throw Error('read while dark: ' + u); }, async () => {
     assert.ok(!(await names(env)).includes('qhooks_perps'));
     const found = await ask(env, 'tools/call', {name: 'find_tool', arguments: {query: 'perps markets on QHooks'}}); assert.doesNotMatch(JSON.stringify(found), /qhooks_perps/);
     const map = await ask(env, 'tools/call', {name: 'city_map', arguments: {place: 'market'}}); assert.doesNotMatch(JSON.stringify(map), /qhooks_perps/);
     const r = await call(env, {action: 'markets'}); assert.equal(r.isError, true); assert.equal(r.content[0].text, NOT_OPEN);
     const viaRun = await ask(env, 'tools/call', {name: 'run_tool', arguments: {name: 'qhooks_perps', arguments: {action: 'markets'}}}); assert.equal(viaRun.result?.structuredContent, undefined);
-    const web = await worker.fetch(new Request('https://w.example/qhooks/perps'), env, {waitUntil() {}}); assert.equal(web.status, 404);
   });
+});
+
+test('the app card\'s markets read is public market data: it answers with the tool dark, the same 20 for everyone, never a wallet', async () => {
+  await withFetch(venue().fetcher, async () => { for (const q of ['', '?limit=1', '?action=positions&wallet=' + W]) {
+    const r = await worker.fetch(new Request('https://w.example/qhooks/perps' + q), {}, {waitUntil() {}}); assert.equal(r.status, 200);
+    const b = await r.json(); assert.equal(b.action, 'markets'); assert.equal(b.markets.length, 3); assert.doesNotMatch(JSON.stringify(b), /0x/); } });
+  assert.equal((await worker.fetch(new Request('https://w.example/qhooks/perps', {method: 'POST'}), {}, {waitUntil() {}})).status === 200, false);
 });
 
 test('on: listed as a read, answers over MCP and the web; a failure is plain words', async () => {

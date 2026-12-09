@@ -3541,9 +3541,9 @@ async function routeRequest(req, env, ctx) {
         return json(await marketRead(args));
       } catch(e) { return json({error:e.message,...(e.sourceFailure?{sourceFailure:e.sourceFailure}:{}),execution:false,spendingAuthority:false},e.status===503?503:400); }
     }
-    // The markets half of qhooks_perps, for the app's Perps panel: one fixed read, kept 30 seconds at the edge. Dark with the tool.
+    // The markets half of qhooks_perps, for the app's Perps card: one fixed read of public market data (as GET /markets serves it),
+    // kept 30 seconds at the edge. The card has its own switch on the site (ALERTS app:perps), so this needs none.
     if (url.pathname === '/qhooks/perps' && req.method === 'GET') {
-      if (!QHOOKS_PERPS_ON) return json({error: PERPS_NOT_OPEN}, 404);
       const cache = globalThis.caches?.default, key = new Request(url.origin + '/qhooks/perps'), hit = cache ? await cache.match(key).catch(() => null) : null; if (hit) return hit;
       try { const r = json(await qhooksPerps({action: 'markets', limit: 20})); r.headers.set('cache-control', 'public, max-age=30'); if (cache) ctx.waitUntil(cache.put(key, r.clone()).catch(() => null)); return r; }
       catch (e) { return json({error: e.status ? e.message : 'Perps could not answer right now.'}, 503); }
