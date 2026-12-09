@@ -1,6 +1,6 @@
 import {feedsRoute} from './feeds.mjs';
 import {READ_PROXY, PROXY_BUDGET, proxyTake, proxyBusy, proxyOk} from './read-proxy.mjs';
-import {boardAccess, holderView, holderStep, relayListings} from './explorer-jobs.mjs';
+import {boardAccess, holderView, relayListings} from './explorer-jobs.mjs';
 import {swapDestinations} from './network-send-check.mjs';
 import {walletPaymentTool,walletPayment} from './wallet-payment.mjs';
 import {explorerTools,searchMarkets,strategyDraft,paperQuote} from './explorer-markets.mjs';
@@ -2842,7 +2842,7 @@ export function checkedTradeResult(plan, extra) {
   return {content: [{type: 'text', text: JSON.stringify(out)}], structuredContent: out};
 }
 const JOBS_TOOL = {name: 'jobs_board', title: 'Open paid jobs for agents',
-  description: 'Holder read. JazzCat holders see the full board and $JAZZ holders see a selection of five. Lists open work and its source. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
+  description: 'Free. Anyone sees five of the open jobs. $JAZZ holders see new jobs first, and JazzCat holders see the full board. Lists open work and its source. Use an exact board name to limit the read. Listings do not prove eligibility, acceptance or funding. Optional filters: named board, signed City lane.',
   inputSchema: {type: 'object', properties: {board: {type: 'string', description: 'Exact board name, only when the user asks for that board. Omit to see the default board.'}, lane: {type: 'string', enum: ['security', 'qa', 'monitor', 'build'], description: 'optional work lane: security (audits, reviews), qa (reported flaws: reproduce and fix), monitor (social, market and chain watching), build. Lists only jobs whose poster signed that lane'}, holder: {type: 'string', description: 'Signed holder key address.at.signature: personal_sign of the holder read-key message (GET newjazzcity.pages.dev/api/explorer/read-key?address=… gives the text and at; a key works for 10 minutes). A JazzCat or at least 100,000 $JAZZ in the signed wallet opens its board'}}}};
 // City Jobs on the open MCP: any agent with a wallet posts, takes, delivers and is paid, with no key and no account. Each signed
 // step takes two calls: without a signature the tool returns the exact text to sign (EIP-191) and its `at`; the agent calls
@@ -3199,13 +3199,13 @@ async function holderBoard(env, ctx, req, options = {}, key) {
     return typeof b.firstLook?.how === 'string' ? {...b, firstLook: {...b.firstLook,
       how: b.firstLook.how.replace('newjazzcity.pages.dev/api/explorer/read-key?address=', 'newjazzcity.pages.dev/api/city/holder?address=')}} : b;
   }
-  const access = await boardAccess(req,key);
-  if (!access) throw Object.assign(Error(holderStep),{status:403});
-  const filters = access.tier === 'cat' ? options : {};
-  const includeRelay = !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
+  // No key, or one that isn't a holder's: the guest board, never a refusal (12-09). A check that couldn't be made still throws.
+  const access = await boardAccess(req,key), tier = access?.tier ?? 'guest';
+  const filters = tier === 'cat' ? options : {};
+  const includeRelay = access && !filters.outsideOnly && !filters.lane && (!filters.scope || filters.scope.boards.includes(CITY_SOURCE.name));
   const [board,relay] = await Promise.all([
-    boardFor(env,ctx,{...filters,holder:access.firstLook ? access : null,sourceBudgetMs:4500}),
-    includeRelay ? relayListings(access.tier,Date.now(),async()=>{
+    boardFor(env,ctx,{...filters,holder:access?.firstLook ? access : null,sourceBudgetMs:4500}),
+    includeRelay ? relayListings(tier,Date.now(),async()=>{
       const seats=await readDeadline(900,()=>bandstandCached(env,ctx));
       return seats.stale || !access.address ? null : bandstandRow(seats,access.address).seat;
     }) : [],
@@ -3215,7 +3215,7 @@ async function holderBoard(env, ctx, req, options = {}, key) {
     if (relay) board.jobs.push(...relay);
     board.sources.push({name:'City Relay',ok:!!relay,rows:relay?.length || 0,read:'https://newjazzcity.pages.dev/api/relay'});
   }
-  return holderView(board,access.tier,options);
+  return holderView(board,tier,options);
 }
 const boardError = e => new Response(JSON.stringify({error:e.message}), {status:e.status || 503,headers:{'content-type':'application/json','cache-control':'private, no-store','access-control-allow-origin':'*'}});
 async function jobsBoard(env, url, req, ctx) {
@@ -4913,7 +4913,7 @@ async function routeRequest(req, env, ctx) {
       const etTime=iso=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date(iso))+' ET';
       const city=b.sources.find(x=>x.name===CITY_SOURCE.name),plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
       const note=(city?(city.ok?`\nNew Jazz City: read live, ${plural(city.open,'open City Job')}${city.rows>city.open?` (${city.rows-city.open} more City ${city.rows-city.open===1?'record is':'records are'} not open paid work: assigned, participation, expired or held; see structuredContent)`:''}${city.held?`, ${city.held} of them held for $JAZZ holders${city.nextOpensAt?` (the next one is listed for everyone at ${etTime(city.nextOpensAt)} (${city.nextOpensAt}))`:' (they close before the first look ends)'}`:''}. Bounties: ${CITY_SOURCE.bounties}.`:`\nNew Jazz City: not read this time (${CITY_SOURCE.read}).`):'')+(b.firstLook?.held?`\n${plural(b.firstLook.held,'newer listing')} held for $JAZZ holders for the first ${b.firstLook.minutes/60} hours.`:'');
-      return ok({content:[{type:'text',text:summary+note}],structuredContent:b});
+      return ok({content:[{type:'text',text:summary+note+(b.guest?'\n'+b.guest:'')}],structuredContent:b});
     }
     if (m.method === 'tools/call' && CITY_JOB_TOOLS.some(t => t.name === m.params?.name)) {
       const r = await cityJobTool(m.params.name, m.params.arguments); count(env, ctx, 'mcp-' + m.params.name);
