@@ -53,7 +53,9 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
   const original = globalThis.fetch;
   let returned = '0x' + '1'.padStart(64, '0'), reads = 0, proofReady = false;
   globalThis.fetch = async (url, init) => {
-    if (String(url).includes('/api/city/holder')) return Response.json(proofReady ? {catPremium: true} : {});
+    if (String(url).includes('/api/city/holder')) return Response.json({holder: false, sign: 'Jazz holder ' + wallet + ' 1', at: 1});   // the live shape: never a catPremium
+    if (String(url).includes('/api/public/holder')) return proofReady === 'error' ? new Response('busy', {status: 503})
+      : Response.json({address: proofReady === 'other' ? '0x' + 'd'.repeat(40) : wallet, catPremium: proofReady === true, cats: 1});
     reads++;
     const batch = JSON.parse(init.body);
     assert.equal(batch.length, 1);
@@ -69,8 +71,13 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     assert.equal(beforePages.tier.name, 'Member');
     assert.equal(beforePages.catPerks, 'awaiting-holder-proof');
     assert.equal(beforePages.unlocks.freePaidReadsPerDay, 0);
+    for (const state of ['error', 'other']) {   // the site's read failed, or answered for another wallet: still closed
+      proofReady = state; const closed = await (await request()).json();
+      assert.equal(closed.catPerks, 'awaiting-holder-proof'); assert.equal(closed.unlocks.freePaidReadsPerDay, 0);
+    }
     proofReady = true;
     const cat = await (await request()).json();
+    assert.equal(cat.catPerks, undefined);
     assert.equal(cat.tier.name, 'Member');
     assert.equal(cat.tier.by, '1 Cat');
     assert.deepEqual(cat.next, {name: 'Player', hold: 100_000, toNext: 100_000});
@@ -84,6 +91,6 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     assert.equal(failed.tier.name, 'none');
     assert.equal(failed.cats, null);
     assert.equal(failed.catRead, 'unavailable');
-    assert.equal(reads, 3);
+    assert.equal(reads, 5);
   } finally { globalThis.fetch = original; }
 });

@@ -2330,14 +2330,20 @@ async function meowLink(env, body) {
 async function holderPassFor(env, ctx, address) {
   const row = holderRow(await jazzHoldersCached(env, ctx), address);
   // No new $JAZZ stake step. The existing vault's positions still count toward standing.
-  const [key, burned, rawCats] = await Promise.all([
+  // The Cat perks show only when the site that signs the holder proof grants them to this wallet right now (12-09, feature
+  // audit: they waited for a catPremium flag the unsigned /api/city/holder never sends, so every Cat holder read 0 free
+  // reads). /api/public/holder's catPremium is the same read (jazzStanding) the signed proof's standing is built from; a
+  // failed read stays closed ("awaiting-holder-proof").
+  const [key, burned, rawCats, site] = await Promise.all([
     fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null),
     jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0),
     liveTokenBalance('rh', GENESIS, row.address),
+    fetch('https://newjazzcity.pages.dev/api/public/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
   const count = rawCats === null ? null : Number(rawCats);
   const cats = Number.isSafeInteger(count) ? count : null;
-  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: key?.catPremium === true});
+  const siteGrants = site?.catPremium === true && String(site?.address || '').toLowerCase() === String(row.address).toLowerCase();
+  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: siteGrants});
 }
 const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its tier from $JAZZ standing and live JazzCats held by that wallet, plus seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, first pick of new jobs and fee-free job posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
