@@ -15,7 +15,7 @@ const fold = s => skeleton(ascii(ascii(String(s ?? '')).normalize('NFKC').normal
 
 // Official and partner tickers on the chains the City launches on, and the chains' own coins.
 export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'BTC', 'WBTC', 'CBBTC',
-  'QHOOKS', 'TEXEL', 'BULL', 'PONS', 'MONTRA', 'LTNS', 'LATENS', 'ZOLVA', 'UPOCH', 'HYPE', 'WHYPE', 'SOL', 'WSOL', 'BNB', 'WBNB', 'ARC', 'HOOD', 'ROBINHOOD']);
+  'QHOOKS', 'TEXEL', 'BULL', 'PONS', 'MONTRA', 'FLOOR', 'WAGMI', 'LTNS', 'LATENS', 'ZOLVA', 'UPOCH', 'HYPE', 'WHYPE', 'SOL', 'WSOL', 'BNB', 'WBNB', 'ARC', 'HOOD', 'ROBINHOOD']);
 const DIGIT_AS = {0: 'O', 1: 'I', 2: 'Z', 3: 'E', 4: 'A', 5: 'S', 6: 'G', 7: 'T', 8: 'B', 9: 'G'};
 // Every reading of a ticker: look-alikes folded, separators dropped; then with and without trailing digits or a version (JAZZ1, JAZZV2, but also
 // JAZ2 where the digit stands for a letter), digits read as letters (JA2Z, U5DG), and with and without a leading W (WJAZZ;
