@@ -4,6 +4,7 @@
 import {TIERS, holdFor, tierOf} from './tiers.mjs';
 import {MEOWS_PER_DAY, linkMessage, meowTier} from './meows.mjs';
 import {FIRST_LOOK_MS} from './work-board.mjs';
+import {POOL_RULE} from './jazz-pools.mjs';
 const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', SENIORITY = [30, 90, 180];
 const CAT_RULE = 'Holding a JazzCat NFT in this wallet moves you up one tier, up to Headliner. A Cat holder with no $JAZZ is a Member.';
 const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.level >= 1 ? FIRST_LOOK_MS / 60_000 : 0, meowsPerDay: MEOWS_PER_DAY[t.level], meowsPerDayBy: 'wallet + staked',
@@ -13,24 +14,29 @@ const perks = t => ({freePaidReadsPerDay: t.reads, firstLookOnNewJobsMinutes: t.
 // row: holderRow(...) from jazz-holders.mjs; staking: {splitter, vault, position} or null when $JAZZ staking is not switched on.
 // sign/at: the site's exact holder-key text and its time (/api/city/holder?address=…, checksummed address); a key works for
 // 10 minutes after at.
-export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null, at = null, burned = 0, cats = null, catProofReady = true} = {}) {
+// pools: {inPools, positions, block} from jazz-pools.mjs (the $JAZZ this wallet holds in liquidity pools, already less any
+// $JAZZ the wallet shows less than its row saw, so nothing counts twice), or null when the pool read failed (counts 0).
+export function holderPass(row, {staking = null, day = new Date().toISOString().slice(0, 10), sign = null, at = null, burned = 0, cats = null, catProofReady = true, pools = null} = {}) {
   // Burned $JAZZ counts toward tier for good (11-26; KB 11-27: added, not compared): standing = wallet + staked + lifetime
   // burned, the same sum the top-holders score uses, so burning never lowers a tier.
   // jazz_holders.balance already includes StakeKit positions. Add lifetime burns once.
-  const held = row.balance || 0, standing = held + (burned || 0);
+  // $JAZZ in liquidity pools counts like $JAZZ in the wallet (laptop/KB 12-09): standing = wallet + staked + in pools + burned.
+  const held = row.balance || 0, inPools = Number(pools?.inPools) > 0 ? Number(pools.inPools) : 0, standing = held + inPools + (burned || 0);
   const cat = Number.isSafeInteger(cats) && cats > 0;
   const tier = tierOf(BigInt(Math.floor(standing)) * 10n ** 18n, {cat}), next = TIERS[tier.level];
   const hold = next ? holdFor(next.level, cat) : null;
   const pendingCatPerks = tier.level > tier.baseLevel && !catProofReady;
   const accessTier = pendingCatPerks ? tierOf(BigInt(Math.floor(standing)) * 10n ** 18n) : tier;
-  const baseBy = !burned ? 'holding' : !held ? 'burned' : 'holding + burned';
+  const baseBy = [held > 0 && 'holding', inPools > 0 && 'in pools', burned > 0 && 'burned'].filter(Boolean).join(' + ') || 'holding';
   const by = tier.level <= tier.baseLevel ? baseBy : tier.baseLevel ? baseBy + ' + 1 Cat' : '1 Cat';
   const steps = SENIORITY.filter(d => (row.daysAboveMinimum ?? -1) >= d).length;
-  return {schema: 'njc-holder-pass/v1', address: row.address, token: JAZZ, balance: row.balance, staked: row.staked, burned: burned || 0, standing,
+  return {schema: 'njc-holder-pass/v1', address: row.address, token: JAZZ, balance: row.balance, staked: row.staked, inPools, burned: burned || 0, standing,
     tier: {level: tier.level, name: tier.name, baseLevel: tier.baseLevel, cat, by},
     next: next ? {name: next.name, hold, toNext: Math.max(0, hold - standing)} : null,
     cats, catRead: cats === null ? 'unavailable' : 'live', catRule: CAT_RULE,
     burnRule: 'Your tier counts what you hold and stake plus every $JAZZ you have burned, for good: burning never lowers your tier. Burn 100K once and those 100K count for good.',
+    poolRule: POOL_RULE, poolsRead: pools ? 'live' : 'unavailable',
+    ...(inPools > 0 ? {pools: {inPools, positions: (pools.positions || []).map(p => ({tokenId: p.tokenId, venue: p.venue, jazz: Number(BigInt(p.jazz) / 10n ** 14n) / 1e4, inRange: p.inRange})), block: pools.block}} : {}),
     seniority: {daysAboveMinimum: row.daysAboveMinimum, step: steps, steps: SENIORITY.map(d => d + ' days')},
     ...(pendingCatPerks ? {catPerks: 'awaiting-holder-proof'} : {}),
     unlocks: {...perks(accessTier), meowsPerDay: MEOWS_PER_DAY[meowTier(row.balance).level]},
