@@ -5,7 +5,8 @@
   "oakProject": "new-jazz-city",
   "license": "MIT",
   "homepage": "https://newjazzcity.pages.dev",
-  "repository": {"type": "git", "url": "https://github.com/nebulamji/rh-tx-explain", "directory": "oak-recipes"},
+  "repository": {"type": "git", "url": "git+https://github.com/newjazzcity/rh-tx-explain.git", "directory": "oak-recipes"},
+  "publishConfig": {"access": "public"},
   "keywords": ["oak", "oak-recipe", "robinhood-chain", "new-jazz-city", "jazzcats", "agent"],
   "files": ["recipes", "README.md", "LICENSE"]
 }
