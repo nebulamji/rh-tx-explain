@@ -13,9 +13,12 @@
 // Dark until INDEX_PUSH_KEY (32+ characters) is set: every path answers 404. A push older than the stored one is refused, so a
 // captured push can't be replayed over a newer snapshot. Read-only to everything but its own KV keys (USAGE, index:<name>).
 // airport-prices: group-lab's box feeder (jc-jobs airport/prices.mjs), served shaped at GET /feeds/prices (feeds.mjs).
-const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices', 'book', 'token-jazz']);
+// feature-status: the site's feature registry check (group-lab S5, site scripts/feature-checks.mjs, every 15 minutes), read by
+// the site's /api/public/features. Codes only: featureStatusOk refuses any field but live, code and checkedAt per feature.
+const NAMES = new Set(['market-jazz', 'census', 'pulse', 'transparency', 'transparency-cats', 'season', 'usdg', 'airport-prices', 'book', 'token-jazz', 'feature-status']);
 const KINDS = {'market-jazz': 'njc-market', census: 'njc-census', pulse: 'njc-pulse', transparency: 'njc-transparency', 'transparency-cats': 'njc-transparency-cats',
-  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices', book: 'njc-book', 'token-jazz': 'njc-token'};
+  season: 'njc-season', usdg: 'njc-usdg', 'airport-prices': 'njc-airport-prices', book: 'njc-book', 'token-jazz': 'njc-token',
+  'feature-status': 'njc-feature-status'};
 const SEASON_LANES = ['paid_job', 'cat_call', 'cat_call_right', 'trade', 'new_program', 'day_active', 'first_act'];
 const ZERO_LANES = Object.fromEntries(SEASON_LANES.map(l => [l, 0]));
 const pts = n => Number.isSafeInteger(n) && n >= 0;
@@ -29,6 +32,21 @@ export function usdgOk(v) {
     (r.dir === 'in' || r.dir === 'out') && H64.test(r.tx) && Number.isSafeInteger(r.logIndex) && Number.isSafeInteger(r.block) && r.block >= v.fromBlock && r.block <= v.asOfBlock
     && (r.time === null || !isNaN(Date.parse(r.time))) && A40.test(r.from) && A40.test(r.to) && (r.txFrom === null || A40.test(r.txFrom)) && DEC.test(r.amount)
     && (r.dir === 'in' ? r.to === w : r.from === w)));
+}
+
+// The feature registry's status (site features.js publicFeatures reads it): schema njc-feature-status/v1, at most 200
+// features by snake_case id, each exactly {live, checkedAt} plus a failure code when not live. Nothing else is stored, so a
+// raw reason (a provider's or a tool's name) can't reach the public read even if the box sent one.
+export const FEATURE_CODES = new Set(['missing', 'timeout', 'unreachable', 'refused', 'error', 'unexpected', 'unpriced']);
+const FEATURE_ID = /^[a-z][a-z0-9_]{2,47}$/, HEAD_KEYS = new Set(['v', 'kind', 'at', 'schema', 'checkedAt', 'live', 'total', 'features']);
+export function featureStatusOk(v) {
+  if (!v || Object.keys(v).some(k => !HEAD_KEYS.has(k)) || v.schema !== 'njc-feature-status/v1' || isNaN(Date.parse(v.checkedAt))) return false;
+  if (!v.features || typeof v.features !== 'object' || Array.isArray(v.features)) return false;
+  const rows = Object.entries(v.features);
+  if (rows.length > 200 || !Number.isSafeInteger(v.live) || !Number.isSafeInteger(v.total) || v.total !== rows.length) return false;
+  if (v.live !== rows.filter(([, r]) => r?.live === true).length) return false;
+  return rows.every(([id, r]) => FEATURE_ID.test(id) && r && typeof r === 'object' && !Array.isArray(r) && typeof r.live === 'boolean'
+    && !isNaN(Date.parse(r.checkedAt)) && (r.live ? Object.keys(r).length === 2 : Object.keys(r).length === 3 && FEATURE_CODES.has(r.code)));
 }
 
 // One wallet's USDG rows, in process (quant 5:21: income.mjs reads this from /cat/N/record, never a self-fetch). The same object
@@ -221,6 +239,7 @@ export async function indexRoute(req, env, {now = Date.now, jazzHolders} = {}) {
   if (rest === 'usdg' && !usdgOk(snap)) return out({error: 'not an njc-usdg v1 snapshot'}, 400);
   if (rest === 'book' && !bookOk(snap)) return out({error: 'not a whole njc-book v1 snapshot'}, 400);
   if (rest === 'token-jazz' && !tokenOk(snap)) return out({error: 'not a public njc-token v1 snapshot'}, 400);
+  if (rest === 'feature-status' && !featureStatusOk(snap)) return out({error: 'not an njc-feature-status v1 snapshot'}, 400);
   const prev = await env.USAGE.get('index:' + rest);
   if (prev) {
     const p = JSON.parse(prev);

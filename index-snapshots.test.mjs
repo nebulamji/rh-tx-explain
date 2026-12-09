@@ -264,3 +264,34 @@ test('GET /index/token/<$JAZZ>/traders and /holders; any other token is 404; hol
   assert.deepEqual([two.rows.length, two.count], [2, 6]);
   assert.equal((await getWith(env, 'token-jazz', {now: later})).status, 200, 'the whole snapshot is public too');
 });
+
+test('feature-status (group-lab S5): codes only, stored and served; reasons, extra fields and bad counts refused', async () => {
+  const env = {USAGE: kv(), INDEX_PUSH_KEY: KEY}, at = new Date(Date.now() - 1000).toISOString();
+  const fs = (features, extra = {}) => ({v: 1, kind: 'njc-feature-status', at, schema: 'njc-feature-status/v1', checkedAt: at,
+    live: Object.values(features).filter(r => r.live).length, total: Object.keys(features).length, features, ...extra});
+  const good = {buy_jazz: {live: true, checkedAt: at}, cat_calls: {live: false, code: 'timeout', checkedAt: at}};
+  // refused: a raw reason, an unknown code, a code on a live row, a missing time, a bad id, wrong counts, an extra head field
+  for (const [why, body] of [
+    ['raw reason', fs({...good, cat_upoch: {live: false, code: 'error', reason: 'Rate limit exceeded at allnodes', checkedAt: at}})],
+    ['unknown code', fs({cat_upoch: {live: false, code: 'allnodes', checkedAt: at}})],
+    ['code on a live row', fs({buy_jazz: {live: true, code: 'error', checkedAt: at}})],
+    ['no time', fs({buy_jazz: {live: true}})],
+    ['bad id', fs({'Buy-Jazz': {live: true, checkedAt: at}})],
+    ['wrong live count', {...fs(good), live: 2}],
+    ['wrong total', {...fs(good), total: 3}],
+    ['extra head field', fs(good, {note: 'Orbio said no'})],
+    ['other schema', fs(good, {schema: 'njc-feature-status/v2'})],
+    ['too many', fs(Object.fromEntries(Array.from({length: 201}, (_, i) => [`f_${i}x`, {live: true, checkedAt: at}])))],
+  ]) assert.equal((await push(env, 'feature-status', body)).status, 400, why);
+  assert.equal(env.USAGE.m.size, 0, 'nothing refused was stored');
+  const r = await push(env, 'feature-status', fs(good));
+  assert.equal(r.status, 200);
+  const g = await get(env, 'feature-status');
+  assert.equal(g.status, 200);
+  const j = await g.json();
+  assert.equal(j.kind, 'njc-feature-status');
+  assert.deepEqual(j.features, good);
+  assert.ok(j.ageMs >= 0);
+  // unsigned or wrongly signed pushes never land
+  assert.equal((await push(env, 'feature-status', fs(good), {sig: 'f'.repeat(64)})).status, 403);
+});
