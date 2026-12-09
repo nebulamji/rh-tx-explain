@@ -108,6 +108,12 @@ test('before the switch the split changes nothing', async () => {
   const none = await jazzFees({rpc: fakeRpc().rpc, city: CITY, split: null, clock: () => 0});
   assert.equal(none.route.payeeSplit, null); assert.equal(none.route.now.cityPct, 80); assert.equal(none.route.toCityUsdg, 6.4);
 });
+test('an unread or unknown payee is never called ours, and the City\'s amount is unknown', async () => {
+  const unread = await jazzFees({rpc: fakeRpc({split: SPLIT, failCall: '0xae90b213'}).rpc, city: CITY, split: SPLIT, clock: () => 0});
+  assert.equal(unread.route.now, null); assert.equal(unread.route.toCityUsdg, null); assert.equal(unread.route.payeeSplit.live, null);
+  const other = await jazzFees({rpc: fakeRpc({split: SPLIT, payee: '0x' + '9'.repeat(40)}).rpc, city: CITY, split: SPLIT, clock: () => 0});
+  assert.equal(other.route.now.cityPct, null); assert.equal(other.route.toCityUsdg, null); assert.equal(other.route.payeeSplit.live, false);
+});
 test('after the switch: what the City got, what the Cats got and what waits add up to the payee part', async () => {
   const r = await jazzFees({rpc: fakeRpc({split: SPLIT, payee: SPLIT, pushes: [[0.73, 0.07], [1.46, 0.14]], splitHeld: 0.8}).rpc, city: CITY, split: SPLIT, clock: () => 0});
   const {now, payeeSplit, toCityUsdg, toCatsUsdg, splitter} = r.route;

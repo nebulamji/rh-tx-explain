@@ -102,7 +102,8 @@ export async function jazzFees({rpc, city, quote, split = JAZZ_PAYEE_SPLIT, cloc
   // the splitter's 80% leg past JazzPayeeSplit: what its pushes gave the City and the Cats' pay wallet, and what waits in it
   const pushes = out.pushes || [], pushedCity = pushes.reduce((t, l) => t + dataWord(l, 1), 0n), pushedCats = pushes.reduce((t, l) => t + dataWord(l, 2), 0n);
   const splitHeld = split ? n(inSplit) : 0n, owedNow = n(payeeOwed), shares = feeShares(payee ? addrOf(word(payee)) : null, {city, split});
-  const toCity = recv != null && toH != null && owedNow != null && splitHeld != null ? recv - toH - owedNow - pushedCats - splitHeld : null;
+  // only when we know who the payee is: an unread or unknown payee leaves what the City got unknown
+  const toCity = shares?.cityPct != null && recv != null && toH != null && owedNow != null && splitHeld != null ? recv - toH - owedNow - pushedCats - splitHeld : null;
   let price = null;
   if (quote) { try { const q = await quote(); if (q?.tokensOut) { const per = Number(BigInt(q.tokensOut) / 10n ** 12n) / 1e6;
     price = {jazzPerUsdg: per, usdgPerJazz: per ? 1 / per : null, impliedFdvUsdg: per ? Math.round(1e9 / per) : null, source: 'native launch curve quote for 1 USDG, after base fee and creator tax; FDV assumes the 1,000,000,000 supply'}; } } catch {} }
