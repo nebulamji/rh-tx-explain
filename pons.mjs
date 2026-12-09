@@ -1,4 +1,4 @@
-import {gated} from './read-proxy.mjs';
+import {gated, withKeyed, keyed, keyedFailed, keyedOk, scrub, KEYED_LIMITS} from './read-proxy.mjs';
 // pons_launch: an unsigned coin launch on Pons v2 (Robinhood Chain) for the caller's own wallet, or for a JazzCat's own
 // ERC-6551 wallet (then the transaction is the Cat wallet's execute(), sent by its owner). Read live from the Pons factory
 // (launch fee, pair approval, launch economics) and simulated before it is returned. No opening buy: the factory's
@@ -21,19 +21,24 @@ const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, '').
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-pons-launch/v1', status: 'refused', code, error, execution: false, custody: false});
 
 // The worker's Robinhood Chain order (11-27: the official node refused the Worker's batch): the official node with a user
-// agent, the City's read proxy, then a public node. An answer one node failed to give is asked of the next.
+// agent, then the public nodes. An answer one node failed to give is asked of the next.
+// 12-09 (feature audit: pons_launch refused 2 of 2, then 2 of 3 live; publicnode answered a rate-limit page, thirdweb
+// refused the batch): the free nodes refuse Cloudflare's egress, so the City's keyed relay (RPC_KEYED, the worker's other
+// readers already ask it first) goes first here too. A keyed attempt is capped and rests on failure, like every keyed read,
+// so a relay outage costs one short try before the free nodes; its URL never reaches an error message.
 export const RH_RPCS = [RH_RPC, 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 async function rpc(fetcher, calls) {
   let got = calls.map(() => null), lastErr = null;
-  for (const u of RH_RPCS) {
+  for (const u of withKeyed(RH_RPCS)) {
     if (got.every(Boolean)) break;
-    const want = calls.map((c, i) => [c, i]).filter(([, i]) => !got[i]);
+    const want = calls.map((c, i) => [c, i]).filter(([, i]) => !got[i]), isKeyed = keyed().includes(u);
     try {
-      const r = await gated(fetcher)(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(12000),
+      const r = await gated(fetcher)(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'}, signal: AbortSignal.timeout(isKeyed ? KEYED_LIMITS.attemptMs : 12000),
         body: JSON.stringify(want.map(([[method, params], id]) => ({jsonrpc: '2.0', id, method, params})))});
-      const out = await r.json(); if (!Array.isArray(out)) throw Error(`${new URL(u).host} refused the batch`);
+      const out = await r.json(); if (!Array.isArray(out)) throw Error(`${isKeyed ? "the City's node" : new URL(u).host} refused the batch`);
       for (const [, i] of want) { const x = out.find(y => y.id === i); if (x && ('result' in x || (x.error && /revert|execution/i.test(JSON.stringify(x.error))))) got[i] = x; }
-    } catch (e) { lastErr = e; }
+      if (isKeyed) keyedOk(u);
+    } catch (e) { if (isKeyed) keyedFailed(u); lastErr = Error(scrub(e?.message || 'network error')); }
   }
   if (got.every(x => !x) && lastErr) throw lastErr;
   return got.map(x => x || {});

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pumpLaunch, parseTx, b58decode, b58encode, PUMP_PROGRAM, PUMPPORTAL} from './pump.mjs';
 import {ponsLaunch, PONS_FACTORY, RH_RPC, PAIRS} from './pons.mjs';
+import {setKeyed} from './read-proxy.mjs';
 import {coinRoute, JAZZCAT_RESULT, JAZZCAT_RESULT_HASH} from './coins.mjs';
 import {keccak_256} from '@noble/hashes/sha3.js';
 import {sel} from './montra.mjs';
@@ -94,6 +95,30 @@ test('pons_launch: when the official node refuses the batch, the next node answe
   const f = async (u, init) => { if (u === RH_RPC) { tries++; return new Response('{"error":"batch refused"}', {status: 429}); } return inner(RH_RPC, init); };
   const r = await ponsLaunch({...base, deployer: OWNER}, {fetcher: f});
   assert.equal(r.status, 'ready'); assert.ok(tries >= 1); assert.equal(r.predictedToken, '0x' + TOKEN);
+});
+
+// 12-09 (feature audit): from Cloudflare the free nodes refused 2 of 3 live reads, so the City's keyed relay goes first; a relay
+// that fails rests and the free nodes answer; the relay's URL (its token is in the path) never reaches the answer.
+test('pons_launch: the keyed relay answers first; a failing relay rests, the free nodes answer, its URL is never shown', async () => {
+  const K = 'https://relay.example/tok-abcdef0123456789abcdef', inner = rhFetch();
+  setKeyed({RPC_KEYED: K});
+  try {
+    const seen = [];
+    const ok = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => { seen.push(u);
+      if (u === K) return inner(RH_RPC, init);
+      return new Response('You are using a public node: rate limited', {status: 429}); }});
+    assert.equal(ok.status, 'ready'); assert.equal(ok.predictedToken, '0x' + TOKEN);
+    assert.deepEqual([...new Set(seen)], [K]);   // both reads (factory batch, simulation) on the relay; no free node asked
+
+    const down = async u => { throw Error(`connect ECONNREFUSED ${u}`); };
+    const r1 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => u === K ? down(u) : new Response('You are using a public node', {status: 429})});
+    assert.equal(r1.status, 'refused'); assert.equal(r1.code, 'unavailable');
+    assert.ok(!JSON.stringify(r1).includes('tok-abcdef'), 'the relay token never reaches the answer');
+
+    const seen2 = [];   // the relay is resting now: the free nodes alone are asked, and the official one answers
+    const r2 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => { seen2.push(u); return u === K ? down(u) : inner(RH_RPC, init); }});
+    assert.equal(r2.status, 'ready'); assert.ok(!seen2.includes(K));
+  } finally { setKeyed({}); }
 });
 
 // 11-27: a contract fee recipient that can't make the claim and transfer calls strands Pons fees (the $JAZZ splitter, 11-24).
