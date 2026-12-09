@@ -31,7 +31,7 @@ function chain(opts = {}) {
   const rpc = async calls => {
     if (opts.logsHang && calls.some(([m]) => m === 'eth_getLogs')) return new Promise(() => {});
     if (opts.ethThrow && calls.some(([m, p]) => m === 'eth_getBalance' && p[0] === TRADER)) throw Error('balance read failed');
-    if (opts.implCodeThrow && calls.some(([m, p]) => m === 'eth_getCode' && p[0] === IMPL)) throw Error('code read failed');
+    if (opts.implCodeThrow && calls.some(([m, p]) => m === 'eth_getCode' && p[0] === (opts.impl ?? IMPL))) throw Error('code read failed');
     return calls.map(([m, p]) => {
     seen.push([m, p]);
     if (m === 'eth_getLogs' && opts.logsThrow) throw Error('logs not served');
@@ -53,13 +53,16 @@ function chain(opts = {}) {
       if (s === sel('quoteEntry(address)')) { const q = '0x' + arg.slice(24, 64); if (opts.unlisted === q) return '0x' + [0, 0, 18, 0, 0, 0, 0].map(word).join('');
         return '0x' + [1, 1, q === USDG ? 6 : 18, q === USDG ? 10_000_000n : 4364639437136099n, 1, 4, 1].map(word).join(''); }
       if (s === sel('launchState(uint256)')) { const id = Number(BigInt('0x' + arg)); if (opts.missing === id) return undefined;
+        if (opts.many) return id >= 1 && id <= opts.count ? state({token: '0x' + String(id).padStart(2, '0').repeat(20), creator: opts.manyCreator}) : '0x' + '0'.repeat(64 * 19);
         return id >= 1 && id <= 4 ? state({token: '0x' + String(id).repeat(40).slice(0, 40), ...(opts.states?.[id] ?? {})}) : '0x' + '0'.repeat(64 * 19); }
       if (s === sel('launchOf(address)')) { const t = '0x' + arg.slice(24); return '0x' + word(t === TOK ? 4 : /^0x(1{40}|2{40}|3{40}|4{40})$/.test(t) ? Number(t[2]) : 0); }
       if (s === sel('quoteBuy(uint256,uint256,address)')) return opts.badQuote ? '0x' + word(17010659804000000000000n) : '0x' + [17010659804000000000000n, 999999999977774n, 22226n, 1n, 0, 0, 0].map(word).join('');
-      if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(58201725424n);
+      if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(opts.sellZero ? 0n : 58201725424n);
     }
     if (s === sel('balanceOf(address)')) return '0x' + word(opts.tokenBal ?? 10n ** 21n);
     if (opts.decMissing === to && s === sel('decimals()')) return undefined;
+    if (opts.decShort === to && s === sel('decimals()')) return '0x00';
+    if (opts.noSym === to && s === sel('symbol()')) return undefined;
     const nm = opts.names?.[to] ?? ['Floor Cat', 'FCAT'];
     if (opts.noMeta === to && (s === sel('name()') || s === sel('symbol()'))) return undefined;
     if (opts.noName === to && s === sel('name()')) return undefined;
@@ -321,8 +324,12 @@ test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging 
   assert.ok(!g.launches[0].quote.fake && !g.launches[0].quote.collision, 'the genuine partner token is not flagged');
   const z = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Zolva', 'ZOLVA']}}));
   assert.equal(z.launches[0].quote.fake, true, 'a known ticker at the wrong address is a confirmed fake');
-  const b = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Bull', 'BULL']}}));
+  const b = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Pons', 'PONS']}}));
   assert.equal(b.launches[0].quote.fake, undefined); assert.equal(b.launches[0].quote.collision, true, 'an unverified ticker collision is not called fake');
+  const bl = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Bull', 'BULL']}}));
+  assert.equal(bl.launches[0].quote.fake, true, 'BULL is a known contract (charts-live): the wrong address is a confirmed fake');
+  const both = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Texel', 'PONS']}}));
+  assert.equal(both.launches[0].quote.fake, true, 'a confirmed mismatch in either field wins over a collision in the other');
   // hanging old-block logs cost only the raise targets, inside the call's own budget
   const t0 = Date.now(), h = await F.floorRead({}, {...chain({logsHang: true}), readMs: 2500});
   assert.equal(h.launches.length, 4); assert.ok(h.launches.every(l => l.raiseTarget === null)); assert.ok(Date.now() - t0 < 3000);
@@ -344,4 +351,61 @@ test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging 
   let started = 0;
   await assert.rejects(F.within(() => { started++; return 1; }, Date.now() - 1), /out of time/);
   assert.equal(started, 0);
+});
+
+test('Codex 9041e26 notes: decimals-unknown quotes in raw units, ETH read after the quote, raise batches continue', async () => {
+  const T4 = '0x' + '4'.repeat(40);
+  const dq = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(dq.status, 'quote-only'); assert.equal(dq.tokensOutRaw, '17010659804000000000000'); assert.equal(dq.quote.pay, '0.001 ETH');
+  assert.ok(!('tokensOut' in dq) && !('get' in dq.quote), 'no guessed token amounts');
+  // an ETH buy whose balance read fails still answers its quote
+  const eb = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({ethThrow: true}), buyGate: async () => ({ok: true})});
+  assert.equal(eb.status, 'quote-only'); assert.equal(eb.tokensOut, '17010.659804'); assert.match(eb.why, /ETH balance/);
+  // raise-target logs: a failed batch doesn't stop the next one
+  let n = 0;
+  const base = chain({count: 40, many: true, manyCreator: WALLET});
+  const flaky = {...base, rpc: async calls => { if (calls.some(([m]) => m === 'eth_getLogs') && n++ === 0) throw Error('first batch fails'); return base.rpc(calls); }};
+  const r = await F.floorRead({cat: 2}, flaky);
+  assert.equal(r.launches.length, 40);
+  assert.equal(r.launches.filter(l => l.raiseTarget === null).length, 30, 'the failed batch (30) has none');
+  assert.equal(r.launches.filter(l => l.raiseTarget !== null).length, 10, 'the next batch still read its raise targets');
+});
+
+test('Codex 86cdb42: known partner tickers, native ETH, strict decimals, zero outputs first, partial buys, partner names', async () => {
+  const Q7 = '0x7777777777777777777777777777777777777777', T4 = '0x' + '4'.repeat(40), LTNS = '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9';
+  const orb = await F.floorRead({}, chain({names: {[T4]: ['Orbio', 'ORBIO']}}));
+  assert.equal(orb.launches[0].lookalike, true, 'ORBIO (a known contract) at another address is flagged');
+  const orbSell = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({names: {[T4]: ['Orbio', 'ORBIO']}}));
+  assert.equal(orbSell.status, 'quote-only', 'and gets no plan');
+  const eth = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Ether', 'ETH']}}));
+  assert.equal(eth.launches[0].quote.fake, true); assert.match(eth.launches[0].quote.warning, /native ETH/);
+  const short = await F.floorRead({}, chain({decShort: T4}));
+  assert.equal(short.launches[0].decimals, null, 'a 0x00 decimals reply is not a verified 0');
+  assert.equal((await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4, sellZero: true}))).code, 'no-quote', 'a zero output is refused before the raw fallback');
+  const part = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(part.spent, '0.000999999999977774'); assert.equal(part.refund, '0.000000000000022226', 'the normal field formats');
+  const lat = await F.floorRead({}, chain({states: {4: {quote: LTNS}}, names: {[LTNS]: ['Latens', 'x']}, noSym: LTNS}));
+  assert.ok(!lat.launches[0].quote.fake && !lat.launches[0].quote.collision, 'the genuine partner named by name is not flagged');
+  assert.match(lat.launches[0].quote.identity, /partly checked/);
+});
+
+test('Codex 0dc9bb5: launches refuse what reads flag, JAZZCAT identity, the raw sell fallback, shortfall before gas', async () => {
+  const T4 = '0x' + '4'.repeat(40), Q7 = '0x7777777777777777777777777777777777777777';
+  for (const [name, symbol] of [['Orbio Cat', 'ORBIO'], ['x', 'QCAT'], ['Latens', 'LTZ']]) {
+    const r = await F.floorLaunch({cat: 2, name, symbol}, chain());
+    assert.equal(r.code, 'copycat', `${name} / ${symbol}: refused like the read would flag it`);
+  }
+  assert.equal((await F.floorLaunch({cat: 2, name: 'Cat Two Coin', symbol: 'CTWO'}, chain())).status, 'ready', 'an own ticker still launches');
+  // shell P1 on 1ffb90c: ETHER is ETH (charts-live reads it so): the launch refuses it and a read flags it as posing as ETH
+  for (const [name, symbol] of [['Ether', 'ETHER'], ['Ethereum', 'ETHER'], ['Ethereum', 'ETHEREUM'], ['x', 'ETHER2']])
+    assert.equal((await F.floorLaunch({cat: 2, name, symbol}, chain())).code, 'copycat', `${name} / ${symbol}: refused`);
+  for (const [name, symbol] of [['Ether', 'ETHER'], ['Ethereum', 'ETH2'], ['Ethereum', 'EETH']]) {
+    const w = F.posingWarning(T4, name, symbol);
+    assert.ok(w && /ETH/.test(w), `${name} / ${symbol} at a token address reads as posing as ETH`); }
+  const jc = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Jazz Cat', 'JAZZCAT']}}));
+  assert.equal(jc.launches[0].quote.fake, true, 'JAZZCAT at another address is a confirmed fake');
+  const sell = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(sell.tokensInRawMax, '1000000000000000000'); assert.equal(sell.quoteOut, '0.000000058201725424'); assert.match(sell.quote.partial, /returns the rest/);
+  const sh = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({tokenBal: 10n ** 17n, ethThrow: true}));
+  assert.equal(sh.status, 'quote-only'); assert.match(sh.why, /holds 0\.1 tokens/, 'a known shortfall, even when the gas read fails');
 });
