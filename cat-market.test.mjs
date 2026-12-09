@@ -181,6 +181,23 @@ test('the holder\'s fee: signed by the current holder, recent, in signed order, 
   await assert.rejects(setFee(1, {fee: 5, at: h.at, signature: await HOUSE.signMessage(h.sign)}, w.deps), e => e.status === 409);
 });
 
+test('put to work with the site\'s one signature: open at 10% until its end date, for that holder and control; a signed fee or a later close wins', async t => {
+  const w = world(t); w.raw.exec('CREATE TABLE city_cats (cat INTEGER PRIMARY KEY, holder TEXT, control TEXT, grant_json TEXT, signature TEXT, expires INTEGER, active INTEGER, created INTEGER, checked INTEGER)');
+  const put = (o = {}) => { const r = {holder: HOLDER.address, control: FP, grant: {type: 'mandate', market: 1000}, expires: NOW + 86_400, active: 1, created: (NOW - 60) * 1000, ...o};
+    w.raw.prepare('INSERT OR REPLACE INTO city_cats VALUES (7,?,?,?,?,?,?,?,0)').run(r.holder, r.control, typeof r.grant === 'string' ? r.grant : JSON.stringify(r.grant), 'sig', r.expires, r.active, r.created); };
+  const open = async (deps = w.deps) => { const n = (await catModels(7, deps)).njc; return n.open ? n.feePct : false; };
+  assert.equal(await open(), false); put(); assert.equal(await open(), 10);
+  const rows = await marketRows(w.deps); assert.ok(rows.some(r => r.cat === 7 && r.feePct === 10 && r.payTo === payeeOf(7)), 'on the board'); noHolderData(rows, 'the board');
+  const q = await mediaQuote(7, {kind: 'image', prompt: 'x', payer: BUYER.address}, w.deps); assert.deepEqual([q.payTo, q.price.fee], [payeeOf(7), '0.001890'], '10% of the maker\'s price, to its payee');
+  put({holder: '0x' + HOLDER.address.slice(2).toUpperCase()}); assert.equal(await open(), 10, 'whatever case the address is in');
+  for (const [why, o] of [['another holder', {holder: BUYER.address}], ['another control', {control: FP2}], ['ended', {expires: NOW}], ['stopped', {active: 0}], ['jobs only', {grant: {type: 'mandate'}}], ['another rate', {grant: {type: 'mandate', market: 9_900}}], ['a guard grant', {grant: {type: 'guard', market: 1000}}], ['not JSON', {grant: 'x'}]]) { put(o); assert.equal(await open(), false, why); }
+  put(); const sold = {...w.deps, control: async cat => cat === 7 ? {root: BUYER.address, fingerprint: FP2} : w.deps.control(cat)}; assert.equal(await open(sold), false, 'the Cat changed hands');
+  const ft = await feeText(7, {fee: 25}, w.deps); await setFee(7, {fee: 25, at: ft.at, signature: await HOLDER.signMessage(ft.sign)}, w.deps); assert.equal(await open(), 25, 'the holder\'s own signed fee wins');
+  const close = await feeText(7, {close: true}, w.deps); await setFee(7, {close: true, at: close.at, signature: await HOLDER.signMessage(close.sign)}, w.deps); assert.equal(await open(), false, 'closed after it was put to work: closed');
+  put({created: (NOW + 5) * 1000}); assert.equal(await open(), 10, 'put to work again after that: open');
+  w.raw.exec('DROP TABLE city_cats'); assert.equal(await open(), false, 'a read that fails opens nothing');
+});
+
 test('refusals: a maker that refuses leaves the fee unsettled; an expired quote relays nothing; a Headliner pays no fee', async t => {
   const w = world(t, {relay: 402});
   const q = await quoteOf(w);
