@@ -3883,7 +3883,9 @@ async function routeRequest(req, env, ctx) {
           try { return out(await orbioAsk(c[1], body, deps, {runtime: rt})); }
           // A Cat in privacy mode, or any ask that names private (even malformed), never falls back to the backup brain: its
           // prompt stays on a sealed-hardware model or is not sent.
-          catch (e) { if (!rt || !env.AI || body?.private != null || await privacyOf(env.QDB, c[1]).then(p => p.on, () => true)) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
+          // backup: false (qvault 12-09, the holder's own chat in the JAZZ app): the caller wants Orbio's own answer or its refusal
+          // (whether anything ran, what ran out), and answers on the City model itself, through its own meter.
+          catch (e) { if (!rt || !env.AI || body?.private != null || body?.backup === false || await privacyOf(env.QDB, c[1]).then(p => p.on, () => true)) throw e; return out(await cityBrainAsk(env, c[1], body, e)); }
         }
         if (c[2] === '/tool' && req.method === 'POST') return out(await orbioTool(c[1], body, deps, {runtime: rt}));
         if (c[2] === '/budget' && req.method === 'GET') return out(await orbioBudgetText(c[1], q, deps));
