@@ -4767,7 +4767,14 @@ async function routeRequest(req, env, ctx) {
     // FLOOR (floor.mjs, group-lab 12-09): reads and unsigned plans on Robinhood Chain; unlisted until FLOOR_TOOLS=listed.
     if (m.method === 'tools/call' && FLOOR_NAMES.has(m.params?.name)) { count(env, ctx, 'mcp-' + m.params.name);
       const fn = {floor_read: floorRead, floor_quote: floorQuote, floor_launch: floorLaunch}[m.params.name];
-      const r = await fn(m.params.arguments || {}, {rpc: calls => rpcBatch(calls, OFFICIAL), walletOf: catWallet, holderOf: catHolderEOA});
+      // A buy plan only for a token that passes the checks every buy plan here gets (qhooks_trade: QProof, then GoPlus, fail closed).
+      const buyGate = async (token, trader) => {
+        const {gate} = await qproofGate({chain: '4663', token, side: 'buy', amountIn: '1', trader}, (n, x) => qhooksCall(n, x, 8000));
+        if (gate === 'refuse') return {ok: false, why: 'QProof marks this token Danger'};
+        const g = await goplusGate({chainId: 4663, token, side: 'buy'}, {cache: goplusKv(FLOW_KV, {caller: ctx.caller, secret: HOLDER_ENV?.INDEX_PUSH_KEY})});
+        return g.gate === 'refuse' ? {ok: false, why: goplusRefusalText(g.goplus ?? null)} : {ok: true};
+      };
+      const r = await fn(m.params.arguments || {}, {rpc: calls => rpcBatch(calls, OFFICIAL), walletOf: catWallet, holderOf: catHolderEOA, buyGate});
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.status === 'refused' ? {isError: true} : {})}); }
     if (m.method === 'tools/call' && (m.params?.name === PUMP_TOOL.name || m.params?.name === PONS_TOOL.name)) {
       // Launch plans on Solana (pump.fun, built by PumpPortal and checked here) and Robinhood Chain (Pons v2): unsigned, simulated or checked.
