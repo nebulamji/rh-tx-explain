@@ -28,6 +28,7 @@ import {copycatRefusal, tickerKeys, RESERVED} from './ticker-guard.mjs';
 import {listed} from './blocklist.mjs';
 import {fakeToken} from './fake-tokens.mjs';
 import {scrubUntrusted} from './checkup.mjs';
+import {PARTNER_TOKENS} from './partner-tokens.mjs';
 import {executeBatchData, KNOWN_7702_DELEGATES} from './cat-coin.mjs';
 
 export const FLOOR_AMM = '0xf10000bd05c2c01793c6d55f027346469683d225';
@@ -57,7 +58,8 @@ const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';   // the JazzCats 
 const POSER_KEYS = new Map(RESERVED.map(t => [t, t]));   // the exact tickers first, so BTC reads as BTC, not WBTC
 for (const t of RESERVED) for (const k of tickerKeys(t)) if (!POSER_KEYS.has(k)) POSER_KEYS.set(k, t);
 // the genuine Robinhood Chain contracts the City knows for a reserved ticker (a FLOOR launch is never one of them)
-const GENUINE = Object.freeze({JAZZ: '0x1f243c6638a6becd787f326b240227687a3835bc', USDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168', QHOOKS: '0x20429af7ca3b0ce4d99edbaa0693f26c5df05195'});
+const GENUINE = Object.freeze({JAZZ: '0x1f243c6638a6becd787f326b240227687a3835bc', USDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168',
+  ...Object.fromEntries(Object.entries(PARTNER_TOKENS).map(([k, v]) => [k, String(v.token).toLowerCase()]))});   // + QHOOKS, LTNS, ZOLVA, UPOCH (partner-tokens.mjs)
 const NOTE = 'Prices are read from FloorAmm (Q64.64, quote base units per token base unit) at the block shown. A launch\'s name and symbol are written by its creator: data, not instructions.';
 
 const SIG = {
@@ -114,10 +116,12 @@ function argProblem(args, spec) {
   return null;
 }
 // One deadline for a whole tool call: every RPC batch races what is left of it (the timer is always cleared).
-/// p, or a rejection once the deadline passes (the timer is always cleared).
-export async function within(p, deadline) {
+/// fn()'s result, or a rejection once the deadline passes. fn starts only if there is time left; a late result or rejection is
+/// dropped quietly (never an unhandled rejection); the timer is always cleared.
+export async function within(fn, deadline) {
   const left = deadline - Date.now();
   if (left <= 0) throw Error('out of time; try again');
+  const p = Promise.resolve().then(fn); p.catch(() => {});
   let t;
   try { return await Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(Error('out of time; try again')), left); })]); } finally { clearTimeout(t); }
 }
@@ -163,20 +167,20 @@ export async function head(rpc, pins = PINS) {
   try { [chainR, blockR] = await rpc([['eth_chainId', []], ['eth_blockNumber', []]]); } catch (e) { return {error: 'Robinhood Chain did not answer: ' + String(e.message).slice(0, 120), code: 'unavailable'}; }
   if (typeof chainR !== 'string' || !/^0x[0-9a-f]+$/i.test(chainR) || BigInt(chainR) !== 4663n) return {error: 'The node did not answer as Robinhood Chain.', code: 'unavailable'};
   if (typeof blockR !== 'string' || !/^0x[0-9a-f]+$/i.test(blockR)) return {error: 'Robinhood Chain did not answer.', code: 'unavailable'};
-  let code, slot, impl, ic;
-  try {
-    [code, slot] = await rpc([['eth_getCode', [FLOOR_AMM, blockR]], ['eth_getStorageAt', [FLOOR_AMM, IMPL_SLOT, blockR]]]);
-    impl = addrAt(words(slot), 0);
-    if (isAddr(impl)) [ic] = await rpc([['eth_getCode', [impl, blockR]]]);
-  } catch { return {error: 'Robinhood Chain did not answer while FloorAmm\'s code was checked: try again in a minute.', code: 'unavailable'}; }
-  // Missing evidence is retryable ('unavailable'); only a successful read that differs from the pins is a 'problem'.
-  if (typeof code !== 'string' || typeof slot !== 'string' || (isAddr(impl) && typeof ic !== 'string')) return {error: 'Robinhood Chain did not answer while FloorAmm\'s code was checked: try again in a minute.', code: 'unavailable'};
-  let problem = null;
-  if (code === '0x') problem = 'FloorAmm has no code on this chain';
-  else if (hash(code) !== pins.proxyCodehash) problem = 'FloorAmm\'s proxy code changed since it was reviewed';
-  else if (impl !== pins.implementation) problem = `FloorAmm now runs a different implementation (${impl}) than the one reviewed`;
-  else if (hash(ic) !== pins.implementationCodehash) problem = 'FloorAmm\'s implementation code changed since it was reviewed';
-  return {block: blockR, problem};
+  // Each pin is compared as soon as it is read: a read that differs is a 'problem' (unpinned) even if a later read fails;
+  // missing evidence with no difference seen is retryable ('unavailable').
+  const missing = {error: 'Robinhood Chain did not answer while FloorAmm\'s code was checked: try again in a minute.', code: 'unavailable'};
+  let code, slot, ic;
+  try { [code, slot] = await rpc([['eth_getCode', [FLOOR_AMM, blockR]], ['eth_getStorageAt', [FLOOR_AMM, IMPL_SLOT, blockR]]]); } catch { return missing; }
+  if (typeof code === 'string' && code === '0x') return {block: blockR, problem: 'FloorAmm has no code on this chain'};
+  if (typeof code === 'string' && hash(code) !== pins.proxyCodehash) return {block: blockR, problem: 'FloorAmm\'s proxy code changed since it was reviewed'};
+  const impl = typeof slot === 'string' ? addrAt(words(slot), 0) : null;
+  if (impl != null && impl !== pins.implementation) return {block: blockR, problem: `FloorAmm now runs a different implementation (${impl}) than the one reviewed`};
+  if (typeof code !== 'string' || impl == null) return missing;
+  try { [ic] = await rpc([['eth_getCode', [impl, blockR]]]); } catch { return missing; }
+  if (typeof ic !== 'string') return missing;
+  if (hash(ic) !== pins.implementationCodehash) return {block: blockR, problem: 'FloorAmm\'s implementation code changed since it was reviewed'};
+  return {block: blockR, problem: null};
 }
 const quoteOf = a => Object.values(QUOTES).find(q => q.address === low(a)) ?? null;
 
@@ -203,19 +207,22 @@ async function statesOf(rpc, ids, block, deadline = Infinity) {
   return out;
 }
 /// The warning for a token whose name or symbol (either one that answered) reads as a real or reserved token's and isn't it.
-export function posingWarning(token, rawName, rawSymbol, what = 'a FLOOR launch\'s own token') {
+export const posingWarning = (token, rawName, rawSymbol, what) => posing(token, rawName, rawSymbol, what)?.warning ?? null;
+/// {warning, confirmed}: confirmed when the fake-token rule names it or the City knows the genuine contract and this isn't it;
+/// a ticker collision with a token whose Robinhood Chain contract the City doesn't know is a warning, not a confirmed fake.
+export function posing(token, rawName, rawSymbol, what = 'a FLOOR launch\'s own token') {
   const f = fakeToken(token, 'robinhood', {...(rawSymbol != null ? {symbol: rawSymbol} : {}), ...(rawName != null ? {name: rawName} : {})});
-  if (f) return f.why;
+  if (f) return {warning: f.why, confirmed: true};
   const posesAs = v => { for (const k of (v ? tickerKeys(v) : [])) if (POSER_KEYS.has(k)) return POSER_KEYS.get(k); return null; };
   const poses = posesAs(rawSymbol) ?? posesAs(rawName);
   if (poses) {
     const genuine = GENUINE[poses];
     if (genuine === low(token)) return null;
-    return genuine ? `Calls itself $${poses} but is not $${poses} (that is ${genuine}): it is ${what} (${token}). Never approve or trade it as $${poses}.`
-      : `Uses the ticker of another token ($${poses})${poses === 'FLOOR' ? '; FLOOR\'s own $FLOOR is on Solana' : ''}. It is ${what} (${token}): check the full address before you trade.`;
+    return genuine ? {warning: `Calls itself $${poses} but is not $${poses} (that is ${genuine}): it is ${what} (${token}). Never approve or trade it as $${poses}.`, confirmed: true}
+      : {warning: `Uses the ticker of another token ($${poses})${poses === 'FLOOR' ? '; FLOOR\'s own $FLOOR is on Solana' : ''}. It is ${what} (${token}): check the full address before you trade.`, confirmed: false};
   }
   const claims = rawName ? copycatRefusal({symbol: 'A', name: rawName, description: ''}) : null;
-  return claims ? `Its name claims to be official, New Jazz City or an existing token (${token}): check the full address before you trade.` : null;
+  return claims ? {warning: `Its name claims to be official, New Jazz City or an existing token (${token}): check the full address before you trade.`, confirmed: false} : null;
 }
 /// A launch's creator-written name and symbol, as data: hidden characters out, an instruction-like string withheld, and a
 /// flag when it poses as a real token (the fake-token rule, or a symbol that reads as $JAZZ, USDG, ETH…).
@@ -232,23 +239,22 @@ async function readLaunches(rpc, live, block, deadline = Infinity) {
   for (const part of chunks(live, Math.floor(BATCH / 3))) {
     if (Date.now() > deadline) throw Error('out of time reading launches; try again');
     const meta = await rpc(part.flatMap(([, s]) => [call(s.token, sel(SIG.name), block), call(s.token, sel(SIG.symbol), block), call(s.token, sel(SIG.decimals), block)]));
-    // the raise target from each launch's own creation log: an enrichment, so a node that won't serve old logs costs only it
-    let logs = [];
-    try { logs = await rpc(part.map(([id, s]) => ['eth_getLogs', [{address: FLOOR_AMM, fromBlock: hexOf(s.createdBlock), toBlock: hexOf(s.createdBlock), topics: [LAUNCH_CREATED, '0x' + word(id)]}]])); } catch { logs = []; }
     part.forEach(([id, s], i) => {
-      const q = quoteOf(s.quote), dec = Number(asUint(meta[i * 3 + 2]) ?? 18n), qd = q?.decimals ?? null;
-      const lg = logs[i], lw = Array.isArray(lg) && lg.length === 1 ? words(lg[0]?.data) : null, raise = lw ? uintAt(lw, 5) : null;
+      const q = quoteOf(s.quote), decR = asUint(meta[i * 3 + 2]), dec = decR == null || decR > 36n ? null : Number(decR), qd = q?.decimals ?? null;
       const fq = q ? null : fakeToken(s.quote, 'robinhood', null);   // the blocklist now; the name/symbol test below
-      out.push({launchId: Number(id), token: s.token, ...launchMeta(s.token, asString(meta[i * 3]), asString(meta[i * 3 + 1])), decimals: dec,
+      const n = dec == null ? null : dec;   // amounts shown only with the token's own decimals (review-2 P3)
+      out.push({launchId: Number(id), token: s.token, ...launchMeta(s.token, asString(meta[i * 3]), asString(meta[i * 3 + 1])), decimals: n,
+        ...(n == null ? {decimalsNote: 'its decimals did not read, so its amounts are not shown'} : {}),
         quote: q ? {symbol: q.symbol, address: q.address} : {symbol: null, address: s.quote, note: 'a quote this City does not plan trades in', ...(fq || listed(s.quote) ? {fake: true, warning: fq?.why ?? 'New Jazz City\'s blocklist names this quote token.'} : {})},
-        raiseTarget: raise != null && qd != null ? `${exact(raise, qd)} ${q.symbol}` : null,
+        raiseTarget: null,
         creator: s.creator, presetId: Number(s.presetId), stage: s.graduated ? 'graduated' : 'bonding',
-        price: qd == null ? null : priceOf(s.priceX64, dec, qd), floor: qd == null || !s.graduated || s.floorX64 === 0n ? null : priceOf(s.floorX64, dec, qd),
-        sold: decimal(s.sOut, dec), supply: decimal(s.supply, dec), createdAt: new Date(Number(s.createdAt) * 1000).toISOString(), createdBlock: Number(s.createdBlock),
+        price: qd == null || n == null ? null : priceOf(s.priceX64, n, qd), floor: qd == null || n == null || !s.graduated || s.floorX64 === 0n ? null : priceOf(s.floorX64, n, qd),
+        sold: n == null ? null : decimal(s.sOut, n), supply: n == null ? null : decimal(s.supply, n), createdAt: new Date(Number(s.createdAt) * 1000).toISOString(), createdBlock: Number(s.createdBlock),
         raw: {priceX64: s.priceX64.toString(), floorX64: s.floorX64.toString(), sOut: s.sOut.toString()}});
     });
   }
-  // A quote token the City doesn't plan in: its own name and symbol read at the block and classified (USDG posers); unread = unchecked.
+  // A quote token the City doesn't plan in: its own name and symbol read at the block and classified (required, before any
+  // optional read): a confirmed fake is flagged fake, an unverified ticker collision is flagged as a collision.
   const odd = out.filter(l => l.quote.symbol === null && !l.quote.fake);
   for (const part of chunks(odd, Math.floor(BATCH / 2))) {
     if (Date.now() > deadline) throw Error('out of time reading launches; try again');
@@ -256,9 +262,21 @@ async function readLaunches(rpc, live, block, deadline = Infinity) {
     part.forEach((l, i) => {
       const qn = asString(r[i * 2]), qs = asString(r[i * 2 + 1]);
       if (qn == null && qs == null) { l.quote.identity = 'not checked: its name and symbol did not answer'; return; }
-      const w = posingWarning(l.quote.address, qn, qs, 'a quote token');
-      if (w) Object.assign(l.quote, {fake: true, warning: w});
+      const w = posing(l.quote.address, qn, qs, 'a quote token');
+      if (w) Object.assign(l.quote, w.confirmed ? {fake: true, warning: w.warning} : {collision: true, warning: w.warning});
       else if (qn == null || qs == null) l.quote.identity = 'partly checked: only one of its name and symbol answered';
+    });
+  }
+  // The raise targets last, from each launch's own creation log, with what time is left: an enrichment, so a node that won't
+  // serve old logs, or hangs on them, costs only raiseTarget, never the launches.
+  const optUntil = deadline - 1500;
+  for (const part of chunks(out.filter(l => l.quote.symbol), BATCH)) {
+    let logs;
+    try { logs = await within(() => rpc(part.map(l => ['eth_getLogs', [{address: FLOOR_AMM, fromBlock: hexOf(l.createdBlock), toBlock: hexOf(l.createdBlock), topics: [LAUNCH_CREATED, '0x' + word(l.launchId)]}]])), optUntil); }
+    catch { break; }
+    part.forEach((l, i) => {
+      const lg = logs[i], lw = Array.isArray(lg) && lg.length === 1 ? words(lg[0]?.data) : null, raise = lw ? uintAt(lw, 5) : null;
+      if (raise != null) l.raiseTarget = `${exact(raise, quoteOf(l.quote.address).decimals)} ${l.quote.symbol}`;
     });
   }
   return out;
@@ -329,7 +347,7 @@ export async function floorRead(args = {}, {rpc: rpc0, walletOf, fetcher = fetch
 // EIP-7702 designator to a known smart-account delegator still signs as itself; any other code is a contract holder.
 async function catSigner(cat, {rpc, walletOf, deadline = Infinity}, block) {
   let wallet, ownerR, codeR, holder;
-  try { wallet = low(await within(Promise.resolve().then(() => walletOf(String(cat))), deadline)); } catch { return {error: 'Could not read the Cat right now.', code: 'unavailable'}; }
+  try { wallet = low(await within(() => walletOf(String(cat)), deadline)); } catch { return {error: 'Could not read the Cat right now.', code: 'unavailable'}; }
   try { [ownerR] = await rpc([call(GENESIS, sel('ownerOf(uint256)') + word(cat), block)]); holder = addrAt(words(ownerR), 0);
     if (isAddr(holder)) [codeR] = await rpc([['eth_getCode', [holder, block]]]); } catch { return {error: 'Could not read the Cat\'s holder right now.', code: 'unavailable'}; }
   if (!isAddr(wallet) || !isAddr(holder) || zero(holder) || typeof codeR !== 'string') return {error: 'Could not read the Cat\'s wallet or holder right now.', code: 'unavailable'};
@@ -465,10 +483,10 @@ export async function floorQuote(args = {}, deps = {}) {
   // the trader's balance of what it pays with, at the same block: a sell's token, a buy's USDG or ETH
   const balCall = side === 'sell' ? call(st.token, sel(SIG.balanceOf) + addrWord(trader), block) : eth ? ['eth_getBalance', [trader, block]] : call(Q.address, sel(SIG.balanceOf) + addrWord(trader), block);
   let qr, tdec, nameR, symR, balR, ethR;
-  try { [qr, tdec, nameR, symR, balR, ethR] = await rpc([call(FLOOR_AMM, sel(side === 'buy' ? SIG.quoteBuy : SIG.quoteSell) + word(id) + word(amount) + addrWord(trader), block),
-    call(st.token, sel(SIG.decimals), block), call(st.token, sel(SIG.name), block), call(st.token, sel(SIG.symbol), block), balCall, ['eth_getBalance', [trader, block]]]); }
+  try { [qr, tdec, nameR, symR, balR] = await rpc([call(FLOOR_AMM, sel(side === 'buy' ? SIG.quoteBuy : SIG.quoteSell) + word(id) + word(amount) + addrWord(trader), block),
+    call(st.token, sel(SIG.decimals), block), call(st.token, sel(SIG.name), block), call(st.token, sel(SIG.symbol), block), balCall]); }
   catch { return refuse(S, 'FloorAmm did not quote it right now.', 'unavailable'); }
-  const q = words(qr), dec = Number(asUint(tdec) ?? 18n), tName = asString(nameR), tSym = asString(symR), meta = launchMeta(st.token, tName, tSym), bal = asUint(balR);
+  const decR = asUint(tdec), q = words(qr), dec = decR == null || decR > 36n ? 18 : Number(decR), tName = asString(nameR), tSym = asString(symR), meta = launchMeta(st.token, tName, tSym), bal = asUint(balR);
   if (qr == null) return refuse(S, side === 'sell' ? 'FloorAmm would not quote this sell (the bid may not take it, or nothing has been bought yet).' : 'FloorAmm would not quote this buy.', 'no-quote');
   // quoteBuy answers seven words (its three flags 0 or 1), quoteSell one: anything else is not an answer
   const flag = i => q[i] === word(0) || q[i] === word(1);
@@ -501,22 +519,26 @@ export async function floorQuote(args = {}, deps = {}) {
   // Local verdicts first (no remote check can change them). A token whose name and symbol didn't read can't be checked; a token
   // the City flags as fake or blocklisted gets the quote and the warning, never an approval or a trade (fake-tokens.mjs).
   if (tName == null || tSym == null) return {...base, status: 'quote-only', why: 'No plan: the token\'s name and symbol could not be read, so it could not be checked.'};
+  if (decR == null || decR > 36n) return {...base, status: 'quote-only', why: 'No plan: the token\'s decimals did not read, so its amounts can\'t be shown right.'};
   if (meta.lookalike || meta.blocklisted) return {...base, status: 'quote-only', why: `No plan: ${meta.warning ?? 'New Jazz City\'s blocklist names this token.'}`,
     notes: ['Never approve, buy or sell a token posing as another.']};
   if (bal == null) return {...base, status: 'quote-only', why: 'No plan: the trader\'s balance did not read.'};
+  // gas: an ETH buy already read the ETH balance; otherwise it is read on its own, so its failure costs the plan, never the quote
+  if (!(side === 'buy' && eth)) { try { [ethR] = await rpc([['eth_getBalance', [trader, block]]]); } catch { ethR = null; } } else ethR = balR;
   const ethBal = asUint(ethR), gasNeed = (side === 'buy' && eth ? amount : 0n) + GAS_RESERVE;
   if (ethBal == null) return {...base, status: 'quote-only', why: 'No plan: the trader\'s ETH balance (for gas) did not read.'};
   if (bal < amount) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${side === 'sell' ? `${exact(bal, dec)} tokens` : `${exact(bal, Q.decimals)} ${Q.symbol}`} and this needs ${side === 'sell' ? `${exact(amount, dec)} tokens` : `${exact(amount, Q.decimals)} ${Q.symbol}`}${side === 'buy' && eth ? ' plus gas' : ''}.`};
   if (ethBal < gasNeed) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${exact(ethBal, 18)} ETH and needs ${side === 'buy' && eth ? `${exact(amount, 18)} ETH plus ` : ''}at least ${exact(GAS_RESERVE, 18)} ETH for gas.`};
   // The City's buy checks, as for every buy plan (QProof, GoPlus): only an explicit pass makes a plan.
   if (side === 'buy') {
-    try { gate = deps.buyGate ? await within(Promise.resolve().then(() => deps.buyGate(st.token, trader)), until) : null; } catch { gate = {ok: false, why: 'the City\'s buy checks did not answer in time'}; }
+    try { gate = deps.buyGate ? await within(() => deps.buyGate(st.token, trader), until) : null; } catch { gate = {ok: false, why: 'the City\'s buy checks did not answer in time'}; }
     if (gate?.ok !== true) gate = {ok: false, why: gate?.why || 'the City\'s buy checks are not available here'};
   }
   if (gate && gate.ok !== true) return {...base, status: 'quote-only', why: `No buy plan: ${String(gate.why || 'the token did not pass the City\'s buy checks').slice(0, 240)}.`,
     notes: ['Quoted by FloorAmm itself (quoteBuy) at the block shown. A buy plan comes only for a token that passes the City\'s buy checks.']};
   const transactions = ops.map(o => ({chainId: 4663, from: trader, to: o.to, value: hexOf(o.value), data: '0x' + o.data}));
   return {...base, status: 'ready', deadline: Number(deadline), transactions, ...(gate?.reports ? {checksRun: gate.reports} : {}),
+    gas: {keptBack: `${exact(GAS_RESERVE, 18)} ETH`, note: 'a buffer the plan checks for; the actual fee is not estimated here: the wallet shows it before you sign'},
     explain: transactions.map(t => t.to === FLOOR_AMM ? `${side} on FloorAmm, with the minimum out` : `approve exactly ${approves} to FloorAmm`),
     notes: ['Quoted by FloorAmm itself (quoteBuy/quoteSell) at the block shown; the trade reverts if it would get less than the minimum out.',
       ...(side === 'sell' ? ['A sell the bid can\'t take in full sells what it can and returns the rest of the tokens; the approval covers the most it can sell.'] : []),

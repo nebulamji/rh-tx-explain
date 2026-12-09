@@ -28,7 +28,11 @@ const bytesArray = elems => { const enc = elems.map(e => { const b = e.replace(/
 // A fake Robinhood Chain: FloorAmm, a token, a Cat wallet answering to HOLDER, USDG. opts change one thing at a time.
 function chain(opts = {}) {
   const seen = [];
-  const rpc = async calls => calls.map(([m, p]) => {
+  const rpc = async calls => {
+    if (opts.logsHang && calls.some(([m]) => m === 'eth_getLogs')) return new Promise(() => {});
+    if (opts.ethThrow && calls.some(([m, p]) => m === 'eth_getBalance' && p[0] === TRADER)) throw Error('balance read failed');
+    if (opts.implCodeThrow && calls.some(([m, p]) => m === 'eth_getCode' && p[0] === IMPL)) throw Error('code read failed');
+    return calls.map(([m, p]) => {
     seen.push([m, p]);
     if (m === 'eth_getLogs' && opts.logsThrow) throw Error('logs not served');
     if (m === 'eth_chainId') return opts.chain ?? '0x1237';
@@ -55,6 +59,7 @@ function chain(opts = {}) {
       if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(58201725424n);
     }
     if (s === sel('balanceOf(address)')) return '0x' + word(opts.tokenBal ?? 10n ** 21n);
+    if (opts.decMissing === to && s === sel('decimals()')) return undefined;
     const nm = opts.names?.[to] ?? ['Floor Cat', 'FCAT'];
     if (opts.noMeta === to && (s === sel('name()') || s === sel('symbol()'))) return undefined;
     if (opts.noName === to && s === sel('name()')) return undefined;
@@ -62,6 +67,7 @@ function chain(opts = {}) {
     if (s === sel('name()')) return str(nm[0]); if (s === sel('symbol()')) return str(nm[1]); if (s === sel('decimals()')) return '0x' + word(18);
     throw Error('unexpected call ' + to + ' ' + s);
   });
+  };
   return {rpc, seen, walletOf: async () => WALLET, holderOf: async () => opts.holderNull ? null : HOLDER, pins: PINS, fetcher: async () => ({ok: true, json: async () => ({asset: {totalHoldersCount: 6}})}), now: () => 1_800_000_000_000};
 }
 // executeBatch((address,uint256,bytes,uint8)[]) calldata back into its ops
@@ -307,4 +313,35 @@ test('Codex ec42c83 notes: metadata, quote posers, deadlines, gas, pins, logs, p
   assert.deepEqual(p1.scanned.next, {cat: 2, before: 6}); assert.deepEqual(p1.launches, []);
   const p2 = await F.floorRead(p1.scanned.next, big);
   assert.deepEqual(p2.launches.map(l => l.launchId), [3]); assert.equal(p2.scanned.complete, true);
+});
+
+test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging logs, kept pin mismatches, gas reads, decimals, within', async () => {
+  const Q7 = '0x7777777777777777777777777777777777777777', T4 = '0x' + '4'.repeat(40), LTNS = '0x6c29b040f7d139c93d22f8d6e29b1528e3ca4bf9';
+  const g = await F.floorRead({}, chain({states: {4: {quote: LTNS}}, names: {[LTNS]: ['Latens', 'LTNS']}}));
+  assert.ok(!g.launches[0].quote.fake && !g.launches[0].quote.collision, 'the genuine partner token is not flagged');
+  const z = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Zolva', 'ZOLVA']}}));
+  assert.equal(z.launches[0].quote.fake, true, 'a known ticker at the wrong address is a confirmed fake');
+  const b = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Bull', 'BULL']}}));
+  assert.equal(b.launches[0].quote.fake, undefined); assert.equal(b.launches[0].quote.collision, true, 'an unverified ticker collision is not called fake');
+  // hanging old-block logs cost only the raise targets, inside the call's own budget
+  const t0 = Date.now(), h = await F.floorRead({}, {...chain({logsHang: true}), readMs: 2500});
+  assert.equal(h.launches.length, 4); assert.ok(h.launches.every(l => l.raiseTarget === null)); assert.ok(Date.now() - t0 < 3000);
+  // a differing implementation is "unpinned" even when its code then fails to read
+  const up = await F.floorLaunch({cat: 2, name: 'a', symbol: 'ABC'}, chain({impl: '0x9999999999999999999999999999999999999999', implCodeThrow: true}));
+  assert.equal(up.code, 'unpinned');
+  assert.equal((await F.floorLaunch({cat: 2, name: 'a', symbol: 'ABC'}, chain({implCodeThrow: true}))).code, 'unavailable', 'no difference seen: retry');
+  // a failed gas read costs the plan, never the quote
+  const gq = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({ethThrow: true}));
+  assert.equal(gq.status, 'quote-only'); assert.ok(gq.quoteOut); assert.match(gq.why, /ETH balance/);
+  const ok = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain());
+  assert.equal(ok.status, 'ready'); assert.match(ok.gas.note, /wallet shows it/);
+  // decimals that don't read: no amounts on the read, no plan on the quote
+  const d = await F.floorRead({}, chain({decMissing: T4}));
+  assert.equal(d.launches[0].decimals, null); assert.equal(d.launches[0].price, null); assert.match(d.launches[0].decimalsNote, /did not read/);
+  const dq = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(dq.status, 'quote-only'); assert.match(dq.why, /decimals/);
+  // within never starts a dependency once the budget is gone
+  let started = 0;
+  await assert.rejects(F.within(() => { started++; return 1; }, Date.now() - 1), /out of time/);
+  assert.equal(started, 0);
 });
