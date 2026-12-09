@@ -3,7 +3,7 @@
 // with invisible characters, a USDC that is not USDC's contract), and counterparties that share the first and last
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-import {proxyFetch, withKeyed, keyedFailed, keyedOk} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
@@ -26,25 +26,43 @@ const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
 const amount = d => BigInt(d && d !== '0x' ? d : '0x0');
 const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
-export async function readChain(calls) {
+// The City's relay (RPC_KEYED) answers 429 with a retry-after when its share of the official node is spent for now
+// ("rate limited (bulk read; retry shortly)", JSON-RPC -32005). That is a busy signal, not an outage. Before (fix lane
+// 12-09) batch() read it as a bad answer and rested the relay 30 s in this isolate, for every reader in it: each later try
+// went to nodes that refuse Cloudflare, and send_check answered PENDING on every live read. A busy relay is now never
+// rested and never split. Another keyed node that isn't resting takes the next try at once; with none, until `until` (a
+// read's deadline, ms) the relay is asked again after its retry-after (at most 3 s).
+// A retry-after over 5 s (the daily cap) is an outage: the relay rests as before.
+const BUSY_WAIT_MAX = 3000, BUSY_LONG = 5000;
+export async function readChain(calls, until = 0) {
   const out = [];
-  for (let i = 0; i < calls.length; i += BATCH) out.push(...await batch(calls.slice(i, i + BATCH)));
+  for (let i = 0; i < calls.length; i += BATCH) out.push(...await batch(calls.slice(i, i + BATCH), until));
   return out;
 }
 // A busy wallet's logs can outgrow the proxy's answer in one batch: after a few tries a batch splits in half, and only a
 // single call that keeps failing means the chain is unreachable.
-async function batch(calls) {
+async function batch(calls, until = 0) {
   if (!calls.length) return [];
-  let rested = false, url = null;   // rested: the proxy refused (resting): splitting would only send more requests when it wakes (review 08dc1ae P2-2)
+  let rested = false, url = null;   // rested: the proxy refused (resting), or the relay was busy: splitting would only send more requests (review 08dc1ae P2-2)
   for (let i = 0, tries = calls.length > 1 ? 3 : 9; i < tries; i++) {
+    let busyMs = 0;
     try {
       url = withKeyed([RPC_ALT, RPC])[i % withKeyed([RPC_ALT, RPC]).length];
       const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      if (r.status === 429 && keyed().includes(url)) {
+        const ra = 1000 * Number(r.headers.get('retry-after'));
+        if (!(ra > BUSY_LONG)) { busyMs = Math.min(BUSY_WAIT_MAX, Math.max(500, ra || 1000)); await r.body?.cancel?.().catch(() => {}); throw new Error('relay busy'); }
+      }
       const j = await r.json(); if (!Array.isArray(j)) throw new Error('bad');
       // HEY Research F-3: only an execution revert is an answer (null); any other per-call error fails the attempt (retry, split, then throw).
       if (j.some(x => x?.error && !(x.error.code === 3 || /revert/i.test(String(x.error.message || ''))))) throw new Error('call error');
       const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; keyedOk(url); return out;
-    } catch (e) { keyedFailed(url); if (e?.proxyRest) rested = true; await new Promise(res => setTimeout(res, 300 * (i + 1))); }
+    } catch (e) {
+      if (busyMs) { rested = true;   // ask the relay again, unless another keyed node can answer now
+        if (!keyed().some(u => u !== url && !keyedResting(u)) && Date.now() + busyMs < until) { await new Promise(res => setTimeout(res, busyMs)); i--; continue; } }
+      else keyedFailed(url);
+      if (e?.proxyRest) rested = true; await new Promise(res => setTimeout(res, 300 * (i + 1)));
+    }
   }
   if (calls.length > 1 && !rested) { const half = calls.length >> 1; return [...await batch(calls.slice(0, half)), ...await batch(calls.slice(half))]; }
   throw new Error('Robinhood Chain RPC unavailable right now; nothing was charged.');
@@ -57,17 +75,17 @@ const ends = a => a.slice(2, 6) + '…' + a.slice(-4);
 // Every address this wallet really paid in USDG or $JAZZ over the last `days`, with the latest payment to each. Kept 5
 // minutes per wallet: a holder checking several payees in a row costs one history read (~6 proxy batches), not six.
 const PAYEE_TTL = 300000, payeeCache = new Map();
-export async function knownPayees(address, days = PAYEE_DAYS) {
+export async function knownPayees(address, days = PAYEE_DAYS, until = 0) {
   const me = address.toLowerCase(), key = me + ':' + days, hit = payeeCache.get(key);
   if (hit && Date.now() - hit.at < PAYEE_TTL) return hit.value;
-  const value = await readPayees(me, days);
+  const value = await readPayees(me, days, until);
   if (payeeCache.size > 500) payeeCache.clear();
   payeeCache.set(key, {at: Date.now(), value});
   return value;
 }
-async function readPayees(me, days) {
-  const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head);
-  const [now, then] = await rpc([['eth_getBlockByNumber', [head, false]], ['eth_getBlockByNumber', [hex(latest > PAYEE_STEP ? latest - PAYEE_STEP : 0n), false]]]);
+async function readPayees(me, days, until = 0) {
+  const [head] = await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
+  const [now, then] = await rpc([['eth_getBlockByNumber', [head, false]], ['eth_getBlockByNumber', [hex(latest > PAYEE_STEP ? latest - PAYEE_STEP : 0n), false]]], until);
   const secs = now && then ? Number(BigInt(now.timestamp) - BigInt(then.timestamp)) : 0;
   const perSec = secs > 0 ? Number(PAYEE_STEP) / secs : 10; // Robinhood Chain runs about 9-10 blocks a second
   const span = BigInt(Math.ceil(days * 86400 * perSec)), start = latest > span ? latest - span : 0n;
@@ -78,7 +96,7 @@ async function readPayees(me, days) {
   for (let to = latest; ; to -= WIDE_STEP) { const from = to - WIDE_STEP + 1n > start ? to - WIDE_STEP + 1n : start;
     // one token per query: the node allows wide ranges only with one value per filter position
     for (const t of PAYEE_TOKENS) wide.push(['eth_getLogs', [{address: t, topics: [TRANSFER, pad(me)], fromBlock: hex(from), toBlock: hex(to)}]]); if (from === start) break; }
-  const wideOut = await rpc(wide).catch(() => null);
+  const wideOut = await rpc(wide, until).catch(() => null);
   if (Array.isArray(wideOut) && wideOut.length === wide.length && wideOut.every(Array.isArray) && wideOut.reduce((n, x) => n + x.length, 0) < 9000) return payeesFrom(wideOut, me, days, start, latest, null, true);
   const calls = [];
   for (let to = latest; ; to -= PAYEE_STEP) {
@@ -90,7 +108,7 @@ async function readPayees(me, days) {
   // payee history stops at PAYEE_MAX rows or PAYEE_BUDGET ms and says so instead of holding the read open
   const out = [], began = Date.now(); let rows = 0, cut = null;
   for (let i = 0; i < calls.length; i += BATCH) {
-    const part = await rpc(calls.slice(i, i + BATCH)); out.push(...part); rows += part.reduce((n, x) => n + (x?.length || 0), 0);
+    const part = await rpc(calls.slice(i, i + BATCH), until); out.push(...part); rows += part.reduce((n, x) => n + (x?.length || 0), 0);
     if (i + BATCH < calls.length && (rows > PAYEE_MAX || Date.now() - began > PAYEE_BUDGET)) { cut = BigInt(calls[i + BATCH - 1][1][0].fromBlock); break; }
   }
   return payeesFrom(out, me, days, start, latest, cut, !cut && !out.some(x => x === null));
@@ -105,20 +123,26 @@ function payeesFrom(out, me, days, start, latest, cut, complete) {
   }
   return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete};
 }
+// One deadline for a whole read's busy-relay waits (send_check answers PENDING at 9 s and its read finishes in the
+// background, which a Worker keeps for about 30 s more). The history windows go in parts of HISTORY_PART calls, side by
+// side: the official node allows 30k blocks per log search without an address filter, so there are 16 of them, and the
+// relay admits a bulk batch of n only while its official budget holds n + 12 of 30 calls (16 at once: almost never).
+const READ_BUSY_MS = 20000, HISTORY_PART = 4;
 async function read(address) {
   if (!isAddr(address)) throw new Error('address (0x…) is required.');
-  const me = address.toLowerCase();
-  const [head] = await rpc([['eth_blockNumber', []]]); const latest = BigInt(head);
+  const me = address.toLowerCase(), until = Date.now() + READ_BUSY_MS;
+  const [head] = await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
   const windows = [];
   for (let w = 0, to = latest; w < WINDOWS; w++) {
     const from = to > WINDOW ? to - WINDOW + 1n : 0n, range = {fromBlock: hex(from), toBlock: hex(to)};
     windows.push(['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]);
     if (from === 0n) break; to = from - 1n;
   }
-  const [found, known] = await Promise.all([rpc(windows), knownPayees(me)]);
+  const parts = []; for (let i = 0; i < windows.length; i += HISTORY_PART) parts.push(rpc(windows.slice(i, i + HISTORY_PART), until));
+  const [found, known] = await Promise.all([Promise.all(parts).then(x => x.flat()), knownPayees(me, PAYEE_DAYS, until)]);
   const logs = found.flatMap(x => x || []).filter(l => l.topics.length === 3);
   const tokens = [...new Set(logs.map(l => l.address.toLowerCase()))];
-  const syms = await rpc(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]));
+  const syms = await rpc(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]), until);
   const sym = Object.fromEntries(tokens.map((t, i) => [t, str(syms[i])]));
   const fakeToken = t => !REAL[t] && LOOKS.includes(plain(sym[t])) && plain(sym[t]) !== sym[t] ? 'name only looks like ' + plain(sym[t]) + ' (hidden characters)'
     : !REAL[t] && Object.values(REAL).includes(plain(sym[t])) ? 'calls itself ' + plain(sym[t]) + ' but is not its contract' : null;
@@ -128,7 +152,7 @@ async function read(address) {
   // spoofed rows: fake-named tokens, plus "sent by this wallet" rows whose transaction this wallet did not send
   const susp = rows.filter(r => fakeToken(r.token) || r.from === me && !REAL[r.token]);
   const txs = [...new Set(susp.filter(r => r.from === me).map(r => r.tx))];
-  const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]))).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
+  const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]), until)).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
   const poisoned = susp.map(r => ({...r, value: String(r.value), symbol: sym[r.token], why: [fakeToken(r.token), r.from === me && senders[r.tx] && senders[r.tx] !== me ? `shows this wallet sending, but the transaction came from ${senders[r.tx]}` : null].filter(Boolean)}))
     .filter(r => r.why.length);
   // lookalikes: any counterparty seen that copies a real counterparty's ends
@@ -143,7 +167,7 @@ async function read(address) {
   if (lookalikes.length) flags.push(`${lookalikes.length} lookalike address(es) in this history: pay only the full address`);
   if (poisoned.length) flags.push(`${poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`);
   const result = {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
-    realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
+    realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, toBlock: known.toBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
     lookalikes, poisoned: poisoned.slice(0, 25), blocklisted, flags,
     verdict: lookalikes.length || poisoned.length || blocklisted.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
     by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
@@ -188,22 +212,34 @@ export async function sendCheck(from, to) {
 const sendInflight = new WeakMap(), sendMemo = new Map();   // owner -> Map(from-to -> the read in flight)
 const SEND_TTL = 5 * 60e3;
 const cacheKey = k => new Request('https://send-check.cache/v1/' + k);
+// Overlapping reads of one pair can finish out of order (Codex P2 on 7eaad50): an answer read at an older chain head never
+// replaces a newer one (a newer BLOCKED stays), and its request answers with the newer one. Missing heads count as 0.
+const headOf = v => Number(v?.payeeWindow?.toBlock) || 0;
+const fresh = k => { const m = sendMemo.get(k); return m && Date.now() - m.at < SEND_TTL ? m : null; };
+async function keep(k, v, cache) {
+  const m = fresh(k); if (m && headOf(m.value) > headOf(v)) return {...m.value, cached: true};
+  sendMemo.set(k, {at: Date.now(), value: v}); if (sendMemo.size > 500) sendMemo.clear();
+  if (cache) {
+    const prev = await cache.match(cacheKey(k)).then(r => r?.json()).catch(() => null);
+    if (!prev || headOf(prev) <= headOf(v)) await cache.put(cacheKey(k), new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {});
+  }
+  return v;
+}
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
   if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
-  const m = sendMemo.get(k); if (m && now - m.at < SEND_TTL) return {...m.value, cached: true};
+  const m = fresh(k); if (m) return {...m.value, cached: true};
   const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
   const onList = listed(to.toLowerCase());
   if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
   let mine = null;   // no owner: nothing to join, a read of its own
   if (owner) { mine = sendInflight.get(owner); if (!mine) sendInflight.set(owner, mine = new Map()); }
   let p = mine?.get(k);
-  if (!p) { p = check(from, to).then(v => { sendMemo.set(k, {at: Date.now(), value: v}); if (sendMemo.size > 500) sendMemo.clear();
-      if (cache) return cache.put(cacheKey(k), new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}).then(() => v); return v; })
-      .finally(() => mine?.delete(k)); mine?.set(k, p); }
+  if (!p) { p = check(from, to).then(v => keep(k, v, cache)).finally(() => mine?.delete(k)); mine?.set(k, p); }
   waitUntil?.(p.catch(() => {}));
   const v = await Promise.race([p, new Promise(r => setTimeout(() => r(null), budgetMs))]);
   if (v) return v;
+  const late = fresh(k); if (late) return {...late.value, cached: true};   // another request's read landed meanwhile (Codex P2 on 7eaad50)
   throw Object.assign(new Error('PENDING: still reading this wallet\'s payment history (a first read takes longer). Do not send yet; ask again in about 30 seconds. Nothing was charged.'), {status: 503, retryAfter: 30});
 }
