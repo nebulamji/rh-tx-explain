@@ -14,7 +14,8 @@ const ascii = s => [...s].map(c => CONFUSABLE_ASCII.get(c) ?? EXTRA.get(c) ?? c)
 const fold = s => skeleton(ascii(ascii(String(s ?? '')).normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '')));
 
 // Official and partner tickers on the chains the City launches on, and the chains' own coins.
-export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'BTC', 'WBTC', 'CBBTC',
+// ETHER and ETHEREUM read as ETH (charts-live counts ETHER as ETH; shell P1 on 1ffb90c: "Ether/ETHER" passed the launch guard)
+export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'ETHER', 'ETHEREUM', 'BTC', 'WBTC', 'CBBTC',
   'QHOOKS', 'TEXEL', 'BULL', 'PONS', 'MONTRA', 'FLOOR', 'WAGMI', 'LTNS', 'LATENS', 'ZOLVA', 'UPOCH', 'HYPE', 'WHYPE', 'SOL', 'WSOL', 'BNB', 'WBNB', 'ARC', 'HOOD', 'ROBINHOOD']);
 const DIGIT_AS = {0: 'O', 1: 'I', 2: 'Z', 3: 'E', 4: 'A', 5: 'S', 6: 'G', 7: 'T', 8: 'B', 9: 'G'};
 // Every reading of a ticker: look-alikes folded, separators dropped; then with and without trailing digits or a version (JAZZ1, JAZZV2, but also

@@ -69,6 +69,7 @@ const GENUINE_ETH = QUOTES.ETH.address;
 const ALIAS = Object.freeze(Object.fromEntries(Object.entries(PARTNER_TOKENS).flatMap(([t, v]) => [...tickerKeys(String(v.partner || ''))].map(k => [k, t]))));
 const genuineOf = t => (t === 'ETH' ? GENUINE_ETH : t === 'JAZZCAT' && JAZZCAT_RH ? JAZZCAT_RH : GENUINE[t]);
 // The look-alike lookup: every reserved ticker and every ticker the City knows a genuine contract for, exact tickers first.
+const NATIVE_NAMES = Object.freeze({ETHER: 'ETH', ETHEREUM: 'ETH'});   // charts-live's OFFICIAL also reads ETHER as native ETH
 const POSERS = [...new Set([...RESERVED, ...Object.keys(GENUINE)])];
 const POSER_KEYS = new Map(POSERS.map(t => [t, t]));
 for (const t of POSERS) for (const k of tickerKeys(t)) if (!POSER_KEYS.has(k)) POSER_KEYS.set(k, t);
@@ -229,7 +230,7 @@ export function posing(token, rawName, rawSymbol, what = 'a FLOOR launch\'s own 
   if (f) return {warning: f.why, confirmed: true};
   const posesAs = v => { for (const k of (v ? tickerKeys(v) : [])) if (POSER_KEYS.has(k)) return POSER_KEYS.get(k); return null; };
   // both fields: a known contract at another address (confirmed) beats an unverified collision; the genuine contract is fine
-  const canon = c => ALIAS[c] ?? c;   // a partner's name -> its ticker (LATENS -> LTNS)
+  const canon = c => NATIVE_NAMES[c] ?? ALIAS[c] ?? c;   // ETHER/ETHEREUM -> ETH (shell P1 on 1ffb90c); a partner's name -> its ticker (LATENS -> LTNS)
   const cands = [...new Set([posesAs(rawSymbol), posesAs(rawName)].filter(Boolean).map(canon))];
   const mismatch = cands.find(c => genuineOf(c) && genuineOf(c) !== low(token));
   if (!mismatch && cands.some(c => genuineOf(c) === low(token))) return null;   // the genuine contract itself

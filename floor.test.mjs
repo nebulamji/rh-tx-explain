@@ -396,6 +396,12 @@ test('Codex 0dc9bb5: launches refuse what reads flag, JAZZCAT identity, the raw 
     assert.equal(r.code, 'copycat', `${name} / ${symbol}: refused like the read would flag it`);
   }
   assert.equal((await F.floorLaunch({cat: 2, name: 'Cat Two Coin', symbol: 'CTWO'}, chain())).status, 'ready', 'an own ticker still launches');
+  // shell P1 on 1ffb90c: ETHER is ETH (charts-live reads it so): the launch refuses it and a read flags it as posing as ETH
+  for (const [name, symbol] of [['Ether', 'ETHER'], ['Ethereum', 'ETHER'], ['Ethereum', 'ETHEREUM'], ['x', 'ETHER2']])
+    assert.equal((await F.floorLaunch({cat: 2, name, symbol}, chain())).code, 'copycat', `${name} / ${symbol}: refused`);
+  for (const [name, symbol] of [['Ether', 'ETHER'], ['Ethereum', 'ETH2'], ['Ethereum', 'EETH']]) {
+    const w = F.posingWarning(T4, name, symbol);
+    assert.ok(w && /ETH/.test(w), `${name} / ${symbol} at a token address reads as posing as ETH`); }
   const jc = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Jazz Cat', 'JAZZCAT']}}));
   assert.equal(jc.launches[0].quote.fake, true, 'JAZZCAT at another address is a confirmed fake');
   const sell = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4}));
