@@ -356,8 +356,8 @@ test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging 
 test('Codex 9041e26 notes: decimals-unknown quotes in raw units, ETH read after the quote, raise batches continue', async () => {
   const T4 = '0x' + '4'.repeat(40);
   const dq = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
-  assert.equal(dq.status, 'quote-only'); assert.equal(dq.tokensOutRaw, '17010659804000000000000'); assert.equal(dq.pay, '0.001 ETH');
-  assert.ok(!('tokensOut' in dq) && !('quote' in dq), 'no guessed token amounts');
+  assert.equal(dq.status, 'quote-only'); assert.equal(dq.tokensOutRaw, '17010659804000000000000'); assert.equal(dq.quote.pay, '0.001 ETH');
+  assert.ok(!('tokensOut' in dq) && !('get' in dq.quote), 'no guessed token amounts');
   // an ETH buy whose balance read fails still answers its quote
   const eb = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({ethThrow: true}), buyGate: async () => ({ok: true})});
   assert.equal(eb.status, 'quote-only'); assert.equal(eb.tokensOut, '17010.659804'); assert.match(eb.why, /ETH balance/);
@@ -383,8 +383,23 @@ test('Codex 86cdb42: known partner tickers, native ETH, strict decimals, zero ou
   assert.equal(short.launches[0].decimals, null, 'a 0x00 decimals reply is not a verified 0');
   assert.equal((await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4, sellZero: true}))).code, 'no-quote', 'a zero output is refused before the raw fallback');
   const part = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
-  assert.equal(part.spent, '0.000999999999977774 ETH'); assert.equal(part.refund, '0.000000000000022226 ETH');
+  assert.equal(part.spent, '0.000999999999977774'); assert.equal(part.refund, '0.000000000000022226', 'the normal field formats');
   const lat = await F.floorRead({}, chain({states: {4: {quote: LTNS}}, names: {[LTNS]: ['Latens', 'x']}, noSym: LTNS}));
   assert.ok(!lat.launches[0].quote.fake && !lat.launches[0].quote.collision, 'the genuine partner named by name is not flagged');
   assert.match(lat.launches[0].quote.identity, /partly checked/);
+});
+
+test('Codex 0dc9bb5: launches refuse what reads flag, JAZZCAT identity, the raw sell fallback, shortfall before gas', async () => {
+  const T4 = '0x' + '4'.repeat(40), Q7 = '0x7777777777777777777777777777777777777777';
+  for (const [name, symbol] of [['Orbio Cat', 'ORBIO'], ['x', 'QCAT'], ['Latens', 'LTZ']]) {
+    const r = await F.floorLaunch({cat: 2, name, symbol}, chain());
+    assert.equal(r.code, 'copycat', `${name} / ${symbol}: refused like the read would flag it`);
+  }
+  assert.equal((await F.floorLaunch({cat: 2, name: 'Cat Two Coin', symbol: 'CTWO'}, chain())).status, 'ready', 'an own ticker still launches');
+  const jc = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Jazz Cat', 'JAZZCAT']}}));
+  assert.equal(jc.launches[0].quote.fake, true, 'JAZZCAT at another address is a confirmed fake');
+  const sell = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(sell.tokensInRawMax, '1000000000000000000'); assert.equal(sell.quoteOut, '0.000000058201725424'); assert.match(sell.quote.partial, /returns the rest/);
+  const sh = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({tokenBal: 10n ** 17n, ethThrow: true}));
+  assert.equal(sh.status, 'quote-only'); assert.match(sh.why, /holds 0\.1 tokens/, 'a known shortfall, even when the gas read fails');
 });

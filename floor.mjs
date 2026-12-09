@@ -30,6 +30,7 @@ import {fakeToken} from './fake-tokens.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 import {PARTNER_TOKENS} from './partner-tokens.mjs';
 import {PARTNERS as CHART_PARTNERS, WETH as WETH_RH} from './charts-live.mjs';
+import {JAZZCAT_RESULT} from './coins.mjs';
 import {executeBatchData, KNOWN_7702_DELEGATES} from './cat-coin.mjs';
 
 export const FLOOR_AMM = '0xf10000bd05c2c01793c6d55f027346469683d225';
@@ -60,11 +61,13 @@ const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';   // the JazzCats 
 const GENUINE = Object.freeze({JAZZ: '0x1f243c6638a6becd787f326b240227687a3835bc', USDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168', WETH: WETH_RH,
   ...Object.fromEntries(Object.entries(CHART_PARTNERS).map(([k, v]) => [k, String(v).toLowerCase()])),
   ...Object.fromEntries(Object.entries(PARTNER_TOKENS).map(([k, v]) => [k, String(v.token).toLowerCase()]))});   // the City's known Robinhood Chain contracts (charts-live.mjs, partner-tokens.mjs)
+// $JAZZCAT's own Robinhood Chain contract, from its launch record (coins.mjs): a token calling itself JAZZCAT elsewhere is a fake.
+const JAZZCAT_RH = (() => { try { const t = JSON.parse(JAZZCAT_RESULT).launches.find(l => /Robinhood/.test(l.chain))?.token; return /^0x[0-9a-fA-F]{40}$/.test(t || '') ? t.toLowerCase() : null; } catch { return null; } })();
 // ETH is the native coin (the zero address): any contract calling itself ETH is not it.
 const GENUINE_ETH = QUOTES.ETH.address;
 // A partner's own name reads as its ticker (Latens -> LTNS), so its genuine contract named by name is recognised too.
 const ALIAS = Object.freeze(Object.fromEntries(Object.entries(PARTNER_TOKENS).flatMap(([t, v]) => [...tickerKeys(String(v.partner || ''))].map(k => [k, t]))));
-const genuineOf = t => (t === 'ETH' ? GENUINE_ETH : GENUINE[t]);
+const genuineOf = t => (t === 'ETH' ? GENUINE_ETH : t === 'JAZZCAT' && JAZZCAT_RH ? JAZZCAT_RH : GENUINE[t]);
 // The look-alike lookup: every reserved ticker and every ticker the City knows a genuine contract for, exact tickers first.
 const POSERS = [...new Set([...RESERVED, ...Object.keys(GENUINE)])];
 const POSER_KEYS = new Map(POSERS.map(t => [t, t]));
@@ -397,6 +400,9 @@ export async function floorLaunch(args = {}, deps0 = {}) {
   if (!nameBytes || nameBytes > 32 || /[\u0000-\u001f\u007f]/.test(name) || scrubUntrusted(name, 64).text !== name) return refuse(S, 'name is 1 to 32 bytes of plain text (FLOOR\'s limit; no hidden characters).');
   if (!/^[A-Z0-9]{1,10}$/.test(symbol)) return refuse(S, 'symbol is 1 to 10 letters or digits (FLOOR\'s limit).');
   { const c = copycatRefusal({symbol, name, description: ''}); if (c) return refuse(S, c, 'copycat'); }
+  // the read side's own test too (every ticker with a known genuine contract, partner names): never prepare a launch that
+  // floor_read would flag and floor_quote would refuse to trade (Codex 0dc9bb5)
+  if (posing(QUOTES.ETH.address, name, symbol)) return refuse(S, `${symbol} or its name reads as an existing token's: pick a ticker and name of the Cat's own.`, 'copycat');
   const qName = String(args.quote ?? 'ETH').toUpperCase();
   const Q = QUOTES[qName];
   if (!Q) return refuse(S, 'quote is ETH or USDG.');
@@ -513,7 +519,8 @@ export async function floorQuote(args = {}, deps = {}) {
   // Unknown decimals: the quote-token side exactly, the token side only in raw base units, and no plan (Codex 9041e26).
   if (decR == null || decR > 36n) return {schema: S, status: 'quote-only', chain: 'Robinhood Chain', chainId: 4663, block: Number(BigInt(block)), launchId: Number(id), token: st.token, ...meta,
     quoteToken: {symbol: Q.symbol, address: Q.address}, side, trader, why: 'No plan: the token\'s decimals did not read, so its amounts are shown in raw base units only.',
-    ...(side === 'buy' ? {pay: `${exact(amount, Q.decimals)} ${Q.symbol}`, spent: `${exact(uintAt(q, 1), Q.decimals)} ${Q.symbol}`, refund: `${exact(uintAt(q, 2), Q.decimals)} ${Q.symbol}`, tokensOutRaw: String(uintAt(q, 0))} : {tokensInRaw: String(amount), get: `${exact(uintAt(q, 0), Q.decimals)} ${Q.symbol}`}),
+    ...(side === 'buy' ? {quote: {pay: `${exact(amount, Q.decimals)} ${Q.symbol}`}, spent: exact(uintAt(q, 1), Q.decimals), refund: exact(uintAt(q, 2), Q.decimals), tokensOutRaw: String(uintAt(q, 0))}
+      : {quote: {get: `${decimal(uintAt(q, 0), Q.decimals)} ${Q.symbol}`, partial: 'a sell the bid can\'t take in full sells what it can and returns the rest of the tokens'}, quoteOut: exact(uintAt(q, 0), Q.decimals), tokensInRawMax: String(amount)}),
     execution: false, custody: false};
   const deadline = BigInt(Math.floor(now() / 1000) + DEADLINE_S);
   let ops, out, quote, gate = null, approves;
@@ -545,6 +552,8 @@ export async function floorQuote(args = {}, deps = {}) {
   if (tName == null || tSym == null) return {...base, status: 'quote-only', why: 'No plan: the token\'s name and symbol could not be read, so it could not be checked.'};
   if (meta.lookalike || meta.blocklisted) return {...base, status: 'quote-only', why: `No plan: ${meta.warning ?? 'New Jazz City\'s blocklist names this token.'}`,
     notes: ['Never approve, buy or sell a token posing as another.']};
+  // an ERC-20 shortfall is decided before any ETH read (a slow or failed gas read never hides it)
+  if (!(side === 'buy' && eth)) { const b = asUint(balR); if (b != null && b < amount) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${side === 'sell' ? `${exact(b, dec)} tokens` : `${exact(b, Q.decimals)} ${Q.symbol}`} and this needs ${side === 'sell' ? `${exact(amount, dec)} tokens` : `${exact(amount, Q.decimals)} ${Q.symbol}`}.`}; }
   // ETH (an ETH buy's spend and every trade's gas) is its own read after the quote: its failure costs the plan, never the quote
   try { [ethR] = await rpc([['eth_getBalance', [trader, block]]]); } catch { ethR = null; }
   const ethBal = asUint(ethR), bal = side === 'buy' && eth ? ethBal : asUint(balR), gasNeed = (side === 'buy' && eth ? amount : 0n) + GAS_RESERVE;
