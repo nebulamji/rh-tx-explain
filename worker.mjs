@@ -997,7 +997,7 @@ async function jazzSupplyCached(env, ctx) {
   return v;
 }
 async function jazzFeesCached(env, ctx) {
-  const cache = globalThis.caches?.default, key = new Request('https://jazz-fees.cache/v1'), hit = cache ? await cache.match(key).catch(() => null) : null;
+  const cache = globalThis.caches?.default, key = new Request('https://jazz-fees.cache/v2'), hit = cache ? await cache.match(key).catch(() => null) : null;
   if (hit) return hit.json();
   const r = await jazzFees({rpc: calls => rpcBatch(calls, OFFICIAL), city: CITY_WALLET,
     quote: async () => { const p = await jazzBuyPlan({usdg: '1', trader: CITY_WALLET}); return {tokensOut: p.quote.expectedOutputAtoms}; }});
