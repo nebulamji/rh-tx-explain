@@ -2962,7 +2962,7 @@ const PAID_RUN = {
   'ledger': [q => ledger(q.get('address'), q.get('days')), r => ledgerReq(r)],
   'tba-read': [q => tbaRead(q.get('account'), q.get('chain')), r => tbaReq(r)],
   'poison-check': [q => poisonCheck(q.get('address')), r => poisonReq(r)],
-  'send-check': [(q,ctx)=>sendCheckFast(q.get('from'),q.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)}), r => sendReq(r)],
+  'send-check': [(q,ctx)=>sendCheckFast(q.get('from'),q.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}), r => sendReq(r)],
   'income-read': [q => incomeRead(q.get('agent'), q.get('days')), r => incomeReq(r)],
   'full-check': [q => fullCheck(q.get('address')), r => fullReq(r)]};
 // What an outside agent needs to find, price and pay a read: the menu, never the method.
@@ -4140,7 +4140,7 @@ async function routeRequest(req, env, ctx) {
       if(deploymentCheck(url.searchParams)){
         try{return json(await readDeployment(url.searchParams));}catch(e){return json({error:e.message},503);}
       }
-      return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx)}),sendReq);
+      return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}),sendReq);
     }
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
@@ -4887,7 +4887,7 @@ async function routeRequest(req, env, ctx) {
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
       if (pt.route === 'send-check' && !deploymentCheck(q) && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
-        ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx)}).catch(() => {}));
+        ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx), owner: ctx}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).
       const free = await freeRead({guard: GUARD[pt.route] ? () => guardFor(pt.route, q) : null, holder: req.headers.get('x-jazz-holder') ? () => holderPass(req) : null,
