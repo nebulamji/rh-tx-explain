@@ -49,6 +49,7 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
   const stored = {
     'lastgood:holders': {observedAt, rows: []},
     'lastgood:burns': {observedAt, rows: [], leaders: [], season: {n: 1}},
+    'lastgood:jazz-pools': {observedAt, block: 1, pools: [], positions: []},   // no pool positions: the pool read adds 0
   };
   const original = globalThis.fetch;
   let returned = '0x' + '1'.padStart(64, '0'), reads = 0, proofReady = false;
@@ -56,8 +57,11 @@ test('holder_pass reads the Cat count live for the exact wallet and fails closed
     if (String(url).includes('/api/city/holder')) return Response.json({holder: false, sign: 'Jazz holder ' + wallet + ' 1', at: 1});   // the live shape: never a catPremium
     if (String(url).includes('/api/public/holder')) return proofReady === 'error' ? new Response('busy', {status: 503})
       : Response.json({address: proofReady === 'other' ? '0x' + 'd'.repeat(40) : wallet, catPremium: proofReady === true, cats: 1});
-    reads++;
     const batch = JSON.parse(init.body);
+    // the pool read (jazz-pools.mjs): the head, then the wallet's own $JAZZ balance at that block; not the Cat read
+    if (batch[0]?.method === 'eth_blockNumber') return Response.json([{id: 0, result: '0x10'}]);
+    if (batch[0]?.params?.[0]?.to === '0x1f243c6638a6becd787f326b240227687a3835bc') return Response.json([{id: 0, result: '0x' + '0'.repeat(64)}]);
+    reads++;
     assert.equal(batch.length, 1);
     assert.equal(batch[0].method, 'eth_call');
     assert.deepEqual(batch[0].params.map(x => x?.to ? {...x, to: x.to.toLowerCase()} : x),

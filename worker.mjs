@@ -145,7 +145,8 @@ import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn} from './outside-work
 import {manualCityRound, withCityRoundLease} from './city-manual.mjs';
 import {NOMAD_DESK, outsideNodeRound, publicDeskStatus} from './outside-node.mjs';
 import {CITY_SOURCE,FIRST_LOOK_MS,LANES,WORK_BOARD_MAX_AGE_MS,namedWorkBoard,parseWorkCache,projectWorkBoard,readCityWork,workKey} from './work-board.mjs';
-import {presaleList, presaleRow} from './presale.mjs';
+import {presaleList, presaleRow, INFRA_WALLETS} from './presale.mjs';
+import {jazzPoolIndex, jazzInPools, jazzNumber, jazzWei, poolsCounted} from './jazz-pools.mjs';
 import {scoreCallout, resolveTicker, METHOD_VERSION as CALLOUT_METHOD} from './callouts.mjs';
 import {cityLiveSwitch, wakeCityLive} from './city-live.mjs';
 import {indexRoute, usdgOf, bookOf} from './index-snapshots.mjs';
@@ -2338,6 +2339,26 @@ async function meowLink(env, body) {
   await env.USAGE?.put('yaps:links', JSON.stringify(links));
   return {linked: true, handle, address, note: 'Your meows this week are paid to this wallet. Hold $JAZZ here for a higher daily meow limit.'};
 }
+// $JAZZ in pools counts toward tiers (laptop/KB 12-09 3:03 PM ET; jazz-pools.mjs). The index of $JAZZ pools and their
+// positions is a last-good copy (refreshed in the background after 5 minutes, at once after an hour): it only names the
+// positions to look at. Each wallet's amounts, and its own $JAZZ balance, are read live at one block, kept 30 s per isolate.
+function jazzPoolIndexCached(env, ctx) {
+  return lastGood({kv: env?.USAGE, name: 'jazz-pools', compute: () => jazzPoolIndex({rpc: calls => rpcBatch(calls, OFFICIAL), infra: INFRA_WALLETS}),
+    waitUntil: p => ctx?.waitUntil?.(p), maxAgeS: 3600});
+}
+const IN_POOLS = new Map();
+async function jazzInPoolsFor(env, ctx, address) {
+  const a = String(address || '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(a)) throw Error('address must be a 0x address.');
+  const hit = IN_POOLS.get(a); if (hit && Date.now() - hit.at < 30_000) return hit.v;
+  const v = await jazzInPools({rpc: calls => rpcBatch(calls, OFFICIAL), index: await jazzPoolIndexCached(env, ctx), address: a, infra: INFRA_WALLETS});
+  if (IN_POOLS.size > 5000) IN_POOLS.clear();
+  IN_POOLS.set(a, {at: Date.now(), v});
+  return v;
+}
+// The pool $JAZZ a holder row may add: the row's wallet part (balance less staked, at the holder snapshot's block) is what
+// this reader saw in the wallet. A failed pool read adds nothing.
+const rowPoolJazz = (row, pools) => pools ? jazzNumber(poolsCounted(pools, jazzWei((row.balance || 0) - (row.staked || 0)))) : 0;
 // Holder pass: tier, seniority, unlocks, staking position and next steps for one wallet.
 async function holderPassFor(env, ctx, address) {
   const row = holderRow(await jazzHoldersCached(env, ctx), address);
@@ -2346,16 +2367,18 @@ async function holderPassFor(env, ctx, address) {
   // audit: they waited for a catPremium flag the unsigned /api/city/holder never sends, so every Cat holder read 0 free
   // reads). /api/public/holder's catPremium is the same read (jazzStanding) the signed proof's standing is built from; a
   // failed read stays closed ("awaiting-holder-proof").
-  const [key, burned, rawCats, site] = await Promise.all([
+  const [key, burned, rawCats, site, pools] = await Promise.all([
     fetch('https://newjazzcity.pages.dev/api/city/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.json()).catch(() => null),
     jazzBurnsCached(env, ctx).then(r => Number(burnsForWallet(r, row.address).lifetimeBurned) || 0).catch(() => 0),
     liveTokenBalance('rh', GENESIS, row.address),
     fetch('https://newjazzcity.pages.dev/api/public/holder?address=' + row.address, {signal: AbortSignal.timeout(8000)}).then(r => r.ok ? r.json() : null).catch(() => null),
+    jazzInPoolsFor(env, ctx, row.address).catch(() => null),
   ]);
   const count = rawCats === null ? null : Number(rawCats);
   const cats = Number.isSafeInteger(count) ? count : null;
   const siteGrants = site?.catPremium === true && String(site?.address || '').toLowerCase() === String(row.address).toLowerCase();
-  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: siteGrants});
+  return holderPassCard(row, {sign: key?.sign || null, at: key?.at ?? null, burned, cats, catProofReady: siteGrants,
+    pools: pools ? {inPools: rowPoolJazz(row, pools), positions: pools.positions, block: pools.block} : null});
 }
 const HOLDER_PASS_TOOL = {name: 'holder_pass', title: 'What your $JAZZ unlocks in New Jazz City', description: 'Free. For one wallet: its tier from $JAZZ standing and live JazzCats held by that wallet, plus seniority, what it unlocks (free paid reads a day, first look on new jobs, meows a day, first pick of new jobs and fee-free job posting, Cat priority), its staking position, and the next steps as prepared, unsigned calls (buy, holder key, stake, link for meow payouts).',
   inputSchema: {type: 'object', properties: {address: {type: 'string', description: '0x wallet'}}, required: ['address'], additionalProperties: false}};
@@ -3731,6 +3754,7 @@ async function routeRequest(req, env, ctx) {
       if (name) { count(env, ctx, name); try { const a = Object.fromEntries(url.searchParams); if (a.holderBps) a.holderBps = Number(a.holderBps); return json(await stakeKitRun(name, a, env)); } catch (e) { return json({error: e.message, execution: false}, /could not|right now/.test(e.message) ? 503 : 400); } }
     }
     if ((url.pathname === '/meows' || url.pathname === '/yaps') && req.method === 'GET') { count(env, ctx, 'meows'); const b = await meowBoard(env, ctx), h = (url.searchParams.get('handle') || '').replace(/^@/, '').toLowerCase(); return json(h ? {...b, rows: b.rows.filter(r => r.handle.toLowerCase() === h)} : b); }
+    if (url.pathname === '/jazz/in-pools' && req.method === 'GET') { count(env, ctx, 'jazz-in-pools'); try { return json(await jazzInPoolsFor(env, ctx, url.searchParams.get('address'))); } catch (e) { return json({error: String(e?.message || e).slice(0, 200)}, /address/.test(String(e?.message)) ? 400 : 503); } }
     if (url.pathname === '/holder-pass' && req.method === 'GET') { count(env, ctx, 'holder-pass'); try { return json(await holderPassFor(env, ctx, url.searchParams.get('address'))); } catch (e) { return json({error: e.message}, 400); } }
     if (url.pathname === '/meows/link' && req.method === 'POST') { try { return json(await meowLink(env, await req.json())); } catch (e) { return json({error: e.message, linked: false}, 400); } }
     if (url.pathname.startsWith('/coins/') && (req.method === 'GET' || req.method === 'HEAD')) { const r = coinRoute(url.pathname, url.origin, req.method); if (r) return r; }
@@ -5019,8 +5043,11 @@ async function marketTier(env, ctx, address) {
   const snap = await jazzHoldersCached(env, ctx), row = holderRow(snap, key);
   // The wallet's own burns, read from chain through the holder snapshot's block, so both sides of its standing are as of
   // one block (Codex 546ae93); an incomplete read is unverified (priced without a cut) and never cached.
-  const [burnedWei, rawCats] = await Promise.all([walletBurnsAt(calls => rpcBatch(calls, OFFICIAL), row.address, snap.block), liveTokenBalance('rh', GENESIS, row.address)]);
-  const out = tierFromReads({stale: snap.stale, block: snap.block, address: row.address, balance: row.balance}, burnedWei, rawCats);
+  // $JAZZ in pools adds what the pools hold now, less anything the wallet shows less than the snapshot saw (jazz-pools.mjs
+  // poolsCounted): never the same $JAZZ twice. A failed pool read adds nothing (priced without it).
+  const [burnedWei, rawCats, pools] = await Promise.all([walletBurnsAt(calls => rpcBatch(calls, OFFICIAL), row.address, snap.block), liveTokenBalance('rh', GENESIS, row.address),
+    jazzInPoolsFor(env, ctx, row.address).catch(() => null)]);
+  const out = tierFromReads({stale: snap.stale, block: snap.block, address: row.address, balance: (row.balance || 0) + rowPoolJazz(row, pools)}, burnedWei, rawCats);
   const verified = out.verified;
   if (!verified) return out;
   if (MARKET_TIERS.size > 5000) MARKET_TIERS.clear();
