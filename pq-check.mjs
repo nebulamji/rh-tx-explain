@@ -20,6 +20,12 @@
 //   owner_contract_checks the owner is a contract: the wallet asks it to check a signature (ERC-1271), so the question
 //                         moves to that contract's own signers (a Safe's owners are usually ECDSA keys).
 //   unknown_implementation the wallet's code is not one this check knows.
+//   hash_key_owner        the root owner holds the title with a key made only from hashes, read live: the JazzCats Quantum
+//                         Vault holding this Cat under a title key, or a JazzPQWallet from the City's factory. Neither answers
+//                         an ECDSA signature for the wallet, and no granted signer is in force.
+//   hash_key_owner_signers the same owner, but a granted signer is in force on the wallet (it can act too), or the granted
+//                         signers couldn't be read, so this check can't say no other key acts for it.
+//   hash_key_wallet       the address is itself a JazzPQWallet: a wallet owned by a hash-based key, no ECDSA anywhere.
 // and two for wallets outside those: not_token_bound (no ERC-6551 account at the address) and no_owner_on_this_chain (the
 // NFT has no owner this chain can read, so no key here signs for the wallet).
 //   5. Granted signers (Tokenbound setPermissions): every PermissionUpdated the wallet emitted, each still-granted signer
@@ -42,7 +48,15 @@ export const KNOWN_IMPLEMENTATIONS = {
   '0x55266d75d1a14e4572138116af39863ed6596e7f': {name: 'Tokenbound AccountProxy', proxy: true,
     source: 'Sourcify exact match on Ethereum and Base, src/AccountProxy.sol: an ERC-1967 proxy; the code that runs is the implementation in the account\'s ERC-1967 slot'},
 };
+// Owners with a key made only from hashes (WOTS, keccak256), read live. Fixed addresses; no owner, admin or upgrade in either.
+export const QUANTUM_VAULT = '0x3f2f4a13d2c8df72a7cad9bea93a5e849c47e9ee';   // JazzCatsQuantumVault, Robinhood Chain, block 133645914
+export const PQ_WALLET = {factory: '0x4b028166ac7f5c7dd31a8b029cb163a35bd0d586', implementation: '0x476f87d9c444dc9a61008c69031e591ed9e9c17b'};   // block 133721143
+// a JazzPQWallet is a Solady minimal proxy (44 bytes) of the factory's implementation
+export const PQ_WALLET_CODE = '0x3d3d3d3d363d3d37363d73' + PQ_WALLET.implementation.slice(2) + '5af43d3d93803e602a57fd5bf3';
 export const ENTRY_POINTS = {'0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789': 'ERC-4337 EntryPoint v0.6', '0x0000000071727de22e5e9d8baf0edac6f37da032': 'ERC-4337 EntryPoint v0.7'};
+// For a JazzCat's wallet there is a step that closes it (the vault); other token-bound wallets keep TODAY.
+export const TODAY_JAZZCAT = 'For a JazzCat there is a step that closes this: put it in the post-quantum vault (the JAZZ app, Vault: https://newjazzcity.pages.dev/app/). Its title then moves to a key made only from hashes, and its wallet answers no ECDSA signature from any key.';
+export const TODAY_HASH = 'Keep the 24 words safe: they are the only way to act for it, and nobody can recover them.';
 export const TODAY = 'No step fully closes this today. Holding the NFT in a contract wallet moves the question to that wallet\'s own signers: it helps only if that wallet\'s check doesn\'t accept ECDSA keys.';
 const AFTER_8141 = 'Proposals that let an account switch to quantum-safe signing (for example EIP-8141, with EIP-7851) turn off the old key for transactions, but EIP-7851 itself notes that contracts which check ECDSA signatures directly will still accept them until a separate change restricts ecrecover. This wallet checks signatures that way.';
 const SAYS = {
@@ -51,6 +65,9 @@ const SAYS = {
   owner_contract_checks: 'The owner is a contract: the wallet asks it to check a signature (ERC-1271), so the question moves to that contract\'s own signers. A Safe checks its owners\' signatures with ecrecover, and those owners are usually ECDSA keys, so their keys are what matters; this check doesn\'t read them.',
   unknown_implementation: 'The wallet runs code this check doesn\'t know, so it can\'t say which signatures the wallet accepts.',
   not_token_bound: 'There is no ERC-6551 token-bound account at this address.',
+  hash_key_owner: 'The root owner holds this wallet with a key made only from hashes (one-time keys from 24 words), so acting for it takes that key\'s signature. The wallet answers no ECDSA signature from any key, and no granted signer is in force.',
+  hash_key_owner_signers: 'The root owner holds this wallet with a key made only from hashes (one-time keys from 24 words), but this check can\'t say no other key acts for it: see the granted signers and the hot key.',
+  hash_key_wallet: 'A JazzPQWallet from the City\'s factory: a wallet owned by a key made only from hashes (one-time keys from 24 words), with no ECDSA anywhere. Every action is one execute signed by its current one-time key, and it answers no signature check (no ERC-1271). No owner, no admin, no upgrade.',
   no_owner_on_this_chain: 'The wallet\'s NFT has no owner this chain can read (it lives on another chain, or its contract has no code or no owner for it), so no key on this chain signs for the wallet.',
 };
 
@@ -58,6 +75,8 @@ const lower = a => String(a ?? '').toLowerCase(), word = v => BigInt(v).toString
 const isAddr = a => /^0x[0-9a-f]{40}$/.test(lower(a)), isHex = h => typeof h === 'string' && /^0x[0-9a-f]*$/i.test(h);
 const sel = s => '0x' + bytesToHex(keccak_256(utf8ToBytes(s))).slice(0, 8);
 const TOKEN = sel('token()'), ENTRY_POINT = sel('entryPoint()'), OWNER_OF = '0x6352211e';
+const PQ_FACTORY_OF = sel('factory()'), PQ_HOME = sel('homeChainId()'), PQ_NONCE = sel('nonce()'), PQ_KEY_OF = sel('keyOf()'), PQ_HANDLE = sel('handle()');
+const VAULT_KEY_OF = sel('keyOf(uint256)'), VAULT_NONCE_OF = sel('nonceOf(uint256)'), VAULT_OPERATOR_OF = sel('operatorOf(uint256)');
 const PROXY_6551 = /^0x363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3([0-9a-f]{64})([0-9a-f]{64})([0-9a-f]{64})([0-9a-f]{64})$/i;
 
 /// The ERC-6551 account address for (implementation, salt, chainId, tokenContract, tokenId) from `registry`: CREATE2 of the
@@ -130,6 +149,32 @@ export async function describeSigners(grants, {rpc, knownSigners = {}}) {
   return out;
 }
 
+/// A JazzPQWallet at `address`, or null. Its code must be the factory's clone, its factory() ours and its home chain this one,
+/// but those are the implementation's immutables: any copy of the clone answers them. So it must also hold a key and a handle,
+/// which only initialize() sets, and only the factory may call it, on a clone the factory itself just created. A copy that
+/// someone else deployed has neither, and nothing sent to it could ever move: no claim is made for it.
+export async function readPqWallet(address, code, {rpc, chainId = 4663}) {
+  if (lower(code) !== PQ_WALLET_CODE) return null;
+  const [f, h, n, k, hd] = await rpc([['eth_call', [{to: address, data: PQ_FACTORY_OF}, 'latest']], ['eth_call', [{to: address, data: PQ_HOME}, 'latest']],
+    ['eth_call', [{to: address, data: PQ_NONCE}, 'latest']], ['eth_call', [{to: address, data: PQ_KEY_OF}, 'latest']], ['eth_call', [{to: address, data: PQ_HANDLE}, 'latest']]]);
+  if (addrOf(f) !== PQ_WALLET.factory || !isHex(h) || h.length < 3 || BigInt(h) !== BigInt(chainId)) return null;
+  const set = w => isHex(w) && w.length === 66 && !/^0x0{64}$/.test(w);
+  if (!set(k) || !set(hd)) return null;
+  return {kind: 'JazzPQWallet', address: lower(address), factory: PQ_WALLET.factory, implementation: PQ_WALLET.implementation,
+    actions: isHex(n) && n.length > 2 ? Number(BigInt(n)) : null};
+}
+/// The Quantum Vault's hold on JazzCat `tokenId`: its title key (null when the vault holds no title for it), the rank, and the
+/// hot key (an ordinary key that can only make capped payments from the Cat's wallet, never move the Cat), read live.
+export async function readVaultTitle(tokenId, {rpc}) {
+  const id = word(tokenId);
+  const [k, n, op] = await rpc([['eth_call', [{to: QUANTUM_VAULT, data: VAULT_KEY_OF + id}, 'latest']], ['eth_call', [{to: QUANTUM_VAULT, data: VAULT_NONCE_OF + id}, 'latest']],
+    ['eth_call', [{to: QUANTUM_VAULT, data: VAULT_OPERATOR_OF + id}, 'latest']]]);
+  if (!isHex(k) || k.length !== 66 || /^0x0{64}$/.test(k)) return null;
+  const w = isHex(op) && op.length >= 130 ? op.slice(2).match(/.{64}/g) : null, operator = w ? '0x' + w[0].slice(24) : null;
+  return {kind: 'JazzCats Quantum Vault', address: QUANTUM_VAULT, titleKey: lower(k), rank: isHex(n) && n.length > 2 ? Number(BigInt(n)) : null,
+    hotKey: operator && operator !== '0x' + '0'.repeat(40) ? {address: operator, validUntil: Number(BigInt('0x' + w[1]))} : null};
+}
+
 /// a: {wallet} or {cat}. rpc(calls) -> each call's result, null for a reverted call (batches of at most 6 here). cache: a Map the
 /// caller may keep across checks (implementation and EntryPoint code lookups). chainId: the chain `rpc` reads (default 4663).
 /// grants: how to find the granted signers. true (the default) reads the wallet's own PermissionUpdated logs; a function
@@ -151,6 +196,10 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), g
   const deployed = isHex(code) && code.length > 2;
   let proxy = deployed ? readProxy(code) : expected;
   const report = {schema: 'njc-pq-check/v1', chainId, wallet, ...(a.cat != null ? {cat: Number(a.cat)} : {}), deployed};
+  if (!proxy && deployed) {
+    const pq = await readPqWallet(wallet, code, {rpc, chainId});
+    if (pq) { report.pqWallet = pq; return finish(report, {category: 'hash_key_wallet', today: TODAY_HASH}); }
+  }
   if (!proxy) {
     // Not the standard proxy: an ERC-6551 account still answers token(); without either it is not token-bound.
     const t = isHex(tokenAnswer) && tokenAnswer.length >= 2 + 192 ? tokenAnswer.slice(2).match(/.{64}/g) : null;
@@ -194,7 +243,25 @@ export async function pqCheck(a = {}, {rpc, chainId = 4663, cache = new Map(), g
     } catch (e) { report.grantedSigners = null; report.grantedSignersUnread = e.unread ? e.message : GRANTS_UNREAD; }
     finally { clearTimeout(timer); }
   }
-  if (t.type === 'contract') return finish(report, {category: 'owner_contract_checks'});
+  if (t.type === 'contract') {
+    // a root owner that holds the title with a hash-based key: the Quantum Vault (for a JazzCat it holds under a title key),
+    // or a JazzPQWallet
+    const top = path[path.length - 1].token;
+    const hash = owner === QUANTUM_VAULT && top.contract === JAZZCATS.tokenContract && top.chainId === chainId ? await readVaultTitle(BigInt(top.tokenId), {rpc})
+      : await readPqWallet(owner, ownerCode, {rpc, chainId});
+    if (hash) {
+      report.hashOwner = hash;
+      // the claim holds only when the granted signers were read and none is in force
+      const inForce = Array.isArray(report.grantedSigners) ? report.grantedSigners.filter(g => g.effectiveNow) : null;
+      // and no hot key named: it is an ordinary key that can move capped payments from the wallet
+      const clear = !hash.hotKey && (!deployed || (inForce !== null && inForce.length === 0));
+      const hot = hash.hotKey ? ` Its holder named a hot key, ${hash.hotKey.address}, an ordinary key that can only make capped payments from this wallet to the payees they listed${hash.hotKey.validUntil ? `, until ${new Date(hash.hotKey.validUntil * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ' until revoked'}; it can never move the Cat.` : '';
+      const where = hash.kind === 'JazzPQWallet' ? 'Its owner is a JazzPQWallet.' : 'This Cat is in the JazzCats Quantum Vault.';
+      const category = clear ? 'hash_key_owner' : 'hash_key_owner_signers';
+      return finish(report, {category, says: `${where} ${SAYS[category]}${hot}`, today: TODAY_HASH});
+    }
+    return finish(report, {category: 'owner_contract_checks'});
+  }
   const sent = isHex(nonce) ? Number(BigInt(nonce)) : null;
   report.keyExposure = {nonce: sent, publicKeyExposed: sent == null ? null : sent > 0,
     says: sent == null ? 'The owner\'s nonce could not be read.' : sent > 0 ? `The owner\'s nonce is ${sent} (transactions it sent, and any EIP-7702 authorizations it signed), so its public key is already on chain, where it can be collected now and attacked later.`
@@ -223,10 +290,10 @@ export async function walkOwner(token, {rpc, chainId = 4663, implementation, wal
   return {path, owner, ownerCode, nonce};
 }
 
-function finish(report, {category, extra = [], path, crossChain}) {
+function finish(report, {category, extra = [], path, crossChain, says, today}) {
   if (path) report.owner = {path, root: null, rootType: null, ...(crossChain ? {crossChain: true} : {})};
-  report.verdict = {category, says: SAYS[category]};
-  report.today = TODAY;
+  report.verdict = {category, says: says ?? SAYS[category]};
+  report.today = today ?? (report.token?.contract === JAZZCATS.tokenContract && report.chainId === 4663 ? TODAY_JAZZCAT : TODAY);
   if (['old_key_moves_funds', 'old_key_signs_only'].includes(category)) report.after8141 = AFTER_8141;
   report.notes = [...extra, ...(report.deployed === false && report.cat != null ? ['Not deployed yet: this is the wallet the JazzCat will have once it is created, with the same rules.'] : []),
     ...(report.grantedSignersUnread ? [report.grantedSignersUnread] : []),
@@ -237,7 +304,7 @@ function finish(report, {category, extra = [], path, crossChain}) {
 
 // The MCP tool (free, read-only). The host wires it to pqCheck with its own rpc.
 export const WALLET_PQ_TOOL = {name: 'wallet_pq_check', title: 'Quantum readiness of a token-bound wallet (ERC-6551)',
-  description: 'Free, read-only. For a token-bound wallet (ERC-6551, such as a JazzCat\'s wallet): which code it runs, who signs for it (the NFT owner, walked up to the root owner), whether that owner is a key or a contract, whether the key\'s public key is already on chain, and whether a signature from that old key alone can move the wallet\'s funds through ERC-4337. Pass wallet (0x…) or cat (a JazzCat number). No predictions about quantum computers: only what the chain shows.',
+  description: 'Free, read-only. For a token-bound wallet (ERC-6551, such as a JazzCat\'s wallet): which code it runs, who signs for it (the NFT owner, walked up to the root owner), whether that owner is a key, a contract or a key made only from hashes (a Cat in the JazzCats Quantum Vault, or a JazzPQWallet: the hash_key categories), whether the key\'s public key is already on chain, and whether a signature from that old key alone can move the wallet\'s funds through ERC-4337. Pass wallet (0x…) or cat (a JazzCat number). No predictions about quantum computers: only what the chain shows.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {
     wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'a token-bound wallet address on Robinhood Chain'},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'or a JazzCat number: its wallet is computed and checked'}}}};

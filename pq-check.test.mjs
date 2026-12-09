@@ -5,7 +5,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {pqCheck, erc6551Address, catWalletAddress, readProxy, KNOWN_IMPLEMENTATIONS, TODAY} from './pq-check.mjs';
+import {pqCheck, erc6551Address, catWalletAddress, readProxy, KNOWN_IMPLEMENTATIONS, TODAY, TODAY_JAZZCAT, TODAY_HASH, QUANTUM_VAULT, PQ_WALLET, PQ_WALLET_CODE} from './pq-check.mjs';
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {CITY_GUARDS} from './cat-approvals.mjs';
 import worker from './worker.mjs';
 
@@ -52,7 +54,8 @@ test('an EOA owner whose key has sent transactions: the old key moves funds, and
   assert.equal(r.account.implementation.name, 'Tokenbound AccountV3Upgradable'); assert.deepEqual(r.account.entryPoint, {address: EP, name: 'ERC-4337 EntryPoint v0.6', live: true});
   assert.deepEqual(r.owner, {path: [{token: {chainId: 4663, contract: NFT, tokenId: '7'}, owner: EOA}], root: EOA, rootType: 'eoa'});
   assert.equal(r.keyExposure.publicKeyExposed, true); assert.equal(r.keyExposure.nonce, 3);
-  assert.equal(r.today, TODAY); assert.match(r.today, /^No step fully closes this today/); assert.doesNotMatch(r.today, /Safe/, 'no Safe presented as the fix');
+  // a JazzCat has a step that closes it: the vault, in the app
+  assert.equal(r.today, TODAY_JAZZCAT); assert.match(r.today, /post-quantum vault \(the JAZZ app, Vault: https:\/\/newjazzcity\.pages\.dev\/app\/\)/); assert.doesNotMatch(r.today, /Safe|quantum[- ]?(safe|proof)/i, 'no Safe presented as the fix; no "quantum-safe"');
   assert.match(r.after8141, /EIP-8141, with EIP-7851\) turn off the old key for transactions/); assert.match(r.after8141, /This wallet checks signatures that way\.$/);
   assert.deepEqual(r.grantedSigners, [], 'no grants on this wallet'); assert.doesNotMatch(JSON.stringify(r), /\b(soon|years|imminent|Q-day|break(s)? ECDSA by)\b/i, 'no predictions');
   assert.ok(cc.log.every(b => b.length <= 6), 'batches of at most 6');
@@ -232,4 +235,92 @@ test('granted signers from the host\'s record (the worker\'s D1): confirmed live
   unreadOk(await pqCheck({wallet: w}, {rpc: flaky, grants: record}), /^Granted signers: couldn't read right now\.$/);
   const t0 = Date.now(), slow = await pqCheck({wallet: w}, {rpc: c.rpc, grants: () => new Promise(() => {}), grantsTimeoutMs: 50});
   unreadOk(slow, /couldn't read right now/); assert.ok(Date.now() - t0 < 2000);
+});
+
+// ---- owners with a key made only from hashes (S7c): the Quantum Vault and JazzPQWallet, read live ----
+const sel = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t))).slice(0, 8);
+const VAULT_CODE = '0x6080604052' + '00'.repeat(60), TITLE = '0x' + '5a'.repeat(32), HOT = '0x' + 'a7'.repeat(20);
+/// the fake chain plus the vault's keyOf/nonceOf/operatorOf and a JazzPQWallet's factory()/homeChainId()/nonce()
+function withHash(base, {titles = {}, hot = {}, pq = {}} = {}) {
+  return async calls => {
+    const plain = [], idx = [];
+    const out = calls.map(([m, p], i) => {
+      if (m !== 'eth_call') { plain.push([m, p]); idx.push(i); return undefined; }
+      const {to, data} = p[0], arg = data.length >= 74 ? BigInt('0x' + data.slice(10, 74)) : null;
+      if (to === QUANTUM_VAULT && data.startsWith(sel('keyOf(uint256)'))) return '0x' + (titles[arg] ?? '0'.repeat(64)).replace(/^0x/, '');
+      if (to === QUANTUM_VAULT && data.startsWith(sel('nonceOf(uint256)'))) return '0x' + word(4);
+      if (to === QUANTUM_VAULT && data.startsWith(sel('operatorOf(uint256)'))) { const h = hot[arg]; return '0x' + aw(h?.address ?? '0x0') + word(h?.until ?? 0); }
+      if (pq[to] && data === sel('factory()')) return '0x' + aw(pq[to].factory ?? PQ_WALLET.factory);
+      if (pq[to] && data === sel('homeChainId()')) return '0x' + word(pq[to].home ?? 4663);
+      if (pq[to] && data === sel('nonce()')) return '0x' + word(2);
+      if (pq[to] && data === sel('keyOf()')) return '0x' + (pq[to].keyOf ?? 'e1'.repeat(32));   // set only by the factory's initialize
+      if (pq[to] && data === sel('handle()')) return '0x' + (pq[to].handle ?? 'f2'.repeat(32));
+      plain.push([m, p]); idx.push(i); return undefined;
+    });
+    const got = plain.length ? await base(plain) : [];
+    idx.forEach((i, k) => { out[i] = got[k]; });
+    return out;
+  };
+}
+
+test('a Cat in the Quantum Vault: hash_key_owner, read live; with a hot key it is named; no title, no claim', async () => {
+  const w = catWalletAddress(9);
+  const mk = (over = {}) => chain({...base({owners: {[NFT + ':9']: QUANTUM_VAULT}}), code: {...base().code, [w]: proxyCode({tokenId: 9}), [QUANTUM_VAULT]: VAULT_CODE}, ...over});
+  let r = await pqCheck({cat: 9}, {rpc: withHash(mk().rpc, {titles: {9n: TITLE}})});
+  assert.equal(r.verdict.category, 'hash_key_owner');
+  assert.match(r.verdict.says, /^This Cat is in the JazzCats Quantum Vault\. The root owner holds this wallet with a key made only from hashes/);
+  assert.match(r.verdict.says, /answers no ECDSA signature from any key, and no granted signer is in force\.$/);
+  assert.equal(r.today, TODAY_HASH); assert.equal(r.keyExposure, undefined, 'no old key to expose');
+  assert.deepEqual(r.hashOwner, {kind: 'JazzCats Quantum Vault', address: QUANTUM_VAULT, titleKey: TITLE, rank: 4, hotKey: null});
+  assert.equal(r.owner.root, QUANTUM_VAULT); assert.equal(r.owner.rootType, 'contract');
+  assert.doesNotMatch(JSON.stringify(r.verdict) + r.today, /quantum[- ]?(safe|proof|secure)/i);
+  // a hot key the holder named: an ordinary key, capped payments only, said so
+  r = await pqCheck({cat: 9}, {rpc: withHash(mk().rpc, {titles: {9n: TITLE}, hot: {9n: {address: HOT, until: 0}}})});
+  assert.equal(r.verdict.category, 'hash_key_owner_signers', 'a hot key in force is another key that moves (capped) funds');
+  assert.match(r.verdict.says, new RegExp(`hot key, ${HOT}, an ordinary key that can only make capped payments .* until revoked; it can never move the Cat\\.$`));
+  // the vault holds the NFT but no title for it (never deposited with a key): no hash claim, the contract answer stands
+  r = await pqCheck({cat: 9}, {rpc: withHash(mk().rpc, {titles: {}})});
+  assert.equal(r.verdict.category, 'owner_contract_checks');
+});
+
+test('a hash-based owner with a signer in force, or signers that could not be read: hash_key_owner_signers', async () => {
+  const w = catWalletAddress(9), KEY = '0x' + 'b5'.repeat(20);
+  const cc = chain({...base({owners: {[NFT + ':9']: QUANTUM_VAULT}}), code: {...base().code, [w]: proxyCode({tokenId: 9}), [QUANTUM_VAULT]: VAULT_CODE},
+    grants: [{wallet: w, owner: QUANTUM_VAULT, caller: KEY, on: true, block: 127_000_000}], perms: {[w + ':' + QUANTUM_VAULT + ':' + KEY]: true}});
+  let r = await pqCheck({cat: 9}, {rpc: withHash(cc.rpc, {titles: {9n: TITLE}})});
+  assert.equal(r.verdict.category, 'hash_key_owner_signers'); assert.match(r.verdict.says, /can't say no other key acts for it/);
+  assert.equal(r.grantedSigners.filter(g => g.effectiveNow).length, 1);
+  const quiet = chain({...base({owners: {[NFT + ':9']: QUANTUM_VAULT}}), code: {...base().code, [w]: proxyCode({tokenId: 9}), [QUANTUM_VAULT]: VAULT_CODE}});
+  r = await pqCheck({cat: 9}, {rpc: withHash(quiet.rpc, {titles: {9n: TITLE}}), grants: () => ({unread: 'Granted signers: couldn\'t read right now.'})});
+  assert.equal(r.verdict.category, 'hash_key_owner_signers', 'unread signers: no claim that none is in force');
+  // a Cat wallet not deployed yet has no grants to read: the claim holds
+  r = await pqCheck({cat: 9}, {rpc: withHash(chain({...base({owners: {[NFT + ':9']: QUANTUM_VAULT}}), code: {...base().code, [QUANTUM_VAULT]: VAULT_CODE}}).rpc, {titles: {9n: TITLE}})});
+  assert.equal(r.deployed, false); assert.equal(r.verdict.category, 'hash_key_owner');
+});
+
+test('a JazzPQWallet: asked directly it is hash_key_wallet; as a Cat\'s owner, hash_key_owner; impostors are not', async () => {
+  const PQ = '0x' + 'c4'.repeat(20);
+  let r = await pqCheck({wallet: PQ}, {rpc: withHash(chain({code: {[PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: {}}})});
+  assert.equal(r.verdict.category, 'hash_key_wallet'); assert.match(r.verdict.says, /^A JazzPQWallet from the City's factory: a wallet owned by a key made only from hashes/);
+  assert.deepEqual(r.pqWallet, {kind: 'JazzPQWallet', address: PQ, factory: PQ_WALLET.factory, implementation: PQ_WALLET.implementation, actions: 2});
+  assert.equal(r.today, TODAY_HASH);
+  // the same code from another factory, another home chain, or other code: not ours, so no hash claim
+  for (const [what, pq, code] of [['factory', {factory: '0x' + '99'.repeat(20)}, PQ_WALLET_CODE], ['home', {home: 1}, PQ_WALLET_CODE],
+    ['code', {}, PQ_WALLET_CODE.replace(PQ_WALLET.implementation.slice(2), '11'.repeat(20))]]) {
+    r = await pqCheck({wallet: PQ}, {rpc: withHash(chain({code: {[PQ]: code}}).rpc, {pq: {[PQ]: pq}})});
+    assert.equal(r.verdict.category, 'not_token_bound', what);
+  }
+  // a copy of the clone that the factory never initialized (anyone can deploy the 44 bytes; factory() and homeChainId() are
+  // the implementation's immutables, so it answers them): no key, no handle, so no claim, asked directly or as a Cat's owner
+  for (const blank of [{keyOf: '0'.repeat(64)}, {handle: '0'.repeat(64)}]) {
+    r = await pqCheck({wallet: PQ}, {rpc: withHash(chain({code: {[PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: blank}})});
+    assert.equal(r.verdict.category, 'not_token_bound', JSON.stringify(Object.keys(blank)));
+    const w0 = catWalletAddress(12);
+    r = await pqCheck({cat: 12}, {rpc: withHash(chain({...base({owners: {[NFT + ':12']: PQ}}), code: {...base().code, [w0]: proxyCode({tokenId: 12}), [PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: blank}})});
+    assert.equal(r.verdict.category, 'owner_contract_checks');
+  }
+  // a Cat whose owner is a JazzPQWallet
+  const w = catWalletAddress(11);
+  r = await pqCheck({cat: 11}, {rpc: withHash(chain({...base({owners: {[NFT + ':11']: PQ}}), code: {...base().code, [w]: proxyCode({tokenId: 11}), [PQ]: PQ_WALLET_CODE}}).rpc, {pq: {[PQ]: {}}})});
+  assert.equal(r.verdict.category, 'hash_key_owner'); assert.match(r.verdict.says, /^Its owner is a JazzPQWallet\./); assert.equal(r.hashOwner.kind, 'JazzPQWallet');
 });

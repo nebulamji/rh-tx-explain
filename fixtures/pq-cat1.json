@@ -349,7 +349,7 @@
    "category": "old_key_moves_funds",
    "says": "The wallet accepts an ECDSA signature from its owner's key, and its ERC-4337 EntryPoint is live: a user operation signed by that key alone can move the wallet's funds (anyone can submit it to the EntryPoint; its gas comes from the wallet's own ETH or its deposit there)."
   },
-  "today": "No step fully closes this today. Holding the NFT in a contract wallet moves the question to that wallet's own signers: it helps only if that wallet's check doesn't accept ECDSA keys.",
+  "today": "For a JazzCat there is a step that closes this: put it in the post-quantum vault (the JAZZ app, Vault: https://newjazzcity.pages.dev/app/). Its title then moves to a key made only from hashes, and its wallet answers no ECDSA signature from any key.",
   "after8141": "Proposals that let an account switch to quantum-safe signing (for example EIP-8141, with EIP-7851) turn off the old key for transactions, but EIP-7851 itself notes that contracts which check ECDSA signatures directly will still accept them until a separate change restricts ecrecover. This wallet checks signatures that way.",
   "notes": [
    "Same chain only."
