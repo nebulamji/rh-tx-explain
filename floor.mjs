@@ -47,6 +47,8 @@ export const QUOTES = Object.freeze({
 export const PRESET = 3, SLOT_RATE_BPS = 6000;
 // FloorAmm trades tokens in math units: a sell is a whole multiple of 10^12 base units (the SDK's sellCall rounds down the same way).
 export const TOKEN_SCALE = 10n ** 12n;
+// The least ETH a trader must keep for gas on Robinhood Chain (a FLOOR trade is ~0.5M gas at ~0.02 gwei: ~0.00001 ETH).
+export const GAS_RESERVE = 2n * 10n ** 13n;
 export const MAX_LIST = 25, MAX_SCAN = 200, BATCH = 30, DEADLINE_S = 20 * 60, DEFAULT_SLIPPAGE_BPS = 100, MAX_SLIPPAGE_BPS = 1000, READ_MS = 25_000;
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2';   // the JazzCats collection
 // A FLOOR launch whose symbol reads as an official, partner or chain token (the ticker guard's list) is flagged in every read:
@@ -82,8 +84,10 @@ const boolOf = r => { const w = words(r); return w && w.length === 1 && (w[0] ==
 const chunks = (a, n) => Array.from({length: Math.ceil(a.length / n)}, (_, i) => a.slice(i * n, i * n + n));
 function asString(r) {
   const w = words(r); if (!w || w.length < 2) return null;
-  const off = Number(uintAt(w, 0)) / 32, len = Number(uintAt(w, off));
-  if (!Number.isSafeInteger(len) || len > 256) return null;
+  const o = uintAt(w, 0);
+  if (o == null || o % 32n !== 0n || o < 32n || o / 32n >= BigInt(w.length)) return null;   // the offset points inside the reply
+  const off = Number(o / 32n), len = Number(uintAt(w, off));
+  if (!Number.isSafeInteger(len) || len > 256 || w.length < off + 1 + Math.ceil(len / 32)) return null;   // the whole string came back
   const hex = w.slice(off + 1).join('').slice(0, len * 2);
   try { return new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from(hex.match(/.{2}/g) ?? [], h => parseInt(h, 16))); } catch { return null; }
 }
@@ -110,6 +114,13 @@ function argProblem(args, spec) {
   return null;
 }
 // One deadline for a whole tool call: every RPC batch races what is left of it (the timer is always cleared).
+/// p, or a rejection once the deadline passes (the timer is always cleared).
+export async function within(p, deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) throw Error('out of time; try again');
+  let t;
+  try { return await Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(Error('out of time; try again')), left); })]); } finally { clearTimeout(t); }
+}
 export const timed = (rpc, deadline) => async calls => {
   const left = deadline - Date.now();
   if (left <= 0) throw Error('out of time; try again');
@@ -157,12 +168,14 @@ export async function head(rpc, pins = PINS) {
     [code, slot] = await rpc([['eth_getCode', [FLOOR_AMM, blockR]], ['eth_getStorageAt', [FLOOR_AMM, IMPL_SLOT, blockR]]]);
     impl = addrAt(words(slot), 0);
     if (isAddr(impl)) [ic] = await rpc([['eth_getCode', [impl, blockR]]]);
-  } catch { return {block: blockR, problem: 'its code could not be checked right now'}; }
+  } catch { return {error: 'Robinhood Chain did not answer while FloorAmm\'s code was checked: try again in a minute.', code: 'unavailable'}; }
+  // Missing evidence is retryable ('unavailable'); only a successful read that differs from the pins is a 'problem'.
+  if (typeof code !== 'string' || typeof slot !== 'string' || (isAddr(impl) && typeof ic !== 'string')) return {error: 'Robinhood Chain did not answer while FloorAmm\'s code was checked: try again in a minute.', code: 'unavailable'};
   let problem = null;
-  if (typeof code !== 'string' || code.length <= 2) problem = 'FloorAmm has no code on this chain';
+  if (code === '0x') problem = 'FloorAmm has no code on this chain';
   else if (hash(code) !== pins.proxyCodehash) problem = 'FloorAmm\'s proxy code changed since it was reviewed';
   else if (impl !== pins.implementation) problem = `FloorAmm now runs a different implementation (${impl}) than the one reviewed`;
-  else if (typeof ic !== 'string' || hash(ic) !== pins.implementationCodehash) problem = 'FloorAmm\'s implementation code changed since it was reviewed';
+  else if (hash(ic) !== pins.implementationCodehash) problem = 'FloorAmm\'s implementation code changed since it was reviewed';
   return {block: blockR, problem};
 }
 const quoteOf = a => Object.values(QUOTES).find(q => q.address === low(a)) ?? null;
@@ -189,18 +202,26 @@ async function statesOf(rpc, ids, block, deadline = Infinity) {
   }
   return out;
 }
+/// The warning for a token whose name or symbol (either one that answered) reads as a real or reserved token's and isn't it.
+export function posingWarning(token, rawName, rawSymbol, what = 'a FLOOR launch\'s own token') {
+  const f = fakeToken(token, 'robinhood', {...(rawSymbol != null ? {symbol: rawSymbol} : {}), ...(rawName != null ? {name: rawName} : {})});
+  if (f) return f.why;
+  const posesAs = v => { for (const k of (v ? tickerKeys(v) : [])) if (POSER_KEYS.has(k)) return POSER_KEYS.get(k); return null; };
+  const poses = posesAs(rawSymbol) ?? posesAs(rawName);
+  if (poses) {
+    const genuine = GENUINE[poses];
+    if (genuine === low(token)) return null;
+    return genuine ? `Calls itself $${poses} but is not $${poses} (that is ${genuine}): it is ${what} (${token}). Never approve or trade it as $${poses}.`
+      : `Uses the ticker of another token ($${poses})${poses === 'FLOOR' ? '; FLOOR\'s own $FLOOR is on Solana' : ''}. It is ${what} (${token}): check the full address before you trade.`;
+  }
+  const claims = rawName ? copycatRefusal({symbol: 'A', name: rawName, description: ''}) : null;
+  return claims ? `Its name claims to be official, New Jazz City or an existing token (${token}): check the full address before you trade.` : null;
+}
 /// A launch's creator-written name and symbol, as data: hidden characters out, an instruction-like string withheld, and a
 /// flag when it poses as a real token (the fake-token rule, or a symbol that reads as $JAZZ, USDG, ETH…).
 export function launchMeta(token, rawName, rawSymbol) {
   const name = scrubUntrusted(rawName ?? '', 64).text || null, symbol = scrubUntrusted(rawSymbol ?? '', 24).text || null;
-  const f = fakeToken(token, 'robinhood', {symbol: rawSymbol, name: rawName});
-  const posesAs = v => { for (const k of (v ? tickerKeys(v) : [])) if (POSER_KEYS.has(k)) return POSER_KEYS.get(k); return null; };
-  const poses = posesAs(rawSymbol) ?? posesAs(rawName);
-  // the launch guard's own name test (claims to be official, New Jazz City, or a reserved token; hidden characters)
-  const claims = !f && !poses && rawName ? copycatRefusal({symbol: 'A', name: rawName, description: ''}) : null;
-  const genuine = GENUINE[poses];
-  const warning = f ? f.why : claims ? `Its name claims to be official, New Jazz City or an existing token (${token}): check the full address before you trade.` : !poses ? null : genuine ? `Calls itself $${poses} but is not $${poses} (that is ${genuine}): it is a FLOOR launch's own token (${token}). Never approve or trade it as $${poses}.`
-    : `Uses the ticker of another token ($${poses})${poses === 'FLOOR' ? '; FLOOR\'s own $FLOOR is on Solana' : ''}. It is a FLOOR launch's own token (${token}): check the full address before you trade.`;
+  const warning = posingWarning(token, rawName, rawSymbol);
   return {name, symbol, creatorSupplied: true, ...(warning ? {lookalike: true, warning} : {}), ...(listed(token) ? {blocklisted: true} : {})};
 }
 // LaunchCreated(launchId indexed, token indexed, quote indexed, creator, presetId, presetVersion, presetHash, p0X64, raise, …):
@@ -208,15 +229,17 @@ export function launchMeta(token, rawName, rawSymbol) {
 const LAUNCH_CREATED = '0x' + bytesToHex(keccak_256(utf8ToBytes('LaunchCreated(uint256,address,address,address,uint8,uint32,bytes32,uint256,uint256,uint256,uint256,uint256,string,string,string,bool,uint256,uint256)')));
 async function readLaunches(rpc, live, block, deadline = Infinity) {
   const out = [];
-  for (const part of chunks(live, Math.floor(BATCH / 4))) {
+  for (const part of chunks(live, Math.floor(BATCH / 3))) {
     if (Date.now() > deadline) throw Error('out of time reading launches; try again');
-    const meta = await rpc(part.flatMap(([id, s]) => [call(s.token, sel(SIG.name), block), call(s.token, sel(SIG.symbol), block), call(s.token, sel(SIG.decimals), block),
-      ['eth_getLogs', [{address: FLOOR_AMM, fromBlock: hexOf(s.createdBlock), toBlock: hexOf(s.createdBlock), topics: [LAUNCH_CREATED, '0x' + word(id)]}]]]));
+    const meta = await rpc(part.flatMap(([, s]) => [call(s.token, sel(SIG.name), block), call(s.token, sel(SIG.symbol), block), call(s.token, sel(SIG.decimals), block)]));
+    // the raise target from each launch's own creation log: an enrichment, so a node that won't serve old logs costs only it
+    let logs = [];
+    try { logs = await rpc(part.map(([id, s]) => ['eth_getLogs', [{address: FLOOR_AMM, fromBlock: hexOf(s.createdBlock), toBlock: hexOf(s.createdBlock), topics: [LAUNCH_CREATED, '0x' + word(id)]}]])); } catch { logs = []; }
     part.forEach(([id, s], i) => {
-      const q = quoteOf(s.quote), dec = Number(asUint(meta[i * 4 + 2]) ?? 18n), qd = q?.decimals ?? null;
-      const logs = meta[i * 4 + 3], lw = Array.isArray(logs) && logs.length === 1 ? words(logs[0]?.data) : null, raise = lw ? uintAt(lw, 5) : null;
+      const q = quoteOf(s.quote), dec = Number(asUint(meta[i * 3 + 2]) ?? 18n), qd = q?.decimals ?? null;
+      const lg = logs[i], lw = Array.isArray(lg) && lg.length === 1 ? words(lg[0]?.data) : null, raise = lw ? uintAt(lw, 5) : null;
       const fq = q ? null : fakeToken(s.quote, 'robinhood', null);   // the blocklist now; the name/symbol test below
-      out.push({launchId: Number(id), token: s.token, ...launchMeta(s.token, asString(meta[i * 4]), asString(meta[i * 4 + 1])), decimals: dec,
+      out.push({launchId: Number(id), token: s.token, ...launchMeta(s.token, asString(meta[i * 3]), asString(meta[i * 3 + 1])), decimals: dec,
         quote: q ? {symbol: q.symbol, address: q.address} : {symbol: null, address: s.quote, note: 'a quote this City does not plan trades in', ...(fq || listed(s.quote) ? {fake: true, warning: fq?.why ?? 'New Jazz City\'s blocklist names this quote token.'} : {})},
         raiseTarget: raise != null && qd != null ? `${exact(raise, qd)} ${q.symbol}` : null,
         creator: s.creator, presetId: Number(s.presetId), stage: s.graduated ? 'graduated' : 'bonding',
@@ -232,9 +255,10 @@ async function readLaunches(rpc, live, block, deadline = Infinity) {
     const r = await rpc(part.flatMap(l => [call(l.quote.address, sel(SIG.name), block), call(l.quote.address, sel(SIG.symbol), block)]));
     part.forEach((l, i) => {
       const qn = asString(r[i * 2]), qs = asString(r[i * 2 + 1]);
-      if (qn == null || qs == null) { l.quote.identity = 'not checked: its name and symbol did not answer'; return; }
-      const f = fakeToken(l.quote.address, 'robinhood', {name: qn, symbol: qs});
-      if (f) Object.assign(l.quote, {fake: true, warning: f.why});
+      if (qn == null && qs == null) { l.quote.identity = 'not checked: its name and symbol did not answer'; return; }
+      const w = posingWarning(l.quote.address, qn, qs, 'a quote token');
+      if (w) Object.assign(l.quote, {fake: true, warning: w});
+      else if (qn == null || qs == null) l.quote.identity = 'partly checked: only one of its name and symbol answered';
     });
   }
   return out;
@@ -277,7 +301,7 @@ export async function floorRead(args = {}, {rpc: rpc0, walletOf, fetcher = fetch
     }
     const span = cat ? MAX_SCAN : MAX_LIST, from = Math.max(1, top - span + 1);
     ids = []; for (let i = top; i >= from; i--) ids.push(BigInt(i));
-    scanned = {from: ids.length ? from : null, to: ids.length ? top : null, complete: from === 1, ...(from > 1 ? {next: {before: from}} : {})};
+    scanned = {from: ids.length ? from : null, to: ids.length ? top : null, complete: from === 1, ...(from > 1 ? {next: {...(cat ? {cat} : {}), before: from}} : {})};
   }
   let launches;
   try {
@@ -303,9 +327,9 @@ export async function floorRead(args = {}, {rpc: rpc0, walletOf, fetcher = fetch
 // ---- the holder of a Cat, and its wallet answering to it, at the plan's block ----
 // The holder is the JazzCats owner of record AT the plan's block, with its code at that block: no code signs for itself; an
 // EIP-7702 designator to a known smart-account delegator still signs as itself; any other code is a contract holder.
-async function catSigner(cat, {rpc, walletOf}, block) {
+async function catSigner(cat, {rpc, walletOf, deadline = Infinity}, block) {
   let wallet, ownerR, codeR, holder;
-  try { wallet = low(await walletOf(String(cat))); } catch { return {error: 'Could not read the Cat right now.', code: 'unavailable'}; }
+  try { wallet = low(await within(Promise.resolve().then(() => walletOf(String(cat))), deadline)); } catch { return {error: 'Could not read the Cat right now.', code: 'unavailable'}; }
   try { [ownerR] = await rpc([call(GENESIS, sel('ownerOf(uint256)') + word(cat), block)]); holder = addrAt(words(ownerR), 0);
     if (isAddr(holder)) [codeR] = await rpc([['eth_getCode', [holder, block]]]); } catch { return {error: 'Could not read the Cat\'s holder right now.', code: 'unavailable'}; }
   if (!isAddr(wallet) || !isAddr(holder) || zero(holder) || typeof codeR !== 'string') return {error: 'Could not read the Cat\'s wallet or holder right now.', code: 'unavailable'};
@@ -328,7 +352,7 @@ async function catSigner(cat, {rpc, walletOf}, block) {
 
 /// floor_launch: {cat, name, symbol, quote: 'ETH' | 'USDG' (default ETH)}. deps: rpc, walletOf, pins.
 export async function floorLaunch(args = {}, deps0 = {}) {
-  const S = 'njc-floor-launch/v1', rpc = timed(deps0.rpc, Date.now() + (deps0.readMs ?? READ_MS)), deps = {...deps0, rpc};
+  const deadline = Date.now() + (deps0.readMs ?? READ_MS), S = 'njc-floor-launch/v1', rpc = timed(deps0.rpc, deadline), deps = {...deps0, rpc, deadline};
   { const a = argProblem(args, {cat: 'int', name: 'str', symbol: 'str', quote: 'str'}); if (a) return refuse(S, a + '.'); }
   const cat = Number(args.cat);
   if (!Number.isInteger(cat) || cat < 1 || cat > 5678) return refuse(S, 'cat is a JazzCat id (1-5678).');
@@ -404,7 +428,7 @@ export async function floorLaunch(args = {}, deps0 = {}) {
 /// floor_quote: {launch | token (exactly one), side: buy|sell, amountIn (a decimal string of base units), trader, slippageBps}.
 /// deps: rpc, pins, buyGate(token, trader) -> {ok: true} | {ok: false, why} (the City's buy checks; absent = no buy plan), now.
 export async function floorQuote(args = {}, deps = {}) {
-  const S = 'njc-floor-quote/v1', rpc = timed(deps.rpc, Date.now() + (deps.readMs ?? READ_MS)), now = deps.now ?? Date.now;
+  const until = Date.now() + (deps.readMs ?? READ_MS), S = 'njc-floor-quote/v1', rpc = timed(deps.rpc, until), now = deps.now ?? Date.now;
   { const a = argProblem(args, {launch: 'int', token: 'str', side: 'str', amountIn: 'amt', trader: 'str', slippageBps: 'int'}); if (a) return refuse(S, a + '.'); }
   const side = String(args.side ?? '').toLowerCase();
   if (side !== 'buy' && side !== 'sell') return refuse(S, 'side is buy or sell.');
@@ -440,9 +464,9 @@ export async function floorQuote(args = {}, deps = {}) {
   const eth = Q.address === QUOTES.ETH.address;
   // the trader's balance of what it pays with, at the same block: a sell's token, a buy's USDG or ETH
   const balCall = side === 'sell' ? call(st.token, sel(SIG.balanceOf) + addrWord(trader), block) : eth ? ['eth_getBalance', [trader, block]] : call(Q.address, sel(SIG.balanceOf) + addrWord(trader), block);
-  let qr, tdec, nameR, symR, balR;
-  try { [qr, tdec, nameR, symR, balR] = await rpc([call(FLOOR_AMM, sel(side === 'buy' ? SIG.quoteBuy : SIG.quoteSell) + word(id) + word(amount) + addrWord(trader), block),
-    call(st.token, sel(SIG.decimals), block), call(st.token, sel(SIG.name), block), call(st.token, sel(SIG.symbol), block), balCall]); }
+  let qr, tdec, nameR, symR, balR, ethR;
+  try { [qr, tdec, nameR, symR, balR, ethR] = await rpc([call(FLOOR_AMM, sel(side === 'buy' ? SIG.quoteBuy : SIG.quoteSell) + word(id) + word(amount) + addrWord(trader), block),
+    call(st.token, sel(SIG.decimals), block), call(st.token, sel(SIG.name), block), call(st.token, sel(SIG.symbol), block), balCall, ['eth_getBalance', [trader, block]]]); }
   catch { return refuse(S, 'FloorAmm did not quote it right now.', 'unavailable'); }
   const q = words(qr), dec = Number(asUint(tdec) ?? 18n), tName = asString(nameR), tSym = asString(symR), meta = launchMeta(st.token, tName, tSym), bal = asUint(balR);
   if (qr == null) return refuse(S, side === 'sell' ? 'FloorAmm would not quote this sell (the bid may not take it, or nothing has been bought yet).' : 'FloorAmm would not quote this buy.', 'no-quote');
@@ -469,7 +493,7 @@ export async function floorQuote(args = {}, deps = {}) {
     ops = [{to: st.token, value: 0n, data: approveData(FLOOR_AMM, amount)},
       {to: FLOOR_AMM, value: 0n, data: sellData({launchId: id, tokensIn: amount, minOut, to: trader, deadline})}];
     out = {quoteOut: exact(quoteOut, Q.decimals), minQuoteOut: exact(minOut, Q.decimals)};
-    quote = {pay: `${exact(amount, dec)} tokens`, get: `${decimal(quoteOut, Q.decimals)} ${Q.symbol}`};
+    quote = {pay: `up to ${exact(amount, dec)} tokens`, get: `${decimal(quoteOut, Q.decimals)} ${Q.symbol}`, partial: 'a sell the bid can\'t take in full sells what it can and returns the rest of the tokens'};
     approves = `${exact(amount, dec)} tokens`;
   }
   const base = {schema: S, chain: 'Robinhood Chain', chainId: 4663, block: Number(BigInt(block)), launchId: Number(id), token: st.token, ...meta,
@@ -480,10 +504,13 @@ export async function floorQuote(args = {}, deps = {}) {
   if (meta.lookalike || meta.blocklisted) return {...base, status: 'quote-only', why: `No plan: ${meta.warning ?? 'New Jazz City\'s blocklist names this token.'}`,
     notes: ['Never approve, buy or sell a token posing as another.']};
   if (bal == null) return {...base, status: 'quote-only', why: 'No plan: the trader\'s balance did not read.'};
+  const ethBal = asUint(ethR), gasNeed = (side === 'buy' && eth ? amount : 0n) + GAS_RESERVE;
+  if (ethBal == null) return {...base, status: 'quote-only', why: 'No plan: the trader\'s ETH balance (for gas) did not read.'};
   if (bal < amount) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${side === 'sell' ? `${exact(bal, dec)} tokens` : `${exact(bal, Q.decimals)} ${Q.symbol}`} and this needs ${side === 'sell' ? `${exact(amount, dec)} tokens` : `${exact(amount, Q.decimals)} ${Q.symbol}`}${side === 'buy' && eth ? ' plus gas' : ''}.`};
+  if (ethBal < gasNeed) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${exact(ethBal, 18)} ETH and needs ${side === 'buy' && eth ? `${exact(amount, 18)} ETH plus ` : ''}at least ${exact(GAS_RESERVE, 18)} ETH for gas.`};
   // The City's buy checks, as for every buy plan (QProof, GoPlus): only an explicit pass makes a plan.
   if (side === 'buy') {
-    try { gate = deps.buyGate ? await deps.buyGate(st.token, trader) : null; } catch { gate = {ok: false, why: 'the City\'s buy checks did not answer'}; }
+    try { gate = deps.buyGate ? await within(Promise.resolve().then(() => deps.buyGate(st.token, trader)), until) : null; } catch { gate = {ok: false, why: 'the City\'s buy checks did not answer in time'}; }
     if (gate?.ok !== true) gate = {ok: false, why: gate?.why || 'the City\'s buy checks are not available here'};
   }
   if (gate && gate.ok !== true) return {...base, status: 'quote-only', why: `No buy plan: ${String(gate.why || 'the token did not pass the City\'s buy checks').slice(0, 240)}.`,
@@ -492,6 +519,7 @@ export async function floorQuote(args = {}, deps = {}) {
   return {...base, status: 'ready', deadline: Number(deadline), transactions, ...(gate?.reports ? {checksRun: gate.reports} : {}),
     explain: transactions.map(t => t.to === FLOOR_AMM ? `${side} on FloorAmm, with the minimum out` : `approve exactly ${approves} to FloorAmm`),
     notes: ['Quoted by FloorAmm itself (quoteBuy/quoteSell) at the block shown; the trade reverts if it would get less than the minimum out.',
+      ...(side === 'sell' ? ['A sell the bid can\'t take in full sells what it can and returns the rest of the tokens; the approval covers the most it can sell.'] : []),
       ...(side === 'buy' ? ['A buy that the launch can\'t fill in full fills what it can and refunds the rest.',
         'The City\'s round-trip sell check covers QHooks routes, not FLOOR: here a sell is bought back by FLOOR\'s own bid, quoted by floor_quote.'] : []), 'New Jazz City never signs or holds funds.']};
 }

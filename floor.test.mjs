@@ -30,12 +30,13 @@ function chain(opts = {}) {
   const seen = [];
   const rpc = async calls => calls.map(([m, p]) => {
     seen.push([m, p]);
+    if (m === 'eth_getLogs' && opts.logsThrow) throw Error('logs not served');
     if (m === 'eth_chainId') return opts.chain ?? '0x1237';
     if (m === 'eth_blockNumber') return '0x7f73a25';
     if (m === 'eth_getCode') return p[0] === AMM ? (opts.proxyCode ?? PROXY_CODE) : p[0] === IMPL ? IMPL_CODE : p[0] === WALLET ? (opts.walletCodeMissing ? undefined : '0x60016002') : p[0] === HOLDER ? (opts.holderCode ?? '0x') : '0x';
     if (m === 'eth_getLogs') return opts.noLogs ? [] : [{data: '0x' + [aw('0x4444444444444444444444444444444444444444'), word(3), word(1), 'ab'.repeat(32), word(1), word(opts.raise ?? 1400000000000000000n)].join('')}];
-    if (m === 'eth_getStorageAt') return '0x' + aw(opts.impl ?? IMPL);
-    if (m === 'eth_getBalance') return '0x' + (opts.holderEth ?? 10n ** 18n).toString(16);
+    if (m === 'eth_getStorageAt') return opts.slotMissing ? undefined : '0x' + aw(opts.impl ?? IMPL);
+    if (m === 'eth_getBalance') return '0x' + ((p[0] === TRADER && opts.traderEth != null) ? opts.traderEth : (opts.holderEth ?? 10n ** 18n)).toString(16);
     if (m !== 'eth_call') throw Error('unexpected ' + m);
     const {to, data, from} = p[0], s = data.slice(2, 10), arg = data.slice(10);
     if (to === WALLET && s === sel('owner()')) return '0x' + aw(opts.owner ?? HOLDER);
@@ -43,7 +44,7 @@ function chain(opts = {}) {
     if (to === WALLET && from === HOLDER) return opts.simRevert ? null : bytesArray([...(data.includes(sel('approve(address,uint256)')) ? ['0x' + word(1)] : []), '0x' + word(7) + aw(NEW_TOK) + word(0)]);
     if (to === USDG && s === sel('balanceOf(address)')) return '0x' + word(opts.usdg ?? 12_000_000n);
     if (to === AMM) {
-      if (s === sel('launchCount()')) return '0x' + word(4);
+      if (s === sel('launchCount()')) return '0x' + word(opts.count ?? 4);
       if (s === sel('createPaused()')) return opts.pauseOdd ? '0x' : '0x' + word(opts.paused ? 1 : 0);
       if (s === sel('quoteEntry(address)')) { const q = '0x' + arg.slice(24, 64); if (opts.unlisted === q) return '0x' + [0, 0, 18, 0, 0, 0, 0].map(word).join('');
         return '0x' + [1, 1, q === USDG ? 6 : 18, q === USDG ? 10_000_000n : 4364639437136099n, 1, 4, 1].map(word).join(''); }
@@ -56,6 +57,8 @@ function chain(opts = {}) {
     if (s === sel('balanceOf(address)')) return '0x' + word(opts.tokenBal ?? 10n ** 21n);
     const nm = opts.names?.[to] ?? ['Floor Cat', 'FCAT'];
     if (opts.noMeta === to && (s === sel('name()') || s === sel('symbol()'))) return undefined;
+    if (opts.noName === to && s === sel('name()')) return undefined;
+    if (opts.truncName === to && s === sel('name()')) return '0x' + word(32) + word(10);   // a header with no payload
     if (s === sel('name()')) return str(nm[0]); if (s === sel('symbol()')) return str(nm[1]); if (s === sel('decimals()')) return '0x' + word(18);
     throw Error('unexpected call ' + to + ' ' + s);
   });
@@ -268,4 +271,40 @@ test('the worker: FLOOR tools are unlisted (tools/list and find_tool) until FLOO
 
 test('floor_read refuses another chain', async () => {
   assert.equal((await F.floorRead({}, chain({chain: '0x1'}))).code, 'unavailable');
+});
+
+test('Codex ec42c83 notes: metadata, quote posers, deadlines, gas, pins, logs, partial sells, the cursor', async () => {
+  const T4 = '0x' + '4'.repeat(40), Q7 = '0x7777777777777777777777777777777777777777';
+  // a string header with no payload is not a name: no plan
+  const tr = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({truncName: T4}));
+  assert.equal(tr.status, 'quote-only'); assert.match(tr.why, /could not be read/);
+  // an unknown quote token posing by either field, or as $JAZZ at the wrong address, is flagged on the read
+  const one = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['x', 'USDG']}, noName: Q7}));
+  assert.equal(one.launches[0].quote.fake, true);
+  const jz = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Jazz', 'JAZZ']}}));
+  assert.match(jz.launches[0].quote.warning, /is not \$JAZZ \(that is 0x1f243c6638a6becd787f326b240227687a3835bc\)/);
+  // buy checks that never answer end inside the call's deadline: the quote, no plan
+  const t0 = Date.now();
+  const slow = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain(), readMs: 400, buyGate: () => new Promise(() => {})});
+  assert.equal(slow.status, 'quote-only'); assert.match(slow.why, /in time/); assert.ok(Date.now() - t0 < 2000);
+  // gas: a sell from a wallet with no ETH gets no plan
+  const nogas = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({traderEth: 0n}));
+  assert.equal(nogas.status, 'quote-only'); assert.match(nogas.why, /for gas/);
+  const allIn = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({traderEth: 10n ** 15n}), buyGate: async () => ({ok: true})});
+  assert.equal(allIn.status, 'quote-only', 'all of its ETH leaves none for gas');
+  // an unread pin is retryable, never "changed"
+  for (const f of [o => F.floorLaunch({cat: 2, name: 'a', symbol: 'ABC'}, o), o => F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, o), o => F.floorRead({}, o)])
+    assert.equal((await f(chain({slotMissing: true}))).code, 'unavailable');
+  // a node that won't serve old logs costs only the raise target
+  const nl = await F.floorRead({}, chain({logsThrow: true}));
+  assert.equal(nl.launches.length, 4); assert.equal(nl.launches[0].raiseTarget, null);
+  // a sell may fill in part
+  const sp = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain());
+  assert.match(sp.quote.pay, /^up to /); assert.ok(sp.notes.some(n => /returns the rest of the tokens/.test(n)));
+  // the Cat's cursor keeps the Cat
+  const big = chain({count: 205, states: {3: {creator: WALLET}}});
+  const p1 = await F.floorRead({cat: 2}, big);
+  assert.deepEqual(p1.scanned.next, {cat: 2, before: 6}); assert.deepEqual(p1.launches, []);
+  const p2 = await F.floorRead(p1.scanned.next, big);
+  assert.deepEqual(p2.launches.map(l => l.launchId), [3]); assert.equal(p2.scanned.complete, true);
 });
