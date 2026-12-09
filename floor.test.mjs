@@ -31,7 +31,7 @@ function chain(opts = {}) {
   const rpc = async calls => {
     if (opts.logsHang && calls.some(([m]) => m === 'eth_getLogs')) return new Promise(() => {});
     if (opts.ethThrow && calls.some(([m, p]) => m === 'eth_getBalance' && p[0] === TRADER)) throw Error('balance read failed');
-    if (opts.implCodeThrow && calls.some(([m, p]) => m === 'eth_getCode' && p[0] === IMPL)) throw Error('code read failed');
+    if (opts.implCodeThrow && calls.some(([m, p]) => m === 'eth_getCode' && p[0] === (opts.impl ?? IMPL))) throw Error('code read failed');
     return calls.map(([m, p]) => {
     seen.push([m, p]);
     if (m === 'eth_getLogs' && opts.logsThrow) throw Error('logs not served');
@@ -53,6 +53,7 @@ function chain(opts = {}) {
       if (s === sel('quoteEntry(address)')) { const q = '0x' + arg.slice(24, 64); if (opts.unlisted === q) return '0x' + [0, 0, 18, 0, 0, 0, 0].map(word).join('');
         return '0x' + [1, 1, q === USDG ? 6 : 18, q === USDG ? 10_000_000n : 4364639437136099n, 1, 4, 1].map(word).join(''); }
       if (s === sel('launchState(uint256)')) { const id = Number(BigInt('0x' + arg)); if (opts.missing === id) return undefined;
+        if (opts.many) return id >= 1 && id <= opts.count ? state({token: '0x' + String(id).padStart(2, '0').repeat(20), creator: opts.manyCreator}) : '0x' + '0'.repeat(64 * 19);
         return id >= 1 && id <= 4 ? state({token: '0x' + String(id).repeat(40).slice(0, 40), ...(opts.states?.[id] ?? {})}) : '0x' + '0'.repeat(64 * 19); }
       if (s === sel('launchOf(address)')) { const t = '0x' + arg.slice(24); return '0x' + word(t === TOK ? 4 : /^0x(1{40}|2{40}|3{40}|4{40})$/.test(t) ? Number(t[2]) : 0); }
       if (s === sel('quoteBuy(uint256,uint256,address)')) return opts.badQuote ? '0x' + word(17010659804000000000000n) : '0x' + [17010659804000000000000n, 999999999977774n, 22226n, 1n, 0, 0, 0].map(word).join('');
@@ -321,8 +322,12 @@ test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging 
   assert.ok(!g.launches[0].quote.fake && !g.launches[0].quote.collision, 'the genuine partner token is not flagged');
   const z = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Zolva', 'ZOLVA']}}));
   assert.equal(z.launches[0].quote.fake, true, 'a known ticker at the wrong address is a confirmed fake');
-  const b = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Bull', 'BULL']}}));
+  const b = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Pons', 'PONS']}}));
   assert.equal(b.launches[0].quote.fake, undefined); assert.equal(b.launches[0].quote.collision, true, 'an unverified ticker collision is not called fake');
+  const bl = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Bull', 'BULL']}}));
+  assert.equal(bl.launches[0].quote.fake, true, 'BULL is a known contract (charts-live): the wrong address is a confirmed fake');
+  const both = await F.floorRead({}, chain({states: {4: {quote: Q7}}, names: {[Q7]: ['Texel', 'PONS']}}));
+  assert.equal(both.launches[0].quote.fake, true, 'a confirmed mismatch in either field wins over a collision in the other');
   // hanging old-block logs cost only the raise targets, inside the call's own budget
   const t0 = Date.now(), h = await F.floorRead({}, {...chain({logsHang: true}), readMs: 2500});
   assert.equal(h.launches.length, 4); assert.ok(h.launches.every(l => l.raiseTarget === null)); assert.ok(Date.now() - t0 < 3000);
@@ -344,4 +349,22 @@ test('Codex 76a507a notes: genuine partner quotes, collisions vs fakes, hanging 
   let started = 0;
   await assert.rejects(F.within(() => { started++; return 1; }, Date.now() - 1), /out of time/);
   assert.equal(started, 0);
+});
+
+test('Codex 9041e26 notes: decimals-unknown quotes in raw units, ETH read after the quote, raise batches continue', async () => {
+  const T4 = '0x' + '4'.repeat(40);
+  const dq = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, chain({decMissing: T4}));
+  assert.equal(dq.status, 'quote-only'); assert.equal(dq.tokensOutRaw, '17010659804000000000000'); assert.equal(dq.pay, '0.001 ETH');
+  assert.ok(!('tokensOut' in dq) && !('quote' in dq), 'no guessed token amounts');
+  // an ETH buy whose balance read fails still answers its quote
+  const eb = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({ethThrow: true}), buyGate: async () => ({ok: true})});
+  assert.equal(eb.status, 'quote-only'); assert.equal(eb.tokensOut, '17010.659804'); assert.match(eb.why, /ETH balance/);
+  // raise-target logs: a failed batch doesn't stop the next one
+  let n = 0;
+  const base = chain({count: 40, many: true, manyCreator: WALLET});
+  const flaky = {...base, rpc: async calls => { if (calls.some(([m]) => m === 'eth_getLogs') && n++ === 0) throw Error('first batch fails'); return base.rpc(calls); }};
+  const r = await F.floorRead({cat: 2}, flaky);
+  assert.equal(r.launches.length, 40);
+  assert.equal(r.launches.filter(l => l.raiseTarget === null).length, 30, 'the failed batch (30) has none');
+  assert.equal(r.launches.filter(l => l.raiseTarget !== null).length, 10, 'the next batch still read its raise targets');
 });
