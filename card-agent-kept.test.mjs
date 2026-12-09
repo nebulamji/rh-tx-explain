@@ -32,3 +32,12 @@ test('a stored title from the future is not trusted for the agent id', async () 
   kv.m.set('cache:title:11', JSON.stringify({at: t + 60_000, data: {transfers: {agent: {erc8004Agent: 99}}}}));
   assert.equal(await catAgentForTests(11), 42); assert.equal(reads, 1);
 });
+
+test('review-2 P3: a kept title with no agent id is not used; a just-turned-on Cat gets its id from a fresh read', async () => {
+  let reads = 0;
+  globalThis.fetch = async u => { if (String(u).includes('/api/public/title')) { reads++; return Response.json({transfers: {agent: {erc8004Agent: 31337}}}); } return new Response('{}', {status: 404}); };
+  const kv = kvStub(); sharedKvForTests(kv);
+  const t = 1_800_000_000_000; Date.now = () => t;
+  kv.m.set('cache:title:12', JSON.stringify({at: t - 5 * 60_000, data: {transfers: {agent: {erc8004Agent: null}}}}));   // kept 5 min ago, before the Cat was turned on (past siteTitle's 2-min freshness)
+  assert.equal(await catAgentForTests(12), 31337); assert.equal(reads, 1, 'a fresh title read');
+});

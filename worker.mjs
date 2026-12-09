@@ -862,7 +862,10 @@ function siteTitle(n) {
 export const AGENT_FROM_TITLE_MS = 600_000;
 export const catAgentForTests = n => catAgentOf(n);
 export const catAgentCacheReset = () => { catAgentCache.clear(); catAgentPending.clear(); };   // tests
-const keptTitle = n => sharedGet('title:' + n).then(v => (v?.data && Number.isFinite(v.at) && Date.now() >= v.at && Date.now() - v.at < AGENT_FROM_TITLE_MS ? v.data : null)).catch(() => null);
+// A kept title with no agent id is not used (review-2 P3 on 478c631): a Cat turned on minutes ago would read "no agent"
+// for up to ~20 minutes; it reads a fresh title instead.
+const keptTitle = n => sharedGet('title:' + n).then(v => (v?.data && Number.isFinite(v.at) && Date.now() >= v.at && Date.now() - v.at < AGENT_FROM_TITLE_MS
+  && Number(v.data?.transfers?.agent?.erc8004Agent) ? v.data : null)).catch(() => null);
 function catAgentOf(n) {
   if (catAgentPending.has(n)) return catAgentPending.get(n);
   const p = keptTitle(n).then(t => t ?? siteTitle(n))
