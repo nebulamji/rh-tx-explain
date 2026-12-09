@@ -32,7 +32,7 @@ function chain(opts = {}) {
     seen.push([m, p]);
     if (m === 'eth_chainId') return opts.chain ?? '0x1237';
     if (m === 'eth_blockNumber') return '0x7f73a25';
-    if (m === 'eth_getCode') return p[0] === AMM ? (opts.proxyCode ?? PROXY_CODE) : p[0] === IMPL ? IMPL_CODE : p[0] === WALLET ? '0x60016002' : p[0] === HOLDER ? (opts.holderCode ?? '0x') : '0x';
+    if (m === 'eth_getCode') return p[0] === AMM ? (opts.proxyCode ?? PROXY_CODE) : p[0] === IMPL ? IMPL_CODE : p[0] === WALLET ? (opts.walletCodeMissing ? undefined : '0x60016002') : p[0] === HOLDER ? (opts.holderCode ?? '0x') : '0x';
     if (m === 'eth_getLogs') return opts.noLogs ? [] : [{data: '0x' + [aw('0x4444444444444444444444444444444444444444'), word(3), word(1), 'ab'.repeat(32), word(1), word(opts.raise ?? 1400000000000000000n)].join('')}];
     if (m === 'eth_getStorageAt') return '0x' + aw(opts.impl ?? IMPL);
     if (m === 'eth_getBalance') return '0x' + (opts.holderEth ?? 10n ** 18n).toString(16);
@@ -50,10 +50,12 @@ function chain(opts = {}) {
       if (s === sel('launchState(uint256)')) { const id = Number(BigInt('0x' + arg)); if (opts.missing === id) return undefined;
         return id >= 1 && id <= 4 ? state({token: '0x' + String(id).repeat(40).slice(0, 40), ...(opts.states?.[id] ?? {})}) : '0x' + '0'.repeat(64 * 19); }
       if (s === sel('launchOf(address)')) { const t = '0x' + arg.slice(24); return '0x' + word(t === TOK ? 4 : /^0x(1{40}|2{40}|3{40}|4{40})$/.test(t) ? Number(t[2]) : 0); }
-      if (s === sel('quoteBuy(uint256,uint256,address)')) return '0x' + [17010659804000000000000n, 999999999977774n, 22226n, 1n, 0, 0, 0].map(word).join('');
+      if (s === sel('quoteBuy(uint256,uint256,address)')) return opts.badQuote ? '0x' + word(17010659804000000000000n) : '0x' + [17010659804000000000000n, 999999999977774n, 22226n, 1n, 0, 0, 0].map(word).join('');
       if (s === sel('quoteSell(uint256,uint256,address)')) return '0x' + word(58201725424n);
     }
+    if (s === sel('balanceOf(address)')) return '0x' + word(opts.tokenBal ?? 10n ** 21n);
     const nm = opts.names?.[to] ?? ['Floor Cat', 'FCAT'];
+    if (opts.noMeta === to && (s === sel('name()') || s === sel('symbol()'))) return undefined;
     if (s === sel('name()')) return str(nm[0]); if (s === sel('symbol()')) return str(nm[1]); if (s === sel('decimals()')) return '0x' + word(18);
     throw Error('unexpected call ' + to + ' ' + s);
   });
@@ -96,9 +98,17 @@ test('floor_read: newest launches, one launch with holders, a Cat\'s own launche
   const odd = await F.floorRead({}, chain({pauseOdd: true})); assert.equal(odd.createsOpen, null); assert.match(odd.createsOpenNote, /did not answer/);
   const page2 = await F.floorRead({before: 3}, c); assert.deepEqual(page2.launches.map(l => l.launchId), [2, 1], 'the newest list honours before');
   assert.equal((await F.floorRead({launch: 1, before: 3}, c)).status, 'refused');
-  const fq = await F.floorRead({}, chain({states: {4: {quote: '0x7777777777777777777777777777777777777777'}}}));
-  assert.equal(fq.launches[0].quote.symbol, null);
-  assert.equal(all.launches[0].price, '0.0000000584941'); assert.equal(all.launches[0].floor, '0'); assert.equal(all.launches[0].stage, 'bonding');
+  const fq = await F.floorRead({}, chain({states: {4: {quote: '0x7777777777777777777777777777777777777777'}}, names: {'0x7777777777777777777777777777777777777777': ['USD Global', 'USDG']}}));
+  assert.equal(fq.launches[0].quote.symbol, null); assert.equal(fq.launches[0].quote.fake, true); assert.match(fq.launches[0].quote.warning, /not the USDG contract/);
+  const fq2 = await F.floorRead({}, chain({states: {4: {quote: '0x7777777777777777777777777777777777777777'}}, noMeta: '0x7777777777777777777777777777777777777777'}));
+  assert.match(fq2.launches[0].quote.identity, /not checked/);
+  // arguments: known fields, right types; the token on an address read must be FloorAmm's own for that launch
+  assert.equal((await F.floorRead({id: 3}, c)).code, 'bad-input'); assert.equal((await F.floorRead({launch: '3'}, c)).code, 'bad-input');
+  assert.equal((await F.floorRead({token: TOK}, c)).code, 'mismatch');
+  assert.equal((await F.floorRead({token: '0x' + '4'.repeat(40)}, c)).launches[0].launchId, 4);
+  assert.equal(all.launches[0].price, '0.0000000584941'); assert.equal(all.launches[0].floor, null); assert.equal(all.launches[0].stage, 'bonding');
+  const grad = await F.floorRead({launch: 4}, chain({states: {4: {graduated: 1, floorX64: 1079027470930n}}}));
+  assert.equal(grad.launches[0].floor, '0.0000000584941'); assert.equal(grad.launches[0].stage, 'graduated');
   const one = await F.floorRead({launch: 3}, c);
   assert.equal(one.launches[0].sold, '20203'); assert.equal(one.launches[0].holders.count, 6);
   const mine = await F.floorRead({cat: 2}, c);
@@ -113,6 +123,10 @@ test('floor_read: newest launches, one launch with holders, a Cat\'s own launche
   // every reserved ticker is a poser: $FLOOR on Robinhood Chain is not FLOOR's own (that one is on Solana)
   const fl = await F.floorRead({}, chain({names: {['0x' + '3'.repeat(40)]: ['FLOOR', 'FLOOR'], ['0x' + '4'.repeat(40)]: ['Hooks', 'QH00KS']}}));
   assert.match(fl.launches.find(l => l.launchId === 3).warning, /ticker of another token \(\$FLOOR\); FLOOR's own \$FLOOR is on Solana/);
+  const nm = await F.floorRead({}, chain({names: {['0x' + '3'.repeat(40)]: ['QHOOKS', 'ZZZ'], ['0x' + '2'.repeat(40)]: ['BTC', 'BTC'], ['0x' + '1'.repeat(40)]: ['Official Coin', 'OFC']}}));
+  assert.match(nm.launches.find(l => l.launchId === 3).warning, /\$QHOOKS/, 'a name posing is flagged too');
+  assert.match(nm.launches.find(l => l.launchId === 2).warning, /\(\$BTC\)/, 'the exact ticker wins over WBTC');
+  assert.match(nm.launches.find(l => l.launchId === 1).warning, /claims to be official/);
   assert.match(fl.launches.find(l => l.launchId === 4).warning, /is not \$QHOOKS \(that is 0x20429af7ca3b0ce4d99edbaa0693f26c5df05195\)/);
   // a missing reply is never read as "no launch"
   assert.equal((await F.floorRead({}, chain({missing: 2}))).code, 'unavailable');
@@ -163,7 +177,8 @@ test('floor_launch refusals', async () => {
     [{cat: 2, name: 'a', symbol: 'ABC'}, {owner: '0x5555555555555555555555555555555555555555'}, 'unavailable'],
     [{cat: 2, name: 'a', symbol: 'ABC'}, {chain: '0x1'}, 'unavailable'], [{cat: 2, name: 'a', symbol: 'ABC'}, {holderCode: '0x6080'}, 'holder-is-contract'],
     [{cat: 2, name: 'a', symbol: 'ABC'}, {holderCode: '0xef0100' + '9'.repeat(40)}, 'holder-delegate-unknown'], [{cat: 2, name: 'a', symbol: 'ABC'}, {nftOwner: '0x5555555555555555555555555555555555555555'}, 'unavailable'],
-    [{cat: 2, name: 'a', symbol: 'ABC'}, {pauseOdd: true}, 'unavailable'], [{cat: 2, name: 'a\u200b', symbol: 'ABC'}, {}, 'bad-input'], [{cat: 2, name: 5, symbol: 'ABC'}, {}, 'bad-input'],
+    [{cat: 2, name: 'a', symbol: 'ABC'}, {pauseOdd: true}, 'unavailable'], [{cat: 2, name: 'a', symbol: 'ABC'}, {walletCodeMissing: true}, 'unavailable'],
+    [{cat: true, name: 'a', symbol: 'ABC'}, {}, 'bad-input'], [{cat: 2, name: 'a', symbol: 'ABC', extra: 1}, {}, 'bad-input'], [{cat: 2, name: 'a\u200b', symbol: 'ABC'}, {}, 'bad-input'], [{cat: 2, name: 5, symbol: 'ABC'}, {}, 'bad-input'],
   ];
   for (const [args, opts, code] of cases) { const r = await F.floorLaunch(args, chain(opts)); assert.equal(r.status, 'refused', JSON.stringify(args)); assert.equal(r.code, code, `${JSON.stringify(args)} ${JSON.stringify(opts, (k, v) => typeof v === 'bigint' ? String(v) : v)}: ${r.error}`); assert.equal(r.execution, false); }
 });
@@ -185,10 +200,22 @@ test('floor_quote: a buy plan only past the buy checks; a sell rounded to whole 
   }
   // a token posing as another: the quote and the warning, never an approval or a trade (buy or sell)
   for (const side of ['buy', 'sell']) {
-    const f = await F.floorQuote({launch: 4, side, amountIn: '1000000000000000000', trader: TRADER}, {...chain({names: {['0x' + '4'.repeat(40)]: ['USDG', 'USDG']}}), buyGate: async () => ({ok: true})});
+    let hit = 0;
+    const f = await F.floorQuote({launch: 4, side, amountIn: '1000000000000000000', trader: TRADER}, {...chain({names: {['0x' + '4'.repeat(40)]: ['USDG', 'USDG']}}), buyGate: async () => { hit++; return {ok: true}; }});
+    assert.equal(hit, 0, 'a flagged token never reaches the remote checks');
     assert.equal(f.status, 'quote-only', side); assert.ok(!('transactions' in f)); assert.equal(f.lookalike, true); assert.match(f.why, /^No plan: .*USDG/);
   }
   assert.equal((await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: '0x0000000000000000000000000000000000000000'}, chain())).code, 'bad-input');
+  // no plan without the token's own name and symbol, nor past the trader's balance; a malformed quote is no answer
+  const noId = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({noMeta: '0x' + '4'.repeat(40)}));
+  assert.equal(noId.status, 'quote-only'); assert.match(noId.why, /name and symbol could not be read/);
+  const short = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000000000', trader: TRADER}, chain({tokenBal: 10n ** 17n}));
+  assert.equal(short.status, 'quote-only'); assert.match(short.why, /holds 0\.1 tokens and this needs 1 tokens/);
+  let called = 0;
+  const poorBuy = await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({holderEth: 10n ** 14n}), buyGate: async () => { called++; return {ok: true}; }});
+  assert.equal(poorBuy.status, 'quote-only'); assert.match(poorBuy.why, /plus gas/); assert.equal(called, 0, 'no remote check for a local no');
+  assert.equal((await F.floorQuote({launch: 4, side: 'buy', amountIn: '1000000000000000', trader: TRADER}, {...chain({badQuote: true}), buyGate: async () => ({ok: true})})).code, 'unavailable');
+  assert.equal((await F.floorQuote({launch: 4, side: 'buy', amountIn: '1', trader: TRADER, cat: 2}, chain())).code, 'bad-input');
   const viaToken = await F.floorQuote({token: '0x' + '4'.repeat(40), side: 'buy', amountIn: '1000000000000000', trader: TRADER}, pass);
   assert.equal(viaToken.status, 'ready', viaToken.error);
   const s = await F.floorQuote({launch: 4, side: 'sell', amountIn: '1000000000000999999', trader: TRADER}, chain());
