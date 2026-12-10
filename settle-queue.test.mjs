@@ -51,6 +51,18 @@ test('selfSettle: settled = its tx; sent alone is still the box\'s (unknown at t
 // ---- a paid tool end to end: the credit certificate (0.25 USDG to the City wallet) ----
 const FILE = {schema: 'njc-credit-file/v2', subject: {cat: 1}, stages: {}, answer: {limitUsdg: 5}};
 let settleAnswer = null, settles = 0;
+// the chain the worker reads after the box (head 3): the authorization's state, and the transaction that used it
+const CHAIN = {state: 'unread', tx: '0x' + 'f1'.repeat(32), to: CITY, value: 250000n};
+const pad = a => '0x' + String(a).toLowerCase().slice(2).padStart(64, '0');
+const AUTH_USED = '0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5', TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const rpcAnswer = x => {
+  if (x.method === 'eth_getCode') return '0x';
+  if (x.method === 'eth_call' && x.params[0].data.startsWith('0xe94a0102')) return CHAIN.state === 'unread' ? '0x' : pad(CHAIN.state === 'used' ? '0x1' : '0x0');
+  if (x.method === 'eth_blockNumber') return '0x100000';
+  if (x.method === 'eth_getLogs') return [{transactionHash: CHAIN.tx, topics: [AUTH_USED]}];
+  if (x.method === 'eth_getTransactionReceipt') return {status: '0x1', logs: [{address: '0x5fc5360d0400a0fd4f2af552add042d716f1d168', topics: [TRANSFER, pad(PAYER), pad(CHAIN.to)], data: '0x' + CHAIN.value.toString(16).padStart(64, '0')}]};
+  return '0x';
+};
 const {raw: RAW, db: QDB} = fresh();
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -58,7 +70,7 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith('/settle')) { settles++; return Response.json(settleAnswer); }
   if (url.startsWith(CREDIT_SOURCE)) return Response.json(FILE);
   const body = JSON.parse(init.body);
-  return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result: x.method === 'eth_getCode' ? '0x' : '0x'})));
+  return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result: rpcAnswer(x)})));
 };
 const KEY = '0x' + bytesToHex(secp256k1.utils.randomPrivateKey());
 const pay = (nonce, network = 'robinhood', to = CITY) => ({'x-payment': Buffer.from(JSON.stringify({x402Version: 1, scheme: 'exact', network,
@@ -90,4 +102,27 @@ test('never queued: a refusal of the payment itself, a payment on Base, or a pay
   const other = '0x' + '42'.repeat(20);
   assert.equal((await cert(pay('0x' + 'd4'.repeat(32), 'robinhood', other), {CITY_WALLET: other, CERT_KEY: KEY, QDB})).status, 402, 'a payee not the City\'s');
   assert.equal(count(), before, 'nothing queued');
+});
+
+test('head 3 (review-2 + shell P3s): after the box, the chain decides; "nothing charged" only when unused, a payment shown paid delivers', async () => {
+  settleAnswer = {success: false, errorReason: 'relayer_low_balance'};
+  const boxSays = (status, why = 'the payer no longer holds the value') => setInterval(() => { const q = RAW.prepare("SELECT * FROM njc_settle_queue WHERE status='queued'").get();
+    if (q) RAW.prepare('UPDATE njc_settle_queue SET status=?, why=? WHERE id=?').run(status, why, q.id); }, 50);
+  const claimOf = n => RAW.prepare('SELECT tx FROM x402_claims WHERE id=?').get(`robinhood:${PAYER}:${n}`);
+  const run = async (n, status, state, over = {}) => { Object.assign(CHAIN, {state, to: CITY, value: 250000n}, over); const box = boxSays(status);
+    try { const r = await cert(pay(n)); return {status: r.status, body: await r.json(), claim: claimOf(n)}; } finally { clearInterval(box); } };
+  // refused by the box, the chain says unused: nothing charged, the claim released (the same payment can be sent again)
+  let o = await run('0x' + 'e1'.repeat(32), 'refused', 'unused');
+  assert.equal(o.status, 402); assert.match(o.body.error, /Nothing was charged/); assert.equal(o.claim, undefined, 'released');
+  // refused by the box, the chain unread: never "nothing charged"; the claim kept
+  o = await run('0x' + 'e2'.repeat(32), 'refused', 'unread');
+  assert.equal(o.status, 502); assert.match(o.body.error, /may have gone through/); assert.doesNotMatch(o.body.error, /Nothing was charged/); assert.ok(o.claim, 'kept');
+  // used (the facilitator's own broadcast landed after all): the chain shows exactly the price to the City, the certificate goes out
+  o = await run('0x' + 'e3'.repeat(32), 'used', 'used');
+  assert.equal(o.status, 200); assert.equal(o.body.payment.tx, CHAIN.tx); assert.equal(o.claim.tx, CHAIN.tx, 'the claim settled with the chain\'s transaction');
+  // used, but by a transfer to another payee or of another amount: kept, checking, no result
+  o = await run('0x' + 'e4'.repeat(32), 'used', 'used', {to: '0x' + '42'.repeat(20)});
+  assert.equal(o.status, 502); assert.ok(o.claim); assert.equal(o.claim.tx, null);
+  o = await run('0x' + 'e5'.repeat(32), 'used', 'used', {value: 1n});
+  assert.equal(o.status, 502);
 });
