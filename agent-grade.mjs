@@ -2,8 +2,9 @@
 // Robinhood Chain, as an MCP tool (free, one agent) and a paid list (x402, up to 25 in one call). The grade itself is the site's
 // (newjazzcity.pages.dev/grade/<id>.json; rules: /docs/grade/): read here, checked for its shape, never made up. A grade that
 // couldn't be read is an error, and the error says it isn't a pass.
-const SITE = 'https://newjazzcity.pages.dev', GRADES = new Set(['pass', 'check', 'fail']);
-export const GRADES_MAX = 25, GRADES_MICRO = 50_000;   // 0.05 USDG for up to 25 agents; one at a time is free
+const SITE = 'https://newjazzcity.pages.dev', GRADES = new Set(['pass', 'check', 'fail']);   // read from here (stable, no redirect)
+export const LINKS = 'https://jazz.bot';   // where people and agents are sent: jazz.bot is official (KB 12-09 7:29 PM ET)
+export const GRADES_MAX = 25, GRADES_MICRO = 50_000;   // 0.05 USDG on Robinhood Chain (or USDC on Base or Solana) for up to 25 agents; one at a time is free
 export const AGENT_GRADE_TOOL = {name: 'agent_grade', title: 'Does this agent pass? One grade before you pay',
   description: 'Free. One grade for any ERC-8004 agent on Robinhood Chain: pass, check or fail, with the reason and the four checks behind it (control, allowances, loans, default), reviews tied to a payment, and when it was read. Give id (an agent number) or cat (a JazzCat number). Go on only when grade is "pass" and stale is false. A snapshot, not a guarantee; who holds and controls it in full is agent_title.',
   inputSchema: {type: 'object', properties: {id: {type: 'integer', minimum: 1, maximum: 999999999, description: 'ERC-8004 agent number on Robinhood Chain, e.g. 26026'}, cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'or a JazzCat number, for that Cat\'s agent'}}, additionalProperties: false}};
@@ -38,5 +39,5 @@ export async function gradesOf(ids, {fetcher = (...a) => globalThis.fetch(...a),
     catch (e) { rows[i] = {agentId: ids[i], grade: null, error: e.status === 404 ? 'no such agent' : 'could not be read; that is not a pass', ...(e.status === 404 ? {} : {unread: true})}; } } }));
   const unread = rows.filter(r => r.unread).length; for (const r of rows) delete r.unread;
   if (!rows.some(r => r.grade) || unread * 2 > rows.length) throw Error('Too few of those agents could be read just now. Nothing was charged.');
-  return {schema: 'njc-grades/v1', asks: 'Does this agent pass?', rules: SITE + '/docs/grade/', counts: Object.fromEntries(['pass', 'check', 'fail'].map(k => [k, rows.filter(r => r.grade === k).length])), unread, unknown: rows.filter(r => !r.grade).length - unread, grades: rows, note: 'A snapshot, not a guarantee and not advice. Go on only where grade is "pass" and stale is false.'};
+  return {schema: 'njc-grades/v1', asks: 'Does this agent pass?', rules: LINKS + '/docs/grade/', counts: Object.fromEntries(['pass', 'check', 'fail'].map(k => [k, rows.filter(r => r.grade === k).length])), unread, unknown: rows.filter(r => !r.grade).length - unread, grades: rows, note: 'A snapshot, not a guarantee and not advice. Go on only where grade is "pass" and stale is false.'};
 }
