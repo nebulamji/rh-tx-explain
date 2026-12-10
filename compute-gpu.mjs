@@ -29,7 +29,7 @@ export const CREDIT_USDG = 0.7;              // a supplier credit (1 of list) co
 export const CITY_BPS = 1500n, CITY_MIN_MICRO = 5_000n;   // the City's margin: 15% of the supplier's price, at least 0.005 USDG
 // To JazzFeeFlow (buyback and burn of $JAZZ): 0.5%, rounded up, and never under 0.001 USDG: the City's facilitator settles no USDG
 // payment under that (its /supported: min 1000; a 0.00014 burn was refused "amount_under_minimum" at the house booking, 12-10).
-export const BURN_BPS = 50n, BURN_MIN_MICRO = 1_000n;
+export const BURN_BPS = 50n, BURN_MIN_MICRO = 1_000n, MARKUP_MIN_MICRO = 1_000n;   // a seat's markup, when it has one: the same floor (review-2 12-10)
 export const MINUTES = Object.freeze([10, 1440]);         // the supplier sells 10 to 1440 minutes a payment
 export const BOOKING_MAX_MICRO = 25_000_000n;             // one booking's supplier price is at most 25 USDG for now
 // The supplier's window is its own 120 s. The City's parts get 15 minutes from the plan (shell + review-2 12-10): short and set
@@ -62,7 +62,7 @@ const H = {accept: 'application/json', 'user-agent': 'NewJazzCity/1'};
 /** What the City adds to a supplier price: its margin (at least 15%), the $JAZZ buyback share, and a seat's markup. */
 export function deskCharges(supplierMicro, markupBps = 0) {
   const a = BigInt(supplierMicro), pct = (bps, min) => { const x = ceilDiv(a * bps, 10_000n); return x > min ? x : min; };
-  const city = pct(CITY_BPS, CITY_MIN_MICRO), burn = pct(BURN_BPS, BURN_MIN_MICRO), markup = ceilDiv(a * BigInt(markupBps || 0), 10_000n);
+  const city = pct(CITY_BPS, CITY_MIN_MICRO), burn = pct(BURN_BPS, BURN_MIN_MICRO), markup = BigInt(markupBps || 0) > 0n ? pct(BigInt(markupBps), MARKUP_MIN_MICRO) : 0n;
   return {supplier: a, city, burn, markup, total: a + city + burn + markup};
 }
 

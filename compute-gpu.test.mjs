@@ -90,6 +90,11 @@ test('the Desk charges: at least 15% to the City, 0.5% to the $JAZZ buyback, a s
   const small = deskCharges(28_000n);
   assert.equal(small.city, 5_000n, 'never under 0.005 USDG'); assert.equal(small.burn, 1_000n, 'the facilitator\'s 0.001 USDG floor (its /supported min 1000): 0.5% of 0.028 is 0.00014, refused at the house booking'); assert.equal(small.markup, 0n);
   assert.equal(deskCharges(311_500n).city, 46_725n, '15% of the RTX 4090 half hour, rounded up');
+  // a 10-minute RTX 2000 Ada through a 1% seat: every part at or over the facilitator's 0.001 USDG minimum (review-2 12-10)
+  const seat1 = deskCharges(28_000n, 100);
+  assert.deepEqual(seat1, {supplier: 28_000n, city: 5_000n, burn: 1_000n, markup: 1_000n, total: 35_000n});
+  for (const k of ['city', 'burn', 'markup']) assert.ok(seat1[k] >= 1_000n, `${k} meets the facilitator's minimum`);
+  assert.equal(deskCharges(28_000n, 0).markup, 0n, 'no seat, no markup part');
 });
 
 test('the supplier\'s terms are checked in full before anything is offered to sign', () => {
@@ -321,4 +326,16 @@ test('the worker\'s route switch: off, on, one wallet only (listed as not bookab
   assert.deepEqual(gpuRoute({}), {open: false, only: null, listed: false});
   const toml = (await import('node:fs')).readFileSync(new URL('./wrangler.toml', import.meta.url), 'utf8');
   assert.match(toml, /^GPU_ROUTE = "on"$/m); assert.match(toml, new RegExp(`^GPU_ROUTE_ONLY = "${H}"$`, 'm'), 'this head opens it to the house wallet only');
+});
+
+test('a 10-minute booking through a 1% seat: the markup part meets the facilitator\'s 0.001 USDG minimum, like every part', async () => {
+  const w = world(), db = d1();
+  await db.prepare('CREATE TABLE IF NOT EXISTS njc_compute_seats(cat INTEGER PRIMARY KEY, holder TEXT NOT NULL, wallet TEXT NOT NULL, markup_bps INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL)').run();
+  const holder = '0x' + '77'.repeat(20), payee = '0x' + '88'.repeat(20);
+  await db.prepare("INSERT INTO njc_compute_seats VALUES (589, ?, ?, 100, 'seated', 1)").bind(holder, payee).run();
+  const rpc = chain({cats: {}, owners: {589: holder}});
+  const p = await planGpu({...base, offerId: 'gpu:rtx-2000-ada', minutes: 10, payer: STRANGER, viaCat: 589}, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0, catPayee: async () => payee});
+  const m = Object.fromEntries(p.sign.map(x => [x.role, x.typedData.message.value]));
+  assert.deepEqual(m, {supplier: '28000', city: '5000', burn: '1000', markup: '1000'});
+  assert.equal(p.price.totalUsdg, '0.035000');
 });
