@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText, ORDERS_LINE, ORDER_DAYS, ORDERS_LIVE} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -197,4 +197,22 @@ test('the text to pull (for the app Remove button): the holder now, after the la
   assert.equal(p.message, pullMessage({id: 'logo-589', cat: 589}, {holder: holderA.address, epoch: FP1, at: NOW + 1}));
   const r = await pullService(db, 'logo-589', {at: p.at, signature: await holderA.signMessage(p.message)}, {control: {root: holderA.address, fingerprint: FP1}, signedBy: sig, now: NOW + 1}); assert.equal(r.status, 200); assert.equal(r.pulled, true);
   assert.equal((await pullText(db, 'logo-589', {control: {root: holderA.address, fingerprint: FP1}, now: NOW + 2})).status, 404, 'pulled: nothing more to sign');
+});
+
+test('paid orders: a holder takes them by signing the hold terms; the City accepts none until ORDERS_LIVE; a sale ends them', async t => {
+  const {db} = fresh(t), task = {kind: 'task', id: 'logo-589', cat: 589, title: 'A logo', about: 'One logo, two rounds', price: '2'}, ctl = {root: holderA.address, fingerprint: FP1};
+  assert.equal(ORDERS_LIVE, false, 'dark in this version'); assert.equal(ORDER_DAYS, 3);
+  const p = parseListing({...task, orders: 'on'}).service; assert.equal(p.orders, true); assert.equal(parseListing(task).service.orders, false); assert.equal(parseListing({...task, orders: 'yes'}).status, 400);
+  const m = listingMessage(p, {holder: holderA.address, epoch: FP1, at: NOW}); assert.ok(m.split('\n').includes(ORDERS_LINE)); assert.ok(!m.includes('the City records the payment only'));
+  assert.equal(ORDERS_LINE, "Orders: each buyer's USDG is held by the City until I deliver; if I haven't delivered within 3 days, it goes back to the buyer's JAZZ balance.");
+  assert.ok(listingMessage(parseListing(task).service, {holder: holderA.address, epoch: FP1, at: NOW}).includes('I deliver each paid order myself; the City records the payment only.'), 'without orders: the old words, unchanged');
+  // the plain listing's signature never turns orders on, and the other way round
+  const plainSigned = await signed(task, holderA, FP1, NOW); assert.equal((await publishService(db, {...plainSigned, orders: 'on'}, {control: ctl, signedBy: sig, now: NOW})).status, 401);
+  assert.equal((await publishService(db, plainSigned, {control: ctl, signedBy: sig, now: NOW})).status, 200); let s = await serviceInfo(db, 'logo-589', {control: ctl, now: NOW}); assert.deepEqual([s.takesOrders, s.ordersOpen], [false, false]);
+  const on = await signed({...task, orders: 'on'}, holderA, FP1, NOW + 1); assert.equal((await publishService(db, on, {control: ctl, signedBy: sig, now: NOW + 1})).status, 200);
+  s = await serviceInfo(db, 'logo-589', {control: ctl, now: NOW + 1}); assert.deepEqual([s.takesOrders, s.ordersOpen, s.listed], [true, false, true]); assert.match(s.orders, /doesn't accept them yet/);
+  assert.equal((await serviceInfo(db, 'logo-589', {control: {root: holderB.address, fingerprint: FP2}, now: NOW + 2})).listed, false, 'a sale lapses it, orders and all');
+  assert.equal((await buyService({db, id: 'logo-589', server: SERVER, control: ctl, charge: () => assert.fail('never charged')})).error, TASK_ORDERS_CLOSED, 'nothing can be bought yet');
+  const off = await signed({...task, orders: 'off'}, holderA, FP1, NOW + 3); assert.equal((await publishService(db, off, {control: ctl, signedBy: sig, now: NOW + 3})).status, 200); assert.equal((await serviceInfo(db, 'logo-589', {control: ctl, now: NOW + 3})).takesOrders, false, 'turned off again by signing it without');
+  const list = (await listServices(db, {now: NOW + 3})).services; assert.equal(list[0].takesOrders, false);
 });
