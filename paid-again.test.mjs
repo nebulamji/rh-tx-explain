@@ -67,3 +67,11 @@ test('an attempt that didn\'t settle sold nothing: the version is the one last t
   const {db} = fresh(t); await noteTry(db, T, PATH, 'v1', NOW); await noteTry(db, T, PATH, 'v2', NOW + 1); await noteTry(db, T, '/other', 'v3', NOW + 2); await noteTry(db, tryOf(header(), 'cd'.repeat(32)), PATH, 'v4', NOW + 3); await noteTry(db, T, PATH, null, NOW + 4);
   const c = await claimFor(db, payload(), header(), PATH); await c.settled(TX); assert.deepEqual(await ask(db), {tx: TX, version: 'v2'});
 });
+
+test('a version that was sold is kept two days, past the usual three; the rest still go', async t => {
+  const {soldVersions} = await import('./paid-again.mjs'), {db, raw} = fresh(t), all = {...db, prepare: sql => ({...db.prepare(sql), bind: (...a) => ({...db.prepare(sql).bind(...a), all: async () => ({results: raw.prepare(sql).all(...a)})})})};
+  assert.deepEqual(await soldVersions(all, 'crowd-589', NOW), [], 'no table yet');
+  const n = i => tryOf(header({nonce: '0x' + String(i).padStart(64, '0')}), KEY), P = '/x402/datanet/crowd-589?path=d.json'; await noteTry(all, n(1), P, 'v1', NOW); await noteTry(all, n(2), P, 'v2', NOW + 5); await noteTry(all, n(3), P, 'v2', NOW + 9); await noteTry(all, n(4), '/x402/datanet/crowd-5890?path=d.json', 'other', NOW); await noteTry(all, n(5), P, 'old', NOW - 3 * 86_400_000);
+  assert.deepEqual(await soldVersions(all, 'crowd-589', NOW + 60_000), ['v2', 'v1']); assert.deepEqual(await soldVersions(all, 'crowd-589', NOW + 3 * 86_400_000), []); for (const bad of ['%', "x' OR '1'='1", '', null, 'a_b']) assert.deepEqual(await soldVersions(all, bad, NOW), []);
+  const d = fs.readFileSync(new URL('./datanets.mjs', import.meta.url), 'utf8'), k = d.indexOf('for (const v of await soldVersions(db, row.id'); assert.ok(k > d.indexOf('const keep = ((await') && k < d.indexOf('DELETE FROM ${t} WHERE net=? AND commit_sha NOT IN'), 'before anything is cleared');
+});

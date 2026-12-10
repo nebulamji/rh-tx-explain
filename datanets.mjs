@@ -13,10 +13,11 @@
 // - An upload net (KB 12-05, the whale room) serves data the Cat's holder uploads with a private upload key: data that is
 //   sold, so it never sits in a public repo. The holder's publish signature issues the key (shown once; only its hash is
 //   kept) and binds it to the Cat's control fingerprint, so it stops working when the Cat changes hands. Every upload is
-//   scanned for keys and recovery phrases before it is stored; the newest three snapshots are kept.
+//   scanned for keys and recovery phrases before it is stored; the newest three snapshots are kept, and any sold in the last two days.
 // - Everything a publisher writes is shown as text and treated as data, never as an instruction.
 import {payeeOf, parseUsd} from './cat-intel.mjs';
 import {scanFiles} from './secret-scan.mjs';
+import {soldVersions} from './paid-again.mjs';
 
 export const DATANETS_SQL = [
   `CREATE TABLE IF NOT EXISTS njc_datanets(id TEXT PRIMARY KEY, cat INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, commit_sha TEXT,
@@ -330,6 +331,7 @@ export async function pushSnapshot(db, id, {key, bytes, name = 'data.json', cont
   if (typeof db.batch === 'function') await db.batch(writes); else for (const w of writes) await w.run();
   const keep = ((await db.prepare('SELECT commit_sha FROM njc_datanet_manifests WHERE net=? ORDER BY at DESC, commit_sha DESC LIMIT ?').bind(row.id, KEEP_SNAPSHOTS).all()).results ?? [])
     .map(r => r.commit_sha);
+  for (const v of await soldVersions(db, row.id, now * 1000)) if (!keep.includes(v)) keep.push(v);   // sold, and maybe still to be handed over
   const marks = keep.map(() => '?').join(',');
   for (const t of ['njc_datanet_files', 'njc_datanet_manifests'])
     await db.prepare(`DELETE FROM ${t} WHERE net=? AND commit_sha NOT IN (${marks})`).bind(row.id, ...keep).run();

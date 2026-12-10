@@ -61,6 +61,7 @@ await step('fee-flow-buy', async () => {
 // --- CatPayees
 let payee;
 await step('cat-payee-of', async () => { payee = await read('cat-payee-of', [1n]); return `payee(1) ${payee}`; });
+await step('agent-control-of', async () => { const c = await read('agent-control-of', [26026n]); if (getAddress(c.root) !== getAddress(HOUSE) || c.guarded !== true) throw Error('control'); return `agent 26026: ${c.root}, guarded`; });
 await step('cat-wallet-of', async () => { const w = await read('cat-wallet-of', [1n]); if (getAddress(w) !== getAddress('0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e')) throw Error('wallet'); return `wallet(1) ${w}`; });
 await step('cat-payee-flush', async () => {
   await as(USDG_HOLDER, USDG, encodeFunctionData({abi: ERC20, functionName: 'transfer', args: [payee, 1_000_000n]}));
