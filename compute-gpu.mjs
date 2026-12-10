@@ -94,8 +94,10 @@ const typedOf = auth => ({domain: DOMAIN, types: TYPES, primaryType: 'TransferWi
 async function tables(db) { for (const q of [BOOKINGS_SQL, FILLS_SQL, 'CREATE TABLE IF NOT EXISTS mcp_salt (day TEXT PRIMARY KEY, salt TEXT NOT NULL)']) await db.prepare(q).run(); } // mcp_salt: migrations/0008
 
 // ---- 1. plan -----------------------------------------------------------------------------------------------------------------
-export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, catPayee = null, caller = null}) {
-  if (!open) throw fail('GPU bookings open soon; quotes are live meanwhile (compute_quote kind gpu_hours).', 503);
+// only: while the route is open to one wallet (GPU_ROUTE_ONLY, laptop 12-10: the house wallet's one test booking before everyone),
+// every other payer is refused exactly as if the route were closed.
+export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, only = null, catPayee = null, caller = null}) {
+  if (!open || (only && low(a.payer) !== low(only))) throw fail('GPU bookings open soon; quotes are live meanwhile (compute_quote kind gpu_hours).', 503);
   if (!db || !rpc) throw fail('the City could not take a booking right now; try again', 503);
   if (!ADDR.test(String(city || ''))) throw fail('GPU bookings are not set up yet', 503);
   // A new GPU (offerId gpu:…, with the SSH key), or more minutes for one already running (instance, from the wallet that rented it).
@@ -163,6 +165,8 @@ const facBody = (auth, signature, description) => JSON.stringify({x402Version: 1
   paymentPayload: {x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature, authorization: auth}},
   paymentRequirements: {scheme: 'exact', network: 'robinhood', maxAmountRequired: auth.value, resource: 'https://njc-tx-explain.departmentofjazz.workers.dev/mcp',
     description, mimeType: 'application/json', payTo: auth.to, maxTimeoutSeconds: CITY_S, asset: DOMAIN.verifyingContract, extra: {name: DOMAIN.name, version: DOMAIN.version}}});
+/** The facilitator's verify for one part (moves nothing): true when it would settle now. */
+export const verifyPart = async (auth, signature, fetcher) => (await facilitator('/verify', auth, signature, fetcher, 10000))?.isValid === true;
 async function facilitator(path, auth, signature, fetcher, ms) {
   const r = await fetcher(FACILITATOR + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: facBody(auth, signature, 'New Jazz City Compute Desk'), redirect: 'manual', signal: timed(ms)}).catch(() => null);
   return r ? r.json().catch(() => null) : null;
@@ -184,23 +188,32 @@ export async function settlePart(auth, signature, {fetcher, rpc, wait = ms => ne
     if (st?.success === false && st.errorReason) break;   // a plain refusal: ask the chain now
     if (i < SETTLE_TRIES - 1) await wait(1500);
   }
+  const c = await chainCheck(auth, rpc);
+  return c.paid || c.void ? c : {unknown: why};
+}
+
+/** What the chain says about one authorization, asking nothing of the facilitator: {paid, tx} on its AuthorizationUsed,
+ *  {void} on its AuthorizationCanceled or a payer without the USDG, {unused} when it was never used and the USDG is there,
+ *  {unknown} on a read gap or a used authorization neither event shows (never read as a cancel). */
+export async function chainCheck(auth, rpc) {
   const used = await authUsed(rpc, auth.from, auth.nonce);
   if (used === true) {
     // Used: paid only on its AuthorizationUsed, void only on its AuthorizationCanceled (review-2 + shell 12-10 P2: a node that
-    // answers [] is a read gap, never a cancel); neither found is unknown, retried in the part's window.
+    // answers [] is a read gap, never a cancel); neither found is unknown.
     const head = await rpc('eth_blockNumber', []).catch(() => null);
     const find = topic => /^0x[0-9a-f]+$/i.test(String(head)) ? rpc('eth_getLogs', [{address: USDG, fromBlock: '0x' + Math.max(0, Number(BigInt(head)) - LOG_BLOCKS).toString(16), toBlock: 'latest',
       topics: [topic, '0x' + low(auth.from).slice(2).padStart(64, '0'), low(auth.nonce)]}]).catch(() => null) : Promise.resolve(null);
     const [paid, canceled] = await Promise.all([find(T_AUTH_USED), find(T_AUTH_CANCELED)]);
     if (Array.isArray(paid) && paid.length) return {paid: true, tx: TX.test(String(paid[0].transactionHash)) ? low(paid[0].transactionHash) : null};
     if (Array.isArray(canceled) && canceled.length) return {void: 'cancelled by the payer'};
-    return {unknown: why};
+    return {unknown: 'used, and neither event read'};
   }
   if (used === false) {
     const bal = await rpc('eth_call', [{to: USDG, data: '0x70a08231' + low(auth.from).slice(2).padStart(64, '0')}, 'latest']).catch(() => null);
     if (/^0x[0-9a-fA-F]{1,64}$/.test(String(bal)) && BigInt(bal) < BigInt(auth.value)) return {void: 'not enough USDG left'};
+    return {unused: true};
   }
-  return {unknown: why};
+  return {unknown: 'the authorization state did not read'};
 }
 const sha256 = async s => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))));
 
@@ -319,7 +332,13 @@ export async function gpuMarginRound({db, rpc, fetcher = fetch, clock = Date.now
     const auths = JSON.parse(row.auths), pending = JSON.parse(row.pending || '{}'), txs = JSON.parse(row.txs || '{}'), now = sec(clock()), notes = row.why ? [row.why] : [];
     let voidCity = false;
     for (const [role, sig] of Object.entries(pending)) {
-      if (now >= Number(auths[role].validBefore)) { delete pending[role]; notes.push(`${role}: window passed unsettled`); continue; }
+      if (now >= Number(auths[role].validBefore)) {
+        // its window passed: the chain says whether it landed after all (review-2 P3 12-10); a read gap keeps it pending
+        const c = await chainCheck(auths[role], rpc);
+        if (c.paid) { txs[role] = c.tx; delete pending[role]; continue; }
+        if (c.unknown) continue;
+        delete pending[role]; notes.push(`${role}: window passed unsettled`); if (role === 'city' && c.void) voidCity = true; continue;
+      }
       const s = await settlePart(auths[role], sig, {fetcher, rpc, wait: async () => {}});
       if (s.paid) { txs[role] = s.tx; delete pending[role]; }
       else if (s.void) { delete pending[role]; notes.push(`${role}: ${s.void}`); if (role === 'city') voidCity = true; }
