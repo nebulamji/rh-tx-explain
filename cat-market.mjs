@@ -122,6 +122,19 @@ export async function setFee(cat, {fee, close, at, signature} = {}, deps) {
   return {schema: SCHEMA, cat, applied: true, open: true, feePct: feeBps / 100, payee: payeeOf(cat), address: `/cat/${cat}/v1`,
     note: 'Your Cat now sells to anyone at the live cost plus your fee. Buyers pay its payee: 90% to the Cat\'s wallet, 10% to the $JAZZ burn auction. It ends when the Cat changes hands.'};
 }
+// "Put my Cats to work" (KB 12-09, jazz-bot plan Phase 5): the site's one signature for every Cat a wallet holds
+// (/api/city/activate?lanes=all, functions/_lib/activate-holding.js) also opens their markets, at the rate in its signed text,
+// until its signed end date. The site checked the signature and wrote the row: {type: 'mandate', market: <bps>}. It counts only
+// for the same holder and control, and a market the same holder signed closed after it stays closed.
+export const WORK_BPS = 1_000;   // 10% over cost, as the signed text says; a row naming any other rate opens nothing
+async function workFee(cat, ctl, row, deps) {
+  const w = await deps.db.prepare('SELECT holder, control, expires, created, grant_json FROM city_cats WHERE cat=? AND active=1').bind(cat).first().catch(() => null);
+  if (!w || lower(w.holder) !== ctl.holder || lower(w.control) !== ctl.fingerprint || !(Number(w.expires) > sec(deps.clock()))) return null;
+  let g = null; try { g = JSON.parse(w.grant_json); } catch {}
+  if (g?.type !== 'mandate' || g.market !== WORK_BPS) return null;
+  if (row && lower(row.fingerprint) === ctl.fingerprint && lower(row.holder) === ctl.holder && Number(row.at) * 1000 >= Number(w.created)) return null;   // closed since
+  return {feeBps: WORK_BPS, by: 'work', house: deps.isHouse(ctl.holder), ctl};
+}
 // The fee a Cat sells at now, or null (closed). House Cats (held by the City) use the City's configured fee.
 export async function feeOf(cat, deps) {
   const cfg = deps.config || DEFAULT_CONFIG;
@@ -129,7 +142,7 @@ export async function feeOf(cat, deps) {
   if (cfg.houseCats.includes(cat) && deps.isHouse(ctl.holder)) return cfg.houseFeeBps ? {feeBps: cfg.houseFeeBps, by: 'house', house: true, ctl} : null;
   await marketTables(deps.db);
   const row = await deps.db.prepare('SELECT * FROM njc_cat_market_fees WHERE cat=?').bind(cat).first();
-  if (!row || !(Number(row.fee_bps) > 0) || lower(row.fingerprint) !== ctl.fingerprint || lower(row.holder) !== ctl.holder) return null;
+  if (!row || !(Number(row.fee_bps) > 0) || lower(row.fingerprint) !== ctl.fingerprint || lower(row.holder) !== ctl.holder) return workFee(cat, ctl, row, deps);
   return {feeBps: Number(row.fee_bps), by: 'holder', house: deps.isHouse(ctl.holder), ctl};
 }
 
@@ -898,7 +911,10 @@ export const SCOPE = 'text, images, video and voice orders (GPU bookings through
 export async function marketRows(deps) {
   await marketTables(deps.db);
   const cfg = deps.config || DEFAULT_CONFIG;
-  const fees = (await deps.db.prepare('SELECT cat FROM njc_cat_market_fees WHERE fee_bps>0 ORDER BY at DESC LIMIT 100').all()).results || [];
+  const signed = (await deps.db.prepare('SELECT cat FROM njc_cat_market_fees WHERE fee_bps>0 ORDER BY at DESC LIMIT 100').all()).results || [];
+  // and the Cats put to work with the site's one signature (workFee decides each below)
+  const work = (await deps.db.prepare("SELECT cat FROM city_cats WHERE active=1 AND expires>? AND grant_json LIKE '%\"market\":%' ORDER BY created DESC LIMIT 100").bind(sec(deps.clock())).all().catch(() => ({}))).results || [];
+  const fees = [...new Map([...signed, ...work].map(r => [Number(r.cat), r])).values()].slice(0, 100);
   const stats = (await deps.db.prepare(`SELECT cat, COUNT(*) n, COALESCE(SUM(${GROSS}),0) gross, COALESCE(SUM((${GROSS}) / 10),0) city, MAX(at) last
     FROM njc_cat_market_orders WHERE status='filled' AND market LIKE 'cat:%' GROUP BY cat`).all()).results || [];
   const by = new Map(stats.map(s => [Number(s.cat), s]));
