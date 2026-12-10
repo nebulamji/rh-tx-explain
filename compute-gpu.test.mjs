@@ -88,7 +88,7 @@ const signAll = (plan, priv = PRIV) => Object.fromEntries(plan.sign.map(x => [x.
 test('the Desk charges: at least 15% to the City, 0.5% to the $JAZZ buyback, a seat\'s markup on top', () => {
   assert.deepEqual(deskCharges(1_000_000n, 1000), {supplier: 1_000_000n, city: 150_000n, burn: 5_000n, markup: 100_000n, total: 1_255_000n});
   const small = deskCharges(28_000n);
-  assert.equal(small.city, 5_000n, 'never under 0.005 USDG'); assert.equal(small.burn, 140n, 'exactly 0.5%'); assert.equal(small.markup, 0n);
+  assert.equal(small.city, 5_000n, 'never under 0.005 USDG'); assert.equal(small.burn, 1_000n, 'the facilitator\'s 0.001 USDG floor (its /supported min 1000): 0.5% of 0.028 is 0.00014, refused at the house booking'); assert.equal(small.markup, 0n);
   assert.equal(deskCharges(311_500n).city, 46_725n, '15% of the RTX 4090 half hour, rounded up');
 });
 
