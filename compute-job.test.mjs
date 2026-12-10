@@ -38,40 +38,13 @@ const chain = (rcs = {}, {cats = 1n, staked = 0n} = {}) => async (m, p) => {
   }
 };
 
-test('members only: a wallet with no JazzCat and under 1,000,000 $JAZZ staked is refused before Latens is asked', async () => {
-  let asked = 0;
-  await assert.rejects(() => computeJob({...base, payer: STRANGER, action: 'plan'}, {fetcher: async (u, o) => { asked++; return latens402(u, o); }, rpc: chain()}), /Compute Desk is for members/);
-  assert.equal(asked, 0);
-  const p = await computeJob({...base, action: 'plan'}, {fetcher: latens402, rpc: chain({}, {cats: 0n, staked: 1_000_000n * 10n ** 18n})});
-  assert.equal(p.member.via, '$JAZZ staker');
-});
-
-test('plan at cost: Latens payment plus a small $JAZZ burn, no USDG fee', async () => {
-  const p = await computeJob({...base, action: 'plan'}, {fetcher: latens402, rpc: chain()});
-  assert.equal(p.latensUsdg, '0.400000'); assert.equal(p.member.via, 'JazzCat holder');
-  assert.equal(p.steps.length, 2); assert.ok(p.steps[0].data.includes(LATENS.slice(2)));
-  assert.equal(p.steps[1].to, JAZZ); assert.ok(p.steps[1].data.startsWith('0x42966c68'), 'JAZZ.burn');
-  assert.ok(Math.abs(Number(p.fee.burn) - 131.25) < 0.1, `0.005 USDG minimum at 40 micro per $JAZZ × 1.05, got ${p.fee.burn}`);
-  assert.equal(p.steps.some(s => s.data.includes('338363c90595b8a35539c5f232108cb4090f0d8e')), false, 'no USDG fee to JazzFeeFlow');
-});
-
-test('claim: the burn is checked on chain, the fill recorded, and a burn counts once', async () => {
-  const db = d1(), payTx = H('a'), burnTx = H('b'), short = H('c');
-  const need = 125n * 10n ** 18n; // 0.005 USDG at 40 micro per $JAZZ, without the plan's 5% buffer
-  const rcs = {[payTx]: {status: '0x1', logs: [log(USDG, PAYER, LATENS, 400000)]}, [burnTx]: {status: '0x1', logs: [log(JAZZ, PAYER, ZERO, need)]},
-    [short]: {status: '0x1', logs: [log(JAZZ, PAYER, ZERO, need - 10n ** 18n)]}};
-  let asked = 0; const fetcher = async (u, o) => { asked++; return latens402(u, o); };
-  await assert.rejects(() => computeJob({...base, action: 'claim', quoteId: 'q1', paymentTx: payTx, feeTx: short}, {fetcher, rpc: chain(rcs), db}), /needs at least/);
-  assert.equal(asked, 0, 'Latens is never asked without the burn');
-  const r = await computeJob({...base, action: 'claim', quoteId: 'q1', paymentTx: payTx, feeTx: burnTx, gpu: 'RTX 4090'}, {fetcher, rpc: chain(rcs), db});
-  assert.equal(r.claimed, true); assert.equal(r.paidUsdg, '0.400000'); assert.match(r.fee.amount, /\$JAZZ burned/);
-  const f = await computeFills(db);
-  assert.equal(f.fills.length, 1); assert.equal(f.fills[0].status, 'filled'); assert.equal(f.fills[0].what, 'RTX 4090'); assert.equal(f.fills[0].fee_asset, 'JAZZ');
-  await assert.rejects(() => computeJob({...base, action: 'claim', quoteId: 'q1', paymentTx: payTx, feeTx: burnTx}, {fetcher, rpc: chain(rcs), db}), /already paid for a fill/);
-});
-
-test('claim: an unconfirmed payment is refused', async () => {
-  await assert.rejects(() => computeJob({...base, action: 'claim', quoteId: 'q', paymentTx: H('1'), feeTx: H('2')}, {fetcher: latens402, rpc: chain({}), db: d1()}), /not confirmed/);
+test('Latens offers are closed (KB 12-10: a competitor the City keeps out): refused before anything is asked or read', async () => {
+  let asked = 0, read = 0; const fetcher = async (u, o) => { asked++; return latens402(u, o); }, rpc = async (m, p) => { read++; return chain()(m, p); };
+  for (const action of ['plan', 'claim']) {
+    await assert.rejects(() => computeJob({...base, action, quoteId: 'q1', paymentTx: H('a'), feeTx: H('b')}, {fetcher, rpc, db: d1()}), e => e.code === 410 && /closed/.test(e.message));
+  }
+  assert.equal(asked, 0, 'Latens is never asked'); assert.equal(read, 0, 'nothing is read for it');
+  await assert.rejects(() => computeJob({...base, offerId: 'runpod:x:1', action: 'plan'}, {fetcher, rpc}), /gpu:… or akash:…/);
 });
 
 test('moved sums only the token, sender and receiver asked for', () => {
