@@ -21,13 +21,16 @@ test('base58 round trip and v0 parse', () => {
 });
 
 test('pump_launch: returns the checked, unsigned create transaction; refuses one that fails the checks', async () => {
-  const args = {creator: CREATOR, mint: MINT, name: 'Jazz Cat', symbol: '$jazzcat', metadataUri: 'https://w.example/coins/jazzcat.json'};
+  const args = {creator: CREATOR, mint: MINT, name: 'Downbeat', symbol: '$meow', metadataUri: 'https://w.example/coins/jazzcat.json'};
   const r = await pumpLaunch(args, {fetcher: pumpFetch(fakeTx())});
-  assert.equal(r.status, 'ready'); assert.deepEqual(r.transaction.signers, [CREATOR, MINT]); assert.equal(r.coin.symbol, 'JAZZCAT'); assert.equal(r.execution, false);
+  assert.equal(r.status, 'ready'); assert.deepEqual(r.transaction.signers, [CREATOR, MINT]); assert.equal(r.coin.symbol, 'MEOW'); assert.equal(r.execution, false);
   assert.equal(Buffer.from(r.transaction.serialized, 'base64').length, fakeTx().length);
   for (const bad of [fakeTx(MINT, CREATOR), fakeTx(CREATOR, MINT, '11111111111111111111111111111111'), fakeTx(CREATOR, MINT, PUMP_PROGRAM, 1)])
     assert.equal((await pumpLaunch(args, {fetcher: pumpFetch(bad)})).code, 'check-failed');
   assert.equal((await pumpLaunch({...args, metadataUri: undefined}, {fetcher: () => { throw Error('no'); }})).status, 'needs-metadata');
+  for (const bad of [{symbol: 'JAZZ'}, {symbol: '$jazzcat'}, {symbol: 'U5DG'}, {name: 'New Jazz City'}]) {   // 12-09: never a copycat, as pons_launch
+    const r2 = await pumpLaunch({...args, ...bad}, {fetcher: () => { throw Error('no'); }}); assert.equal(r2.code, 'copycat', JSON.stringify(bad));
+  }
   for (const a of [{...args, creator: '0xabc'}, {...args, mint: CREATOR}, {...args, symbol: 'TOO-LONG-SYMBOL'}, {...args, metadataUri: 'http://x'}, {...args, devBuySol: 9}])
     assert.equal((await pumpLaunch(a, {fetcher: () => { throw Error('no'); }})).status, 'refused');
 });

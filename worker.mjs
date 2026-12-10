@@ -169,6 +169,7 @@ import {poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
+import {copycatRefusal} from './ticker-guard.mjs';
 import {incomeRead} from './income.mjs';
 import {withKeyed, keyed, scrub, setKeyed as setKeyedEnv, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {cityRound} from './city.mjs';
@@ -4901,6 +4902,9 @@ async function routeRequest(req, env, ctx) {
         return ok({isError: true, content: [{type: 'text', text: 'This QHooks Solana route can return unchecked signing steps. Use an unsigned-only route on this connection, or opt in to actions to see the QHooks steps.'}]});
       }
       const referrer = sol ? undefined : (CITY_WALLET || NJC_TREASURY); count(env, ctx, 'mcp-' + m.params.name);
+      if (m.params.name === 'qhooks_launch') {   // as every launch tool: never a copycat's link, least of all with the City as its referrer (shell + review-2 12-09)
+        const c = copycatRefusal({symbol: String(a.ticker ?? ''), name: String(a.name ?? '')}); if (c) return ok({isError: true, content: [{type: 'text', text: c}]});
+      }
       const res = m.params.name === 'cat_trade' ? await catTrade(a, catTradeDeps(referrer, env.CAT_STOA_QUOTE === '1' && a.compareStoa === true, req.headers.get('cf-connecting-ip') || 'unknown'))
         : m.params.name === 'qhooks_trade'
         ? await qhooksTrade(normalizeQhooksInput(a), referrer, {caller: req.headers.get('cf-connecting-ip') || 'unknown'})

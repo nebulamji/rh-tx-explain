@@ -48,7 +48,7 @@ export function copycatRefusal({symbol, name, description}) {
   // not only by each tool's own format check
   if (typeof symbol === 'string' && !/^\$?[A-Za-z0-9]{1,16}$/.test(symbol.trim())) return 'a symbol is 1-16 plain letters (A-Z) or digits: other characters can disguise an existing ticker.';
   const hit = [...tickerKeys(symbol)].map(k => RESERVED_KEYS.get(k)).find(Boolean);
-  if (hit) return `${String(symbol).slice(0, 16)} reads as ${hit === 'JAZZ' ? '$JAZZ' : hit}, an existing token's ticker: pick a symbol of the Cat's own.`;
+  if (hit) return `${String(symbol).slice(0, 16)} reads as ${hit === 'JAZZ' ? '$JAZZ' : hit}, an existing token's ticker: pick one of your own.`;
   const key = fold(name).replace(/[^A-Z0-9$]/g, '');
   const spaced = String(name ?? '').normalize('NFKC').split(/\s+/).map(fold).join(' ');   // word by word, so "$JAZZ Cat" keeps its edge
   // compared collapsed: digits read as letters (N3w Jazz City, 0fficial, J4zz) and I/L/1 as one letter (Officia₁, review-2's
@@ -57,6 +57,6 @@ export function copycatRefusal({symbol, name, description}) {
   const keyC = collapse(key), spacedL = [...spaced].map(c => DIGIT_AS[c] ?? c).join('');
   const claim = NAME_CLAIMS.some(c => keyC.includes(collapse(c))) || /\$\s*JAZZ\b/.test(spaced) || /\$\s*JAZZ\b/.test(spacedL)
     || [...tickerKeys(String(name ?? ''))].some(k => RESERVED_KEYS.has(k));
-  if (claim) return 'the name claims to be official, New Jazz City or an existing token: name it as the Cat\'s own coin (e.g. "JazzCat #5\'s coin").';
+  if (claim) return 'the name claims to be official, New Jazz City or an existing token: pick a name of its own (e.g. "JazzCat #5\'s coin").';
   return null;
 }
