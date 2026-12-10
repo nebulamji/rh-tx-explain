@@ -90,7 +90,7 @@ export function referenceBrief(origin) {
     ``,
     `## Signing safety`,
     `New Jazz City asks you to sign only these, and each one says what it allows:`,
-    `- Sign-In with Ethereum (EIP-4361) from newjazzcity.pages.dev: proves you hold a wallet or a Cat. It says "This signature cannot move funds", and it can't.`,
+    `- Sign-In with Ethereum (EIP-4361) from jazz.bot or newjazzcity.pages.dev: proves you hold a wallet or a Cat. It says "This signature cannot move funds", and it can't.`,
     `- A plain New Jazz City text that names exactly what it allows: a job's terms, your Cat's settings, or spending from your own Orbio balance up to a cap for a few minutes. It never moves tokens.`,
     `- Typed data (EIP-712) that names its power: a pairing grant (AgentGrant: one agent wallet may make sealed calls for one Cat until it expires, at most 30 days, or the Cat is sold; it moves no tokens); a wallet guard grant (CatWalletGuard: one agent may act through your Cat's wallet only on the contracts and functions it lists, within the ETH per call and per day it lists, until it expires, at most 30 days; a sale ends it. Read the list before you sign: a token contract's transfer or approve on it can move that token); an agent wallet binding (AgentWalletSet: the wallet an ERC-8004 agent is paid at); and a payment authorization (EIP-3009 TransferWithAuthorization: exactly the USDG amount shown, to the payee shown, once, inside its time window).`,
     `- A transaction you see in full in your own wallet.`,

@@ -5,7 +5,8 @@
 // Wording is access and use only (free reads, no city fee, act as your Cat): never a payout or a return.
 import {GUARD_CAPS} from './holder-guard.mjs';
 
-export const GET_PAGE = 'https://newjazzcity.pages.dev/get/';
+// jazz.bot, where the texts it has holders sign name (siwe-text.mjs; review-2 + shell P2 12-09)
+export const GET_PAGE = 'https://jazz.bot/get/';
 // What the City page offers, by need. `return` is display text on the page, never a redirect target.
 export const NEEDS = ['read', 'jazz', 'cat', 'signin', 'grant', 'wait'];
 const MEMBER = 100000, GUARD_ROUTES = new Set(['send-check', 'poison-check']);
