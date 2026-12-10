@@ -247,6 +247,12 @@ test('the margin round: a window that passed is the City\'s loss; void only on t
   await claimGpu({booking: p2.booking, signatures: signAll(p2)}, {fetcher: w.fetcher, rpc: rpc2, db: db2, open: true, clock: () => T0 + 5000, wait: async () => {}});
   const n2 = p2.sign[1].typedData.message.nonce.slice(2); used2.add(n2); logs2.add(n2);
   assert.deepEqual(await gpuMarginRound({db: db2, rpc: rpc2, fetcher: world({settle: {[CITY]: 'hiccup'}}).fetcher, clock: () => T0 + 60_000}), [{booking: p2.booking, state: 'filled'}]);
+  // a window that passed after the City's part landed unseen: the chain's AuthorizationUsed makes it filled (review-2 P3)
+  { const used4 = new Set(), logs4 = new Set(), db4 = d1(), rpc4 = chain({used: used4, logs: logs4});
+    const p4 = await planGpu(base, {fetcher: w.fetcher, rpc: rpc4, db: db4, city: CITY, open: true, clock: () => T0});
+    await claimGpu({booking: p4.booking, signatures: signAll(p4)}, {fetcher: w.fetcher, rpc: rpc4, db: db4, open: true, clock: () => T0 + 5000, wait: async () => {}});
+    const n4 = p4.sign[1].typedData.message.nonce.slice(2); used4.add(n4); logs4.add(n4);
+    assert.deepEqual(await gpuMarginRound({db: db4, rpc: rpc4, fetcher: world().fetcher, clock: () => T0 + 901_000}), [{booking: p4.booking, state: 'filled'}]); }
   // a window that passed unsettled: never charged later
   const db3 = d1(), rpc3 = chain();
   const p3 = await planGpu(base, {fetcher: w.fetcher, rpc: rpc3, db: db3, city: CITY, open: true, clock: () => T0});

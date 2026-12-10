@@ -188,3 +188,23 @@ test('Akash through a seated Cat: the markup to the Cat\'s live payee, re-read a
   assert.equal(r.status, 'authorized'); assert.equal(settles(w), 0);
   assert.deepEqual(Object.keys(JSON.parse((await db.prepare('SELECT sigs FROM njc_akash_orders WHERE id=?').bind(p.booking).first()).sigs)), ['city', 'burn', 'markup']);
 });
+
+test('reserve: at window end the chain decides: a payment that landed opens it; a read gap keeps it paying and says so (review-2 + shell P2)', async () => {
+  const now = Date.parse('2026-12-05T17:00:00Z'), r0 = {gpu: 'H100', hours: 2, deliverOn: '2026-12-08', payer: ME.a};
+  const w = world({settle: {[CITY]: 'hiccup'}}), db = d1(), used = new Set(), logs = new Set();
+  const d = {fetcher: w.fetcher, rpc: chain({used, logs}), db, city: CITY, open: true, clock: () => now, wait: async () => {}};
+  const p = await computeReserve({...r0, action: 'plan'}, d);
+  await computeReserve({action: 'claim', reservation: p.reservation, signatures: signAll(p)}, {...d, clock: () => now + 5000});
+  // the facilitator's answer was lost but the payment landed: past the window, the chain's AuthorizationUsed opens it
+  const n = p.sign[0].typedData.message.nonce.slice(2); used.add(n); logs.add(n);
+  const late = world();
+  assert.deepEqual(await reserveRound({db, rpc: chain({used, logs}), fetcher: late.fetcher, clock: () => now + 601_000}), [{reservation: p.reservation, state: 'open'}]);
+  assert.equal(settles(late), 0, 'nothing is settled after the window'); assert.equal((await computeReserve({action: 'status', reservation: p.reservation, payer: ME.a}, d)).status, 'open');
+  // a read gap at window end: it stays paying, and the row says why (the box alerts KB), never a silent lapse
+  const db2 = d1(), d2 = {...d, db: db2, rpc: chain()};
+  const p2 = await computeReserve({...r0, action: 'plan'}, d2);
+  await computeReserve({action: 'claim', reservation: p2.reservation, signatures: signAll(p2)}, {...d2, clock: () => now + 5000});
+  const gap = async (m, pr) => { if (m === 'eth_call' && pr[0].data.startsWith('0xe94a0102')) throw Error('node down'); return chain()(m, pr); };
+  assert.deepEqual(await reserveRound({db: db2, rpc: gap, fetcher: world().fetcher, clock: () => now + 601_000}), [{reservation: p2.reservation, state: 'paying', unread: true}]);
+  assert.match((await db2.prepare('SELECT why FROM njc_gpu_reservations WHERE id=?').bind(p2.reservation).first()).why, /window passed; the chain did not read/);
+});

@@ -12,7 +12,7 @@
 import {authSigner, DOMAIN, TYPES} from './texel.mjs';
 import {USDG} from './vendor/jazzcat/proof.js';
 import {akashGpus, familyOf, membership, MEMBERS_ONLY, JAZZ_FEE_FLOW} from './compute-exchange.mjs';
-import {deskCharges, verifyPart, settlePart} from './compute-gpu.mjs';
+import {deskCharges, verifyPart, settlePart, chainCheck} from './compute-gpu.mjs';
 import {FILLS_SQL} from './compute-job.mjs';
 import {capFor} from './compute-akash.mjs';
 
@@ -174,7 +174,18 @@ export async function reserveRound({db, rpc, fetcher = fetch, clock = Date.now, 
     const auths = JSON.parse(r.auths), sigs = JSON.parse(r.sigs), txs = JSON.parse(r.txs || '{}'), now = sec(clock());
     const role = r.status === 'paying' ? 'city' : 'burn';
     if (now >= Number(auths[role].validBefore)) {
-      await db.prepare('UPDATE njc_gpu_reservations SET status=?, sigs=NULL, why=?, done_at=? WHERE id=?').bind(r.status === 'paying' ? 'lapsed' : 'open', `${role}: window passed unsettled`, now, r.id).run();
+      // Its window passed. Before calling it lapsed, the chain says whether the payment landed after all (review-2 + shell P2
+      // 12-10): paid opens it; never used, or cancelled, lapses it; a read gap keeps it paying and says so (the box alerts KB).
+      const c = await chainCheck(auths[role], rpc);
+      if (c.unknown) { await db.prepare('UPDATE njc_gpu_reservations SET why=? WHERE id=?').bind(`${role}: window passed; the chain did not read (${c.unknown})`, r.id).run(); out.push({reservation: r.id, state: r.status, unread: true}); continue; }
+      if (role === 'city' && c.paid) {
+        txs.city = c.tx;
+        await db.prepare("UPDATE njc_gpu_reservations SET status='open', txs=?, sigs=NULL, why=?, done_at=? WHERE id=?").bind(JSON.stringify(txs), 'the City\'s part landed after its window was read unknown; the buyback was not sent', now, r.id).run();
+        out.push({reservation: r.id, state: 'open'}); continue;
+      }
+      if (role === 'burn' && c.paid) txs.burn = c.tx;
+      await db.prepare('UPDATE njc_gpu_reservations SET status=?, txs=?, sigs=NULL, why=?, done_at=? WHERE id=?')
+        .bind(r.status === 'paying' ? 'lapsed' : 'open', JSON.stringify(txs), c.paid ? null : `${role}: window passed unsettled`, now, r.id).run();
       out.push({reservation: r.id, state: r.status === 'paying' ? 'lapsed' : 'open'}); continue;
     }
     const s = await settlePart(auths[role], sigs[role], {fetcher, rpc, wait: async () => {}});
