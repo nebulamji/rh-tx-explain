@@ -3590,17 +3590,15 @@ async function routeRequest(req, env, ctx) {
       if (dm && req.method === 'GET') { count(env, ctx, 'x402-datanet');
         if (env.DATANETS !== 'on') return json({error: 'Data Nets are not open yet.'}, 404);
         if (!env.QDB) return json({error: 'Data Nets are not available right now. Try again in a moment.'}, 503);
-        const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature'));
+        const paying = !!(req.headers.get('x-payment') || req.headers.get('payment-signature')), retry = tryOf(req.headers.get('x-payment'), req.headers.get('x-retry-key')), at = url.pathname + url.search;
         let r;
         try {
           r = await paidRead({db: env.QDB, id: dm[1], path: url.searchParams.get('path'), paying,
             holderOf: () => verifyHolder(req.headers.get('x-jazz-holder'), env),
-            charge: async ({micro, payTo, description}) => {
-              // the app's own retry of a payment already taken: its report again, free (paid-again.mjs)
-              const t = tryOf(req.headers.get('x-payment'), req.headers.get('x-retry-key')), path = url.pathname + url.search;
-              const again = await paidAgain(env.QDB, t, path, {payTo, rpc: calls => rpcBatch(calls, OFFICIAL)});
-              if (again) return {st: {success: true, payer: t.from, transaction: again.tx}, network: 'robinhood', paidTo: payTo, again: true};
-              try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}, {}, () => noteTry(env.QDB, t, path)); }
+            // the app's own retry of a payment already taken: the version it bought, again, free (paid-again.mjs)
+            paidFor: async ({payTo}) => { const a = await paidAgain(env.QDB, retry, at, {payTo, rpc: calls => rpcBatch(calls, OFFICIAL)}); return a && {...a, payer: retry.from}; },
+            charge: async ({micro, payTo, description, version}) => {
+              try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}, {}, () => noteTry(env.QDB, retry, at, version)); }
               catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
         } catch { return json({error: 'Data Nets could not answer right now. Nothing was charged; try again.'}, 503); }
         if (r.response) return r.response;

@@ -257,7 +257,9 @@ export async function readFile(db, info, path) {
 /// or burned). charge({micro, payTo, description}) -> a Response (the 402 offer, or a refusal) or the settled payment
 /// {st: {payer, transaction}, paidTo, network}. payTo is always the publishing Cat's payee; nothing comes from the caller
 /// but the net id, the path and the payment.
-export async function paidRead({db, id, path, paying, holderOf, charge, now = Math.floor(Date.now() / 1000)}) {
+/// paidFor({payTo}) -> {tx, payer, version} when this very payment already bought this file (paid-again.mjs): that version of it
+/// again, free, while the mirror keeps it; never a later one.
+export async function paidRead({db, id, path, paying, holderOf, charge, paidFor = null, now = Math.floor(Date.now() / 1000)}) {
   await ensureTables(db);
   const row = await db.prepare('SELECT * FROM njc_datanets WHERE id=?').bind(low(id)).first();
   const info = row && await netInfo(db, row.id);
@@ -266,21 +268,35 @@ export async function paidRead({db, id, path, paying, holderOf, charge, now = Ma
   const holder = await Promise.resolve().then(holderOf).catch(() => null);
   if (info.holdersOnly && !holder) return {status: 403, error: 'This net is for holders: a JazzCat, or 100,000 $JAZZ or more. Send your holder key (x-jazz-holder).'};
   const micro = Number(holder ? row.holder_micro : row.micro), payTo = payeeOf(Number(row.cat));
+  const before = paying && paidFor ? await paidFor({payTo}) : null;
+  if (before) {
+    const m = await db.prepare("SELECT files, at FROM njc_datanet_manifests WHERE net=? AND commit_sha=? AND verdict='clean'").bind(row.id, before.version).first();
+    let files = null; try { files = JSON.parse(m?.files ?? 'null'); } catch {}
+    const old = Array.isArray(files) ? await readFile(db, {...info, commit: before.version, snapshot: before.version, files}, path) : {status: 404};
+    if (old.status !== 200) return {status: 410, error: 'That version of this file is not kept any more.'};
+    const st = {success: true, payer: before.payer, transaction: before.tx};
+    return sold({st, network: 'robinhood', paidTo: payTo, again: true}, old.file, before.version, info.kind === 'push' ? new Date(Number(m.at) * 1000).toISOString() : undefined);
+  }
   let file = null;
   if (paying) { const r = await readFile(db, info, path); if (r.status !== 200) return r; file = r.file; }
   const description = `"${info.title}" (${path}), a Data Net published by JazzCat #${info.cat}. Paid to the Cat's payee: 90% to its wallet, 10% burns $JAZZ. Data, not advice.`;
-  const charged = await charge({micro, payTo, description});
+  const charged = await charge({micro, payTo, description, version: info.kind === 'repo' ? info.commit : info.snapshot});
   if (charged instanceof Response) return {response: charged};
   if (!file || !charged?.st) return {status: 503, error: 'The payment could not be checked. Nothing was charged; try again.'};
-  const receipt = crypto.randomUUID(), payer = low(charged.st.payer), at = info.kind === 'repo' ? info.commit : info.snapshot;
-  // The register row: the payer's address (never an IP). A failed write never takes the paid read away.
-  // Handed over again for a payment already taken (paid-again.mjs): one sale, so one row, added only if the first never was.
-  const txOf = charged.st.transaction ?? null;
-  await db.prepare('INSERT INTO njc_datanet_reads(id, net, commit_sha, path, payer, micro, tx, at, score) SELECT ?,?,?,?,?,?,?,?,NULL' + (charged.again ? ' WHERE NOT EXISTS (SELECT 1 FROM njc_datanet_reads WHERE tx=? AND net=?)' : ''))
-    .bind(receipt, info.id, at, path, payer, micro, txOf, now, ...(charged.again ? [txOf, info.id] : [])).run().catch(() => null);
-  return {status: 200, charged, body: {schema: 'njc-datanet-read/v1', net: info.id, cat: info.cat, ...(info.kind === 'feed' ? {feed: info.feed, snapshot: at} : info.kind === 'push' ? {snapshot: at, snapshotAt: info.snapshotAt} : {repo: info.repo, commit: at}),
-    ...file, untrusted: UNTRUSTED_NOTE, receipt: {id: receipt, payer, tx: charged.st.transaction ?? null, paidTo: charged.paidTo ?? payTo, network: charged.network ?? 'robinhood',
-      price: micro / 1e6, holderPrice: !!holder}}};
+  return sold(charged, file, info.kind === 'repo' ? info.commit : info.snapshot);
+
+  // what was bought: the register row and the answer
+  async function sold(charged, file, at, snapshotAt = info.snapshotAt) {
+    const receipt = crypto.randomUUID(), payer = low(charged.st.payer);
+    // The register row: the payer's address (never an IP). A failed write never takes the paid read away.
+    // Handed over again for a payment already taken (paid-again.mjs): one sale, so one row, added only if the first never was.
+    const txOf = charged.st.transaction ?? null;
+    await db.prepare('INSERT INTO njc_datanet_reads(id, net, commit_sha, path, payer, micro, tx, at, score) SELECT ?,?,?,?,?,?,?,?,NULL' + (charged.again ? ' WHERE NOT EXISTS (SELECT 1 FROM njc_datanet_reads WHERE tx=? AND net=?)' : ''))
+      .bind(receipt, info.id, at, path, payer, micro, txOf, now, ...(charged.again ? [txOf, info.id] : [])).run().catch(() => null);
+    return {status: 200, charged, body: {schema: 'njc-datanet-read/v1', net: info.id, cat: info.cat, ...(info.kind === 'feed' ? {feed: info.feed, snapshot: at} : info.kind === 'push' ? {snapshot: at, snapshotAt} : {repo: info.repo, commit: at}),
+      ...file, untrusted: UNTRUSTED_NOTE, receipt: {id: receipt, payer, tx: charged.st.transaction ?? null, paidTo: charged.paidTo ?? payTo, network: charged.network ?? 'robinhood',
+        price: micro / 1e6, holderPrice: !!holder}}};
+  }
 }
 export const readUrl = (origin, id, path) => `${origin}/x402/datanet/${id}?` + new URLSearchParams({path});
 

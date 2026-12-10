@@ -25,26 +25,45 @@ test('tryOf: a Robinhood Chain USDG payment with a 32-byte secret, or nothing', 
   for (const [h, k] of [[header(), ''], [header(), null], [header(), 'x'.repeat(64)], [header(), KEY + 'a'], [null, KEY], ['%%%', KEY], [btoa('null'), KEY], [btoa('[]'), KEY], [header({}, 'base'), KEY], [header({}, 'solana'), KEY], [header({nonce: '0x1'}), KEY], [header({from: 'x'}), KEY], [header({value: '-1'}), KEY], [header({value: '0'}), KEY], ['a'.repeat(9000), KEY]]) assert.equal(tryOf(h, k), null, String(h).slice(0, 30) + ' ' + k);
 });
 test('handed over again: the worker settled it (its answer was lost)', async t => {
-  const {db} = fresh(t), c = await claimFor(db, payload(), header(), PATH); assert.ok(c.ok); await noteTry(db, T, PATH, NOW); assert.equal(await ask(db, {rpc: async () => []}), null, 'not settled yet: no report'); await c.settled(TX);
-  assert.deepEqual(await ask(db), {tx: TX}); assert.deepEqual(await ask(db), {tx: TX}, 'and again');
+  const {db} = fresh(t), c = await claimFor(db, payload(), header(), PATH); assert.ok(c.ok); await noteTry(db, T, PATH, 'v1', NOW); assert.equal(await ask(db, {rpc: async () => []}), null, 'not settled yet: no report'); await c.settled(TX);
+  assert.deepEqual(await ask(db), {tx: TX, version: 'v1'}); assert.deepEqual(await ask(db), {tx: TX, version: 'v1'}, 'and again');
 });
 test('handed over again: the chain took it but the settlement\'s answer never came back', async t => {
-  const {db, raw} = fresh(t), c = await claimFor(db, payload(), header(), PATH); await noteTry(db, T, PATH, NOW); await c.release();
-  assert.equal(await ask(db, {rpc: chain({used: false})}), null, 'not taken: no report'); assert.deepEqual(await ask(db, {rpc: chain()}), {tx: TX});
-  assert.equal(raw.prepare('SELECT tx FROM x402_claims').get().tx, TX, 'spent: it can\'t buy anything else now'); assert.equal((await claimFor(db, payload(), header(), '/other')).ok, false); assert.deepEqual(await ask(db), {tx: TX}, 'from here on without the chain');
+  const {db, raw} = fresh(t), c = await claimFor(db, payload(), header(), PATH); await noteTry(db, T, PATH, 'v1', NOW); await c.release();
+  assert.equal(await ask(db, {rpc: chain({used: false})}), null, 'not taken: no report'); assert.deepEqual(await ask(db, {rpc: chain()}), {tx: TX, version: 'v1'});
+  assert.equal(raw.prepare('SELECT tx FROM x402_claims').get().tx, TX, 'spent: it can\'t buy anything else now'); assert.equal((await claimFor(db, payload(), header(), '/other')).ok, false); assert.deepEqual(await ask(db), {tx: TX, version: 'v1'}, 'from here on without the chain');
 });
 test('never for anyone else: another secret, no secret, another report, a payment noted after it was public, one that paid someone else', async t => {
-  const {db} = fresh(t), c = await claimFor(db, payload(), header(), PATH); await noteTry(db, T, PATH, NOW); await c.settled(TX);
+  const {db} = fresh(t), c = await claimFor(db, payload(), header(), PATH); await noteTry(db, T, PATH, 'v1', NOW); await c.settled(TX);
   assert.equal(await ask(db, {t: tryOf(header(), 'cd'.repeat(32))}), null, 'everything else in a payment can be read off the chain'); assert.equal(await ask(db, {t: null}), null); assert.equal(await ask(db, {path: PATH + 'x'}), null); assert.equal(await ask(db, {now: NOW + 3 * 86_400_000}), null, 'two days');
-  await noteTry(db, tryOf(header(), 'cd'.repeat(32)), PATH, NOW + 1); assert.equal(await ask(db, {t: tryOf(header(), 'cd'.repeat(32))}), null, 'the first secret stands');
-  const b = fresh(t); await noteTry(b.db, T, PATH, NOW);   // noted, never claimed here: only the chain can say
+  await noteTry(db, tryOf(header(), 'cd'.repeat(32)), PATH, 'v9', NOW + 1); assert.deepEqual(await ask(db), {tx: TX, version: 'v1'}, 'nor change what it bought'); assert.equal(await ask(db, {t: tryOf(header(), 'cd'.repeat(32))}), null, 'the first secret stands');
+  const b = fresh(t); await noteTry(b.db, T, PATH, 'v1', NOW);   // noted, never claimed here: only the chain can say
   for (const [o, why] of [[{at: NOW / 1000 - 3600}, 'taken an hour before it was sent here'], [{to: EVIL}, 'paid someone else'], [{value: 49999n}, 'another amount'], [{token: EVIL}, 'a fake USDG'], [{status: '0x0'}, 'it failed'], [{logs: 2}, 'two of them'], [{used: false}, 'never taken']]) assert.equal(await ask(b.db, {rpc: chain(o)}), null, why);
   assert.equal(await ask(b.db, {rpc: async () => { throw Error('down'); }}), null, 'a failed read is never a yes'); assert.equal(await ask(b.db, {payTo: EVIL, rpc: chain()}), null);
-  const d = fresh(t); await claimFor(d.db, payload(), header(), '/x402/other').then(x => x.settled(TX)); await noteTry(d.db, T, PATH, NOW); assert.equal(await ask(d.db, {rpc: chain()}), null, 'it bought something else');
+  const d = fresh(t); await claimFor(d.db, payload(), header(), '/x402/other').then(x => x.settled(TX)); await noteTry(d.db, T, PATH, 'v1', NOW); assert.equal(await ask(d.db, {rpc: chain()}), null, 'it bought something else');
   assert.equal(await paidAgain(null, T, PATH, {payTo: PAYEE, rpc: none}), null); const e = new DatabaseSync(':memory:'); assert.equal(await paidAgain(d1(e), T, PATH, {payTo: PAYEE, rpc: none}), null, 'no table yet');
 });
 test('noting it never stops a payment, and the route asks in the right order', async () => {
-  await noteTry({prepare() { throw Error('d1'); }}, T, PATH); await noteTry(null, T, PATH); await noteTry({}, null, PATH);
-  const w = fs.readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8'), i = w.indexOf('const again = await paidAgain('), j = w.indexOf("() => noteTry(env.QDB, t, path)"); assert.ok(i > 0 && j > i, 'asked before any charge; noted only as the charge\'s work, after the payment is verified');
+  await noteTry({prepare() { throw Error('d1'); }}, T, PATH, 'v1'); await noteTry(null, T, PATH, 'v1'); await noteTry({}, null, PATH, 'v1');
+  const w = fs.readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8'), d = fs.readFileSync(new URL('./datanets.mjs', import.meta.url), 'utf8'); assert.match(w, /paidFor: async \(\{payTo\}\) => \{ const a = await paidAgain\(env\.QDB, retry, at/); assert.match(w, /x402Charge\(req, url, \{micro, payTo, description, robinhoodOnly: true\}, \{\}, \(\) => noteTry\(env\.QDB, retry, at, version\)\)/, 'noted only as the charge\'s work, after the payment is verified'); assert.ok(d.indexOf('await paidFor({payTo})') < d.indexOf('await charge({micro') && d.indexOf('await paidFor({payTo})') > 0, 'asked before any charge');
   assert.match(w, /if \(work\) \{ try \{ result = await work\(claim/, 'the work runs after verify and the claim, before settle');
+});
+
+// review-2's P2 (7:20 PM ET): one payment, one version of an hourly report; never the next one.
+test('the version it bought, again and again while it is kept; never a later one, and never after it is gone', async t => {
+  const {publishNet, parsePublish, publishMessage, pushSnapshot, paidRead, ensureTables, PUSH_SQL} = await import('./datanets.mjs');
+  const {raw, db: plain} = fresh(t), db = {...plain, prepare: sql => { const q = plain.prepare(sql); return {...q, bind: (...a) => ({...q.bind(...a), all: async () => ({results: raw.prepare(sql).all(...a)})}), all: async () => ({results: raw.prepare(sql).all()}), first: async () => raw.prepare(sql).get() ?? null}; }, batch: async l => { for (const x of l) await x.run(); }};
+  await ensureTables(db); await db.prepare(PUSH_SQL).run();
+  raw.prepare("INSERT INTO njc_datanets(id,cat,kind,source,commit_sha,title,about,micro,holder_micro,holders_only,holder,fingerprint,signature,signed_at,pulled,updated) VALUES ('crowd-589',589,'push','upload','v1','Crowd','x',50000,50000,0,'h','f','s',1,0,1)").run();
+  const {createHash} = await import('node:crypto'), put = (v, at) => { const b = Buffer.from(JSON.stringify({report: v})), sha = createHash('sha256').update(b).digest('hex'); raw.prepare('INSERT OR REPLACE INTO njc_datanet_files VALUES (?,?,?,?,?,?)').run('crowd-589', v, 'd.json', b.length, sha, b); raw.prepare("INSERT OR REPLACE INTO njc_datanet_manifests VALUES (?,?,?,'clean',1,NULL,?)").run('crowd-589', v, JSON.stringify([{path: 'd.json', size: b.length, sha256: sha}]), at); raw.prepare("UPDATE njc_datanets SET commit_sha=? WHERE id='crowd-589'").run(v); };
+  put('v1', 100); let paidV = null, charges = 0; const read = (before = null) => paidRead({db, id: 'crowd-589', path: 'd.json', paying: true, holderOf: async () => null, paidFor: async () => before, charge: async x => { charges++; paidV = x.version; return {st: {payer: A, transaction: TX}, network: 'robinhood', paidTo: PAYEE}; }});
+  const first = await read(); assert.equal(first.status, 200, JSON.stringify(first)); assert.equal(JSON.parse(first.body.content).report, paidV); const before = {tx: TX, payer: A, version: paidV}, gaveFirst = first.body.content;
+  for (let h = 2; h <= 30; h++) { put('v' + h, 100 + h); const r = await read(before); assert.equal(r.status, 200); assert.equal(r.body.content, gaveFirst, 'hour ' + h); assert.equal(r.body.receipt.tx, TX); }
+  assert.equal(charges, 1); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM njc_datanet_reads').get().n, 1, 'one sale');
+  raw.prepare('DELETE FROM njc_datanet_manifests WHERE commit_sha=?').run(paidV); const gone = await read(before); assert.equal(gone.status, 410); assert.ok(!gone.body); put('v31', 200); raw.prepare("INSERT OR REPLACE INTO njc_datanet_manifests SELECT net, ?, files, 'blocked', 1, 'x', at FROM njc_datanet_manifests WHERE commit_sha='v31'").run(paidV); assert.equal((await read(before)).status, 410, 'one taken down since is never handed over'); assert.equal(charges, 1, 'and never charged for');
+  assert.equal((await read()).status, 200); assert.equal(charges, 2, 'a new payment buys the new one');
+});
+test('an attempt that didn\'t settle sold nothing: the version is the one last tried with the same secret', async t => {
+  const {db} = fresh(t); await noteTry(db, T, PATH, 'v1', NOW); await noteTry(db, T, PATH, 'v2', NOW + 1); await noteTry(db, T, '/other', 'v3', NOW + 2); await noteTry(db, tryOf(header(), 'cd'.repeat(32)), PATH, 'v4', NOW + 3); await noteTry(db, T, PATH, null, NOW + 4);
+  const c = await claimFor(db, payload(), header(), PATH); await c.settled(TX); assert.deepEqual(await ask(db), {tx: TX, version: 'v2'});
 });
