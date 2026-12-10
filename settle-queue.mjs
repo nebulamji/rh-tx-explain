@@ -19,6 +19,27 @@ export async function queueSettle(db, {source, sourceId, role = null, authorizat
   return {queued: (r?.meta?.changes ?? r?.changes) === 1};
 }
 
+// ---- what the chain says about one payment (head 3: review-2 + shell P3s on fc4caa28) ----
+const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', AUTH_USED = '0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5',
+  TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', LOG_BLOCKS = 20_000;
+const word = a => '0x' + low(a).slice(2).padStart(64, '0');
+/** rpc([[method, params], …]) → results. {unused} when USDG says the authorization was never used; {paid, tx} when it was, by a
+ *  transaction that moved exactly its value from the payer to the payee; else {unknown} (a read gap, or used some other way). */
+export async function paymentOnChain(rpc, a) {
+  try {
+    const [state] = await rpc([['eth_call', [{to: USDG, data: '0xe94a0102' + word(a.from).slice(2) + low(a.nonce).slice(2)}, 'latest']]]);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(String(state))) return {unknown: true};
+    if (BigInt(state) === 0n) return {unused: true};
+    const [head] = await rpc([['eth_blockNumber', []]]), from = '0x' + Math.max(0, Number(BigInt(head)) - LOG_BLOCKS).toString(16);
+    const [logs] = await rpc([['eth_getLogs', [{address: USDG, topics: [AUTH_USED, word(a.from), low(a.nonce)], fromBlock: from, toBlock: head}]]]);
+    const tx = Array.isArray(logs) && logs.length === 1 ? low(logs[0].transactionHash) : null;
+    if (!/^0x[0-9a-f]{64}$/.test(String(tx))) return {unknown: true};
+    const [rc] = await rpc([['eth_getTransactionReceipt', [tx]]]);
+    const paid = rc?.status === '0x1' && (rc.logs || []).some(l => low(l.address) === USDG && l.topics?.[0] === TRANSFER && low(l.topics[1]) === word(a.from) && low(l.topics[2]) === word(a.to) && BigInt(l.data) === BigInt(a.value));
+    return paid ? {paid: true, tx} : {unknown: true};
+  } catch { return {unknown: true}; }
+}
+
 // ---- a paid tool's own payment (head 2): queued, then waited for, bounded (the request answers with the box's transaction) ----
 /** The City's own payees: a paid tool's payment goes to the settler only when it pays one of these (the box checks the same). */
 export const CITY_PAYEES = Object.freeze(new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0x7fe58713770d6fa2999bc7bcd9255e7a4556b09b', '0x338363c90595b8a35539c5f232108cb4090f0d8e']));
