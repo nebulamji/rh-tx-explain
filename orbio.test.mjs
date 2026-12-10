@@ -879,7 +879,7 @@ test('the public status reads the Cat\'s facts and control once each, at the sam
   assert.equal((await orbioStatus('7', f.deps)).connected, false);
 });
 
-test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.dev that names what it allows and never moves tokens', async () => {
+test('every Orbio text a holder signs is a SIWE message from jazz.bot that names what it allows and never moves tokens', async () => {
   const {checksum} = await import('./siwe-text.mjs');
   const {budgetMessage} = await import('./orbio-budget.mjs');
   const {autoplayMessage, autoplayStopMessage, offerMessage, offerStopMessage} = await import('./orbio-sets.mjs');
@@ -894,10 +894,10 @@ test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.d
     offer: offerMessage({cat: '7', holder, fingerprint, name: 'wallet', price: 250_000, at}), offerStop: offerStopMessage({cat: '7', holder, name: 'wallet', at})};
   for (const [kind, m] of Object.entries(texts)) {
     const lines = m.split('\n');
-    assert.equal(lines[0], 'newjazzcity.pages.dev wants you to sign in with your Ethereum account:', kind);
+    assert.equal(lines[0], 'jazz.bot wants you to sign in with your Ethereum account:', kind);
     assert.equal(lines[1], checksum(holder), kind); assert.equal(lines[2], '', kind);
     assert.match(lines[3], /^New Jazz City: .* It never moves tokens\.$/, kind); assert.equal(lines[4], '', kind);
-    assert.deepEqual(lines.slice(5, 8), ['URI: https://newjazzcity.pages.dev', 'Version: 1', 'Chain ID: 4663'], kind);
+    assert.deepEqual(lines.slice(5, 8), ['URI: https://jazz.bot', 'Version: 1', 'Chain ID: 4663'], kind);
     assert.match(lines[8], /^Nonce: [0-9a-f]{16}$/, kind); assert.equal(lines[9], 'Issued At: 2026-11-27T11:56:38Z', kind);
     assert.match(lines[10], /^Expiration Time: 2026-11-27T12:\d\d:38Z$/, kind);
     assert.ok(lines.includes('- urn:njc:cat:7'), kind);

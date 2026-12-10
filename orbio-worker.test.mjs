@@ -71,7 +71,7 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
   assert.equal(s.connected, false); assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00');
   assert.ok(s.tools.includes('chain.read')); assert.match(s.calls.tool, /\/cat\/7\/orbio\/tool/); assert.ok(s.connect.sign);
   const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
-  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^newjazzcity\.pages\.dev wants you to sign in with your Ethereum account:\n/);
+  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^jazz\.bot wants you to sign in with your Ethereum account:\n/);
 });
 
 test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
@@ -127,7 +127,7 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
 test('the brief lists every kind of signature and what each allows, including the EIP-712 grants (security audit F25/F26, 11-27)', async () => {
   const brief = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
   assert.ok(brief.includes('New Jazz City asks you to sign only these, and each one says what it allows:'));
-  assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
+  assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from jazz.bot or newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
   for (const kind of ['AgentGrant', 'CatWalletGuard', 'AgentWalletSet', 'EIP-3009 TransferWithAuthorization']) assert.ok(brief.includes(kind), kind);
   assert.ok(brief.includes('a token contract\'s transfer or approve on it can move that token'), 'the guard grant warns about token targets');
   assert.ok(brief.includes("New Jazz City never gives an agent open permission on a Cat's wallet."));

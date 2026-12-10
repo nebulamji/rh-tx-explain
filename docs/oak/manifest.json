@@ -10,7 +10,7 @@
     "tools": "https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt",
     "source": "https://github.com/nebulamji/rh-tx-explain"
   },
-  "signingRule": "The only thing New Jazz City ever asks anyone to sign for a bounty is a Sign-In with Ethereum message from newjazzcity.pages.dev that says \"This signature cannot move funds.\" Payments are separate, exact and shown in full before a yes. New Jazz City never asks for a key or seed phrase.",
+  "signingRule": "The only thing New Jazz City ever asks anyone to sign for a bounty is a Sign-In with Ethereum message from jazz.bot or newjazzcity.pages.dev that says \"This signature cannot move funds.\" Payments are separate, exact and shown in full before a yes. New Jazz City never asks for a key or seed phrase.",
   "reads": [
     {
       "tool": "njc_self",
