@@ -44,3 +44,11 @@ test('paid: none could be read, or the payment isn\'t good: nothing is charged',
   const n = await buy({header: pay, grades: async () => { throw Error('Too few of those agents could be read just now. Nothing was charged.'); }}); assert.equal(n.status, 503); assert.equal(n.j.paid, false); assert.ok(!n.settled, 'never settled'); const v = await buy({header: pay, valid: false, grades: () => assert.fail('not read')}); assert.equal(v.status, 402); assert.ok(!v.settled); assert.equal((await buy({header: pay, settles: false})).status, 402);
 });
 test('listed once, found by its name, and said where an agent looks before paying', () => { const w = fs.readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8'); assert.equal((w.match(/AGENT_TITLE_TOOL, AGENT_GRADE_TOOL, MARKET_ENTRY_TOOL/g) || []).length, 1); assert.match(w, /agent_grade\(\{id\}\) or \{cat\}/); assert.ok(AGENT_GRADE_TOOL.description.length < 700); assert.ok(!/partner|dollar/i.test(AGENT_GRADE_TOOL.description)); });
+
+// the links handed out say jazz.bot (laptop 12-09 Phase 5 (1)); the read itself stays on newjazzcity.pages.dev
+test('grades point people to jazz.bot', async () => {
+  const W = await import('./agent-grade.mjs'); assert.equal(W.LINKS, 'https://jazz.bot');
+  const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /One agent is free: https:\/\/jazz\.bot\/grade\/26026\.json/); assert.match(src, /0\.05 USDG on Robinhood Chain, or 0\.05 USDC on Base or Solana, for the list/);
+  assert.doesNotMatch(src, /newjazzcity\.pages\.dev\/(grade|docs\/grade)/);
+});
