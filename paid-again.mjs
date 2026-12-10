@@ -14,6 +14,13 @@ export const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', AUTH_USED = '0
 const BACK = 2_000_000, HOLD_MS = 2 * 86_400_000;   // about two and a half days of blocks: past that, or two days after it was first sent, it isn't looked for
 const low = v => String(v ?? '').toLowerCase(), word = a => '0x' + low(a).slice(2).padStart(64, '0'), hashOf = key => bytesToHex(sha256(new TextEncoder().encode('njc-retry:' + key)));
 
+/** The versions of one report the app's buyers were sold in the last two days, newest first: kept past the usual three, so a lost
+ *  answer can still be handed over (shell P3, 7:32 PM ET: a fast one lives about twelve minutes). */
+export async function soldVersions(db, net, now = Date.now()) {
+  if (!/^[a-z0-9-]{3,40}$/.test(String(net ?? ''))) return [];
+  try { return ((await db.prepare('SELECT version, MAX(at) AS last FROM njc_paid_tries WHERE path LIKE ? AND at > ? GROUP BY version ORDER BY last DESC LIMIT 60').bind(`/x402/datanet/${net}?%`, now - HOLD_MS).all()).results ?? []).map(r => r.version); }
+  catch { return []; }   // no table yet: nothing sold this way
+}
 /** The payment and secret a request carries: {id, key, from, nonce, value}, or null (no secret, or not a Robinhood Chain payment). */
 export function tryOf(header, key) {
   if (!/^[0-9a-f]{64}$/.test(String(key ?? '')) || typeof header !== 'string' || header.length > 8192) return null;
