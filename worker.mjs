@@ -114,7 +114,7 @@ import {computeSeat, seatFor, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
 import {holderProof} from './holder-proof.mjs';
-import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, passOf, buyService, listingText} from './cat-services.mjs';
+import {CAT_SERVICES_TOOL, catServices, listServices, serviceInfo, publishService, pullService, pullText, passOf, buyService, listingText} from './cat-services.mjs';
 import {floorTrade, FLOOR_TRADE_TOOL} from './yutori.mjs';
 import {gpuRent, GPU_RENT_TOOL} from './latens-rent.mjs';
 import {partnerStanding, PARTNER_STANDING_TOOL} from './partner-tokens.mjs';
@@ -3637,6 +3637,8 @@ async function routeRequest(req, env, ctx) {
           return new Response(JSON.stringify(r), {status: r.status, headers: {'content-type': 'application/json', 'cache-control': 'private, no-store', 'access-control-allow-origin': '*'}}); }
         if (sm && !sm[2] && req.method === 'GET') { const info = await serviceInfo(env.QDB, sm[1], {origin: url.origin}); if (!info) return json({error: 'No service with that id.'}, 404);
           return json(info.pulled ? info : await serviceInfo(env.QDB, sm[1], {control: await controlOf(info.cat), origin: url.origin})); }
+        if (sm && sm[2] === '/pull' && req.method === 'GET') { const info = await serviceInfo(env.QDB, sm[1]); if (!info) return json({error: 'No service with that id.'}, 404);
+          const r = await pullText(env.QDB, sm[1], {control: await controlOf(info.cat)}); return json(r, r.status); }
         if (sm && sm[2] === '/pull' && req.method === 'POST') { const info = await serviceInfo(env.QDB, sm[1]); if (!info) return json({error: 'No service with that id.'}, 404);
           const b = await req.json().catch(() => ({})); const r = await pullService(env.QDB, sm[1], b, {control: await controlOf(info.cat), signedBy: sig}); return json(r, r.status); }
         return json({error: 'Not found.'}, 404);

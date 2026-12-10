@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -187,4 +187,14 @@ test('the MCP tool lists and sells tasks; it gives no payment link for one', asy
   assert.match((await catServices({action: 'info', service: 'trick-589'}, {db, controlOf, origin})).about, /^\[withheld/);
   const sell = await catServices({action: 'sell', ...task, id: 'logo-589b'}, {db, controlOf, origin});
   assert.match(sell.message, /per order/); assert.equal(sell.signWith, holderA.address.toLowerCase()); assert.equal(sell.asset, '0x5fc5360d0400a0fd4f2af552add042d716f1d168'); assert.match(sell.assetNote, /Fake USDG/);
+});
+
+test('the text to pull (for the app Remove button): the holder now, after the last change; signing it pulls exactly that one', async t => {
+  const {db} = fresh(t), task = {kind: 'task', id: 'logo-589', cat: 589, title: 'A logo', about: 'One logo, two rounds', price: '2'};
+  assert.equal((await publishService(db, await signed(task, holderA, FP1, NOW), {control: {root: holderA.address, fingerprint: FP1}, signedBy: sig, now: NOW})).status, 200);
+  assert.equal((await pullText(db, 'nope-589', {control: {root: holderA.address, fingerprint: FP1}, now: NOW})).status, 404); assert.equal((await pullText(db, 'logo-589', {control: null, now: NOW})).status, 503);
+  const p = await pullText(db, 'logo-589', {control: {root: holderA.address, fingerprint: FP1}, now: NOW}); assert.equal(p.status, 200); assert.equal(p.at, NOW + 1, 'after its last change, even in the same second'); assert.equal(p.signWith, holderA.address.toLowerCase());
+  assert.equal(p.message, pullMessage({id: 'logo-589', cat: 589}, {holder: holderA.address, epoch: FP1, at: NOW + 1}));
+  const r = await pullService(db, 'logo-589', {at: p.at, signature: await holderA.signMessage(p.message)}, {control: {root: holderA.address, fingerprint: FP1}, signedBy: sig, now: NOW + 1}); assert.equal(r.status, 200); assert.equal(r.pulled, true);
+  assert.equal((await pullText(db, 'logo-589', {control: {root: holderA.address, fingerprint: FP1}, now: NOW + 2})).status, 404, 'pulled: nothing more to sign');
 });
