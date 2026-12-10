@@ -204,7 +204,7 @@ test('paid orders: a holder takes them by signing the hold terms; the City accep
   assert.equal(ORDERS_LIVE, false, 'dark in this version'); assert.equal(ORDER_DAYS, 3);
   const p = parseListing({...task, orders: 'on'}).service; assert.equal(p.orders, true); assert.equal(parseListing(task).service.orders, false); assert.equal(parseListing({...task, orders: 'yes'}).status, 400);
   const m = listingMessage(p, {holder: holderA.address, epoch: FP1, at: NOW}); assert.ok(m.split('\n').includes(ORDERS_LINE)); assert.ok(!m.includes('the City records the payment only'));
-  assert.equal(ORDERS_LINE, "Orders: each buyer's USDG is held by the City until I deliver; if I haven't delivered within 3 days, it goes back to the buyer's JAZZ balance.");
+  assert.equal(ORDERS_LINE, "Orders: each buyer's USDG is held by the City until I deliver; if I haven't delivered within 3 days, it goes back to the buyer.");
   assert.ok(listingMessage(parseListing(task).service, {holder: holderA.address, epoch: FP1, at: NOW}).includes('I deliver each paid order myself; the City records the payment only.'), 'without orders: the old words, unchanged');
   // the plain listing's signature never turns orders on, and the other way round
   const plainSigned = await signed(task, holderA, FP1, NOW); assert.equal((await publishService(db, {...plainSigned, orders: 'on'}, {control: ctl, signedBy: sig, now: NOW})).status, 401);
