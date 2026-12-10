@@ -155,3 +155,15 @@ test('the runtime backup brain never answers an ask that names private', async (
   for (const v of [true, 'false', 0, null]) assert.equal((await (await ask({backup: v, messages: [{role: 'user', content: 'hi'}]})).json()).via, 'city-brain', `backup: ${JSON.stringify(v)}`);
   assert.equal(ran, 5);
 });
+
+// KB 12-09, nothing built with Llama: the backup brain and the guard run on DeepSeek V4.1 Flash, which answers only in the
+// OpenAI shape (choices[0].message.content). The backup answer is read from it, and the model is never a Llama.
+test('the runtime backup brain runs on DeepSeek and reads its answer from the OpenAI shape', async () => {
+  const seen = []; const ai = {run: async (model, input) => { seen.push([model, input.chat_template_kwargs?.thinking]); return {choices: [{message: {content: ' backup from choices '}}], usage: {prompt_tokens: 9, completion_tokens: 3}}; }};
+  const r = await worker.fetch(new Request(origin + '/cat/9/orbio/ask', {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer runtime-secret'},
+    body: JSON.stringify({messages: [{role: 'user', content: 'hi'}]})}), {...env, AI: ai}, {});
+  const j = await r.json(); assert.equal(r.status, 200); assert.equal(j.via, 'city-brain'); assert.equal(j.answer, 'backup from choices');
+  assert.deepEqual(seen, [['@cf/deepseek-ai/deepseek-v4.1-flash-1017', false]]); assert.doesNotMatch(j.model, /llama/i);
+  const {modelText} = await import('./worker.mjs');
+  assert.equal(modelText({response: 'a'}), 'a'); assert.equal(modelText({choices: [{message: {content: 'b'}}]}), 'b'); assert.deepEqual(modelText({response: {reply: 'c'}}), {reply: 'c'}); assert.equal(modelText(null), null);
+});
