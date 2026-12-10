@@ -917,6 +917,14 @@ async function boundLeg(cat, chain) {
   return row.account;
 }
 async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
+// The Compute Desk's GPU route (compute-gpu.mjs): GPU_ROUTE "on" opens plan and claim; GPU_ROUTE_ONLY (one address) keeps it to that
+// payer alone, and then nothing is shown as bookable (laptop 12-10: the house wallet's one booking before everyone). A malformed
+// GPU_ROUTE_ONLY closes the route.
+const gpuRoute = env => {
+  const only = String(env?.GPU_ROUTE_ONLY || '').trim(), on = env?.GPU_ROUTE === 'on';
+  if (!only) return {open: on, only: null, listed: on};
+  return /^0x[0-9a-fA-F]{40}$/.test(only) ? {open: on, only: only.toLowerCase(), listed: false} : {open: false, only: null, listed: false};
+};
 // A Cat's live payee on Robinhood Chain, from its legs (the Compute Desk pays a seat's markup there): null when unread.
 async function rhPayee(n, env) {
   const v = await legsOf(n, env), legs = Array.isArray(v) ? v : Array.isArray(v?.legs) ? v.legs : [];
@@ -3555,7 +3563,7 @@ async function routeRequest(req, env, ctx) {
     // The compute index (KB 12-04): one price per unit of compute, labelled LIST until the exchange has fills. Cached 5 minutes.
     if (url.pathname === '/compute/index' && req.method === 'GET') {
       const hit = await caches.default.match(req).catch(() => null); if (hit) return hit;
-      try { const r = json(await computeIndex({db: env.QDB, gpuOpen: env.GPU_ROUTE === 'on'})); r.headers.set('cache-control', 'public, max-age=300'); ctx.waitUntil(caches.default.put(req, r.clone()).catch(() => {})); return r; }
+      try { const r = json(await computeIndex({db: env.QDB, gpuOpen: gpuRoute(env).listed})); r.headers.set('cache-control', 'public, max-age=300'); ctx.waitUntil(caches.default.put(req, r.clone()).catch(() => {})); return r; }
       catch (e) { const r = json({error: 'Could not read the index right now.'}, 503); r.headers.set('cache-control', 'no-store'); return r; }
     }
     if (url.pathname === '/compute/fills' && req.method === 'GET') {
@@ -4801,7 +4809,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_QUOTE_TOOL.name) {
       // The compute exchange (KB 12-04): one result, every venue's price, and the exchange fee. Reads only.
       let r;
-      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0]), akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0]), akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: gpuRoute(env).listed}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_QUOTE_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -4809,7 +4817,7 @@ async function routeRequest(req, env, ctx) {
       // Book what compute_quote found (v1: GPU hours on Latens): the City checks the venue payment and the exchange fee on
       // chain, then asks the venue for access, and records the fill. It never holds a key or the money.
       let r;
-      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on', catPayee: n => rhPayee(n, env), caller: req.headers.get('cf-connecting-ip')}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: gpuRoute(env).open, gpuOnly: gpuRoute(env).only, catPayee: n => rhPayee(n, env), caller: req.headers.get('cf-connecting-ip')}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_JOB_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -4851,7 +4859,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_INDEX_TOOL.name) {
       let r;
-      try { r = await computeIndex({db: env.QDB, gpuOpen: env.GPU_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeIndex({db: env.QDB, gpuOpen: gpuRoute(env).listed}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_INDEX_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -5299,4 +5307,4 @@ export default {
     if (env.QDB && env.DATANETS === 'on') ctx.waitUntil(mirrorPending(env.QDB).then(r => { if (r.length) console.log('Data Nets mirror', JSON.stringify(r)); }).catch(e => console.warn('Data Nets mirror failed', e.message)));
   },
 };
-export {PAID_RUN, catWallet};
+export {PAID_RUN, catWallet, gpuRoute};

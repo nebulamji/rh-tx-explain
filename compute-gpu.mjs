@@ -94,8 +94,10 @@ const typedOf = auth => ({domain: DOMAIN, types: TYPES, primaryType: 'TransferWi
 async function tables(db) { for (const q of [BOOKINGS_SQL, FILLS_SQL, 'CREATE TABLE IF NOT EXISTS mcp_salt (day TEXT PRIMARY KEY, salt TEXT NOT NULL)']) await db.prepare(q).run(); } // mcp_salt: migrations/0008
 
 // ---- 1. plan -----------------------------------------------------------------------------------------------------------------
-export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, catPayee = null, caller = null}) {
-  if (!open) throw fail('GPU bookings open soon; quotes are live meanwhile (compute_quote kind gpu_hours).', 503);
+// only: while the route is open to one wallet (GPU_ROUTE_ONLY, laptop 12-10: the house wallet's one test booking before everyone),
+// every other payer is refused exactly as if the route were closed.
+export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, only = null, catPayee = null, caller = null}) {
+  if (!open || (only && low(a.payer) !== low(only))) throw fail('GPU bookings open soon; quotes are live meanwhile (compute_quote kind gpu_hours).', 503);
   if (!db || !rpc) throw fail('the City could not take a booking right now; try again', 503);
   if (!ADDR.test(String(city || ''))) throw fail('GPU bookings are not set up yet', 503);
   // A new GPU (offerId gpu:…, with the SSH key), or more minutes for one already running (instance, from the wallet that rented it).

@@ -36,8 +36,11 @@ crons = ["*/10 * * * *", "52 * * * *"]   # the second is WARM_CRON in worker.mjs
 [vars]
 NJC_AGENT_ID = "26221"
 CITY_WALLET = "0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906"
-# Compute Desk GPUs by the minute (compute-gpu.mjs, demand 12-10): plan and claim refuse until this is "on" (fixes flips it on laptop's order).
-GPU_ROUTE = "off"
+# Compute Desk GPUs by the minute (compute-gpu.mjs, demand 12-10): plan and claim refuse unless this is "on". While GPU_ROUTE_ONLY
+# names one wallet, only that payer can book and nothing is shown as bookable (laptop 12-10 3:19 PM ET: the house wallet's one
+# real booking, read back on chain, before everyone). Removing GPU_ROUTE_ONLY opens it to all; GPU_ROUTE "off" closes it again.
+GPU_ROUTE = "on"
+GPU_ROUTE_ONLY = "0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB"
 # Official $JAZZ on Robinhood Chain (public CA). Kept here so a deploy from main never drops buy_jazz or the holder perk.
 JAZZ_TOKEN = "0x1f243c6638a6becd787f326b240227687a3835bc"
 # The $JAZZ flywheel (stakekit PR #9/#10, deployed 2026-11-26): the fee splitter and the liquidity lock, read by /jazz/flywheel.

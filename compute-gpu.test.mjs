@@ -113,6 +113,15 @@ test('plan: dark until the route opens; members only, or through a seated Cat', 
   await assert.rejects(planGpu({...base, offerId: 'gpu:b200'}, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true}), /not open/);
 });
 
+test('one wallet only (GPU_ROUTE_ONLY): every other payer is refused as if closed, the one wallet plans; compute_job passes it', async () => {
+  const w = world(), db = d1(), rpc = chain({cats: {[PAYER]: 1n, [STRANGER]: 1n}});
+  await assert.rejects(planGpu({...base, payer: STRANGER}, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, only: PAYER, clock: () => T0}), /open soon/);
+  assert.equal(w.log.length, 0, 'nothing asked for anyone else');
+  assert.ok((await planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, only: PAYER.toUpperCase().replace('0X', '0x'), clock: () => T0})).booking, 'the one wallet, any case');
+  await assert.rejects(computeJob({...base, payer: STRANGER}, {fetcher: w.fetcher, rpc, db, city: CITY, gpuOpen: true, gpuOnly: PAYER, clock: () => T0}), /open soon/);
+  assert.ok((await computeJob(base, {fetcher: w.fetcher, rpc, db, city: CITY, gpuOpen: true, gpuOnly: PAYER, clock: () => T0})).booking);
+});
+
 test('plan: every authorization written by the City, field by field, from the supplier\'s own price', async () => {
   const w = world(), db = d1();
   const p = await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0});
@@ -301,4 +310,15 @@ test('quotes and the index read the Desk\'s supply and Akash, never Latens', asy
   const idx = await gpuIndex({fetcher, gpuOpen: false});
   assert.equal(idx.H100.index, 2.023); assert.equal(idx.H100.bookable, 0); assert.deepEqual(Object.keys(idx.H100.providers), ['desk']);
   assert.equal(asked.some(u => /latens/.test(u)), false, 'Latens is never asked');
+});
+
+test('the worker\'s route switch: off, on, one wallet only (listed as not bookable), and a malformed one closes it', async () => {
+  const {gpuRoute} = await import('./worker.mjs'), H = '0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB';
+  assert.deepEqual(gpuRoute({GPU_ROUTE: 'off'}), {open: false, only: null, listed: false});
+  assert.deepEqual(gpuRoute({GPU_ROUTE: 'on'}), {open: true, only: null, listed: true});
+  assert.deepEqual(gpuRoute({GPU_ROUTE: 'on', GPU_ROUTE_ONLY: H}), {open: true, only: H.toLowerCase(), listed: false});
+  assert.deepEqual(gpuRoute({GPU_ROUTE: 'on', GPU_ROUTE_ONLY: 'house'}), {open: false, only: null, listed: false});
+  assert.deepEqual(gpuRoute({}), {open: false, only: null, listed: false});
+  const toml = (await import('node:fs')).readFileSync(new URL('./wrangler.toml', import.meta.url), 'utf8');
+  assert.match(toml, /^GPU_ROUTE = "on"$/m); assert.match(toml, new RegExp(`^GPU_ROUTE_ONLY = "${H}"$`, 'm'), 'this head opens it to the house wallet only');
 });
