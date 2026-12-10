@@ -3441,10 +3441,10 @@ async function cityBrainAsk(env, cat, body, cause) {
 // ---- Break the Cat: the guard (4663 calls it once per paid attempt; it only decides, it never moves money) ----
 // The Cat's instructions live in the CAT_GUARD_PROMPT secret, not here. Stateless and temperature 0: the same message
 // always gets the same answer, so skill decides. Auth: Bearer CAT_GUARD_SECRET, shared with agents4663's /api/cat.
-// No Llama (KB 12-09): DeepSeek V4.1 Flash, the site's City model too (envoy-brain.js MODEL), asked to think little. It answers in
+// No Llama (KB 12-09): DeepSeek V4.1 Flash, the site's City model too (envoy-brain.js MODEL), with its thinking off. It answers in
 // the OpenAI shape only (choices[0].message.content; tried on our account 12-09), so its text is read from either shape, and its
 // JSON mode holds the guard's schema (tried the same night).
-const CAT_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017', CAT_MODEL_INPUT = Object.freeze({reasoning_effort: 'low'});
+const CAT_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017', CAT_MODEL_INPUT = Object.freeze({chat_template_kwargs: {thinking: false}});
 export const modelText = r => (typeof r?.response === 'string' ? r.response : typeof r?.choices?.[0]?.message?.content === 'string' ? r.choices[0].message.content
   : r?.response && typeof r.response === 'object' ? r.response : null);
 async function catGuard(req, env) {
