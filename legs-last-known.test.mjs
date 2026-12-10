@@ -56,13 +56,23 @@ test('only a complete live read is kept; a fast live read answers live', async (
 });
 
 test('the D1 store: one row a scope key, never overwritten by an older read, round-trips the value', async () => {
-  const db = d1(), s = lastKnownStore(db);
+  // times inside the 3 days: a put prunes rows older than that on 2% of writes (fixes' run 12-10 4:5x AM: rows stamped at epoch
+  // 1000-3000 ms were old, and a prune now and then took the row this test reads)
+  const T = Date.now(), db = d1(), s = lastKnownStore(db);
   assert.equal(lastKnownStore(null), null); assert.equal(LEGS_LAST_KNOWN_MS, 3 * 86_400_000);
   assert.equal(await s.get('cat-legs/2/x'), null);
-  await s.put('cat-legs/2/x', {value: {cat: 2, legs: [{network: 'base', payee: '0xabc'}]}, at: 2000});
-  await s.put('cat-legs/2/x', {value: {cat: 2, legs: []}, at: 1000});
-  assert.deepEqual(await s.get('cat-legs/2/x'), {value: {cat: 2, legs: [{network: 'base', payee: '0xabc'}]}, at: 2000});
-  await s.put('cat-legs/2/x', {value: {cat: 2, legs: ['newer']}, at: 3000});
+  await s.put('cat-legs/2/x', {value: {cat: 2, legs: [{network: 'base', payee: '0xabc'}]}, at: T - 2000});
+  await s.put('cat-legs/2/x', {value: {cat: 2, legs: []}, at: T - 3000});
+  assert.deepEqual(await s.get('cat-legs/2/x'), {value: {cat: 2, legs: [{network: 'base', payee: '0xabc'}]}, at: T - 2000});
+  await s.put('cat-legs/2/x', {value: {cat: 2, legs: ['newer']}, at: T - 1000});
   assert.deepEqual((await s.get('cat-legs/2/x')).value.legs, ['newer']);
   assert.equal(await s.get('cat-legs/2/another-owner'), null, 'a sale is a new scope key: no copy');
+  // the prune: a row past the 3 days goes, a recent one stays (random pinned so the test decides when it runs)
+  const r = Math.random; Math.random = () => 0;
+  try {
+    await s.put('cat-legs/9/old', {value: {cat: 9, legs: []}, at: T - LEGS_LAST_KNOWN_MS - 60_000});
+    await s.put('cat-legs/2/y', {value: {cat: 2, legs: []}, at: T});
+  } finally { Math.random = r; }
+  assert.equal(await s.get('cat-legs/9/old'), null, 'older than 3 days: pruned');
+  assert.deepEqual((await s.get('cat-legs/2/x')).value.legs, ['newer'], 'inside the 3 days: kept');
 });
