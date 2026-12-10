@@ -140,6 +140,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
+import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
 import {NOMAD_BOARD, observeOutside, outsideKey, outsideOn} from './outside-work.mjs';
@@ -3593,7 +3594,12 @@ async function routeRequest(req, env, ctx) {
         try {
           r = await paidRead({db: env.QDB, id: dm[1], path: url.searchParams.get('path'), paying,
             holderOf: () => verifyHolder(req.headers.get('x-jazz-holder'), env),
-            charge: async ({micro, payTo, description}) => { try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}); }
+            charge: async ({micro, payTo, description}) => {
+              // the app's own retry of a payment already taken: its report again, free (paid-again.mjs)
+              const t = tryOf(req.headers.get('x-payment'), req.headers.get('x-retry-key')), path = url.pathname + url.search;
+              const again = await paidAgain(env.QDB, t, path, {payTo, rpc: calls => rpcBatch(calls, OFFICIAL)});
+              if (again) return {st: {success: true, payer: t.from, transaction: again.tx}, network: 'robinhood', paidTo: payTo, again: true};
+              try { return await x402Charge(req, url, {micro, payTo, description, robinhoodOnly: true}, {}, () => noteTry(env.QDB, t, path)); }
               catch { return json({error: 'The payment could not be checked. Nothing was charged; try again.'}, 503); } }});
         } catch { return json({error: 'Data Nets could not answer right now. Nothing was charged; try again.'}, 503); }
         if (r.response) return r.response;

@@ -274,8 +274,10 @@ export async function paidRead({db, id, path, paying, holderOf, charge, now = Ma
   if (!file || !charged?.st) return {status: 503, error: 'The payment could not be checked. Nothing was charged; try again.'};
   const receipt = crypto.randomUUID(), payer = low(charged.st.payer), at = info.kind === 'repo' ? info.commit : info.snapshot;
   // The register row: the payer's address (never an IP). A failed write never takes the paid read away.
-  await db.prepare('INSERT INTO njc_datanet_reads(id, net, commit_sha, path, payer, micro, tx, at, score) VALUES (?,?,?,?,?,?,?,?,NULL)')
-    .bind(receipt, info.id, at, path, payer, micro, charged.st.transaction ?? null, now).run().catch(() => null);
+  // Handed over again for a payment already taken (paid-again.mjs): one sale, so one row, added only if the first never was.
+  const txOf = charged.st.transaction ?? null;
+  await db.prepare('INSERT INTO njc_datanet_reads(id, net, commit_sha, path, payer, micro, tx, at, score) SELECT ?,?,?,?,?,?,?,?,NULL' + (charged.again ? ' WHERE NOT EXISTS (SELECT 1 FROM njc_datanet_reads WHERE tx=? AND net=?)' : ''))
+    .bind(receipt, info.id, at, path, payer, micro, txOf, now, ...(charged.again ? [txOf, info.id] : [])).run().catch(() => null);
   return {status: 200, charged, body: {schema: 'njc-datanet-read/v1', net: info.id, cat: info.cat, ...(info.kind === 'feed' ? {feed: info.feed, snapshot: at} : info.kind === 'push' ? {snapshot: at, snapshotAt: info.snapshotAt} : {repo: info.repo, commit: at}),
     ...file, untrusted: UNTRUSTED_NOTE, receipt: {id: receipt, payer, tx: charged.st.transaction ?? null, paidTo: charged.paidTo ?? payTo, network: charged.network ?? 'robinhood',
       price: micro / 1e6, holderPrice: !!holder}}};
