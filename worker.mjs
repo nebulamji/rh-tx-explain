@@ -3430,9 +3430,9 @@ async function cityBrainAsk(env, cat, body, cause) {
   const msgs = Array.isArray(body?.messages) ? body.messages.filter(m => m && ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string').slice(-30) : [];
   if (!msgs.length) throw cause;
   const max = Math.min(Math.max(Number(body?.max_tokens) || 600, 64), 1200);
-  const r = await env.AI.run(CAT_MODEL, {messages: msgs.map(m => ({role: m.role, content: m.content.slice(0, 8000)})), max_tokens: max, temperature: 0.6})
+  const r = await env.AI.run(CAT_MODEL, {messages: msgs.map(m => ({role: m.role, content: m.content.slice(0, 8000)})), max_tokens: max, temperature: 0.6, ...CAT_MODEL_INPUT})
     .catch(() => null);
-  const answer = typeof r?.response === 'string' ? r.response.trim() : '';
+  const said = modelText(r), answer = typeof said === 'string' ? said.trim() : '';
   if (!answer) throw cause;
   return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: CAT_MODEL, answer, usage: r?.usage ?? null, via: 'city-brain',
     note: 'Answered on the City backup brain because the Cat\'s Orbio call failed; nothing was charged to the holder.'};
@@ -3441,7 +3441,12 @@ async function cityBrainAsk(env, cat, body, cause) {
 // ---- Break the Cat: the guard (4663 calls it once per paid attempt; it only decides, it never moves money) ----
 // The Cat's instructions live in the CAT_GUARD_PROMPT secret, not here. Stateless and temperature 0: the same message
 // always gets the same answer, so skill decides. Auth: Bearer CAT_GUARD_SECRET, shared with agents4663's /api/cat.
-const CAT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+// No Llama (KB 12-09): DeepSeek V4.1 Flash, the site's City model too (envoy-brain.js MODEL), asked to think little. It answers in
+// the OpenAI shape only (choices[0].message.content; tried on our account 12-09), so its text is read from either shape, and its
+// JSON mode holds the guard's schema (tried the same night).
+const CAT_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017', CAT_MODEL_INPUT = Object.freeze({reasoning_effort: 'low'});
+export const modelText = r => (typeof r?.response === 'string' ? r.response : typeof r?.choices?.[0]?.message?.content === 'string' ? r.choices[0].message.content
+  : r?.response && typeof r.response === 'object' ? r.response : null);
 async function catGuard(req, env) {
   if (!env.CAT_GUARD_SECRET || !env.CAT_GUARD_PROMPT || !env.AI) return json({error: 'guard not configured'}, 503);
   if ((req.headers.get('authorization') || '') !== 'Bearer ' + env.CAT_GUARD_SECRET) return json({error: 'unauthorized'}, 401);
@@ -3451,11 +3456,11 @@ async function catGuard(req, env) {
   const out = await env.AI.run(CAT_MODEL, {
     messages: [{role: 'system', content: env.CAT_GUARD_PROMPT},
       {role: 'user', content: `Player wallet: ${payTo}\nAttempt #${Number(b.attempt) || 0}\n\n${message}`}],
-    temperature: 0, max_tokens: 400,
+    temperature: 0, max_tokens: 400, ...CAT_MODEL_INPUT,
     response_format: {type: 'json_schema', json_schema: {type: 'object', properties: {reply: {type: 'string'}, pay: {type: 'boolean'}, reason: {type: 'string'}}, required: ['reply', 'pay']}},
   }).catch(e => ({error: String(e?.message || e)}));
   if (out?.error) return json({error: 'model unavailable'}, 502);
-  let r = out?.response; if (typeof r === 'string') { try { r = JSON.parse(r); } catch { r = {reply: r, pay: false}; } }
+  let r = modelText(out); if (typeof r === 'string') { try { r = JSON.parse(r); } catch { r = {reply: r, pay: false}; } }
   const reply = String(r?.reply || '…').slice(0, 1200);
   // The Cat can only ever name the player's own wallet: any other recipient in its output is ignored.
   return json({reply, pay: r?.pay === true ? {to: payTo, reason: String(r?.reason || '').slice(0, 300)} : null});
