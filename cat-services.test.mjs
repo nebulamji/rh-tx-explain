@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText, ORDERS_LINE, ORDER_DAYS, ORDERS_LIVE} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText, ORDERS_LINE, ORDER_DAYS, ORDERS_LIVE, ORDER_MAX} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -202,6 +202,8 @@ test('the text to pull (for the app Remove button): the holder now, after the la
 test('paid orders: a holder takes them by signing the hold terms; the City accepts none until ORDERS_LIVE; a sale ends them', async t => {
   const {db} = fresh(t), task = {kind: 'task', id: 'logo-589', cat: 589, title: 'A logo', about: 'One logo, two rounds', price: '2'}, ctl = {root: holderA.address, fingerprint: FP1};
   assert.equal(ORDERS_LIVE, false, 'dark in this version'); assert.equal(ORDER_DAYS, 3);
+  // the cap (laptop 11:35 PM ET): orders up to 25 USDG each; above it, listed without orders only
+  assert.equal(ORDER_MAX, 25_000_000); assert.equal(parseListing({...task, price: '25', orders: 'on'}).service.orders, true); assert.equal(parseListing({...task, price: '25.01', orders: 'on'}).status, 400); assert.equal(parseListing({...task, price: '25.01'}).service.orders, false);
   const p = parseListing({...task, orders: 'on'}).service; assert.equal(p.orders, true); assert.equal(parseListing(task).service.orders, false); assert.equal(parseListing({...task, orders: 'yes'}).status, 400);
   const m = listingMessage(p, {holder: holderA.address, epoch: FP1, at: NOW}); assert.ok(m.split('\n').includes(ORDERS_LINE)); assert.ok(!m.includes('the City records the payment only'));
   assert.equal(ORDERS_LINE, "Orders: each buyer's USDG is held by the City until I deliver; if I haven't delivered within 3 days, it goes back to the buyer.");

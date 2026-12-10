@@ -34,7 +34,8 @@ const TASK_FP = 'task:';
 // and sells nothing). Taking orders is the holder's word; the City accepts them only once ORDERS_LIVE is set (the order book and the
 // balance's hold ship with it), so until then the listing says so and nothing can be bought.
 const ORDERS_FP = 'orders:';
-export const ORDER_DAYS = 3, ORDERS_LIVE = false;
+// ORDER_MAX: the most one held order can be, for now (laptop 12-10 11:35 PM ET: 25 USDG per order); a task above it can still be listed, without orders
+export const ORDER_DAYS = 3, ORDERS_LIVE = false, ORDER_MAX = 25_000_000;
 // "back to the buyer": as they paid (a JAZZ balance order to that balance; an x402 order as USDG to the paying wallet). No listing
 // had signed the earlier words when this changed (0 of 6, 12-10 11:3x PM ET).
 export const ORDERS_LINE = `Orders: each buyer's USDG is held by the City until I deliver; if I haven't delivered within ${ORDER_DAYS} days, it goes back to the buyer.`;
@@ -74,6 +75,7 @@ export function parseListing(q = {}) {
     const micro = parseUsd(q.price);
     if (!micro) return {status: 400, error: 'price is 0.01 to 1,000 USDG per order.'};
     if (q.orders != null && q.orders !== '' && q.orders !== 'on' && q.orders !== 'off') return {status: 400, error: 'orders is on (take paid orders, held until you deliver) or off.'};
+    if (q.orders === 'on' && micro > ORDER_MAX) return {status: 400, error: `Paid orders are up to ${ORDER_MAX / 1e6} USDG each for now. Lower the price, or list it without orders.`};
     return {service: {id, cat, kind, title, about, invite: '', micro, periodDays: 0, trialDays: 0, orders: q.orders === 'on'}};
   }
   const invite = parseInvite(q.invite);
