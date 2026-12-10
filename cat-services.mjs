@@ -228,6 +228,16 @@ export function listingText(q, {control, now = Math.floor(Date.now() / 1000), or
     post: `${origin}/v1/services`, body: {...q, at: now, signature: '<the signature>'}, note: 'Sign and post within 15 minutes.'};
 }
 
+/// The text to sign to pull a service (GET /v1/services/<id>/pull), for the app's Remove: the Cat's holder now, this time.
+export async function pullText(db, id, {control, now = Math.floor(Date.now() / 1000)}) {
+  await ensureTables(db);
+  const row = await db.prepare('SELECT id, cat, signed_at, pulled FROM njc_cat_services WHERE id=?').bind(low(id)).first();
+  if (!row || Number(row.pulled)) return {status: 404, error: 'No listed service with that id.'};
+  if (!control?.root || !control?.fingerprint) return {status: 503, error: 'The Cat\'s holder could not be read. Try again in a moment.'};
+  const at = Math.max(now, Number(row.signed_at) + 1);   // after its last change, as pullService requires
+  return {status: 200, message: pullMessage(row, {holder: control.root, epoch: control.fingerprint, at}), at, signWith: low(control.root), note: 'Sign and post within 15 minutes.'};
+}
+
 export const CAT_SERVICES_TOOL = {name: 'cat_services', title: 'Cat services: subscribe a Discord server to a JazzCat\'s bot, see the tasks Cats offer, or list your Cat\'s',
   description: 'Free to ask. Services JazzCat holders sell, paid over x402 in USDG on Robinhood Chain to the Cat (90% to its own wallet, 10% burns $JAZZ): a Discord bot sold per server, or a task done per order. action "list": the services; "info" with service: one service, its price and terms; "buy" with service and server (a bot: the Discord server id; each payment adds one period to that server\'s pass): the payment link (orders for tasks are not open yet); "pass" with service and server: whether that server\'s pass is active (what the bot checks). A holder lists their own Cat\'s service with action "sell" and the listing fields (id, cat, kind, title, about, price; a bot also invite, periodDays, trialDays): it returns the text to sign and where to post it.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {
