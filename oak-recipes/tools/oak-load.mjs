@@ -16,9 +16,9 @@ const TX = {
   'call-rounds-commit': [{root: H, tokenIds: ['1'], horizon: '3600', mode: '0'}, A.rounds],
   'call-rounds-reveal': [{roundId: '1', tokenIds: ['1'], controls: [H], calls: [CALL]}, A.rounds],
   'call-rounds-settle': [{roundId: '1', tokenIds: ['1'], controls: [H], calls: [CALL]}, A.rounds], 'call-rounds-unseat': [{tokenId: '1', agent: ME}, A.rounds]};
-const READ = {'fee-flow-price': {}, 'fee-flow-epoch': {}, 'cat-payee-of': {cat: '1'}, 'cat-wallet-of': {cat: '1'}, 'call-rounds-round-of': {roundId: '1'}, 'call-rounds-stats-of': {tokenId: '1', mode: '0'}};
+const READ = {'fee-flow-price': {}, 'fee-flow-epoch': {}, 'cat-payee-of': {cat: '1'}, 'cat-wallet-of': {cat: '1'}, 'call-rounds-round-of': {roundId: '1'}, 'call-rounds-stats-of': {tokenId: '1', mode: '0'}, 'agent-control-of': {agentId: '26026'}};
 const added = await addRecipes(tgz, {directory: store}), listed = await listRecipes({directory: store});
-assert.equal(added.length, 13); assert.deepEqual(listed.map(r => r.name).sort(), [...Object.keys(TX), ...Object.keys(READ)].sort());
+assert.equal(added.length, 14); assert.deepEqual(listed.map(r => r.name).sort(), [...Object.keys(TX), ...Object.keys(READ)].sort());
 assert.ok(listed.every(r => r.project === 'new-jazz-city'));
 for (const r of listed) {
   if (r.kind === 'read') { const v = await buildRead(r, READ[r.name]); console.log(`read ${r.name}: ${JSON.stringify(v).slice(0, 110)}`); continue; }
@@ -31,4 +31,4 @@ for (const r of listed) {
   console.log(`tx ${r.name}: ${txs.length} transaction${txs.length > 1 ? 's' : ''} to ${to}`);
 }
 await assert.rejects(addRecipes(tgz, {directory: store}), /already exists/); await removeRecipes('new-jazz-city', {directory: store}); assert.equal((await listRecipes({directory: store})).length, 0);
-console.log(`oak-load: 13 recipes through @oakagentkit/addon ${JSON.parse(readFileSync(OAK + '/package.json', 'utf8')).version}`);
+console.log(`oak-load: 14 recipes through @oakagentkit/addon ${JSON.parse(readFileSync(OAK + '/package.json', 'utf8')).version}`);

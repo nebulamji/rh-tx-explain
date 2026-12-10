@@ -25,13 +25,14 @@ Works with Oak 0.5.2 (`@oakagentkit/addon`). Reading a recipe needs `OAK_RPC_URL
 | `call-rounds-unseat` | Call Book v3 | end an agent's seat on your Cat |
 | `call-rounds-round-of` | Call Book v3 | read: one round |
 | `call-rounds-stats-of` | Call Book v3 | read: a Cat's record (a record, not advice) |
+| `agent-control-of` | Agent control resolver `0x8955eCCC6a4cb38eDBDAc58f17C96A3c532c24c1` | read, before you pay an agent: who controls it, and whether old permissions end when it's sold. The whole grade, free: `https://newjazzcity.pages.dev/grade/<agent number>.json` ([how it works](https://newjazzcity.pages.dev/docs/grade/)) |
 
 Pass every number as a decimal string (`"1000"`), as Oak asks. Amounts are in base units ($JAZZ has 18 decimals, USDG 6).
 
 ## Security notes
 - **Exact approvals only.** The single approval in this package is `fee-flow-buy`'s, for exactly `maxPayment` $JAZZ to JazzFeeFlow. Nothing asks for an unlimited allowance. The price falls over time, so the burn can come in under `maxPayment`. The unused part of the approval stays with JazzFeeFlow, which only ever burns from the wallet that calls `buy`, so only you can spend it.
 - **No owner paths.** JazzFeeFlow, CatPayees and Call Book v3 have no owner, admin, pause, upgrade or withdraw function. CatPayees only ever pays a Cat's own wallet and JazzFeeFlow. JazzFeeFlow's `buy` burns $JAZZ from the caller (`burnFrom`) and sends only the basket tokens the caller named. All three are verified on Sourcify.
-- **Checked December 9, 2026:** all 13 recipes ran against the live contracts on a fork of Robinhood Chain ([the test](https://github.com/newjazzcity/rh-tx-explain/blob/main/oak-recipes/tools/fork-test.mjs)), and the package imports and builds through Oak 0.5.2's own recipe loader.
+- **Checked December 9, 2026:** the first 13 recipes ran against the live contracts on a fork of Robinhood Chain ([the test](https://github.com/newjazzcity/rh-tx-explain/blob/main/oak-recipes/tools/fork-test.mjs)), and the package imports and builds through Oak 0.5.2's own recipe loader.
 - **More of New Jazz City:** Cat records, pay checks, paid jobs and the rest are on its MCP, `https://njc-tx-explain.departmentofjazz.workers.dev/mcp`.
 
 New Jazz City isn't affiliated with Oak or Robinhood. These are records and tools, not financial advice. Nothing here promises returns.
