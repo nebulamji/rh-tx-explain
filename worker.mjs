@@ -27,7 +27,7 @@ import {incompleteRead, incompleteText, missingParts} from './paid-complete.mjs'
 import {a2aAnswer, A2A_METHODS} from './a2a.mjs';
 import {jazzBuyPlan,JAZZ as OFFICIAL_JAZZ, jazzBuyGraduated, parseUSDG as parseJazzUsdg, parseETH as parseJazzEth} from './jazz-buy.mjs';
 import {jazzBuyV4} from './jazz-v4.mjs';
-import {tradeRefusal, checkQhooksPlan, isSolana, chainIdOf} from './trade-guard.mjs';
+import {tradeRefusal, checkQhooksPlan, exactApproval, isSolana, chainIdOf} from './trade-guard.mjs';
 import {goplusGate, rugcheckGate, goplusRefusalText} from './goplus-gate.mjs';
 import {goplusRoute, goplusKv} from './goplus-cache.mjs';
 import {roundTrip} from './roundtrip.mjs';
@@ -2828,6 +2828,7 @@ async function qhooksTrade(a, referrer, ctx = {}) {
   }
   if (isSolana(req.chain)) { const cityCheck = {checked: false, note: 'Solana plans are passed through as QHooks sent them; check them in your wallet and simulate before you sign.'};
     return {...res, content: [...(res.content || []), {type: 'text', text: JSON.stringify({cityCheck})}], structuredContent: {...plan, cityCheck}}; }
+  plan = exactApproval(plan, req);   // QHooks' unlimited approval becomes exactly the trade's amount, or the guard refuses it as before
   let cityCheck; try { cityCheck = checkQhooksPlan(plan, req); } catch (e) { return onboardingError(e.message, 'Request a fresh quote. If this happens again, stop and check the route on qhooks.com.'); }
   // R1, second half: the checked buy is run on the live pool, then a sell of half of it, in one eth_call (roundtrip.mjs);
   // a buyer who can't sell back, or a round trip over 25%, gets no plan. The City's own tokens are not tested (exempt).
