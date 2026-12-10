@@ -71,7 +71,7 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
   assert.equal(s.connected, false); assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00');
   assert.ok(s.tools.includes('chain.read')); assert.match(s.calls.tool, /\/cat\/7\/orbio\/tool/); assert.ok(s.connect.sign);
   const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
-  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^newjazzcity\.pages\.dev wants you to sign in with your Ethereum account:\n/);
+  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^jazz\.bot wants you to sign in with your Ethereum account:\n/);
 });
 
 test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
