@@ -142,6 +142,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
+import {selfSettle, facilitatorDown, CITY_PAYEES} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
@@ -2090,12 +2091,27 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const v = await fetch(f + '/verify', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(8000)} : {})}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
   if (!v?.isValid || (exactPayer && v.isValid !== true)) return offer(exactPayer ? 'The payment could not be verified. Check the signed payment and try again.' : v?.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
-  const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
+  const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search, {payTo: chosen.payTo, value: chosen.maxAmountRequired});
   if (!claim.ok) return offer(claim.error, claim.status);
   let result = null;
   if (work) { try { result = await work(claim, payload.payload?.authorization); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
-  const st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
+  let st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
     .then(x => x.json()).catch(e => exactPayer ? null : {success: false, errorReason: e.message});
+  // The City settler (demand 12-10; laptop: "we settle our own payments" while the facilitator's relayer has no gas): a verified
+  // USDG payment on Robinhood Chain to one of the City's own wallets that the facilitator couldn't settle (never its refusal of the
+  // payment) goes to the box, which submits the payer's own authorization; its transaction answers here as the facilitator's would.
+  // Given up before the box took it, it is abandoned in the same step, so it is never sent after the payer hears "not charged".
+  if (st?.success !== true && chosen === base && CITY_PAYEES.has(String(payTo).toLowerCase()) && facilitatorDown(st)) {
+    const auth = payload.payload?.authorization, q = await selfSettle(fac.db || HOLDER_ENV?.QDB, {source: 'tool', sourceId: url.pathname.slice(0, 120), authorization: auth,
+      signature: payload.payload?.signature}, fac.selfSettle).catch(() => ({unknown: true}));
+    if (q.tx) st = {success: true, transaction: q.tx, payer: String(auth.from).toLowerCase(), network: 'robinhood'};
+    else if (q.used || q.unknown) {
+      // it may have gone (or did): the claim is kept (this payment buys nothing else), and never "not charged"
+      if (exactPayer) throw Error('Settlement needs checking.');
+      return json({error: 'Your payment may have gone through; it is being checked on Robinhood Chain. Nothing more will be charged for it. Do not sign another one for this.', paid: 'checking'}, 502);
+    }
+    else if (q.abandoned || q.refused) { await claim.release(); return offer('The payment service could not take payments just now. Nothing was charged; sign a fresh payment and try again in a few minutes.'); }
+  }
   if (exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
     const refused = st?.success === false && !st.transaction &&
       /^(authorization expired|insufficient_funds|invalid_exact_evm_insufficient_balance|invalid_exact_evm_payload_authorization_valid_before)$/i.test(st.errorReason || '');

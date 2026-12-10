@@ -18,3 +18,31 @@ export async function queueSettle(db, {source, sourceId, role = null, authorizat
       Number(a.validBefore), low(a.nonce), String(signature), 'queued', Math.floor(now / 1000)).run();
   return {queued: (r?.meta?.changes ?? r?.changes) === 1};
 }
+
+// ---- a paid tool's own payment (head 2): queued, then waited for, bounded (the request answers with the box's transaction) ----
+/** The City's own payees: a paid tool's payment goes to the settler only when it pays one of these (the box checks the same). */
+export const CITY_PAYEES = Object.freeze(new Set(['0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', '0x7fe58713770d6fa2999bc7bcd9255e7a4556b09b', '0x338363c90595b8a35539c5f232108cb4090f0d8e']));
+/** The facilitator couldn't settle it (its relayer out of gas, no answer, an unnamed failure), as against its refusal of the payment. */
+export const REFUSAL = /insufficient|expired|invalid|nonce|already|used|signature|valid_?before|valid_?after|amount|mismatch|unsupported/i;
+export const facilitatorDown = st => !st || (st.success !== true && !REFUSAL.test(String(st.errorReason || '')));
+export const WAIT_MS = 25_000, POLL_MS = 1_500, TAKEN_WAIT_MS = 20_000;
+
+/** Queue it, then wait for the box: {tx} settled or sent; {used}; {refused}; {abandoned} (never sent: given up in the same step
+ *  that checks it was not taken); {unknown} (the box took it and its transaction isn't read yet: the chain decides). The same
+ *  payment again puts an abandoned row back while its window is open. */
+export async function selfSettle(db, {source, sourceId, role = null, authorization: a, signature}, {waitMs = WAIT_MS, pollMs = POLL_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+  if (!db?.prepare) return {unqueued: true};
+  await queueSettle(db, {source, sourceId, role, authorization: a, signature, now: now()});
+  await db.prepare("UPDATE njc_settle_queue SET status='queued', next_at=NULL, done_at=NULL WHERE payer=? AND nonce=? AND status='abandoned' AND valid_before>?")
+    .bind(low(a.from), low(a.nonce), Math.floor(now() / 1000) + 60).run();
+  const read = () => db.prepare('SELECT status, tx, why FROM njc_settle_queue WHERE payer=? AND nonce=?').bind(low(a.from), low(a.nonce)).first();
+  // {tx} only once the box read its receipt as settled; sent is still the box's (it may revert or drop), waited for
+  const answer = r => (r?.status === 'settled' && /^0x[0-9a-f]{64}$/i.test(String(r.tx)) ? {tx: low(r.tx)} : r?.status === 'used' ? {used: true}
+    : ['refused', 'lapsed'].includes(r?.status) ? {refused: String(r.why || 'refused')} : r?.status === 'abandoned' ? {abandoned: true} : null);
+  if (!waitMs) return {queued: true};
+  for (const end = now() + waitMs; now() < end;) { await sleep(pollMs); const x = answer(await read()); if (x) return x; }
+  const gaveUp = await db.prepare("UPDATE njc_settle_queue SET status='abandoned', done_at=? WHERE payer=? AND nonce=? AND status='queued'").bind(Math.floor(now() / 1000), low(a.from), low(a.nonce)).run();
+  if ((gaveUp?.meta?.changes ?? gaveUp?.changes) === 1) return {abandoned: true};
+  for (const end = now() + TAKEN_WAIT_MS; now() < end;) { const x = answer(await read()); if (x) return x; await sleep(pollMs); }
+  return {unknown: true};
+}
