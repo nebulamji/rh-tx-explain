@@ -4809,7 +4809,7 @@ async function routeRequest(req, env, ctx) {
       // Book what compute_quote found (v1: GPU hours on Latens): the City checks the venue payment and the exchange fee on
       // chain, then asks the venue for access, and records the fill. It never holds a key or the money.
       let r;
-      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on', catPayee: n => rhPayee(n, env)}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on', catPayee: n => rhPayee(n, env), caller: req.headers.get('cf-connecting-ip')}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_JOB_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }

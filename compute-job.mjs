@@ -62,11 +62,11 @@ export function moved(rc, token, from, to) {
     .reduce((s, l) => s + BigInt(l.data), 0n);
 }
 
-export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now, city = null, akashOpen = false, gpuOpen = false, catPayee = null, wait} = {}) {
+export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now, city = null, akashOpen = false, gpuOpen = false, catPayee = null, wait, caller = null} = {}) {
   if (a.action === 'status') return fillStatus(a, db);
   // GPUs by the minute (compute-gpu.mjs, KB 12-10): plan, claim, and the GPU itself by its key.
   if (a.action === 'instance' || a.action === 'end') return gpuInstance(a, {fetcher, end: a.action === 'end'});
-  if (a.action === 'plan' && (/^gpu:/.test(String(a.offerId || '')) || a.instance != null)) return planGpu(a, {fetcher, rpc, db, clock, city, open: gpuOpen, catPayee});
+  if (a.action === 'plan' && (/^gpu:/.test(String(a.offerId || '')) || a.instance != null)) return planGpu(a, {fetcher, rpc, db, clock, city, open: gpuOpen, catPayee, caller});
   if (a.action === 'claim' && a.booking != null) return claimGpu(a, {fetcher, rpc, db, clock, open: gpuOpen, catPayee, wait});
   // Latens is a competitor the City keeps out (KB 12-10): its offers are no longer booked.
   if (/^vast:/.test(String(a.offerId || ''))) throw fail('That venue is closed on the Compute Desk. Book a gpu:… offer from compute_quote.', 410);

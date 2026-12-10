@@ -28,11 +28,12 @@ function d1() {
   return {raw, prepare: sql => stmt(sql)};
 }
 // The chain: Cats held, the payer's USDG, and which authorizations are used.
-function chain({cats = {[PAYER]: 1n}, usdg = 100_000_000n, used = new Set(), owners = {}, state = {}, logs = new Set()} = {}) {
+function chain({cats = {[PAYER]: 1n}, usdg = 100_000_000n, used = new Set(), owners = {}, state = {}, logs = new Set(), canceled = new Set()} = {}) {
   if (state.usdg == null) state.usdg = usdg;
   return async (method, params) => {
     if (method === 'eth_blockNumber') return '0x100000';
-    if (method === 'eth_getLogs') return logs.has(params[0].topics[2].slice(2).toLowerCase()) ? [{transactionHash: '0x' + 'ef'.repeat(32)}] : [];
+    if (method === 'eth_getLogs') { const n = params[0].topics[2].slice(2).toLowerCase(), cancel = params[0].topics[0] === '0x1cdd46ff242716cdaa72d159d339a485b3438398348d68f09d7c8c0a59353d81';
+      return (cancel ? canceled : logs).has(n) ? [{transactionHash: '0x' + 'ef'.repeat(32)}] : []; }
     if (method !== 'eth_call') throw Error('unexpected ' + method);
     const {to, data} = params[0], arg = '0x' + data.slice(34, 74);
     if (to === JAZZCATS && data.startsWith('0x70a08231')) return word(cats[arg] ?? 0n);
@@ -127,6 +128,8 @@ test('plan: every authorization written by the City, field by field, from the su
   // unpaid plans are capped per payer
   for (let i = 1; i < OPEN_PLANS; i++) await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0});
   await assert.rejects(planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0}), e => e.code === 429);
+  // a stranger who filled this member's plans from its own address doesn't block the member's own
+  assert.ok((await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0, caller: '203.0.113.9'})).booking, 'counted per caller');
 });
 
 test('plan through a seated Cat: its markup to the Cat\'s own wallet; a lapsed seat refuses the claim', async () => {
@@ -181,8 +184,9 @@ test('claim: the GPU starts, then the City settles its margin first; the key goe
 });
 
 test('claim: a busy GPU charges nothing; a lost answer after the supplier took it charges no City part', async () => {
-  for (const [start, status, re] of [['busy', 'busy', /just got taken; nothing was charged/], ['lost', 'unknown', /answer was lost/]]) {
-    const used = new Set(), w = world({start, used}), db = d1(), rpc = chain({used});
+  for (const [start, status, re] of [['busy', 'busy', /just got taken; nothing was charged/], ['lost', 'unknown', /answer was lost/], ['unread', 'unknown', /couldn't tell/]]) {
+    const used = new Set(), w = world({start: start === 'unread' ? 'lost' : start, used}), db = d1(), rpc0 = chain({used});
+    let reads = 0; const rpc = start !== 'unread' ? rpc0 : async (m, p) => (m === 'eth_call' && p[0].data.startsWith('0xe94a0102') && ++reads > 0 ? (() => { throw Error('node down'); })() : rpc0(m, p));
     if (start === 'lost') { const f = w.fetcher; w.fetcher = async (u, o) => { if (String(u) === INSTANCES && o?.headers?.['PAYMENT-SIGNATURE']) used.add(JSON.parse(atob(o.headers['PAYMENT-SIGNATURE'])).payload.authorization.nonce.slice(2).toLowerCase()); return f(u, o); }; }
     const p = await planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0});
     await assert.rejects(claimGpu({booking: p.booking, signatures: signAll(p)}, {fetcher: w.fetcher, rpc, db, open: true, clock: () => T0 + 5000}), re);
@@ -201,6 +205,7 @@ test('claim: no margin, no GPU, but only when the chain says the payer voided it
   assert.ok(w.log.some(x => x.url === `${INSTANCES}/${INS}/terminate`), 'the GPU is ended');
   assert.equal(w.log.filter(x => x.url === FACILITATOR + '/settle').length, 1, 'a plain refusal is asked once, then the chain; nothing after the margin');
   assert.equal((await db.prepare('SELECT status FROM njc_gpu_bookings').first()).status, 'ended-unpaid');
+  await assert.rejects(planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0 + 9000}), /margin unpaid/, 'a wallet emptied mid-claim books no more');
   // a facilitator hiccup with the USDG still there: the GPU keeps running, the margin is retried in its window
   state = {}; w = world({settle: {[CITY]: 'hiccup'}}); db = d1(); rpc = chain({state});
   p = await planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0});
@@ -214,15 +219,19 @@ test('claim: no margin, no GPU, but only when the chain says the payer voided it
   assert.equal((await db.prepare('SELECT pending FROM njc_gpu_bookings').first()).pending, null);
 });
 
-test('the margin round: a window that passed is the City\'s loss; a part the payer cancelled marks the wallet, which books no more', async () => {
-  const state = {}, logs = new Set(), used = new Set(), db = d1(), rpc = chain({state, used, logs});
+test('the margin round: a window that passed is the City\'s loss; void only on the payer\'s own cancel, never on an empty read', async () => {
+  const state = {}, logs = new Set(), used = new Set(), canceled = new Set(), db = d1(), rpc = chain({state, used, logs, canceled});
   let w = world({settle: {[CITY]: 'hiccup'}});
   const p = await planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0});
   await claimGpu({booking: p.booking, signatures: signAll(p)}, {fetcher: w.fetcher, rpc, db, open: true, clock: () => T0 + 5000, wait: async () => {}});
-  // the payer cancelled the City's authorization elsewhere: used on chain, no AuthorizationUsed for it
-  used.add(p.sign[1].typedData.message.nonce.slice(2));
-  assert.deepEqual(await gpuMarginRound({db, rpc, fetcher: world({settle: {[CITY]: 'authorization_used'}}).fetcher, clock: () => T0 + 60_000}), [{booking: p.booking, state: 'margin-void'}]);
-  await assert.rejects(planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0 + 70_000}), /margin unpaid/);
+  const n = p.sign[1].typedData.message.nonce.slice(2);
+  // used on chain, but the node finds neither event (a lagging or range-limited node): unknown, kept and retried, never void
+  used.add(n);
+  assert.deepEqual(await gpuMarginRound({db, rpc, fetcher: world({settle: {[CITY]: 'authorization_used'}}).fetcher, clock: () => T0 + 60_000}), [{booking: p.booking, state: 'margin-pending'}]);
+  // the payer cancelled the City's authorization elsewhere: its AuthorizationCanceled is the only proof of a void
+  canceled.add(n);
+  assert.deepEqual(await gpuMarginRound({db, rpc, fetcher: world({settle: {[CITY]: 'authorization_used'}}).fetcher, clock: () => T0 + 70_000}), [{booking: p.booking, state: 'margin-void'}]);
+  await assert.rejects(planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0 + 80_000}), /margin unpaid/);
   // used with its AuthorizationUsed: paid (the facilitator's answer was lost)
   const db2 = d1(), used2 = new Set(), logs2 = new Set(), rpc2 = chain({used: used2, logs: logs2});
   w = world({settle: {[CITY]: 'hiccup'}});

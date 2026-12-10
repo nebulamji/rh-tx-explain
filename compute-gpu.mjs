@@ -32,13 +32,16 @@ export const BOOKING_MAX_MICRO = 25_000_000n;             // one booking's suppl
 // The supplier's window is its own 120 s. The City's parts get 15 minutes from the plan (shell + review-2 12-10): short and set
 // by the server, long enough to retry a settle that met a facilitator hiccup, never days.
 export const SUPPLIER_S = 120, CITY_S = 900, RELAY_MARGIN_S = 8, SETTLE_TRIES = 3, LOG_BLOCKS = 20_000;
-export const OPEN_PLANS = 6, ALL_PLANS = 300;             // unpaid plans in 10 minutes: per payer, and in all (each asks the supplier)
+// Unpaid plans in 10 minutes (each asks the supplier): per payer from one caller, per caller, and in all. A stranger can't use up a
+// member's plans: those are counted per caller too (shell P3 12-10).
+export const OPEN_PLANS = 6, CALLER_PLANS = 60, ALL_PLANS = 300;
 export const FACILITATOR = 'https://x402.t0ll.xyz';       // the City's facilitator on Robinhood Chain (worker.mjs FACILITATOR)
 export const BOOKINGS_SQL = 'CREATE TABLE IF NOT EXISTS njc_gpu_bookings(id TEXT PRIMARY KEY, payer TEXT NOT NULL, gpu TEXT NOT NULL, minutes INTEGER NOT NULL, ' +
   'ssh TEXT NOT NULL, via_cat INTEGER, auths TEXT NOT NULL, terms TEXT NOT NULL, supplier_micro INTEGER NOT NULL, city_micro INTEGER NOT NULL, burn_micro INTEGER NOT NULL, ' +
-  'markup_micro INTEGER NOT NULL, status TEXT NOT NULL, instance_sha TEXT, txs TEXT, pending TEXT, why TEXT, at INTEGER NOT NULL, done_at INTEGER)';
+  'markup_micro INTEGER NOT NULL, status TEXT NOT NULL, instance_sha TEXT, txs TEXT, pending TEXT, why TEXT, caller TEXT, at INTEGER NOT NULL, done_at INTEGER)';
 const AUTH_STATE = '0xe94a0102';   // USDG authorizationState(address authorizer, bytes32 nonce) -> bool
 const T_AUTH_USED = '0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5'; // AuthorizationUsed(address indexed, bytes32 indexed)
+const T_AUTH_CANCELED = '0x1cdd46ff242716cdaa72d159d339a485b3438398348d68f09d7c8c0a59353d81'; // AuthorizationCanceled(address indexed, bytes32 indexed)
 const ADDR = /^0x[0-9a-fA-F]{40}$/, SIG = /^0x[0-9a-fA-F]{130}$/, BOOKING = /^gb_[0-9a-f]{24}$/, INSTANCE = /^ins_[0-9a-f-]{36}$/, GPU_ID = /^[a-z0-9-]{2,24}$/;
 const SSH = /^ssh-(ed25519|rsa) [A-Za-z0-9+/=]{20,}( [\w.@+-]{1,64})?$/, TX = /^0x[0-9a-fA-F]{64}$/;
 const ROLES = Object.freeze(['supplier', 'city', 'burn', 'markup']);
@@ -88,7 +91,7 @@ const typedOf = auth => ({domain: DOMAIN, types: TYPES, primaryType: 'TransferWi
 async function tables(db) { for (const q of [BOOKINGS_SQL, FILLS_SQL]) await db.prepare(q).run(); }
 
 // ---- 1. plan -----------------------------------------------------------------------------------------------------------------
-export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, catPayee = null}) {
+export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, catPayee = null, caller = null}) {
   if (!open) throw fail('GPU bookings open soon; quotes are live meanwhile (compute_quote kind gpu_hours).', 503);
   if (!db || !rpc) throw fail('the City could not take a booking right now; try again', 503);
   if (!ADDR.test(String(city || ''))) throw fail('GPU bookings are not set up yet', 503);
@@ -111,12 +114,13 @@ export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, ci
   if (seat && !ADDR.test(payee)) throw fail(`the City could not read JazzCat #${seat.cat}'s payee just now; nothing was planned. Try again.`, 503);
   await tables(db);
   // A wallet that left a Desk margin unpaid (its own doing, after the GPU ran) books no more GPUs.
-  const owed = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND status='margin-void'").bind(payer).first();
+  const owed = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND status IN ('margin-void','ended-unpaid')").bind(payer).first();
   if (Number(owed?.n || 0) > 0) throw fail('this wallet left a Compute Desk margin unpaid, so it books no more GPUs here', 403);
-  const now = sec(clock()), since = now - 600;
-  const mine = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND status='planned' AND at>=?").bind(payer, since).first();
+  const now = sec(clock()), since = now - 600, who = await sha256('gpu-caller:' + String(caller || 'unknown'));
+  const mine = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND caller=? AND status='planned' AND at>=?").bind(payer, who, since).first();
+  const theirs = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE caller=? AND status='planned' AND at>=?").bind(who, since).first();
   const all = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE status='planned' AND at>=?").bind(since).first();
-  if (Number(mine?.n || 0) >= OPEN_PLANS || Number(all?.n || 0) >= ALL_PLANS) throw fail('Too many unpaid plans just now; sign one you have, or try again in a few minutes.', 429);
+  if (Number(mine?.n || 0) >= OPEN_PLANS || Number(theirs?.n || 0) >= CALLER_PLANS || Number(all?.n || 0) >= ALL_PLANS) throw fail('Too many unpaid plans just now; sign one you have, or try again in a few minutes.', 429);
   let gpu, url = INSTANCES, body;
   if (topup) {
     // The GPU's own rate, from the supplier's answer for it: the list rate a top-up can never exceed.
@@ -139,9 +143,9 @@ export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, ci
   const auths = {supplier: auth(SUPPLIER, c.supplier, SUPPLIER_S), city: auth(city, c.city, CITY_S), burn: auth(JAZZ_FEE_FLOW, c.burn, CITY_S),
     ...(c.markup > 0n ? {markup: auth(payee, c.markup, CITY_S)} : {})};
   const booking = 'gb_' + nonce().slice(2, 26);
-  await db.prepare('INSERT INTO njc_gpu_bookings(id,payer,gpu,minutes,ssh,via_cat,auths,terms,supplier_micro,city_micro,burn_micro,markup_micro,status,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  await db.prepare('INSERT INTO njc_gpu_bookings(id,payer,gpu,minutes,ssh,via_cat,auths,terms,supplier_micro,city_micro,burn_micro,markup_micro,status,caller,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(booking, payer, gpu.id, minutes, ssh, seat ? seat.cat : null, JSON.stringify(auths), JSON.stringify({resource: t.resource, accepted: t.accepted, ...(topup ? {topup: await sha256(a.instance)} : {})}),
-      Number(c.supplier), Number(c.city), Number(c.burn), Number(c.markup), 'planned', now).run();
+      Number(c.supplier), Number(c.city), Number(c.burn), Number(c.markup), 'planned', who, now).run();
   return {schema: 'njc-compute-job/v1', kind: 'gpu_hours', booking, ...(topup ? {topup: true} : {}), gpu: {id: gpu.id, name: gpu.name, family: gpu.family, vramGb: gpu.vramGb}, minutes,
     price: {supplierUsdg: usdg(c.supplier), cityUsdg: usdg(c.city), jazzBuybackUsdg: usdg(c.burn), ...(c.markup > 0n ? {catMarkupUsdg: usdg(c.markup), viaCat: seat.cat} : {}), totalUsdg: usdg(c.total)},
     member: member.member ? member : null, sign: Object.entries(auths).map(([role, x]) => ({role, typedData: typedOf(x)})),
@@ -178,12 +182,14 @@ export async function settlePart(auth, signature, {fetcher, rpc, wait = ms => ne
   }
   const used = await authUsed(rpc, auth.from, auth.nonce);
   if (used === true) {
-    // Used: this transfer went through (AuthorizationUsed for it), or the payer cancelled it elsewhere (no such event).
+    // Used: paid only on its AuthorizationUsed, void only on its AuthorizationCanceled (review-2 + shell 12-10 P2: a node that
+    // answers [] is a read gap, never a cancel); neither found is unknown, retried in the part's window.
     const head = await rpc('eth_blockNumber', []).catch(() => null);
-    const logs = /^0x[0-9a-f]+$/i.test(String(head)) ? await rpc('eth_getLogs', [{address: USDG, fromBlock: '0x' + Math.max(0, Number(BigInt(head)) - LOG_BLOCKS).toString(16), toBlock: 'latest',
-      topics: [T_AUTH_USED, '0x' + low(auth.from).slice(2).padStart(64, '0'), low(auth.nonce)]}]).catch(() => null) : null;
-    if (Array.isArray(logs) && logs.length) return {paid: true, tx: TX.test(String(logs[0].transactionHash)) ? low(logs[0].transactionHash) : null};
-    if (Array.isArray(logs)) return {void: 'cancelled by the payer'};
+    const find = topic => /^0x[0-9a-f]+$/i.test(String(head)) ? rpc('eth_getLogs', [{address: USDG, fromBlock: '0x' + Math.max(0, Number(BigInt(head)) - LOG_BLOCKS).toString(16), toBlock: 'latest',
+      topics: [topic, '0x' + low(auth.from).slice(2).padStart(64, '0'), low(auth.nonce)]}]).catch(() => null) : Promise.resolve(null);
+    const [paid, canceled] = await Promise.all([find(T_AUTH_USED), find(T_AUTH_CANCELED)]);
+    if (Array.isArray(paid) && paid.length) return {paid: true, tx: TX.test(String(paid[0].transactionHash)) ? low(paid[0].transactionHash) : null};
+    if (Array.isArray(canceled) && canceled.length) return {void: 'cancelled by the payer'};
     return {unknown: why};
   }
   if (used === false) {
@@ -247,8 +253,9 @@ export async function claimGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, o
       await done(busy ? 'busy' : 'refused', {why: String(answer?.error?.message || res?.status || 'no answer').slice(0, 200)});
       throw fail(busy && !topup ? 'That GPU just got taken; nothing was charged. Plan again for another one.' : `The GPU supplier did not start it${answer?.error?.message ? ` (${String(answer.error.message).slice(0, 160)})` : ''}; nothing was charged. Plan again.`, busy ? 409 : 502);
     }
-    await done('unknown', {txs: {supplier: TX.test(String(pr?.transaction || '')) ? low(pr.transaction) : null}, why: 'the supplier took the payment but its answer was lost'});
-    throw fail('The GPU supplier took the payment but its answer was lost, so the City did not charge its part. The supplier price stays as GPU credit for your wallet with the supplier.', 502);
+    await done('unknown', {txs: {supplier: TX.test(String(pr?.transaction || '')) ? low(pr.transaction) : null}, why: used ? 'the supplier took the payment but its answer was lost' : 'could not tell whether the supplier took the payment'});
+    throw fail(used ? 'The GPU supplier took the payment but its answer was lost, so the City did not charge its part. The supplier price stays as GPU credit for your wallet with the supplier.'
+      : 'We couldn\'t tell whether the GPU supplier took your payment, so the City charged nothing of its own. If it did, the supplier price is GPU credit for your wallet with the supplier.', 502);
   }
   const txs = {supplier: TX.test(String(pr?.transaction || '')) ? low(pr.transaction) : null}, sha = await sha256(instance);
   // The GPU runs. Now the City's parts, the margin first. Void by the payer's own doing: no margin, no GPU (ended at once);
