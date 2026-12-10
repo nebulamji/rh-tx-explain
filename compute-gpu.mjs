@@ -21,6 +21,7 @@ import {TEXEL, USDG} from './vendor/jazzcat/proof.js';
 import {familyOf, membership, MEMBERS_ONLY, JAZZ_FEE_FLOW} from './compute-exchange.mjs';
 import {seatFor} from './compute-seat.mjs';
 import {FILLS_SQL} from './compute-job.mjs';
+import {daySalt, clientHash, dayOf} from './telemetry.mjs';
 
 export const GPUS = `${TEXEL.api}/gpus`, INSTANCES = `${TEXEL.api}/instances`, SUPPLIER = TEXEL.credits;
 export const CREDIT_USDG = 0.7;              // a supplier credit (1 of list) costs 0.70 USDG at its launch: the quote's estimate only;
@@ -33,7 +34,9 @@ export const BOOKING_MAX_MICRO = 25_000_000n;             // one booking's suppl
 // by the server, long enough to retry a settle that met a facilitator hiccup, never days.
 export const SUPPLIER_S = 120, CITY_S = 900, RELAY_MARGIN_S = 8, SETTLE_TRIES = 3, LOG_BLOCKS = 20_000;
 // Unpaid plans in 10 minutes (each asks the supplier): per payer from one caller, per caller, and in all. A stranger can't use up a
-// member's plans: those are counted per caller too (shell P3 12-10).
+// member's plans: those are counted per caller too (shell P3 12-10). The caller is the MCP usage counts' own client hash (a random
+// salt per UTC day, deleted after 2 days: telemetry.mjs), kept on a plan only while it is unpaid and at most 10 minutes; never an
+// address, and never an unkeyed hash (shell + journey P3 12-10).
 export const OPEN_PLANS = 6, CALLER_PLANS = 60, ALL_PLANS = 300;
 export const FACILITATOR = 'https://x402.t0ll.xyz';       // the City's facilitator on Robinhood Chain (worker.mjs FACILITATOR)
 export const BOOKINGS_SQL = 'CREATE TABLE IF NOT EXISTS njc_gpu_bookings(id TEXT PRIMARY KEY, payer TEXT NOT NULL, gpu TEXT NOT NULL, minutes INTEGER NOT NULL, ' +
@@ -88,7 +91,7 @@ export function gpuTerms(header, {listPerHour, minutes, url = INSTANCES}) {
 const nonce = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const typedOf = auth => ({domain: DOMAIN, types: TYPES, primaryType: 'TransferWithAuthorization', message: auth});
 
-async function tables(db) { for (const q of [BOOKINGS_SQL, FILLS_SQL]) await db.prepare(q).run(); }
+async function tables(db) { for (const q of [BOOKINGS_SQL, FILLS_SQL, 'CREATE TABLE IF NOT EXISTS mcp_salt (day TEXT PRIMARY KEY, salt TEXT NOT NULL)']) await db.prepare(q).run(); } // mcp_salt: migrations/0008
 
 // ---- 1. plan -----------------------------------------------------------------------------------------------------------------
 export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, city, open = false, catPayee = null, caller = null}) {
@@ -116,7 +119,8 @@ export async function planGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, ci
   // A wallet that left a Desk margin unpaid (its own doing, after the GPU ran) books no more GPUs.
   const owed = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND status IN ('margin-void','ended-unpaid')").bind(payer).first();
   if (Number(owed?.n || 0) > 0) throw fail('this wallet left a Compute Desk margin unpaid, so it books no more GPUs here', 403);
-  const now = sec(clock()), since = now - 600, who = await sha256('gpu-caller:' + String(caller || 'unknown'));
+  const now = sec(clock()), since = now - 600, who = await clientHash(await daySalt(db, dayOf(clock())), String(caller || 'unknown'), 'compute-gpu');
+  await db.prepare('UPDATE njc_gpu_bookings SET caller=NULL WHERE caller IS NOT NULL AND (at<? OR status!=\'planned\')').bind(since).run();
   const mine = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE payer=? AND caller=? AND status='planned' AND at>=?").bind(payer, who, since).first();
   const theirs = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE caller=? AND status='planned' AND at>=?").bind(who, since).first();
   const all = await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE status='planned' AND at>=?").bind(since).first();
@@ -234,7 +238,7 @@ export async function claimGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, o
     if (v?.isValid !== true) throw fail(`the ${role} part did not check out (${String(v?.invalidReason || 'no answer').replace(/[^\w .:-]/g, '').slice(0, 80)}); nothing was sent.`, 402);
   }
   // One claim per booking, even if two race: only the one that moves it from planned relays.
-  const took = await db.prepare("UPDATE njc_gpu_bookings SET status='starting' WHERE id=? AND status='planned'").bind(row.id).run();
+  const took = await db.prepare("UPDATE njc_gpu_bookings SET status='starting', caller=NULL WHERE id=? AND status='planned'").bind(row.id).run();
   if ((took?.meta?.changes ?? took?.changes) !== 1) throw fail('this booking is already being claimed', 409);
   const header = btoa(JSON.stringify({x402Version: 2, resource: t.resource, accepted: t.accepted, payload: {signature: sigs.supplier, authorization: auths.supplier}}));
   const done = (status, extra = {}) => db.prepare('UPDATE njc_gpu_bookings SET status=?, instance_sha=COALESCE(?, instance_sha), txs=COALESCE(?, txs), why=?, done_at=? WHERE id=?')

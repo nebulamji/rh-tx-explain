@@ -129,7 +129,14 @@ test('plan: every authorization written by the City, field by field, from the su
   for (let i = 1; i < OPEN_PLANS; i++) await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0});
   await assert.rejects(planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0}), e => e.code === 429);
   // a stranger who filled this member's plans from its own address doesn't block the member's own
-  assert.ok((await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0, caller: '203.0.113.9'})).booking, 'counted per caller');
+  const other = await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0, caller: '203.0.113.9'});
+  assert.ok(other.booking, 'counted per caller');
+  // the caller is kept keyed (the day's random salt), never as the address or an unkeyed hash, and only while the plan is unpaid
+  const row = await db.prepare('SELECT caller FROM njc_gpu_bookings WHERE id=?').bind(other.booking).first(), {createHash} = await import('node:crypto');
+  assert.match(row.caller, /^[0-9a-f]{32}$/); assert.notEqual(row.caller, createHash('sha256').update('gpu-caller:203.0.113.9').digest('hex'));
+  assert.equal(JSON.stringify(await db.prepare('SELECT * FROM njc_gpu_bookings').all()).includes('203.0.113.9'), false, 'no address stored');
+  await planGpu(base, {fetcher: w.fetcher, rpc: chain(), db, city: CITY, open: true, clock: () => T0 + 601_000, caller: '198.51.100.7'});
+  assert.equal((await db.prepare("SELECT COUNT(*) n FROM njc_gpu_bookings WHERE caller IS NOT NULL AND at<?").bind(T0 / 1000 + 1).first()).n, 0, 'gone after 10 minutes');
 });
 
 test('plan through a seated Cat: its markup to the Cat\'s own wallet; a lapsed seat refuses the claim', async () => {
@@ -181,6 +188,7 @@ test('claim: the GPU starts, then the City settles its margin first; the key goe
   const fill = await db.prepare('SELECT * FROM njc_compute_fills').first();
   assert.equal(fill.what, 'RTX 4090'); assert.equal(fill.price_micro, 311_500); assert.equal(fill.fee_micro, 1558); assert.equal(fill.units, 0.5);
   await assert.rejects(claimGpu({booking: p.booking, signatures: signAll(p)}, {fetcher: w.fetcher, rpc, db, open: true, clock: () => T0 + 6000}), e => e.code === 409, 'one claim per booking');
+  assert.equal((await db.prepare('SELECT caller FROM njc_gpu_bookings WHERE id=?').bind(p.booking).first()).caller, null, 'a claimed plan keeps no caller');
 });
 
 test('claim: a busy GPU charges nothing; a lost answer after the supplier took it charges no City part', async () => {
