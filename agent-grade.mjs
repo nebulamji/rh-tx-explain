@@ -29,12 +29,14 @@ export function idsOf(text) {
   const parts = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean); if (!parts.length || parts.length > GRADES_MAX * 2) return null;
   const ids = [...new Set(parts.map(p => (/^\d{1,9}$/.test(p) ? Number(p) : 0)))]; return ids.every(n => n >= 1) && ids.length <= GRADES_MAX ? ids : null;
 }
-/** Many at once, five at a time. One that can't be read says so in its own row; when none can, it throws, so nothing is charged. */
+/** Many at once, five at a time. One that can't be read says so in its own row; when fewer than half can, it throws, so nothing is
+ *  charged (shell P3). "No such agent" is an answer. */
 export async function gradesOf(ids, {fetcher = (...a) => globalThis.fetch(...a), timeoutMs = 12_000} = {}) {
   const rows = new Array(ids.length); let next = 0;
   await Promise.all(Array.from({length: Math.min(5, ids.length)}, async () => { for (let i; (i = next++) < ids.length;) {
     try { const g = await agentGrade({id: ids[i]}, {fetcher, timeoutMs}); rows[i] = {agentId: g.agentId, grade: g.grade, word: g.word, why: g.why, checks: g.checks, stale: g.stale, readAt: g.readAt, page: g.links?.page ?? null}; }
-    catch (e) { rows[i] = {agentId: ids[i], grade: null, error: e.status === 404 ? 'no such agent' : 'could not be read; that is not a pass'}; } } }));
-  if (!rows.some(r => r.grade)) throw Error('None of those agents could be graded just now. Nothing was charged.');
-  return {schema: 'njc-grades/v1', asks: 'Does this agent pass?', rules: SITE + '/docs/grade/', counts: Object.fromEntries(['pass', 'check', 'fail'].map(k => [k, rows.filter(r => r.grade === k).length])), unread: rows.filter(r => !r.grade).length, grades: rows, note: 'A snapshot, not a guarantee and not advice. Go on only where grade is "pass" and stale is false.'};
+    catch (e) { rows[i] = {agentId: ids[i], grade: null, error: e.status === 404 ? 'no such agent' : 'could not be read; that is not a pass', ...(e.status === 404 ? {} : {unread: true})}; } } }));
+  const unread = rows.filter(r => r.unread).length; for (const r of rows) delete r.unread;
+  if (!rows.some(r => r.grade) || unread * 2 > rows.length) throw Error('Too few of those agents could be read just now. Nothing was charged.');
+  return {schema: 'njc-grades/v1', asks: 'Does this agent pass?', rules: SITE + '/docs/grade/', counts: Object.fromEntries(['pass', 'check', 'fail'].map(k => [k, rows.filter(r => r.grade === k).length])), unread, unknown: rows.filter(r => !r.grade).length - unread, grades: rows, note: 'A snapshot, not a guarantee and not advice. Go on only where grade is "pass" and stale is false.'};
 }

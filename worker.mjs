@@ -2186,7 +2186,7 @@ export {paidCertificate};
 // Many grades in one paid call (agent-grade.mjs): GET /x402/grades?ids=26026,26466 (one at a time is free at /grade/<id>.json).
 async function paidGrades(req, url, env, fac = {}) {
   const ids = idsOf(url.searchParams.get('ids')); if (!ids) return json({error: `Give ids: 1 to ${GRADES_MAX} agent numbers on Robinhood Chain, with commas, for example ?ids=26026,26466. One agent is free: https://newjazzcity.pages.dev/grade/26026.json`, paid: false}, 400);
-  const terms = {micro: GRADES_MICRO, payTo: certPayee(), solPayTo: SOL_PAYTO, erc8004: NJC_8004(), description: `Does this agent pass? One grade each for up to ${GRADES_MAX} agents on Robinhood Chain, with the checks behind it. 0.05 USDG for the list: an agent that can't be read says so in its row, and only a list where none can be read is free.`};
+  const terms = {micro: GRADES_MICRO, payTo: certPayee(), solPayTo: SOL_PAYTO, erc8004: NJC_8004(), description: `Does this agent pass? One grade each for up to ${GRADES_MAX} agents on Robinhood Chain, with the checks behind it. 0.05 USDG for the list: an agent that can't be read says so in its row; when most can't, nothing is charged.`};
   if (!(req.headers.get('x-payment') || req.headers.get('payment-signature'))) return x402Charge(req, url, terms, fac);
   // read once the payment verifies and is claimed, and before it settles: when none can be read, nothing is charged
   const paid = await x402Charge(req, url, terms, {db: env?.QDB, ...fac}, () => (fac.grades || gradesOf)(ids)); if (paid instanceof Response) return paid;
