@@ -55,6 +55,38 @@ export function feeShares(payee, {city, split = JAZZ_PAYEE_SPLIT} = {}) {
   return {stakersPct: 20, cityPct: null, catsPct: null, via: at, text: '20% to stakers; the other 80% to ' + at + '.'};
 }
 
+/** The City's creator-fee income over the last `days` (laptop 12-10, KB: "real intelligence, without it making me go into the red"):
+ *  the splitter's Harvested events, each timed by its own block. The official node's logs carry blockTimestamp "0x0" (read
+ *  12-10), so the time comes from the block itself: blockTime(blockNumberHex) -> unix seconds, or null when it can't be read.
+ *  The harvests are in chain order, so the window's first harvest is found by binary search (about 8 block reads a boundary).
+ *  The site's free model budget (laptop 12-10) is 10% of the City's 73% of feeMicro / 7: the whole fee harvested in 168 hours. Harvests batch fees, so a day can lag, and fees still waiting at the
+ *  escrow count once harvested. City = the payee's 80% leg x cityPct / 80 (73% once JazzPayeeSplit is the payee; the live split
+ *  for the whole window). A block time that can't be read, or an unknown payee, makes the City's figure null: unknown, never zero. */
+export async function feeIncome(harvests, {nowMs, cityPct, blockTime, days = 7}) {
+  const nowS = Math.floor(nowMs / 1000), memo = new Map();
+  const timeOf = async l => { const k = String(l.blockNumber); if (!memo.has(k)) memo.set(k, await blockTime(k).catch(() => null)); return memo.get(k); };
+  // the index of the first harvest at or after `since` (harvests.length when none is)
+  const first = async since => { let lo = 0, hi = harvests.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1, t = await timeOf(harvests[mid]); if (!Number.isFinite(t)) return null; if (t >= since) hi = mid; else lo = mid + 1; }
+    return lo; };
+  const unknown = why => ({days, hours: days * 24, timed: false, feeMicro: null, cityPerDayMicro: null, note: why});
+  const i7 = await first(nowS - days * 86400), i24 = i7 == null ? null : await first(nowS - 86400);
+  if (i7 == null || i24 == null) return unknown('A harvest\'s block time could not be read, so the window is unknown.');
+  let fee = 0n, payee = 0n, fee24 = 0n, payee24 = 0n;
+  harvests.slice(i7).forEach((l, k) => {
+    const amount = dataWord(l, 0), leg = amount - dataWord(l, 1);   // Harvested(asset, amount, holders, payee): the payee leg = amount - holders
+    fee += amount; payee += leg;
+    if (i7 + k >= i24) { fee24 += amount; payee24 += leg; }
+  });
+  const known = Number.isInteger(cityPct) && cityPct > 0 && cityPct <= 80;
+  const city = known ? payee * BigInt(cityPct) / 80n : null, city24 = known ? payee24 * BigInt(cityPct) / 80n : null;
+  return {days, hours: days * 24, timed: true, harvests: harvests.length - i7, feeMicro: String(fee), feeUsdg: usd(fee), feePerDayUsdg: usd(fee / BigInt(days)), fee24hUsdg: usd(fee24),
+    cityPct: known ? cityPct : null, cityUsdg: city == null ? null : usd(city), cityPerDayUsdg: city == null ? null : usd(city / BigInt(days)),
+    cityPerDayMicro: city == null ? null : String(city / BigInt(days)), city24hUsdg: city24 == null ? null : usd(city24),
+    from: 'the fee splitter\'s Harvested events, timed by their blocks',
+    note: 'Harvests batch fees, so a day can lag; fees waiting at the escrow count once harvested. The City share is today\'s split for the whole window.'};
+}
+
 // rpc(calls) -> results in order (null on failure). city = the City wallet (the legacy recipient, and the splitter's payee).
 export async function jazzFees({rpc, city, quote, split = JAZZ_PAYEE_SPLIT, clock = () => Date.now()}) {
   if (!/^0x[0-9a-f]{40}$/i.test(city || '')) throw Error('City wallet not configured.');
@@ -140,6 +172,8 @@ export async function jazzFees({rpc, city, quote, split = JAZZ_PAYEE_SPLIT, cloc
       check: {creditedEqualsHarvestedPlusWaiting: n(waitSplitter) == null ? null : creditedSplitter === claimedSplitter + n(waitSplitter),
         harvestedEqualsReceived: recv == null ? null : claimedSplitter === recv, vaultIncomeEqualsToVault: inc == null || toH == null ? null : inc === toH}},
     curve: {trades: buys.length + sells.length, buys: buys.length, sells: sells.length, buysUsdg: usd(sum(buys)), sellsUsdg: usd(sum(sells)), reserveUsdg: typeof curveUsdg === 'string' ? usd(BigInt(curveUsdg)) : null, ...(price ? {price} : {})},
+    // the City's fee income over the last 7 days, for the site's free model budget (model-guard.js)
+    income: await feeIncome(hv, {nowMs: clock(), cityPct: shares?.cityPct ?? null, blockTime: async b => { const [blk] = await rpc([['eth_getBlockByNumber', [b, false]]]); return /^0x[0-9a-f]+$/i.test(String(blk?.timestamp)) && BigInt(blk.timestamp) > 0n ? Number(BigInt(blk.timestamp)) : null; }}),
     window: {fromBlock: JAZZ_MINT_BLOCK, toBlock: Number(latest)},
     independentlyVerified: false, execution: false, spendingAuthority: false,
     scope: 'Creator tax, its route and curve trades on Robinhood Chain, per asset (USDG). No guarantee of any future fee, distribution or token value.'};

@@ -123,3 +123,42 @@ test('after the switch: what the City got, what the Cats got and what waits add 
   assert.ok(Math.abs(toCityUsdg + toCatsUsdg + payeeSplit.waitingUsdg - splitter.toPayeeUsdg) < 1e-9, 'every part of the 80% is accounted for');
   assert.doesNotMatch(JSON.stringify(r), /\bAPY\b|\bAPR\b|yield|profit|invest/i);
 });
+
+// The City's fee income over the last 7 days (laptop 12-10): the site's free model budget is 10% of it, so it must be exact,
+// timed by each harvest's own block, and unknown (never zero) when a time or the payee is missing.
+test('feeIncome: the last 7 days of harvests by block time, the City share of the payee leg', async () => {
+  const {feeIncome} = await import('./jazz-fees.mjs');
+  const now = 1_800_000_000_000, s = Math.floor(now / 1000), times = new Map(); let reads = 0;
+  // each log carries the official node's "0x0" blockTimestamp: the time comes from the block
+  const hv = (block, ago, total, holders) => { times.set('0x' + block.toString(16), s - ago);
+    return {blockNumber: '0x' + block.toString(16), blockTimestamp: '0x0', data: '0x' + w(total) + w(holders) + pad(CITY).slice(2)}; };
+  const blockTime = async b => { reads++; return times.has(b) ? times.get(b) : null; };
+  const logs = [hv(100, 8 * 86400, 1000, 200), hv(200, 7 * 86400 - 5, 70, 14), hv(300, 3 * 86400, 140, 28), hv(400, 3600, 35, 7)];
+  const r = await feeIncome(logs, {nowMs: now, cityPct: 80, blockTime});
+  assert.equal(r.timed, true); assert.equal(r.harvests, 3, 'the harvest 8 days ago is outside the window');
+  assert.equal(r.hours, 168); assert.equal(r.feeMicro, '245000000', 'the 168-hour sum, exact');
+  assert.equal(r.feeUsdg, 245); assert.equal(r.feePerDayUsdg, 35); assert.equal(r.fee24hUsdg, 35);
+  assert.equal(r.cityUsdg, 196); assert.equal(r.cityPerDayUsdg, 28); assert.equal(r.cityPerDayMicro, '28000000'); assert.equal(r.city24hUsdg, 28);
+  assert.ok(reads <= 4, 'a binary search, each block read once');
+  // once JazzPayeeSplit is the payee: 73% of the whole fee = 91.25% of the 80% leg
+  const s73 = await feeIncome(logs, {nowMs: now, cityPct: 73, blockTime});
+  assert.equal(s73.cityPerDayMicro, String(196_000_000n * 73n / 80n / 7n)); assert.equal(s73.cityPct, 73);
+  // unknown, never zero: no payee, or a block time that can't be read on the search path
+  assert.equal((await feeIncome(logs, {nowMs: now, cityPct: null, blockTime})).cityPerDayMicro, null);
+  const lost = await feeIncome(logs, {nowMs: now, cityPct: 80, blockTime: async b => b === '0xc8' ? null : times.get(b)});
+  assert.equal(lost.timed, false); assert.equal(lost.cityPerDayMicro, null); assert.equal(lost.feeMicro, null); assert.equal(lost.hours, 168);
+  assert.equal((await feeIncome(logs, {nowMs: now, cityPct: 80, blockTime: async () => { throw Error('node down'); }})).cityPerDayMicro, null);
+  // no harvests in the window: a real zero; and no harvests at all
+  const none = await feeIncome([hv(50, 9 * 86400, 5, 1)], {nowMs: now, cityPct: 80, blockTime});
+  assert.equal(none.timed, true); assert.equal(none.cityPerDayMicro, '0'); assert.equal(none.harvests, 0);
+  assert.equal((await feeIncome([], {nowMs: now, cityPct: 80, blockTime})).cityPerDayMicro, '0');
+  // many harvests: still about log2(n) reads a boundary
+  const many = Array.from({length: 200}, (_, i) => hv(1000 + i, (200 - i) * 3600, 1, 0.2)); reads = 0;
+  const m = await feeIncome(many, {nowMs: now, cityPct: 80, blockTime});
+  assert.equal(m.harvests, 168); assert.ok(reads <= 18, `${reads} block reads`);
+});
+test('jazzFees carries the income block: unknown when the node gave no block times', async () => {
+  const {rpc} = fakeRpc();
+  const r = await jazzFees({rpc, city: CITY, clock: () => 0});
+  assert.equal(r.income.timed, false); assert.equal(r.income.cityPerDayMicro, null);
+});
