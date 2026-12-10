@@ -932,6 +932,23 @@ async function checkedLegRead(n, env, scope, bounded = false) {
     throw Error('The payout scope changed during the read.');
   return value;
 }
+// The last complete public legs read, kept in D1 for LEGS_LAST_KNOWN_MS (demand 12-10, review-2's 35-set: a cold cat_legs read
+// answered pending, so the chat and the lab had nothing). The key carries the Cat's live owner, ownership epoch and leg rows
+// (legScopeKey), so a sale or a new leg never serves an old copy; a copy that isn't live has its payees removed below.
+export const LEGS_LAST_KNOWN_MS = 3 * 86_400_000;
+const snapshotTables = new WeakSet();
+export function lastKnownStore(db, {now = Date.now} = {}) {
+  if (!db?.prepare) return null;
+  const ready = async () => { if (snapshotTables.has(db)) return;
+    await db.prepare('CREATE TABLE IF NOT EXISTS snapshot_last (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL)').run(); snapshotTables.add(db); };
+  return {
+    get: async key => { await ready(); const r = await db.prepare('SELECT value, at FROM snapshot_last WHERE key = ?').bind(key).first();
+      return r ? {value: JSON.parse(r.value), at: Number(r.at)} : null; },
+    put: async (key, {value, at}) => { await ready();
+      await db.prepare('INSERT INTO snapshot_last (key, value, at) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value = ?2, at = ?3 WHERE ?3 > at').bind(key, JSON.stringify(value), at).run();
+      if (Math.random() < 0.02) await db.prepare('DELETE FROM snapshot_last WHERE at < ?').bind(now() - LEGS_LAST_KNOWN_MS).run().catch(() => {}); },
+  };
+}
 async function publicLegSnapshot(n, env, ctx) {
   if (!/^[1-9]\d{0,3}$/.test(n) || Number(n) > 5678) throw Error('Pass a JazzCat number in cat.');
   const deadline = Date.now() + SNAPSHOT_RESPONSE_MS;
@@ -944,7 +961,7 @@ async function publicLegSnapshot(n, env, ctx) {
   }
   const [live] = scope;
   const snapshot = await readSnapshot({key: `cat-legs/${n}/${legScopeKey(scope)}`, deadline, next, waitUntil: ctx?.waitUntil?.bind(ctx),
-    freshFor: 15_000, cachedFor: 120_000, retainIncompleteFor: 20_000,
+    freshFor: 15_000, cachedFor: 120_000, retainIncompleteFor: 20_000, lastKnown: lastKnownStore(env.QDB), lastKnownFor: LEGS_LAST_KNOWN_MS,
     validate: value => value?.cat === Number(n) && legsCacheable(value, live) && Array.isArray(value.legs),
     complete: value => value.legs.every(leg => leg.network === 'rh' || leg.network === 'solana' || leg.kind === 'raeto-account' ||
       (leg.catWalletHere != null && leg.catWalletHere !== 'unread' && leg.refusal !== 'Account could not be read on this chain.')),
