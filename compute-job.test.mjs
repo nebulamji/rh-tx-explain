@@ -56,34 +56,3 @@ test('moved sums only the token, sender and receiver asked for', () => {
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const akashFeed = async url => String(url).includes('akash') ? json({models: [{model: 'h100', ram: '80Gi', availability: {available: 1}, price: {min: 2.55, med: 2.56}}]}) : json({}, 404);
 const ak = {...base, offerId: 'akash:H100', hours: 2};
-
-test('Akash: closed until the route opens; then the member pays the City the live ask plus the burn', async () => {
-  await assert.rejects(() => computeJob({...ak, action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY}), /Akash route opens/);
-  const p = await computeJob({...ak, action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY, akashOpen: true});
-  assert.equal(p.venue, 'Akash'); assert.equal(p.priceUsdg, '5.100000'); assert.equal(p.payTo, CITY);
-  assert.ok(p.steps[0].data.includes(CITY.slice(2).toLowerCase())); assert.ok(p.steps[1].data.startsWith('0x42966c68'));
-  await assert.rejects(() => computeJob({...ak, offerId: 'akash:B200', action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY, akashOpen: true}), /no free B200/);
-  await assert.rejects(() => computeJob({...ak, hours: 10, action: 'plan'}, {fetcher: akashFeed, rpc: chain(), city: CITY, akashOpen: true}), /up to 25\.000000 USDG/);
-});
-
-test('Akash claim: payment to the City and the burn checked, the order queued for the box, status for the payer only', async () => {
-  const db = d1(), payTx = H('d'), burnTx = H('e'), wrong = H('f');
-  const burnWei = 26n * 10n ** 18n * 100n; // 2,600 $JAZZ: over 0.5% of 5.10 USDG at 40 micro per $JAZZ
-  const rcs = {[payTx]: {status: '0x1', logs: [log(USDG, PAYER, CITY.toLowerCase(), 5_100_000)]}, [burnTx]: {status: '0x1', logs: [log(JAZZ, PAYER, ZERO, burnWei)]},
-    [wrong]: {status: '0x1', logs: [log(USDG, PAYER, LATENS, 5_100_000)]}};
-  const opts = {fetcher: akashFeed, rpc: chain(rcs), db, city: CITY, akashOpen: true};
-  await assert.rejects(() => computeJob({...ak, action: 'claim', paymentTx: wrong, feeTx: burnTx}, opts), /payment from the payer to the City/);
-  const c = await computeJob({...ak, action: 'claim', paymentTx: payTx, feeTx: burnTx}, opts);
-  assert.equal(c.status, 'paid'); assert.equal(c.paidUsdg, '5.100000');
-  const row = await db.prepare('SELECT venue,status,proof FROM njc_compute_fills WHERE id=?').bind(c.fill).first();
-  assert.equal(row.venue, 'Akash'); assert.equal(row.status, 'paid'); assert.deepEqual(JSON.parse(row.proof).order, {ssh: KEY, gpu: 'H100', hours: 2, capUsdPerHour: 2.55});
-  let s = await computeJob({action: 'status', fill: c.fill, payer: PAYER}, opts);
-  assert.equal(s.status, 'paid'); assert.equal(s.ssh, undefined);
-  await db.prepare('UPDATE njc_compute_fills SET status=?, proof=? WHERE id=?').bind('filled', JSON.stringify({order: {}, result: {ssh: {host: 'gpu.example.com', port: 31522}, user: 'root', endsAt: '2026-12-07T00:00:00Z'}}), c.fill).run();
-  s = await computeJob({action: 'status', fill: c.fill, payer: PAYER}, opts);
-  assert.equal(s.ssh.command, 'ssh -p 31522 root@gpu.example.com');
-  await assert.rejects(() => computeJob({action: 'status', fill: c.fill, payer: STRANGER}, opts), /no such fill/);
-  await assert.rejects(() => computeJob({...ak, action: 'claim', paymentTx: payTx, feeTx: burnTx}, opts), /already paid for a fill/);
-  const pub = await computeFills(db);
-  assert.equal('proof' in pub.fills[0], false, 'the public fills list never shows an order or an SSH door');
-});

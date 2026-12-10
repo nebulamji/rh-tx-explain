@@ -110,7 +110,7 @@ const TEXT_BODY_MAX = 64_000;
 import {listConfig, listQuote, listMarket, listMessage, listingRows, listingTotals, NOT_OPEN} from './market-listings.mjs';
 import {CAT_MARKET_TOOL, catMarket} from './cat-market-tool.mjs';
 import {computeIndex, COMPUTE_INDEX_TOOL} from './compute-index.mjs';
-import {computeReserve, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
+import {computeReserve, reserveRound, COMPUTE_RESERVE_TOOL} from './compute-reserve.mjs';
 import {computeSeat, seatFor, COMPUTE_SEAT_TOOL} from './compute-seat.mjs';
 import {pathways, PATHWAYS_TOOL} from './pathways.mjs';
 import {privacyOf} from './cat-privacy.mjs';
@@ -5291,6 +5291,7 @@ export default {
     ctx.waitUntil(finishMusic(musicDeps(env)).catch(() => console.warn('Cat music could not check its pending tracks.')));
     ctx.waitUntil(texelFinishRound(texelDeps(env)).catch(() => {})); // cat_texel: pieces still rendering or waiting for their proof (three a round)
     if (env.QDB) ctx.waitUntil(gpuMarginRound({db: env.QDB, rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0])}).catch(() => {})); // Compute Desk: the City's GPU parts a claim left unknown, retried in their window
+    if (env.QDB) ctx.waitUntil(reserveRound({db: env.QDB, rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0])}).catch(() => {})); // Compute Desk: reservations whose payment a claim left unknown
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
     if (env.QDB) ctx.waitUntil(purgeTelemetry(env.QDB).catch(() => {})); // MCP usage counts: client hashes and salts older than 2 days, aggregates older than 400
     // Data Nets mirror (datanet-mirror.mjs, index lane): one repo net@commit a tick, fetched from GitHub, claim-checked and scanned

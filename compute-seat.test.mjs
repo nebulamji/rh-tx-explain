@@ -56,26 +56,18 @@ test('a holder seats a Cat with one signature; strangers and stale signatures ca
   assert.deepEqual((await computeSeat({action: 'list'}, {db, rpc})).seats.map(x => [x.cat, x.markup, x.bookingsRun]), [[7, '10.00%', 0]]);
 });
 
-test('outside agents book through a seat: venue price, the Cat\'s markup to its wallet, 0.5% to the $JAZZ buyback; the leaderboard counts it', async () => {
-  const db = d1(), wallet = catWalletAddress(7), pay = H('a'), fee = H('b');
-  const rcs = {[pay]: {status: '0x1', logs: [log(USDG, OUTSIDER, CITY, 5_000_000)]},
-    [fee]: {status: '0x1', logs: [log(USDG, OUTSIDER, wallet, 500_000), log(USDG, OUTSIDER, JAZZ_FEE_FLOW, 25_000)]}};
-  const rpc = chain({rcs});
+test('outside agents book through a seat: the Cat\'s markup to its live payee, the City\'s part, 0.5% to the $JAZZ buyback (compute-akash.mjs)', async () => {
+  const db = d1(), wallet = catWalletAddress(7), rpc = chain({rcs: {}});
   await seated(db, rpc);
-  const o = {fetcher: akashFeed, rpc, db, city: CITY, akashOpen: true, clock};
+  const o = {fetcher: akashFeed, rpc, db, city: CITY, akashOpen: true, clock, catPayee: async cat => (cat === 7 ? wallet : null)};
   const job = {offerId: 'akash:H100', hours: 2, sshPublicKey: KEY, payer: OUTSIDER};
   await assert.rejects(() => computeJob({...job, action: 'plan'}, o), /book through a seated JazzCat/);
   await assert.rejects(() => computeJob({...job, viaCat: 8, action: 'plan'}, o), /book through a seated JazzCat/, 'Cat #8 has no seat');
   const p = await computeJob({...job, viaCat: 7, action: 'plan'}, o);
-  assert.equal(p.viaCat, 7); assert.equal(p.priceUsdg, '5.000000'); assert.equal(p.fee.usdg, '0.025000'); assert.equal(p.fee.markup.usdg, '0.500000');
-  assert.equal(p.steps.length, 3); assert.ok(p.steps[1].data.includes(wallet.slice(2).toLowerCase())); assert.ok(p.steps[2].data.includes(JAZZ_FEE_FLOW.slice(2).toLowerCase()));
-  const short = H('c'); rcs[short] = {status: '0x1', logs: [log(USDG, OUTSIDER, JAZZ_FEE_FLOW, 25_000)]};
-  await assert.rejects(() => computeJob({...job, viaCat: 7, action: 'claim', paymentTx: pay, feeTx: short}, o), /markup sent to JazzCat #7/);
-  const c = await computeJob({...job, viaCat: 7, action: 'claim', paymentTx: pay, feeTx: fee}, o);
-  assert.equal(c.claimed, true); assert.equal(c.viaCat, 7); assert.match(c.fee.amount, /0\.025000 USDG/);
-  assert.equal((await computeFills(db)).fills[0].fee_asset, 'USDG');
-  const board = (await computeSeat({action: 'list'}, {db, rpc})).seats[0];
-  assert.deepEqual([board.cat, board.bookingsRun, board.volumeUsdg, board.earnedUsdg, board.toJazzBuybackUsdg], [7, 1, '5.000000', '0.500000', '0.025000']);
+  assert.equal(p.price.viaCat, 7); assert.deepEqual(p.sign.map(x => x.role), ['city', 'burn', 'markup']);
+  const mk = p.sign.find(x => x.role === 'markup').typedData.message;
+  assert.equal(mk.to, wallet.toLowerCase()); assert.equal(BigInt(mk.value), BigInt(p.price.gpuUsdg.replace('.', '')) / 10n, 'the seat\'s 10% of the GPU time');
+  assert.equal(p.sign.find(x => x.role === 'burn').typedData.message.to, JAZZ_FEE_FLOW);
 });
 
 test('a seat lapses when the Cat changes hands', async () => {

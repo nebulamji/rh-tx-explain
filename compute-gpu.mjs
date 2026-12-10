@@ -163,6 +163,8 @@ const facBody = (auth, signature, description) => JSON.stringify({x402Version: 1
   paymentPayload: {x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature, authorization: auth}},
   paymentRequirements: {scheme: 'exact', network: 'robinhood', maxAmountRequired: auth.value, resource: 'https://njc-tx-explain.departmentofjazz.workers.dev/mcp',
     description, mimeType: 'application/json', payTo: auth.to, maxTimeoutSeconds: CITY_S, asset: DOMAIN.verifyingContract, extra: {name: DOMAIN.name, version: DOMAIN.version}}});
+/** The facilitator's verify for one part (moves nothing): true when it would settle now. */
+export const verifyPart = async (auth, signature, fetcher) => (await facilitator('/verify', auth, signature, fetcher, 10000))?.isValid === true;
 async function facilitator(path, auth, signature, fetcher, ms) {
   const r = await fetcher(FACILITATOR + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: facBody(auth, signature, 'New Jazz City Compute Desk'), redirect: 'manual', signal: timed(ms)}).catch(() => null);
   return r ? r.json().catch(() => null) : null;
