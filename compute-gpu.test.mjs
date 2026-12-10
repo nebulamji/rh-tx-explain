@@ -276,6 +276,31 @@ test('the margin round: a window that passed is the City\'s loss; void only on t
   assert.equal(late.log.filter(x => x.url === FACILITATOR + '/settle').length, 0, 'nothing settles after its window');
 });
 
+test('the City settler (demand 12-10): the facilitator\'s relayer out of gas queues each City part, once the booking is margin-pending; the box\'s settle is read as paid; the fill shows paid amounts only', async () => {
+  const used = new Set(), logs = new Set(), db = d1(), rpc = chain({used, logs});
+  const w = world({settle: {[CITY]: 'relayer_low_balance', [FEE_FLOW]: 'relayer_low_balance'}});
+  const p = await planGpu(base, {fetcher: w.fetcher, rpc, db, city: CITY, open: true, clock: () => T0});
+  let seen = null;   // what the box would read when it takes a row: the booking's state at the time the row exists
+  const real = db.prepare; db.prepare = sql => { if (/INSERT OR IGNORE INTO njc_settle_queue/.test(sql) && !seen) seen = db.raw.prepare('SELECT status FROM njc_gpu_bookings').get().status; return real(sql); };
+  const r = await claimGpu({booking: p.booking, signatures: signAll(p)}, {fetcher: w.fetcher, rpc, db, open: true, clock: () => T0 + 5000, wait: async () => {}});
+  db.prepare = real;
+  assert.equal(r.settled, 'margin-pending'); assert.equal(seen, 'margin-pending', 'queued only after the booking says margin-pending');
+  const q = db.raw.prepare('SELECT * FROM njc_settle_queue ORDER BY role').all(), m = Object.fromEntries(p.sign.map(x => [x.role, x.typedData.message]));
+  assert.deepEqual(q.map(x => [x.source, x.source_id, x.role, x.status]), [['gpu', p.booking, 'burn', 'queued'], ['gpu', p.booking, 'city', 'queued']]);
+  for (const x of q) assert.deepEqual([x.payer, x.pay_to, x.value, x.valid_after, x.valid_before, x.nonce, x.signature],
+    [m[x.role].from, m[x.role].to, m[x.role].value, m[x.role].validAfter, Number(m[x.role].validBefore), m[x.role].nonce, signAll(p)[x.role]], `${x.role}: exactly the signed authorization`);
+  let f = db.raw.prepare('SELECT fee_micro, fee_amount, proof FROM njc_compute_fills').get(), pr = JSON.parse(f.proof);
+  assert.deepEqual([f.fee_micro, f.fee_amount, pr.cityMicro, pr.pending], [0, '0', 0, ['city', 'burn']], 'nothing of the City\'s counted before it is paid');
+  // the next round (the facilitator still out of gas): queued again only idempotently, still pending
+  assert.deepEqual(await gpuMarginRound({db, rpc, fetcher: w.fetcher, clock: () => T0 + 60_000}), [{booking: p.booking, state: 'margin-pending'}]);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM njc_settle_queue').get().n, 2);
+  // the box settles both: the chain shows each AuthorizationUsed; the round reads them as paid and the fill follows
+  for (const role of ['city', 'burn']) { used.add(m[role].nonce.slice(2)); logs.add(m[role].nonce.slice(2)); }
+  assert.deepEqual(await gpuMarginRound({db, rpc, fetcher: w.fetcher, clock: () => T0 + 120_000}), [{booking: p.booking, state: 'filled'}]);
+  f = db.raw.prepare('SELECT fee_micro, fee_amount, fee_tx, proof FROM njc_compute_fills').get(); pr = JSON.parse(f.proof);
+  assert.deepEqual([f.fee_micro, f.fee_amount, f.fee_tx, pr.cityMicro, pr.pending], [Number(m.burn.value), m.burn.value, '0x' + 'ef'.repeat(32), Number(m.city.value), undefined]);
+});
+
 test('claim: a buyback the payer voided after the margin settled keeps the GPU and records the shortfall', async () => {
   const state = {}, db = d1(), rpc = chain({state});
   const w = world({settle: {[FEE_FLOW]: 'insufficient_funds'}, onSettle: to => { if (to === CITY) state.usdg = 0n; }});
