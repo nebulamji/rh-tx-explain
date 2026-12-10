@@ -30,7 +30,7 @@ const R = [
   {name: 'fee-flow-burn-held', contract: A.feeFlow, kind: 'tx', function: fn('function burnHeld() returns (uint256 burned)'),
     description: 'Buyback & burn (JazzFeeFlow): burn every $JAZZ the contract holds (fees paid in $JAZZ, such as Cat call fees). Anyone can call it; it reverts when there is nothing to burn. Moves none of your funds.', inputs: []},
   {name: 'cat-payee-of', contract: A.payees, kind: 'read', function: fn('function payeeOf(uint256 cat) view returns (address)'),
-    description: "CatPayees: a JazzCat's payee address, where its sales are paid (known before it is deployed).",
+    description: "CatPayees: the address a JazzCat's Cat market sales are paid to, split 90% to the Cat's own wallet and 10% to buyback & burn (known before it is deployed). Jobs and direct payments don't go here: read a Cat's pay address from New Jazz City's MCP tool cat_self first.",
     inputs: [{name: 'cat', type: 'uint256', description: 'JazzCat number, 1 to 5678.'}]},
   {name: 'cat-wallet-of', contract: A.payees, kind: 'read', function: fn('function walletOf(uint256 cat) view returns (address)'),
     description: "CatPayees: a JazzCat's own ERC-6551 wallet on Robinhood Chain (it goes with the Cat when it sells).",

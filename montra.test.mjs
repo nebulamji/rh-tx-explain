@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {launchCalldata, attributionSuffix, sel, LAUNCH_SIG, montraLaunch, montraMenu, MONTRA_RPC, MONTRA_REGISTRY, CITY_ELYSIUM} from './montra.mjs';
 import {refreshAirportChecks} from './tao.mjs';
+import {setKeyed} from './read-proxy.mjs';
 
 // Golden: the same LaunchParams encoded by viem's encodeFunctionData with Montra's published LaunchFactory ABI (11-26).
 const GOLDEN = '0x579ba2d5000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000001e00000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000abababababababababababababababababababababababababababababababab00000000000000000000000000000000000000000000000000000000000005200000000000000000000000000000000000000000000000000000000000000540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e4a617a7a204361742054687265650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007484f5448454144000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012697066733a2f2f626166796578616d706c650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000002e68747470733a2f2f6170692e6d6f6e7472616d61726b6574732e78797a2f6d657461646174612f782f696d616765000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e41204a617a7a436174277320636f696e2e20c3bc6ec3af636f6465206f6b000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001c68747470733a2f2f782e636f6d2f4a415a5a574f524c445045414345000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001d68747470733a2f2f6e65776a617a7a636974792e70616765732e646576000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
@@ -188,4 +189,32 @@ test('montra_launch city terms: 80/20 for JazzCat holders, 50/50 otherwise, scal
   assert.equal(busy.status, 'refused'); assert.equal(busy.code, 'busy');
   const off = await montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f()});
   assert.equal(off.fees.to, PLAIN); // library default: no terms unless the caller (the worker) asks
+});
+
+// 12-09: pons_launch refused a copycat and these tools didn't, so our own tools would have prepared a fake $JAZZ on Elysium.
+test('montra_launch: never a copycat ticker or name, before any read', async () => {
+  const no = () => { throw Error('no read'); };
+  for (const bad of [{symbol: 'JAZZ'}, {symbol: 'JA2Z'}, {symbol: 'WUSDG'}, {symbol: 'QH00KS'}, {name: 'New Jazz City'}, {name: 'Official $JAZZ'}, {description: 'hi\u200bthere'}]) {
+    const r = await montraLaunch({creator: '0x' + '11'.repeat(20), name: 'Cat Coin', symbol: 'MEOW', noImage: true, ...bad}, {fetcher: no, cityTerms: true});
+    assert.equal(r.status, 'refused', JSON.stringify(bad)); assert.equal(r.code, 'copycat', JSON.stringify(bad));
+  }
+  const fine = await montraLaunch({creator: '0x' + '11'.repeat(20), name: "JazzCat #5's coin", symbol: 'MEOW', noImage: true}, {fetcher: fakeRpc()});
+  assert.equal(fine.status, 'ready');
+});
+// 12-09, read live: the public nodes refuse Cloudflare's egress, so every launch with the City's terms was refused as busy.
+test('montra_launch city terms: the JazzCat check asks the City\'s keyed relay first; a failing relay rests and its URL is never shown', async () => {
+  const K = 'https://relay.example/tok-abcdef0123456789abcdef', PLAIN = '0x' + '11'.repeat(20), inner = fakeRpc();
+  const rh = init => new Response(JSON.stringify(JSON.parse(init.body).map(c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_getCode' ? '0x' : '0x' + w(0)}))), {status: 200});
+  const go = f => montraLaunch({creator: PLAIN, name: 'Cat Coin', symbol: 'MEOW', noImage: true}, {fetcher: f, cityTerms: true});
+  setKeyed({RPC_KEYED: K});
+  try {
+    const ok = await go(async (u, init) => u === K ? rh(init) : u === MONTRA_RPC ? inner(u, init) : new Response('rate limited', {status: 429}));
+    assert.equal(ok.status, 'ready'); assert.equal(ok.terms.cityPct, 50);
+    const seen = [];   // a busy relay: the public node answers, then the relay is left alone
+    const f = async (u, init) => { seen.push(u); return u === K ? new Response('[]', {status: 429}) : u.includes('chain.robinhood.com') ? rh(init) : inner(u, init); };
+    const r1 = await go(f); assert.equal(r1.status, 'ready'); assert.ok(seen.includes(K));
+    seen.length = 0; const r2 = await go(f); assert.equal(r2.status, 'ready'); assert.ok(!seen.includes(K), 'resting');
+    const none = await go(async (u, init) => u === MONTRA_RPC ? inner(u, init) : new Response('no', {status: 503}));
+    assert.equal(none.code, 'busy'); assert.ok(!JSON.stringify(none).includes('tok-abcdef'));
+  } finally { setKeyed({}); }
 });

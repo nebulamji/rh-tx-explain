@@ -2,6 +2,7 @@
 // builds the create transaction (https://pumpportal.fun/creation); New Jazz City checks it before returning it: a v0
 // transaction that needs exactly two signatures, the creator's (fee payer) and the new mint's, and calls the pump program.
 // The caller generates the mint keypair, hosts the metadata, signs with both keys and sends. Nothing is signed or held here.
+import {copycatRefusal} from './ticker-guard.mjs';
 export const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 export const PUMPPORTAL = 'https://pumpportal.fun/api/trade-local';
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -49,6 +50,7 @@ export async function pumpLaunch(args = {}, {fetcher = fetch} = {}) {
   const name = clean(args.name, 32), symbol = clean(args.symbol, 10).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-32 characters).');
   if (!/^[A-Z0-9]{1,10}$/.test(symbol)) return refuse('symbol is 1-10 letters or digits.');
+  { const c = copycatRefusal({symbol, name: args.name, description: args.description}); if (c) return refuse(c, 'copycat'); }   // as pons_launch: never a copycat ticker, on any chain (12-09)
   const uri = clean(args.metadataUri, 200);
   if (!uri) {
     return {schema: 'njc-pump-launch/v1', status: 'needs-metadata', chain: 'solana', venue: 'pump.fun',

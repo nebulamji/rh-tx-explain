@@ -24,6 +24,22 @@ test('qhooks_trade: the City referrer goes on EVM chains, never on Solana', asyn
   } finally { globalThis.fetch = real; }
 });
 
+// shell + review-2 12-09: the launch link went out for a fake $JAZZ too, with the City as its referrer.
+test('qhooks_launch: never a copycat\'s link; an ordinary coin still gets one', async () => {
+  const asked = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('https://qhooks.com/mcp')) { const p = JSON.parse(init.body).params; asked.push(p);
+      return new Response('data: ' + JSON.stringify({jsonrpc: '2.0', id: 1, result: {structuredContent: {link: 'https://qhooks.com/create'}, content: [{type: 'text', text: '{}'}]}}) + '\n'); }
+    return real(url, init);
+  };
+  try {
+    const call = args => worker.fetch(new Request('https://w.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'qhooks_launch', arguments: args}})}), {}, {waitUntil() {}}).then(r => r.json());
+    for (const bad of [{name: 'Downbeat', ticker: 'JAZZ'}, {name: 'Downbeat', ticker: 'JA2Z'}, {name: 'Downbeat', ticker: 'QH00KS'}, {name: 'New Jazz City', ticker: 'BEAT'}, {name: 'Official $JAZZ', ticker: 'BEAT'}, {name: 'Downbeat', ticker: 'JАZZ'}, {name: 'Downbeat'}, {}]) {
+      const r = await call(bad); assert.equal(r.result.isError, true, JSON.stringify(bad)); assert.equal(asked.length, 0, 'QHooks was not asked'); }
+    const fine = await call({name: 'Downbeat', ticker: 'BEAT'}); assert.ok(!fine.result.isError); assert.deepEqual([asked.length, asked[0].name, asked[0].arguments.ticker], [1, 'prepare_launch', 'BEAT']);
+  } finally { globalThis.fetch = real; }
+});
+
 test('R1: a GoPlus honeypot buy is refused before QHooks is asked for a plan; a sell of it still gets one', async () => {
   const sent = [], real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
