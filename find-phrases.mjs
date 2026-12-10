@@ -13,7 +13,15 @@ const AUTO_NOTE = 'Auto mode: your Cat works on its own inside limits you set an
   'Every action is a receipt on its record, and all of it stops when the Cat sells. For a set number of days, stop the ' +
   'schedule when they end. Manual mode is the opposite: your own agent drives the Cat and nothing runs unless you call it.';
 
+// $JAZZ's own token on Robinhood Chain, pinned (the same address as jazz-fees.mjs JAZZ; a test holds them equal)
+export const JAZZ_TOKEN = '0x1f243c6638a6becd787f326b240227687a3835bc';
+
 export const PHRASES = [
+  // $JAZZ's contract (review-2's 35-set, 12-10): "official $JAZZ contract address" ranked city_checkpoint 8th, or not at all.
+  // JazzCat(s) asks are not this one; a buy, sell, swap, send or transfer keeps its own tools.
+  {id: 'jazz-contract', re: /\$?jazz\b(?!\s*cats?\b)[^.?!]{0,40}\b(?:contract|address|ca)\b|\b(?:contract|address|ca)\b[^.?!]{0,30}\$?jazz\b(?!\s*cats?\b)/i,
+    unless: /\b(?:buy|sell|swap|send|transfer|bridge)\b|\bjazz\s*(?:fee|pool|vault|staking|stake|desk|bank)/i, tools: ['city_checkpoint', 'poison_check'],
+    note: `$JAZZ on Robinhood Chain is ${JAZZ_TOKEN}. city_checkpoint lists it with every City contract (and which are source-verified); poison_check checks any address before you send to it.`},
   // Cat markets (12-06): buying AI or compute from a Cat, or a holder opening their Cat's market.
   {id: 'cat-market', re: /\b(?:ai|compute|gpu|inference|model)\s+(?:market|router)s?\b|\bbuy\s+(?:ai|compute|gpu\s+hours|inference|tokens|images?|video|voice)\s+from\b|\b(?:my|a|the|our)\s+(?:jazz)?cat'?s?\s+(?:market|router|fee)\b/i,
     tools: ['cat_market', 'compute_quote', 'compute_job'], note: 'Every JazzCat can be its own market for images, video, voice and GPU hours: quote shows the price (the maker\u2019s live price plus the holder\u2019s fee; $JAZZ holders pay less of the fee), set_fee opens a Cat\u2019s market, and list shows the live markets.'},
