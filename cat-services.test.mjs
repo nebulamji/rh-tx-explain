@@ -7,7 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {personalHash, signedBy} from './legs.mjs';
 import {payeeOf} from './cat-intel.mjs';
-import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText, ORDERS_LINE, ORDER_DAYS, ORDERS_LIVE, ORDER_MAX} from './cat-services.mjs';
+import {parseInvite, parseListing, listingMessage, pullMessage, publishService, pullService, serviceInfo, listServices, passOf, buyService, catServices, CAT_SERVICES_TOOL, usd, TASK_ORDERS_CLOSED, pullText, ORDERS_LINE, ORDER_DAYS, ORDERS_LIVE, ORDER_MAX, ORDER_URL, TASK_ORDER_AT_CITY} from './cat-services.mjs';
 
 globalThis.fetch = async u => { throw new TypeError('offline: ' + String(u)); };
 const hex = b => '0x' + Buffer.from(b).toString('hex');
@@ -141,7 +141,7 @@ test('tasks: listed for all to see, never charged: orders are not open, refused 
   const r = await buyService({db, id: 'logo-589', control: ctlA, charge: async () => { charged = true; return settledBy('0x' + '01'.repeat(32)); }, now: NOW + 10});
   assert.equal(r.status, 409); assert.equal(r.error, TASK_ORDERS_CLOSED); assert.match(r.error, /Nothing was charged/); assert.equal(charged, false, 'never charged');
   assert.equal((await serviceInfo(db, 'logo-589', {control: ctlB})).listed, false, 'after a sale the listing waits for the new holder');
-  assert.match((await listServices(db)).how, /orders for tasks are not open yet/);
+  assert.match((await listServices(db)).how, /ordered at the City .*x402 to the City's hold, up to 25 USDG/);
 });
 
 test('tasks: a worker from before tasks (a rollback) can never sell one', async t => {
@@ -199,9 +199,9 @@ test('the text to pull (for the app Remove button): the holder now, after the la
   assert.equal((await pullText(db, 'logo-589', {control: {root: holderA.address, fingerprint: FP1}, now: NOW + 2})).status, 404, 'pulled: nothing more to sign');
 });
 
-test('paid orders: a holder takes them by signing the hold terms; the City accepts none until ORDERS_LIVE; a sale ends them', async t => {
+test('paid orders: a holder takes them by signing the hold terms; open now, ordered at the City over x402, never charged here; a sale ends them', async t => {
   const {db} = fresh(t), task = {kind: 'task', id: 'logo-589', cat: 589, title: 'A logo', about: 'One logo, two rounds', price: '2'}, ctl = {root: holderA.address, fingerprint: FP1};
-  assert.equal(ORDERS_LIVE, false, 'dark in this version'); assert.equal(ORDER_DAYS, 3);
+  assert.equal(ORDERS_LIVE, true, 'open in this version (with the site\'s x402 route and app:orders, one train)'); assert.equal(ORDER_DAYS, 3);
   // the cap (laptop 11:35 PM ET): orders up to 25 USDG each; above it, listed without orders only
   assert.equal(ORDER_MAX, 25_000_000); assert.equal(parseListing({...task, price: '25', orders: 'on'}).service.orders, true); assert.equal(parseListing({...task, price: '25.01', orders: 'on'}).status, 400); assert.equal(parseListing({...task, price: '25.01'}).service.orders, false);
   const p = parseListing({...task, orders: 'on'}).service; assert.equal(p.orders, true); assert.equal(parseListing(task).service.orders, false); assert.equal(parseListing({...task, orders: 'yes'}).status, 400);
@@ -212,9 +212,12 @@ test('paid orders: a holder takes them by signing the hold terms; the City accep
   const plainSigned = await signed(task, holderA, FP1, NOW); assert.equal((await publishService(db, {...plainSigned, orders: 'on'}, {control: ctl, signedBy: sig, now: NOW})).status, 401);
   assert.equal((await publishService(db, plainSigned, {control: ctl, signedBy: sig, now: NOW})).status, 200); let s = await serviceInfo(db, 'logo-589', {control: ctl, now: NOW}); assert.deepEqual([s.takesOrders, s.ordersOpen], [false, false]);
   const on = await signed({...task, orders: 'on'}, holderA, FP1, NOW + 1); assert.equal((await publishService(db, on, {control: ctl, signedBy: sig, now: NOW + 1})).status, 200);
-  s = await serviceInfo(db, 'logo-589', {control: ctl, now: NOW + 1}); assert.deepEqual([s.takesOrders, s.ordersOpen, s.listed], [true, false, true]); assert.match(s.orders, /doesn't accept them yet/);
+  s = await serviceInfo(db, 'logo-589', {control: ctl, now: NOW + 1}); assert.deepEqual([s.takesOrders, s.ordersOpen, s.listed], [true, true, true]); assert.match(s.orders, /^Open: .*goes back to the buyer if it isn't delivered within 3 days/);
+  assert.equal(s.order.post, ORDER_URL); assert.equal(ORDER_URL, 'https://newjazzcity.pages.dev/api/public/order'); assert.deepEqual(Object.keys(s.order.body), ['service', 'brief']); assert.equal(s.order.body.service, 'logo-589'); assert.match(s.order.pay, /x402.*City's order wallet.*up to 25 USDG.*goes back to the wallet that paid/);
+  assert.match(s.payee, /^0x[0-9a-f]{40}$/i, 'the payee stays: where the price goes on delivery');
   assert.equal((await serviceInfo(db, 'logo-589', {control: {root: holderB.address, fingerprint: FP2}, now: NOW + 2})).listed, false, 'a sale lapses it, orders and all');
-  assert.equal((await buyService({db, id: 'logo-589', server: SERVER, control: ctl, charge: () => assert.fail('never charged')})).error, TASK_ORDERS_CLOSED, 'nothing can be bought yet');
+  { const b = await buyService({db, id: 'logo-589', server: SERVER, control: ctl, charge: () => assert.fail('never charged')}); assert.equal(b.status, 409); assert.equal(b.error, TASK_ORDER_AT_CITY, 'a task is never charged here: it is ordered at the City'); assert.equal(b.order.post, ORDER_URL); assert.match(b.error, /Nothing was charged here/); }
   const off = await signed({...task, orders: 'off'}, holderA, FP1, NOW + 3); assert.equal((await publishService(db, off, {control: ctl, signedBy: sig, now: NOW + 3})).status, 200); assert.equal((await serviceInfo(db, 'logo-589', {control: ctl, now: NOW + 3})).takesOrders, false, 'turned off again by signing it without');
-  const list = (await listServices(db, {now: NOW + 3})).services; assert.equal(list[0].takesOrders, false);
+  const list = (await listServices(db, {now: NOW + 3})).services; assert.equal(list[0].takesOrders, false); assert.equal(list[0].order, undefined, 'no order route without orders');
+  assert.equal((await buyService({db, id: 'logo-589', server: SERVER, control: ctl, charge: () => assert.fail('never charged')})).error, TASK_ORDERS_CLOSED, 'orders off: not open');
 });
