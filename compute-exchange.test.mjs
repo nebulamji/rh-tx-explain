@@ -26,22 +26,20 @@ test('$JAZZ price from a v4 sqrtPrice, and the fee priced at the lower of the la
   assert.throws(() => jazzForFee(10_000n, []), /no \$JAZZ trade/);
 });
 
-test('GPU hours: list prices across providers, Latens checkout for the cheapest Vast offers', async () => {
-  const offers = {data: [
-    {id: 'vast:dedicated_instance:1', gpu_raw_name: 'RTX 4090', gpu_count: 1, vram_per_gpu_gb: 24, hourly_price_usd: 0.30, price_per_gpu_usd: 0.30, provider: 'vast', availability_status: 'available'},
-    {id: 'runpod:secure_pod:2', gpu_raw_name: 'RTX 4090', gpu_count: 1, vram_per_gpu_gb: 24, hourly_price_usd: 0.25, price_per_gpu_usd: 0.25, provider: 'runpod', availability_status: 'available'}]};
+test('GPU hours: the Desk\'s GPU supply with the City\'s margin and the buyback share; Latens is never asked (KB 12-10)', async () => {
   const seen = [];
   const fetcher = async (url, o = {}) => {
-    seen.push(url);
-    if (String(url).includes('/agent/offers')) return json(offers);
-    if (String(url).includes('/agent/execute')) return json({accepts: [{scheme: 'evm-transfer', tokenAddress: '0x5fc5360d0400a0fd4f2af552add042d716f1d168', maxAmountRequired: '930000'}], quote: {platformFeeBps: 100}}, 402);
+    seen.push(String(url));
+    if (String(url) === 'https://texel.run/api/v1/gpus') return json({open: ['rtx-4090'], data: [{id: 'rtx-4090', name: 'RTX 4090', vramGb: 24, rateCreditsPerHour: 0.89}, {id: 'h100-sxm', name: 'H100 SXM', vramGb: 80, rateCreditsPerHour: 3.99}]});
     return json({}, 404);
   };
   const lines = await gpuQuotes({gpu: '4090', hours: 2}, {fetcher});
-  const vast = lines.find(l => l.provider === 'vast'), runpod = lines.find(l => l.provider === 'runpod');
-  assert.equal(vast.priceMicro, 930_000n); assert.equal(vast.exact, true); assert.equal(vast.latensFee, '1.00%');
-  assert.equal(runpod.priceMicro, 500_000n); assert.equal(runpod.bookable, false); assert.equal(runpod.exact, false);
-  assert.equal(seen.filter(u => String(u).includes('/agent/execute')).length, 1, 'only bookable offers are priced at checkout');
+  assert.equal(lines.length, 1); const l = lines[0];
+  assert.equal(l.offerId, 'gpu:rtx-4090'); assert.equal(l.charges.supplier, 1_246_000n, '0.89 list × 0.70 × 2 h');
+  assert.equal(l.charges.city, 186_900n); assert.equal(l.charges.burn, 6_230n); assert.equal(l.priceMicro, 1_439_130n); assert.equal(l.bookable, false, 'dark until the route opens');
+  assert.equal((await gpuQuotes({gpu: '4090', hours: 2}, {fetcher, gpuOpen: true}))[0].bookable, true);
+  assert.equal((await gpuQuotes({gpu: 'H100'}, {fetcher})).length, 0, 'a GPU that is not open is not quoted');
+  assert.equal(seen.some(u => /latens/.test(u)), false);
   await assert.rejects(() => gpuQuotes({hours: 200}, {fetcher}), /hours is 1 to 168/);
 });
 
@@ -119,7 +117,7 @@ test('Akash: the lowest live ask per GPU family, free GPUs only, not bookable un
     {model: 'rtx4090', ram: '24Gi', availability: {available: 1}, price: {min: 0.34, med: 0.34}},
     {model: 'rtx3090ti', ram: '24Gi', availability: {available: 3}, price: {min: 0.2, med: 0.2}},
     {model: 'a100', ram: '80Gi', availability: {available: 0}, price: {min: 1.07, med: 1.49}},
-    {model: 'b300', ram: '288Gi', availability: {available: 2}, price: {min: 9, med: 9}}]};
+    {model: 'mi300x', ram: '192Gi', availability: {available: 2}, price: {min: 9, med: 9}}]};
   const fetcher = async u => ({ok: true, json: async () => (String(u).includes('akash') ? body : {})});
   const all = await akashGpus({fetcher});
   assert.deepEqual(all.map(m => m.family), ['H100', 'RTX 4090'], 'no Ti variants, nothing sold out, nothing outside the families');

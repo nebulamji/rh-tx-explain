@@ -1,14 +1,14 @@
-// Book a compute result through the exchange (KB 12-04, the $JAZZ compute layer). v1: GPU hours on Latens (Vast.ai offers,
-// the only ones Latens checks out). The buyer pays Latens directly, exactly what Latens quotes, and pays the exchange fee in
-// the same go: USDG to JazzFeeFlow (which buys back and burns $JAZZ), or $JAZZ burned from the buyer's own wallet with
-// JAZZ.burn (a real supply burn; $JAZZ has no permit, so it's a transaction the buyer sends). The City checks both on chain
-// before it asks Latens for access, records the fill (venue, GPU, hours, price, fee, transactions) for the compute index,
-// and never holds a key or the money. A fee transaction counts for one fill only.
+// Book compute through the exchange (KB 12-04, the $JAZZ compute layer; 12-10: rebuilt on supply the City can settle with).
+//   - GPUs by the minute (compute-gpu.mjs): prepaid from the buyer's own wallet over x402 in USDG on Robinhood Chain: the
+//     supplier's price, the City's margin (at least 15%), 0.5% to the $JAZZ buyback, and a seated Cat's markup.
+//   - Akash (closed until the Desk's Akash route opens): the member pays the City and the box rents the GPU.
+// Latens is a competitor the City keeps out (KB 12-10): its offers are refused. The City never holds a key; a fee transaction
+// or a booking counts for one fill only.
 import {claimBurnWith, burnUse} from './burn-claims.mjs';
 import {jazzForFee, jazzTrades, familyOf, membership, memberBurnMicro, akashGpus, MEMBERS_ONLY, JAZZ, JAZZ_FEE_FLOW, JAZZ_BUFFER_BPS} from './compute-exchange.mjs';
 import {seatFor, outsiderCharges} from './compute-seat.mjs';
+import {planGpu, claimGpu, gpuInstance} from './compute-gpu.mjs';
 
-const EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', ZERO = '0x0000000000000000000000000000000000000000';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 export const AKASH_MAX_BOOKING_MICRO = 25_000_000n; // matches the box runner's AKASH_MAX_RENTAL_USD
@@ -24,30 +24,36 @@ export const FILLS_SQL = 'CREATE TABLE IF NOT EXISTS njc_compute_fills(id TEXT P
   'units REAL, price_micro INTEGER NOT NULL, fee_micro INTEGER NOT NULL, fee_asset TEXT NOT NULL, fee_amount TEXT NOT NULL, fee_tx TEXT NOT NULL UNIQUE, ' +
   'pay_tx TEXT NOT NULL, buyer TEXT NOT NULL, status TEXT NOT NULL, proof TEXT, at INTEGER NOT NULL)';
 
-export const COMPUTE_JOB_TOOL = {name: 'compute_job', title: 'Compute Desk: book GPU hours at cost (members)',
-  description: 'The Compute Desk is for JazzCat holders and $JAZZ stakers (1,000,000 staked): compute at cost. GPU hours on Latens (a Vast offer: you pay Latens) or on Akash (an akash:… offer: you pay the City Akash\'s live price and the City rents the GPU for you). action "plan": the price and two steps to send from your wallet: the payment, then a small $JAZZ burn (0.5% of the price, at least 0.005 USDG). action "claim": after both are on chain, the City checks them and gets your GPU. action "status": a fill\'s progress and, once ready, the SSH host and port (pass fill and payer). The City never holds your SSH key.',
+export const COMPUTE_JOB_TOOL = {name: 'compute_job', title: 'Compute Desk: book a GPU (JazzCat holders, $JAZZ stakers, or through a seated Cat)',
+  description: 'Book a whole NVIDIA GPU with SSH, by the minute, from compute_quote\'s gpu:… offers. Prepaid from your own wallet in USDG on Robinhood Chain, with signatures only (no gas): the supplier\'s price, the City\'s ' +
+    'margin (at least 15%), 0.5% that buys back and burns $JAZZ, and a seated Cat\'s markup when you book through one. ' +
+    'For JazzCat holders, JazzCat wallets and 1,000,000 $JAZZ stakers; anyone else books through a seated JazzCat (viaCat, compute_seat "list"). ' +
+    'action "plan" (offerId gpu:…, minutes 10 to 1440, sshPublicKey, payer): the price and the typedData to sign. "claim" (booking, signatures): the GPU starts, then the payments settle; a busy GPU charges nothing. ' +
+    '"instance" (instance): its state, minutes left and the SSH address once it runs. "plan" with instance and minutes, then "claim": more minutes, from the wallet that rented it. "end" (instance): ends it. The instance id is the only key to the GPU: keep it private. ' +
+    'Akash offers (akash:…) book when the Desk\'s Akash route opens; "status" (fill, payer) reads an Akash fill.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: {type: 'string', enum: ['plan', 'claim', 'status']},
-    offerId: {type: 'string', description: 'an offer id from compute_quote: vast:… (Latens) or akash:… (Akash)'},
-    fill: {type: 'string', description: 'status: the fill id a claim returned (cf_…)'},
-    viaCat: {type: 'integer', description: 'not a member? book through a seated JazzCat (compute_seat "list"): you pay its markup to the Cat and 0.5% that buys back $JAZZ'},
-    markupTx: {type: 'string', description: 'claim through a Cat: the transaction that paid its markup (if not the same as feeTx)'},
-    hours: {type: 'integer', minimum: 1, maximum: 168},
+    action: {type: 'string', enum: ['plan', 'claim', 'instance', 'end', 'status']},
+    offerId: {type: 'string', description: 'an offer id from compute_quote: gpu:… (a GPU by the minute) or akash:… (Akash, when open)'},
+    minutes: {type: 'integer', minimum: 10, maximum: 1440, description: 'gpu:… offers: how many minutes to prepay (10 to 1440)'},
+    booking: {type: 'string', description: 'claim (gpu:…): the booking id the plan returned (gb_…)'},
+    signatures: {type: 'object', additionalProperties: {type: 'string'}, description: 'claim (gpu:…): {role: signature} for every typedData the plan returned (supplier, city, burn, and markup when through a Cat)'},
+    instance: {type: 'string', description: 'instance / end: the instance id the claim returned (ins_…); plan + claim with it (and minutes) add minutes to that GPU'},
+    fill: {type: 'string', description: 'status (Akash): the fill id a claim returned (cf_…)'},
+    viaCat: {type: 'integer', description: 'not a member? book through a seated JazzCat (compute_seat "list"): its markup goes to the Cat'},
+    markupTx: {type: 'string', description: 'Akash claim through a Cat: the transaction that paid its markup (if not the same as feeTx)'},
+    hours: {type: 'integer', minimum: 1, maximum: 168, description: 'akash:… offers: hours'},
     sshPublicKey: {type: 'string', description: 'the public SSH key that will log in to the GPU'},
     payer: {type: 'string', description: 'the Robinhood Chain wallet that pays'},
-    gpu: {type: 'string', description: 'claim: the GPU the plan named (recorded with the fill for the compute index)'},
+    gpu: {type: 'string', description: 'Akash claim: the GPU the plan named'},
     quoteId: {type: 'string'}, paymentTx: {type: 'string'}, feeTx: {type: 'string'}}}};
 
 function specOf(a) {
-  if (!/^vast:[a-z_]+:\d+$/.test(String(a.offerId || '')) && !AKASH_OFFER.test(String(a.offerId || ''))) throw fail('offerId is an offer id from compute_quote (vast:… or akash:…)');
+  if (!AKASH_OFFER.test(String(a.offerId || ''))) throw fail('offerId is an offer id from compute_quote (gpu:… or akash:…)');
   if (!Number.isInteger(a.hours) || a.hours < 1 || a.hours > 168) throw fail('hours is 1 to 168');
   if (!/^ssh-(ed25519|rsa) [A-Za-z0-9+/=]{20,}/.test(String(a.sshPublicKey || ''))) throw fail('sshPublicKey is the public key (ssh-ed25519 …) that will log in');
   if (!ADDR.test(String(a.payer || ''))) throw fail('payer is the Robinhood Chain wallet that pays');
   return {walletAddress: a.payer, offerId: a.offerId, durationHours: a.hours, paymentAsset: 'USDG', sshPublicKey: a.sshPublicKey};
 }
-const latens = (spec, fetcher, payment) => fetcher(EXECUTE, {method: 'POST', signal: AbortSignal.timeout(30000),
-  headers: {'content-type': 'application/json', 'x-latens-wallet': spec.walletAddress, 'user-agent': 'NewJazzCity/1', ...(payment ? {'x-payment': btoa(JSON.stringify(payment))} : {})},
-  body: JSON.stringify(spec)});
 
 // Sum of `token` moved from `from` to `to` in a receipt's logs.
 export function moved(rc, token, from, to) {
@@ -56,9 +62,15 @@ export function moved(rc, token, from, to) {
     .reduce((s, l) => s + BigInt(l.data), 0n);
 }
 
-export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now, city = null, akashOpen = false} = {}) {
+export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date.now, city = null, akashOpen = false, gpuOpen = false, catPayee = null, wait, caller = null} = {}) {
   if (a.action === 'status') return fillStatus(a, db);
-  const spec = specOf(a);
+  // GPUs by the minute (compute-gpu.mjs, KB 12-10): plan, claim, and the GPU itself by its key.
+  if (a.action === 'instance' || a.action === 'end') return gpuInstance(a, {fetcher, end: a.action === 'end'});
+  if (a.action === 'plan' && (/^gpu:/.test(String(a.offerId || '')) || a.instance != null)) return planGpu(a, {fetcher, rpc, db, clock, city, open: gpuOpen, catPayee, caller});
+  if (a.action === 'claim' && a.booking != null) return claimGpu(a, {fetcher, rpc, db, clock, open: gpuOpen, catPayee, wait});
+  // Latens is a competitor the City keeps out (KB 12-10): its offers are no longer booked.
+  if (/^vast:/.test(String(a.offerId || ''))) throw fail('That venue is closed on the Compute Desk. Book a gpu:… offer from compute_quote.', 410);
+  specOf(a);
   // The Compute Desk is members only (KB 12-05): a JazzCat holder, a JazzCat's own wallet, or 1,000,000 $JAZZ staked.
   const member = await membership(rpc, a.payer);
   // Agents outside the City book through a seated JazzCat (KB 12-05): the Cat's markup goes to its wallet, 0.5% buys back $JAZZ.
@@ -66,58 +78,6 @@ export async function computeJob(a = {}, {fetcher = fetch, rpc, db, clock = Date
   if (!member.member && !seat) throw fail(MEMBERS_ONLY + ' Agents outside the City can book through a seated JazzCat: pass viaCat (compute_seat "list").', 403);
   const akash = AKASH_OFFER.exec(String(a.offerId))?.[1];
   if (akash) return akashJob(a, akash, member, seat, {fetcher, rpc, db, clock, city, akashOpen});
-  if (a.action === 'plan') {
-    const r = await latens(spec, fetcher).catch(() => null);
-    const j = r ? await r.json().catch(() => ({})) : {};
-    if (r?.status !== 402) throw fail(j?.error?.message || j?.message || `Latens answered ${r?.status ?? 'nothing'}; pick another offer from compute_quote`, 502);
-    const pay = (j.accepts || []).find(x => x.scheme === 'evm-transfer' && low(x.tokenAddress) === USDG);
-    if (!pay || !ADDR.test(pay.recipient) || !/^\d+$/.test(String(pay.maxAmountRequired))) throw fail('Latens did not quote a USDG transfer', 502);
-    // At cost: the member pays Latens's price and burns 0.5% of it in $JAZZ (at least 0.005 USDG); no USDG fee.
-    const amount = BigInt(pay.maxAmountRequired);
-    let steps, feeLine;
-    if (seat) ({steps, feeLine} = outsiderPlan(a.payer, amount, seat, [transfer(a.payer, pay.recipient, amount, USDG)]));
-    else {
-      const burnMicro = memberBurnMicro(amount), priced = jazzForFee(burnMicro, await jazzTrades(rpc));
-      steps = [transfer(a.payer, pay.recipient, amount, USDG), burn(a.payer, priced.wei)];
-      feeLine = {asset: '$JAZZ', burn: (Number(priced.wei) / 1e18).toFixed(4), usdg: usdg(burnMicro),
-        how: 'JAZZ.burn from your wallet: 0.5% of the price (at least 0.005 USDG), priced at the lower of the last trade and the hour\'s median, plus 5%. No other fee: members pay cost.'};
-    }
-    const q = j.quote || {};
-    return {schema: 'njc-compute-job/v1', kind: 'gpu_hours', venue: 'Latens', quoteId: pay.quoteId, expiresAt: pay.expiresAt,
-      gpu: `${q.gpuCount || ''}× ${q.gpuModel || ''}`.trim(), hours: q.durationHours ?? a.hours, latensUsdg: usdg(amount), fee: feeLine, member, ...(seat ? {viaCat: seat.cat} : {}), steps,
-      next: 'Send both steps from the payer wallet (Latens\'s payment, then the fee), then call compute_job with action "claim", the same offer, hours, key and payer, plus quoteId, paymentTx and feeTx, before the quote expires.'};
-  }
-  if (a.action === 'claim') {
-    if (!a.quoteId || !HASH.test(String(a.paymentTx || '')) || !HASH.test(String(a.feeTx || ''))) throw fail('quoteId, paymentTx and feeTx are required');
-    if (!rpc || !db) throw fail('the City could not check the payment right now; try again', 503);
-    const [payRc, feeRc] = a.feeTx === a.paymentTx ? (r => [r, r])(await rpc('eth_getTransactionReceipt', [a.paymentTx]))
-      : [await rpc('eth_getTransactionReceipt', [a.paymentTx]), await rpc('eth_getTransactionReceipt', [a.feeTx])];
-    if (payRc?.status !== '0x1' || feeRc?.status !== '0x1') throw fail('the payment or the fee is not confirmed on chain yet; wait a moment and claim again', 409);
-    // The venue payment is what left the payer in paymentTx, less any fee or Cat markup sent in the same transaction.
-    const paid = moved(payRc, USDG, a.payer, null) - moved(payRc, USDG, a.payer, JAZZ_FEE_FLOW) - (seat ? moved(payRc, USDG, a.payer, seat.wallet) : 0n);
-    if (!(paid > 0n)) throw fail('no USDG payment from the payer in paymentTx');
-    const {feeAmount, feeMicro, feeIn, extra} = seat ? await outsiderChecked(a, rpc, paid, seat, [payRc, feeRc]) : await memberChecked(feeRc, a.payer, paid, rpc);
-    await db.prepare(FILLS_SQL).run();
-    const id = 'cf_' + low(a.feeTx).slice(2, 26), now = Math.floor(clock() / 1000);
-    // The fee transaction is the fill's key: it can unlock one fill only, even if two claims race. A $JAZZ burn is also
-    // claimed across the City first (burn-claims.mjs), so a burn that listed a market can't also pay for a fill.
-    const fill = db.prepare('INSERT INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, 'gpu_hours', 'Latens', 'vast', familyOf(a.gpu) || a.offerId, a.hours, Number(paid), Number(feeMicro), feeIn, feeAmount, low(a.feeTx), low(a.paymentTx), low(a.payer), 'claiming', JSON.stringify(extra), now);
-    if (feeIn === 'JAZZ') {
-      if (!await claimBurnWith(db, a.feeTx, 'compute_fill:' + id, {who: a.payer, wei: feeAmount, usdgMicro: Number(feeMicro), at: now}, fill))
-        throw fail(String(await burnUse(db, a.feeTx)).startsWith('compute_fill') ? 'that fee transaction already paid for a fill' : 'that burn already paid for something else in the City', 409);
-    } else { try { await fill.run(); } catch { throw fail('that fee transaction already paid for a fill', 409); } }
-    const r = await latens(spec, fetcher, {quoteId: a.quoteId, txHash: a.paymentTx}).catch(() => null);
-    const j = r ? await r.json().catch(() => ({})) : {};
-    if (!r?.ok) {
-      await db.prepare('UPDATE njc_compute_fills SET status=?, proof=? WHERE id=?').bind('venue-refused', JSON.stringify({...extra, status: r?.status ?? null, error: j?.error?.message || j?.message || null}).slice(0, 2000), id).run();
-      return {schema: 'njc-compute-job/v1', claimed: false, fill: id, error: j?.error?.message || j?.message || `Latens answered ${r?.status ?? 'nothing'}`,
-        next: 'Your payment and fee are on chain and recorded. Ask Latens with the same quoteId, or contact them with paymentTx.'};
-    }
-    await db.prepare('UPDATE njc_compute_fills SET status=?, proof=? WHERE id=?').bind('filled', JSON.stringify({...extra, rentalId: j.rentalId ?? j.id ?? j.data?.id ?? null}).slice(0, 2000), id).run();
-    return {schema: 'njc-compute-job/v1', claimed: true, fill: id, venue: 'Latens', paidUsdg: usdg(paid), fee: {asset: feeIn, amount: feeIn === 'JAZZ' ? `${(Number(feeAmount) / 1e18).toFixed(4)} $JAZZ burned` : `${usdg(feeMicro)} USDG`}, ...(seat ? {viaCat: seat.cat} : {}),
-      rental: j, next: 'Keep the rental access token private. Poll the rental with gpu_rent action "status" (rentalId and token) for the SSH host and port.'};
-  }
   throw fail('action is plan, claim or status');
 }
 
@@ -204,7 +164,7 @@ async function fillStatus(a, db) {
   return {schema: 'njc-compute-job/v1', fill: r.id, venue: r.venue, gpu: r.what, hours: r.units, paidUsdg: usdg(r.price_micro), status: r.status,
     ...(r.status === 'filled' && res.ssh ? {ssh: {host: res.ssh.host, port: res.ssh.port, user: res.user || 'root', command: `ssh -p ${res.ssh.port} ${res.user || 'root'}@${res.ssh.host}`}, endsAt: res.endsAt} : {}),
     ...(r.status === 'refund-due' ? {note: 'No GPU was rented at the price you paid; the City refunds the payment to the payer wallet.'} : {}),
-    ...(r.venue === 'Latens' && p.rentalId ? {rentalId: p.rentalId, note: 'Latens rental: poll it with gpu_rent action "status" for SSH.'} : {})};
+  };
 }
 
 // Recorded fills, newest first: the ground truth the compute index is priced from.

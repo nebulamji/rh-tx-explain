@@ -5,12 +5,13 @@
 //   - 1.00% when the buyer burns $JAZZ for it instead (JAZZ.burn, a real supply burn; $JAZZ has no permit or EIP-3009).
 // The minimum is per job, never per unit: 0.01 USDG (0.005 in $JAZZ), so a 0.0189 USDG image doesn't pay a 50% fee.
 // Venues and how their prices are read (12-05):
-//   - Latens: GPU offers across 8 providers; only Vast.ai offers can be checked out, so those get Latens's exact checkout
-//     price (its x402 402 quote, which runs well above the provider's list: 0.13 USDG for an RTX 2080 Ti hour listed at 0.0844);
+//   - GPUs (12-10): the Desk's GPU supplier (whole GPUs by the minute over x402 in USDG on Robinhood Chain, compute-gpu.mjs) at
+//     its live rate, plus the City's margin (at least 15%) and 0.5% to the $JAZZ buyback; Akash's live asks beside them. Latens
+//     is a competitor the City keeps out (KB 12-10): no longer read for quotes;
 //   - Texel: images, clips and voice at its listed price less 30% (its x402 terms), checked against one live 402;
 //   - AntSeed: model tokens on its open market (Base, USDC), shown to compare only: the City can't book it yet.
 // Reads only: nothing here pays, signs, books or holds anything.
-import {gpuPrices} from './latens.mjs';
+import {gpuSupply, deskCharges, CREDIT_USDG} from './compute-gpu.mjs';
 
 export const FEE_BPS = 200n, JAZZ_FEE_BPS = 100n, MIN_FEE_MICRO = 10_000n, JAZZ_MIN_FEE_MICRO = 5_000n;
 // $JAZZ staked in the $JAZZ StakeKit vault lowers the exchange fee (KB 12-05: "the more $JAZZ dependent it is the better").
@@ -29,7 +30,7 @@ export const tierFor = stakedWei => FEE_TIERS.find(t => BigInt(stakedWei || 0n) 
 // on $JAZZ and the Cats.
 export const JAZZCATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', MEMBER_STAKE = 1_000_000n * 10n ** 18n;
 export const MEMBER_BURN_BPS = 50n, MEMBER_MIN_BURN_MICRO = 5_000n; // 0.5% of the venue price, at least 0.005 USDG, burned in $JAZZ
-export const MEMBERS_ONLY = 'The Compute Desk is for members: hold a JazzCat, or stake 1,000,000 $JAZZ in the $JAZZ vault. Members get compute at cost.';
+export const MEMBERS_ONLY = 'The Compute Desk is for members: hold a JazzCat, or stake 1,000,000 $JAZZ in the $JAZZ vault.';
 export function memberBurnMicro(amountMicro) {
   const b = ceilDiv(BigInt(amountMicro) * MEMBER_BURN_BPS, 10_000n);
   return b > MEMBER_MIN_BURN_MICRO ? b : MEMBER_MIN_BURN_MICRO;
@@ -57,12 +58,8 @@ export const POOL_MANAGER = '0x8366a39cc670b4001a1121b8f6a443a643e40951';
 export const JAZZ_POOL = '0xfa8639235a1e5e83447a1debb8f334e6132be1f6fa3b32602fc15ea47e9366a3'; // v4 $JAZZ/USDG, token0 $JAZZ
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
 const STATE_VIEW = '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b', SLOT0 = '0xc815641c'; // StateView.getSlot0(bytes32), as jazz-v4.mjs reads it
-const LATENS_EXECUTE = 'https://latens.trade/api/v1/agent/execute';
 const TEXEL_MODELS = 'https://texel.run/api/v1/models', TEXEL_OUTPUTS = 'https://texel.run/api/v1/outputs';
 const ANTSEED_MARKET = 'https://antscan.co/api/marketplace?limit=5000';
-// A public key that has never had a private key kept anywhere: Latens only prices a checkout that names one.
-const QUOTE_SSH_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKVhOFJAP0xwFZ/B814syIsF9S1PnkmQE8kYGtgUdEU4 njc-quote';
-const QUOTE_WALLET = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'; // asked as the City wallet when the buyer gives none
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 const fail = m => Object.assign(Error(m), {code: 400});
 const ceilDiv = (a, b) => (a + b - 1n) / b;
@@ -71,11 +68,11 @@ const timed = ms => AbortSignal.timeout(ms);
 
 export const KINDS = Object.freeze(['gpu_hours', 'media', 'inference']);
 // GPU families, as the compute index prices them and as fills are recorded (a 24 GB and a 48 GB RTX 4090 are one family).
-export const FAMILIES = Object.freeze([['B200', /\bB200\b/], ['H200', /\bH200\b/], ['H100', /\bH100\b/], ['A100', /\bA100\b/], ['L40S', /\bL40S\b/], ['L40', /\bL40\b/],
+export const FAMILIES = Object.freeze([['B300', /\bB300\b/], ['B200', /\bB200\b/], ['RTX PRO 6000', /PRO ?6000/], ['H200', /\bH200\b/], ['H100', /\bH100\b/], ['A100', /\bA100\b/], ['L40S', /\bL40S\b/], ['L40', /\bL40\b/],
   ['RTX 5090', /5090/], ['RTX 4090', /4090/], ['RTX 3090', /3090/], ['RTX A6000', /A6000/], ['A40', /\bA40\b/], ['V100', /V100/], ['T4', /\bT4\b/]]);
 export const familyOf = name => (FAMILIES.find(([, re]) => re.test(String(name || '').toUpperCase())) || [null])[0];
 export const COMPUTE_QUOTE_TOOL = {name: 'compute_quote', title: 'Compute exchange: one result, every venue\'s price',
-  description: 'Free, read-only. Ask for a result and get every venue the City can reach, cheapest first, with the exchange fee: GPU hours (Latens, 8 providers; Vast offers carry Latens\'s exact checkout price), images, clips or voice (Texel), or model tokens (AntSeed\'s open market, to compare). The exchange fee is 2% in USDG to JazzFeeFlow (buyback and burn of $JAZZ), or 1% when you burn $JAZZ for it; at least 0.01 USDG a job.',
+  description: 'Free, read-only. Ask for a result and get every venue the City can reach, cheapest first, with the exchange fee: GPU hours (the Desk\'s GPUs by the minute, with the City\'s margin and the $JAZZ buyback share, and Akash\'s live asks), images, clips or voice (Texel), or model tokens (AntSeed\'s open market, to compare). The exchange fee is 2% in USDG to JazzFeeFlow (buyback and burn of $JAZZ), or 1% when you burn $JAZZ for it; at least 0.01 USDG a job.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['kind'], properties: {
     kind: {type: 'string', enum: KINDS},
     gpu: {type: 'string', description: 'gpu_hours: GPU model, e.g. H100, A100, 4090'},
@@ -86,7 +83,7 @@ export const COMPUTE_QUOTE_TOOL = {name: 'compute_quote', title: 'Compute exchan
     model: {type: 'string', description: 'inference: model name, e.g. deepseek, kimi, glm, gpt'},
     inputTokens: {type: 'integer', minimum: 1, description: 'inference: input tokens (default 1,000,000)'},
     outputTokens: {type: 'integer', minimum: 0, description: 'inference: output tokens (default 0)'},
-    buyer: {type: 'string', description: 'optional: the 0x wallet that would pay (Latens prices its tier)'}}}};
+    buyer: {type: 'string', description: 'optional: the 0x wallet that would pay (checks membership)'}}}};
 
 // ---- the fee -------------------------------------------------------------------------------------------------------------
 export function exchangeFee(amountMicro, stakedWei = 0n) {
@@ -131,17 +128,8 @@ export async function jazzTrades(rpc) {
 }
 
 // ---- venues ----------------------------------------------------------------------------------------------------------------
-async function latensCheckout(offerId, hours, buyer, fetcher) {
-  const r = await fetcher(LATENS_EXECUTE, {method: 'POST', signal: timed(12000), headers: {'content-type': 'application/json', 'x-latens-wallet': buyer, 'user-agent': 'NewJazzCity/1'},
-    body: JSON.stringify({walletAddress: buyer, offerId, durationHours: hours, paymentAsset: 'USDG', sshPublicKey: QUOTE_SSH_KEY})}).catch(() => null);
-  if (r?.status !== 402) return null;
-  const j = await r.json().catch(() => ({}));
-  const pay = (j.accepts || []).find(x => x.scheme === 'evm-transfer' && String(x.tokenAddress).toLowerCase() === '0x5fc5360d0400a0fd4f2af552add042d716f1d168');
-  return /^\d+$/.test(String(pay?.maxAmountRequired)) ? {micro: BigInt(pay.maxAmountRequired), feeBps: j.quote?.platformFeeBps ?? null} : null;
-}
-
 // Akash's live GPU asks (KB 12-05: "go akash"): the lowest provider ask per GPU model, USD per GPU-hour, read from Akash's own
-// console. Akash is the Desk's GPU edge: under Latens's checkout on the same card, and the only H100s bookable tonight.
+// console. Akash is the Desk's second GPU supply: the City rents there for the buyer, once its Akash route opens.
 export const AKASH_PRICES = 'https://console-api.akash.network/v1/gpu-prices';
 export async function akashGpus({fetcher = fetch} = {}) {
   const r = await fetcher(AKASH_PRICES, {headers: {accept: 'application/json', 'user-agent': 'NewJazzCity/1'}, signal: timed(12000)}).catch(() => null);
@@ -159,19 +147,20 @@ export async function akashQuotes(a, hours, {fetcher = fetch, open = false} = {}
       how: open ? `Akash lowest live ask (${m.available} free): members pay this, and the City rents the GPU for you (compute_job)` : `Akash lowest live ask (${m.available} free); the Desk books Akash for members once its Akash route opens`}));
 }
 
-export async function gpuQuotes(a, {fetcher = fetch, akashOpen = false} = {}) {
+export async function gpuQuotes(a, {fetcher = fetch, akashOpen = false, gpuOpen = false} = {}) {
   const hours = Number.isInteger(a.hours) ? a.hours : 1;
   if (hours < 1 || hours > 168) throw fail('hours is 1 to 168');
-  const buyer = ADDR.test(String(a.buyer || '')) ? a.buyer : QUOTE_WALLET;
-  const [list, akash] = await Promise.all([gpuPrices({model: a.gpu, minVramGb: a.minVramGb, limit: 12}, {fetcher}), akashQuotes(a, hours, {fetcher, open: akashOpen})]);
-  const lines = list.offers.filter(o => Number(o.usdPerHour) > 0).map(o => ({venue: 'Latens', provider: o.provider, offerId: o.offerId,
-    what: `${o.gpus}× ${o.gpu} (${o.vramGb} GB), ${hours} h`, listMicro: BigInt(Math.round(Number(o.usdPerHour) * hours * 1e6)), bookable: /^vast:/.test(o.offerId)}));
-  // Latens's checkout price for the three cheapest bookable offers: what the buyer would actually pay.
-  const top = lines.filter(x => x.bookable).sort((x, y) => (x.listMicro < y.listMicro ? -1 : 1)).slice(0, 3);
-  const checkout = await Promise.all(top.map(l => latensCheckout(l.offerId, hours, buyer, fetcher)));
-  top.forEach((l, i) => { const c = checkout[i]; if (c) Object.assign(l, {priceMicro: c.micro, exact: true, latensFee: c.feeBps == null ? null : `${(c.feeBps / 100).toFixed(2)}%`}); });
-  return [...lines.map(l => ({...l, priceMicro: l.priceMicro ?? l.listMicro, exact: !!l.exact,
-    how: l.exact ? 'Latens checkout price for this wallet (book with gpu_rent)' : l.bookable ? 'provider list price; Latens prices it at checkout' : 'provider list price; Latens can\'t check this provider out yet'})), ...akash];
+  const want = a.gpu ? familyOf(a.gpu) : null, asked = String(a.gpu || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const [supply, akash] = await Promise.all([gpuSupply({fetcher}).catch(() => []), akashQuotes(a, hours, {fetcher, open: akashOpen})]);
+  // The Desk's GPUs: the supplier's live rate for those hours, plus the City's margin and the $JAZZ buyback share. Booked by
+  // the minute (compute_job gpu:…); the price signed is the supplier's own 402 at plan time, never this estimate.
+  const lines = supply.filter(g => (!a.gpu || (want && g.family === want) || g.id.toUpperCase().replace(/[^A-Z0-9]/g, '') === asked || g.name.toUpperCase().replace(/[^A-Z0-9]/g, '').includes(asked))
+    && (!a.minVramGb || (g.vramGb || 0) >= a.minVramGb))
+    .map(g => { const c = deskCharges(BigInt(Math.round(g.listPerHour * CREDIT_USDG * hours * 1e6)));
+      return {venue: 'Desk', provider: 'gpu', offerId: `gpu:${g.id}`, what: `1× ${g.name} (${g.vramGb} GB), ${hours} h`, family: g.family, priceMicro: c.total, charges: c, exact: false, bookable: gpuOpen,
+        how: gpuOpen ? 'Desk price: the GPU supplier\'s live rate, the City\'s margin and the $JAZZ buyback share; book by the minute with compute_job (the plan signs the supplier\'s exact price)'
+          : 'Desk price: the GPU supplier\'s live rate, the City\'s margin and the $JAZZ buyback share; bookings open soon'}; });
+  return [...lines, ...akash];
 }
 
 export async function mediaQuotes(a, {fetcher = fetch} = {}) {
@@ -210,9 +199,9 @@ export async function inferenceQuotes(a, {fetcher = fetch} = {}) {
 }
 
 // ---- the quote -------------------------------------------------------------------------------------------------------------
-export async function computeQuote(a = {}, {fetcher = fetch, rpc, akashOpen = false} = {}) {
+export async function computeQuote(a = {}, {fetcher = fetch, rpc, akashOpen = false, gpuOpen = false} = {}) {
   if (!KINDS.includes(a.kind)) throw fail('kind is gpu_hours, media or inference');
-  const lines = a.kind === 'gpu_hours' ? await gpuQuotes(a, {fetcher, akashOpen}) : a.kind === 'media' ? await mediaQuotes(a, {fetcher}) : await inferenceQuotes(a, {fetcher});
+  const lines = a.kind === 'gpu_hours' ? await gpuQuotes(a, {fetcher, akashOpen, gpuOpen}) : a.kind === 'media' ? await mediaQuotes(a, {fetcher}) : await inferenceQuotes(a, {fetcher});
   lines.sort((x, y) => (x.bookable !== y.bookable ? (x.bookable ? -1 : 1) : x.exact !== y.exact ? (x.exact ? -1 : 1) : x.priceMicro < y.priceMicro ? -1 : x.priceMicro > y.priceMicro ? 1 : 0));
   let prices = []; if (rpc) prices = await jazzTrades(rpc).catch(() => jazzTrades(rpc)).catch(() => []);
   const member = a.buyer ? await membership(rpc, a.buyer) : null;
@@ -220,13 +209,14 @@ export async function computeQuote(a = {}, {fetcher = fetch, rpc, akashOpen = fa
     const b = memberBurnMicro(l.priceMicro);
     let burn = null; try { if (prices.length) { const j = jazzForFee(b, prices); burn = {jazz: (Number(j.wei) / 1e18).toFixed(4), usdg: usdg(b)}; } } catch {}
     return {venue: l.venue, provider: l.provider, ...(l.offerId ? {offerId: l.offerId} : {}), ...(l.model ? {model: l.model} : {}), what: l.what,
-      priceUsdg: usdg(l.priceMicro), exact: l.exact, bookable: l.bookable, how: l.how, ...(l.latensFee ? {latensFee: l.latensFee} : {}),
-      ...(l.bookable ? {memberBurn: burn || {usdg: usdg(b)}, totalUsdg: usdg(l.priceMicro)} : {})};
+      priceUsdg: usdg(l.priceMicro), exact: l.exact, bookable: l.bookable, how: l.how,
+      ...(l.charges ? {price: {supplierUsdg: usdg(l.charges.supplier), cityUsdg: usdg(l.charges.city), jazzBuybackUsdg: usdg(l.charges.burn), totalUsdg: usdg(l.charges.total)}, ...(l.bookable ? {totalUsdg: usdg(l.priceMicro)} : {})}
+        : l.bookable ? {memberBurn: burn || {usdg: usdg(b)}, totalUsdg: usdg(l.priceMicro)} : {})};
   });
   const best = out.find(l => l.bookable && l.exact) || out.find(l => l.bookable) || null;
   return {schema: 'njc-compute-quote/v1', kind: a.kind, at: new Date().toISOString(), venues: [...new Set(out.map(l => l.venue))], quotes: out,
     cheapestBookable: best ? {venue: best.venue, provider: best.provider, totalUsdg: best.totalUsdg} : null,
-    desk: 'The Compute Desk: members pay the venue price (at cost) and burn a little $JAZZ per booking (0.5% of the price, at least 0.005 USDG). ' + MEMBERS_ONLY,
+    desk: 'The Compute Desk: GPUs are prepaid from your wallet: the supplier\'s price, the City\'s margin (at least 15%) and 0.5% that buys back and burns $JAZZ; a seated Cat adds its markup. ' + MEMBERS_ONLY + ' Agents outside the City book through a seated JazzCat.',
     member: member ? member : {note: 'pass buyer (your wallet) to check membership'},
     ...(prices.length ? {} : {jazzBurn: 'no recent $JAZZ trade to price the member burn from right now; try again in a minute'})};
 }

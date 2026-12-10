@@ -27,11 +27,11 @@ test('one vote per provider, outliers dropped inside a provider, then the median
 });
 
 test('the index is LIST until 5 settled fills in 24h, then what buyers paid', async () => {
-  const offers = {total: 3, data: [
-    {id: 'vast:x:1', gpu_raw_name: 'RTX 4090', provider: 'vast', price_per_gpu_usd: 0.40},
-    {id: 'runpod:x:2', gpu_raw_name: 'RTX 4090', provider: 'runpod', price_per_gpu_usd: 0.60},
-    {id: 'vast:x:3', gpu_raw_name: 'H100 SXM', provider: 'vast', price_per_gpu_usd: 2.5}]};
-  const fetcher = async url => String(url).includes('latens') ? json(offers) : String(url).includes('texel') ? json({data: [{id: 'p', kind: 'image', unit: '1 image', priceUsd: 0.01, listed: true}]})
+  const gpus = {open: ['rtx-4090', 'rtx-4090-b', 'h100-sxm'], data: [{id: 'rtx-4090', name: 'RTX 4090', vramGb: 24, rateCreditsPerHour: 0.5}, {id: 'rtx-4090-b', name: 'RTX 4090', vramGb: 24, rateCreditsPerHour: 0.9},
+    {id: 'h100-sxm', name: 'H100 SXM', vramGb: 80, rateCreditsPerHour: 3.5}]};
+  const fetcher = async url => /latens/.test(String(url)) ? (() => { throw Error('Latens is never asked'); })() : String(url).endsWith('/gpus') ? json(gpus)
+    : String(url).includes('akash') ? json({models: [{model: 'rtx4090', ram: '24Gi', availability: {available: 1}, price: {min: 0.3, med: 0.3}}]})
+    : String(url).includes('texel') ? json({data: [{id: 'p', kind: 'image', unit: '1 image', priceUsd: 0.01, listed: true}]})
     : json({offerings: [{service: 'deepseek-x', peerId: 'p1', inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4}, {service: 'deepseek-free', peerId: 'p2', inputUsdPerMillion: 0, outputUsdPerMillion: 0}]});
   const db = d1(), now = 1_800_000_000_000;
   await db.prepare(FILLS_SQL).run();
@@ -39,12 +39,14 @@ test('the index is LIST until 5 settled fills in 24h, then what buyers paid', as
     .bind('f' + i, 'gpu_hours', 'Latens', 'vast', what, 2, price, 10000, 'USDG', '10000', 'tx' + i, 'p' + i, '0xb', 'filled', at).run();
   for (let i = 0; i < FILLS_MIN - 1; i++) await add(i, 'RTX 4090', 900000, Math.floor(now / 1000) - 60);
   let x = await computeIndex({fetcher, db, now});
-  assert.equal(x.gpuHour['RTX 4090'].source, 'list (Latens: 8 providers, plus Akash)'); assert.equal(x.gpuHour['RTX 4090'].index, 0.5); assert.equal(x.gpuHour['RTX 4090'].fills24h, 4);
+  // the Desk's supplier votes its median (0.5 and 0.9 list × 0.70 → 0.49), Akash votes 0.30: the index is their median, 0.395
+  assert.equal(x.gpuHour['RTX 4090'].source, 'list (the Desk\'s GPU supplier, plus Akash)'); assert.equal(x.gpuHour['RTX 4090'].index, 0.395); assert.equal(x.gpuHour['RTX 4090'].fills24h, 4);
+  assert.deepEqual(Object.keys(x.gpuHour['RTX 4090'].providers).sort(), ['akash', 'desk']);
   await add(9, 'RTX 4090', 900000, Math.floor(now / 1000) - 60);
   await add(10, 'RTX 4090', 100, Math.floor(now / 1000) - 90000); // older than 24h: not counted
   x = await computeIndex({fetcher, db, now});
-  assert.match(x.gpuHour['RTX 4090'].source, /^fills/); assert.equal(x.gpuHour['RTX 4090'].index, 0.45, '0.90 USDG for 2 hours'); assert.equal(x.gpuHour['RTX 4090'].listIndex, 0.5);
-  assert.equal(x.gpuHour.H100.source, 'list (Latens: 8 providers, plus Akash)');
+  assert.match(x.gpuHour['RTX 4090'].source, /^fills/); assert.equal(x.gpuHour['RTX 4090'].index, 0.45, '0.90 USDG for 2 hours'); assert.equal(x.gpuHour['RTX 4090'].listIndex, 0.395);
+  assert.equal(x.gpuHour.H100.source, 'list (the Desk\'s GPU supplier, plus Akash)'); assert.equal(x.gpuHour.H100.index, 2.45);
   assert.equal(x.media['image (1 image)'].index, 0.007, 'Texel at its x402 price, one index per unit');
   assert.equal(x.tokens.deepseek.sellers, 1, 'the free seller is not a price');
 });

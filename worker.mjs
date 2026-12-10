@@ -103,6 +103,7 @@ import {catUpoch, bindUpoch, loadUpoch, saveUpoch, CAT_UPOCH_TOOLS} from './cat-
 import {gpuPrices, GPU_PRICES_TOOL} from './latens.mjs';
 import {computeQuote, COMPUTE_QUOTE_TOOL} from './compute-exchange.mjs';
 import {computeJob, computeFills, COMPUTE_JOB_TOOL} from './compute-job.mjs';
+import {gpuMarginRound} from './compute-gpu.mjs';
 import {marketConfig, catModels, catQuote, NO_TEXT, mediaQuote, mediaOrder, mediaStatus, feeText, setFee, marketRows, orderTotals, tierFromReads, walletBurnsAt, textOrder, textStatus} from './cat-market.mjs';
 import {phalaConfig, readCapped} from './phala-lane.mjs';
 const TEXT_BODY_MAX = 64_000;
@@ -916,6 +917,12 @@ async function boundLeg(cat, chain) {
   return row.account;
 }
 async function legsOf(n, env) { return catLegs(await catFacts(n), {rows: await loadLegs(env?.QDB, n), cityWallet: CITY_WALLET, solPayTo: SOL_PAYTO}); }
+// A Cat's live payee on Robinhood Chain, from its legs (the Compute Desk pays a seat's markup there): null when unread.
+async function rhPayee(n, env) {
+  const v = await legsOf(n, env), legs = Array.isArray(v) ? v : Array.isArray(v?.legs) ? v.legs : [];
+  const rh = legs.find(l => l?.network === 'rh' && /^0x[0-9a-fA-F]{40}$/.test(String(l.payee || '')));
+  return rh ? String(rh.payee).toLowerCase() : null;
+}
 const pendingSnapshot = next => ({pending: true, freshness: {status: 'pending', observedAt: null}, retryAfter: 10, next});
 const readLegScope = (n, env) => Promise.all([
   ownerEpochOf(n), loadLegs(env.QDB?.withSession?.('first-primary') || env.QDB, n),
@@ -3548,7 +3555,7 @@ async function routeRequest(req, env, ctx) {
     // The compute index (KB 12-04): one price per unit of compute, labelled LIST until the exchange has fills. Cached 5 minutes.
     if (url.pathname === '/compute/index' && req.method === 'GET') {
       const hit = await caches.default.match(req).catch(() => null); if (hit) return hit;
-      try { const r = json(await computeIndex({db: env.QDB})); r.headers.set('cache-control', 'public, max-age=300'); ctx.waitUntil(caches.default.put(req, r.clone()).catch(() => {})); return r; }
+      try { const r = json(await computeIndex({db: env.QDB, gpuOpen: env.GPU_ROUTE === 'on'})); r.headers.set('cache-control', 'public, max-age=300'); ctx.waitUntil(caches.default.put(req, r.clone()).catch(() => {})); return r; }
       catch (e) { const r = json({error: 'Could not read the index right now.'}, 503); r.headers.set('cache-control', 'no-store'); return r; }
     }
     if (url.pathname === '/compute/fills' && req.method === 'GET') {
@@ -4794,7 +4801,7 @@ async function routeRequest(req, env, ctx) {
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_QUOTE_TOOL.name) {
       // The compute exchange (KB 12-04): one result, every venue's price, and the exchange fee. Reads only.
       let r;
-      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0]), akashOpen: env.AKASH_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeQuote(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(r => r[0]), akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_QUOTE_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -4802,7 +4809,7 @@ async function routeRequest(req, env, ctx) {
       // Book what compute_quote found (v1: GPU hours on Latens): the City checks the venue payment and the exchange fee on
       // chain, then asks the venue for access, and records the fill. It never holds a key or the money.
       let r;
-      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeJob(m.params.arguments || {}, {rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0]), db: env.QDB, city: env.CITY_WALLET, akashOpen: env.AKASH_ROUTE === 'on', gpuOpen: env.GPU_ROUTE === 'on', catPayee: n => rhPayee(n, env), caller: req.headers.get('cf-connecting-ip')}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_JOB_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -4844,7 +4851,7 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method === 'tools/call' && m.params?.name === COMPUTE_INDEX_TOOL.name) {
       let r;
-      try { r = await computeIndex({db: env.QDB}); } catch (e) { r = {error: e.message}; }
+      try { r = await computeIndex({db: env.QDB, gpuOpen: env.GPU_ROUTE === 'on'}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + COMPUTE_INDEX_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
@@ -5283,6 +5290,7 @@ export default {
     ctx.waitUntil(autoplayRound(orbioDeps(env)).catch(() => {})); // Sets the holders scheduled, on their own Orbio balance (two a round)
     ctx.waitUntil(finishMusic(musicDeps(env)).catch(() => console.warn('Cat music could not check its pending tracks.')));
     ctx.waitUntil(texelFinishRound(texelDeps(env)).catch(() => {})); // cat_texel: pieces still rendering or waiting for their proof (three a round)
+    if (env.QDB) ctx.waitUntil(gpuMarginRound({db: env.QDB, rpc: (method, params) => rpcBatch([[method, params]], OFFICIAL).then(x => x[0])}).catch(() => {})); // Compute Desk: the City's GPU parts a claim left unknown, retried in their window
     if (env.QDB) ctx.waitUntil(scoreCallouts(callBook(env)).catch(() => {})); // Cat Calls log: score calls whose 24 h mark has passed, three a round
     if (env.QDB) ctx.waitUntil(purgeTelemetry(env.QDB).catch(() => {})); // MCP usage counts: client hashes and salts older than 2 days, aggregates older than 400
     // Data Nets mirror (datanet-mirror.mjs, index lane): one repo net@commit a tick, fetched from GitHub, claim-checked and scanned
