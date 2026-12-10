@@ -22,6 +22,7 @@ import {familyOf, membership, MEMBERS_ONLY, JAZZ_FEE_FLOW} from './compute-excha
 import {seatFor} from './compute-seat.mjs';
 import {FILLS_SQL} from './compute-job.mjs';
 import {daySalt, clientHash, dayOf} from './telemetry.mjs';
+import {queueSettle} from './settle-queue.mjs';
 
 export const GPUS = `${TEXEL.api}/gpus`, INSTANCES = `${TEXEL.api}/instances`, SUPPLIER = TEXEL.credits;
 export const CREDIT_USDG = 0.7;              // a supplier credit (1 of list) costs 0.70 USDG at its launch: the quote's estimate only;
@@ -293,15 +294,27 @@ export async function claimGpu(a, {fetcher = fetch, rpc, db, clock = Date.now, o
   const state = Object.keys(pending).length ? 'margin-pending' : short.length ? 'filled-short' : 'filled';
   if (Object.keys(pending).length) await db.prepare('UPDATE njc_gpu_bookings SET pending=? WHERE id=?').bind(JSON.stringify(pending), row.id).run();
   await done(state, {sha, txs, why: short.length ? short.join('; ').slice(0, 200) : null});
-  const units = row.minutes / 60, fill = 'cf_' + low(auths.city.nonce).slice(2, 26);
+  // a part the facilitator couldn't settle goes to the City settler (the box submits the buyer's own authorization; demand 12-10),
+  // queued once the booking says margin-pending, which is what the box checks before it sends
+  for (const role of Object.keys(pending)) await queueSettle(db, {source: 'gpu', sourceId: row.id, role, authorization: auths[role], signature: sigs[role], now: clock()}).catch(() => null);
+  const units = row.minutes / 60, fill = fillId(auths), f = fillParts(row, auths, txs, pending);
   await db.prepare('INSERT OR IGNORE INTO njc_compute_fills(id,kind,venue,provider,what,units,price_micro,fee_micro,fee_asset,fee_amount,fee_tx,pay_tx,buyer,status,proof,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(fill, 'gpu_hours', 'Desk', 'texel', familyOf(answer.gpu || row.gpu) || row.gpu, units, Number(row.supplier_micro), Number(row.burn_micro), 'USDG', String(row.burn_micro),
-      txs.burn || low(auths.burn.nonce), txs.supplier || low(auths.supplier.nonce), row.payer, 'filled',
-      JSON.stringify({booking: row.id, cityMicro: Number(row.city_micro), ...(row.via_cat != null ? {viaCat: Number(row.via_cat), markupMicro: Number(row.markup_micro)} : {}), txs}).slice(0, 2000), now).run().catch(() => null);
+    .bind(fill, 'gpu_hours', 'Desk', 'texel', familyOf(answer.gpu || row.gpu) || row.gpu, units, Number(row.supplier_micro), f.feeMicro, 'USDG', String(f.feeMicro),
+      f.feeTx, txs.supplier || low(auths.supplier.nonce), row.payer, 'filled', f.proof, now).run().catch(() => null);
   return {schema: 'njc-compute-job/v1', claimed: true, booking: row.id, ...(topup ? {topup: true} : {}), fill, gpu: row.gpu, minutes: row.minutes, settled: state,
     paid: {supplierUsdg: usdg(row.supplier_micro), cityUsdg: usdg(row.city_micro), jazzBuybackUsdg: usdg(row.burn_micro), ...(Number(row.markup_micro) > 0 ? {catMarkupUsdg: usdg(row.markup_micro), viaCat: Number(row.via_cat)} : {})}, txs,
     instance, status: answer.status || 'starting', ...(answer.ssh ? {ssh: sshOf(answer.ssh)} : {}),
     next: 'Keep the instance id private: it is the only key to this GPU. Read it with compute_job action "instance" (instance) until ssh shows, and end it with action "end". Minutes not used stay as GPU credit for your wallet with the supplier.'};
+}
+
+// The fill's City parts as paid, never as signed (demand 12-10, the house booking's receipt: a lapsed margin showed as earned):
+// the buyback's amount and transaction only once it settled, the City's and a seat's markup the same; what's still pending, named.
+export const fillId = auths => 'cf_' + low(auths.city.nonce).slice(2, 26);
+export function fillParts(row, auths, txs, pending = {}) {
+  const feeMicro = txs.burn ? Number(row.burn_micro) : 0;
+  return {feeMicro, feeTx: txs.burn || low(auths.burn.nonce), proof: JSON.stringify({booking: row.id, cityMicro: txs.city ? Number(row.city_micro) : 0,
+    ...(row.via_cat != null ? {viaCat: Number(row.via_cat), markupMicro: txs.markup ? Number(row.markup_micro) : 0} : {}), txs,
+    ...(Object.keys(pending).length ? {pending: Object.keys(pending)} : {})}).slice(0, 2000)};
 }
 
 const sshOf = s => (s && /^[\w.-]{1,253}$/.test(String(s.host)) && Number.isInteger(Number(s.port)) ? {host: s.host, port: Number(s.port), user: /^\w{1,32}$/.test(String(s.user)) ? s.user : 'root',
@@ -341,6 +354,8 @@ export async function gpuMarginRound({db, rpc, fetcher = fetch, clock = Date.now
         if (c.unknown) continue;
         delete pending[role]; notes.push(`${role}: window passed unsettled`); if (role === 'city' && c.void) voidCity = true; continue;
       }
+      // the City settler has it too (queued at claim; again here, idempotent, in case that write was lost)
+      await queueSettle(db, {source: 'gpu', sourceId: row.id, role, authorization: auths[role], signature: sig, now: clock()}).catch(() => null);
       const s = await settlePart(auths[role], sig, {fetcher, rpc, wait: async () => {}});
       if (s.paid) { txs[role] = s.tx; delete pending[role]; }
       else if (s.void) { delete pending[role]; notes.push(`${role}: ${s.void}`); if (role === 'city') voidCity = true; }
@@ -348,6 +363,9 @@ export async function gpuMarginRound({db, rpc, fetcher = fetch, clock = Date.now
     const state = Object.keys(pending).length ? 'margin-pending' : voidCity ? 'margin-void' : notes.length ? 'filled-short' : 'filled';
     await db.prepare('UPDATE njc_gpu_bookings SET status=?, pending=?, txs=?, why=?, done_at=? WHERE id=? AND status=\'margin-pending\'')
       .bind(state, Object.keys(pending).length ? JSON.stringify(pending) : null, JSON.stringify(txs), notes.join('; ').slice(0, 200) || null, now, row.id).run();
+    // the fill follows what was paid
+    const f = fillParts(row, auths, txs, pending);
+    await db.prepare('UPDATE njc_compute_fills SET fee_micro=?, fee_amount=?, fee_tx=?, proof=? WHERE id=?').bind(f.feeMicro, String(f.feeMicro), f.feeTx, f.proof, fillId(auths)).run().catch(() => null);
     out.push({booking: row.id, state});
   }
   return out;
