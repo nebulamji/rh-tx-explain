@@ -25,7 +25,7 @@ const rpcAnswer = x => {
   if (x.method === 'eth_call' && x.params[0].data.startsWith('0xe94a0102')) return W.chain.state === 'unread' ? '0x' : pad(W.chain.state === 'used' ? '0x1' : '0x0');
   if (x.method === 'eth_call') return pad(W.holder) + 'f'.repeat(64) + '0'.repeat(128); // controlOf(genesis, cat): root, fingerprint
   if (x.method === 'eth_blockNumber') return '0x100000';
-  if (x.method === 'eth_getLogs') return [{transactionHash: CHAIN_TX, topics: [AUTH_USED]}];
+  if (x.method === 'eth_getLogs') return [{transactionHash: W.chain.tx || CHAIN_TX, topics: [AUTH_USED]}];
   if (x.method === 'eth_getTransactionReceipt') return {status: '0x1', logs: [{address: USDG, topics: [TRANSFER, pad(PAYER), pad(W.chain.to)], data: '0x' + W.chain.value.toString(16).padStart(64, '0')}]};
   if (x.method === 'eth_getCode') return '0x';
   return '0x';
@@ -83,8 +83,8 @@ test('refused before any quote: another Cat, a new holder, a bad token; GET desc
   assert.equal(W.calls.length, 0);
 });
 
-test('paid, the market settles: the riff with its transaction; verify and settle went to the market\'s facilitator only', async () => {
-  reset();
+test('paid, the market settles and the chain shows it: the riff with that transaction; verify and settle went to the market\'s facilitator only', async () => {
+  reset({chain: {state: 'used', to: WALLET, value: 10000n, tx: TX}});
   const n = '0x' + 'a1'.repeat(32), r = await call(pay(n));
   assert.equal(r.status, 200);
   const b = await r.json();
@@ -93,6 +93,20 @@ test('paid, the market settles: the riff with its transaction; verify and settle
   assert.deepEqual(W.calls, [DIRECT_FACILITATOR + '/verify', DIRECT_FACILITATOR + '/settle']);
   assert.equal(JSON.parse(Buffer.from(r.headers.get('payment-response'), 'base64').toString()).transaction, TX);
   assert.deepEqual({...claimOf(n)}, {tx: TX, pay_to: WALLET.toLowerCase(), value: '10000'});
+});
+
+test('the market says settled, the chain decides (review-2 + shell P3): unconfirmed or wrong is never delivered and never "not charged"', async () => {
+  const run = async (n, chain) => { reset({chain: {to: WALLET, value: 10000n, ...chain}});
+    const t0 = Date.now(), r = await call(pay(n)); return {status: r.status, body: await r.json(), claim: claimOf(n), ms: Date.now() - t0}; };
+  // the chain doesn't show it (read again twice, 1.5 s apart): kept, checking
+  let o = await run('0x' + 'c2'.repeat(32), {state: 'unused'});
+  assert.equal(o.status, 502); assert.match(o.body.error, /may have gone through/); assert.ok(o.claim); assert.equal(o.claim.tx, null);
+  assert.ok(o.ms >= 2900, `read again before giving up (${o.ms} ms)`);
+  // used, but of another amount or to another payee: kept, no riff
+  o = await run('0x' + 'c3'.repeat(32), {state: 'used', value: 1n, tx: TX}); assert.equal(o.status, 502); assert.equal(o.claim.tx, null);
+  o = await run('0x' + 'c4'.repeat(32), {state: 'used', to: CITY, tx: TX}); assert.equal(o.status, 502);
+  // the chain shows it under another transaction (the same authorization, exactly as priced): delivered with the chain's
+  o = await run('0x' + 'c5'.repeat(32), {state: 'used'}); assert.equal(o.status, 200); assert.equal(o.body.payment.tx, CHAIN_TX); assert.equal(o.claim.tx, CHAIN_TX);
 });
 
 test('paid, not valid: no riff, no settle', async () => {

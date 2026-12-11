@@ -2127,17 +2127,21 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
       return json({error: 'Your payment may have gone through; it is being checked on Robinhood Chain. Nothing more will be charged for it. Do not sign another one for this.', paid: 'checking'}, 502);
     }
   }
-  // A route that asks the chain (fac.chainDecides; the riff sold to a Cat's own wallet, a payee outside the City settler): a settle
-  // that doesn't come back with a transaction is decided by the chain, never by its error alone. Paid (its AuthorizationUsed, and
-  // exactly the price to this payee): the result goes out with that transaction. Unused, after the facilitator's definite answer that
-  // it sent nothing (DIRECT_NOT_SENT: refusals it gives before any broadcast): "nothing was charged" and the claim is released.
-  // Anything else (no answer, a timeout, invalid_transaction_state, which it also gives after a broadcast it can't confirm, a read
-  // gap): the claim is kept and the payer hears "may have gone through", never "not charged".
-  if (fac.chainDecides && chosen === base && !exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
-    const auth = payload.payload?.authorization;
-    const c = await paymentOnChain(fac.rpc || (calls => rpcBatch(calls, OFFICIAL)), {...auth, to: payTo, value: chosen.maxAmountRequired});
+  // A route that asks the chain (fac.chainDecides; the riff sold to a Cat's own wallet through an outside facilitator, a payee
+  // outside the City settler): the chain decides every settle, never the facilitator's word alone. Paid (its AuthorizationUsed, and
+  // exactly the price to this payee): the result goes out with the chain's transaction; a reported success is read again twice,
+  // 1.5 s apart, before it counts as unconfirmed (review-2 + shell P3: an outside facilitator's success is confirmed, not trusted).
+  // Unused, after the facilitator's definite answer that it sent nothing (DIRECT_NOT_SENT: refusals it gives before any broadcast):
+  // "nothing was charged" and the claim is released. Anything else (a success the chain doesn't show, no answer, a timeout,
+  // invalid_transaction_state, which it also gives after a broadcast it can't confirm, a read gap): the claim is kept and the payer
+  // hears "may have gone through", never "not charged".
+  if (fac.chainDecides && chosen === base && !exactPayer) {
+    const auth = payload.payload?.authorization, said = st?.success === true && /^0x[0-9a-f]{64}$/i.test(st.transaction || '');
+    const read = () => paymentOnChain(fac.rpc || (calls => rpcBatch(calls, OFFICIAL)), {...auth, to: payTo, value: chosen.maxAmountRequired});
+    let c = await read();
+    for (let i = 0; said && !c.paid && i < 2; i++) { await new Promise(r => setTimeout(r, fac.confirmWaitMs ?? 1500)); c = await read(); }
     if (c.paid) st = {success: true, transaction: c.tx, payer: String(auth.from).toLowerCase(), network: isV2 ? 'eip155:' + CHAIN_ID : 'robinhood'};
-    else if (c.unused && st?.success === false && DIRECT_NOT_SENT.test(String(st.errorReason || ''))) {
+    else if (!said && c.unused && st?.success === false && DIRECT_NOT_SENT.test(String(st.errorReason || ''))) {
       await claim.release(); return offer(`The payment was not taken (${String(st.errorReason).slice(0, 60)}). Nothing was charged.`);
     } else return json({error: 'Your payment may have gone through; it is being checked on Robinhood Chain. Nothing more will be charged for it. Do not sign another one for this.', paid: 'checking'}, 502);
   }
