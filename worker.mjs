@@ -1278,7 +1278,7 @@ export async function control(agentId) {
 }
 
 // Usage counts per route per day (approximate: KV is not atomic). GET /stats reads them.
-const X402_ROUTES = new Set(['base-trail', 'base-verdict', 'credit-certificate', 'agent-certificate', 'full-check', 'halt-check', 'income-read', 'intel', 'ledger', 'line-read', 'money-trail', 'poison-check', 'riff', 'send-check', 'set', 'sol-trail', 'tba-read', 'transfer-read', 'cat/1/riff']);
+const X402_ROUTES = new Set(['base-trail', 'base-verdict', 'credit-certificate', 'agent-certificate', 'full-check', 'halt-check', 'income-read', 'intel', 'ledger', 'line-read', 'money-trail', 'poison-check', 'riff', 'send-check', 'set', 'sol-trail', 'tba-read', 'transfer-read']);
 async function count(env, ctx, route) {
   if (!env?.USAGE) return;
   const k = new Date().toISOString().slice(0, 10) + ':' + route;
@@ -2051,18 +2051,6 @@ async function tokenPaid(url, work, {cat, usd, payTx, payToken = null, sig, payT
 // its address has no code on Robinhood Chain (a plain wallet holds the same key on both); a Solana taker is paid USDC on
 // Solana. The first settled payment releases the job; the poster re-reads the result at the site with a signature.
 const USDG_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', SITE_JOBS = 'https://newjazzcity.pages.dev/api/jobs';
-// The riff sold to a Cat's own wallet (demand 12-11; laptop 12-10 11:49 PM ET: list JazzCat #1 on Merx with one skill it already
-// sells in the City, at the smallest price, paid into the Cat's own 6551 wallet). The same riff as /x402/riff and at its price
-// (0.01 USDG, the cheapest skill the Cat sells), asked over POST {token}, x402 v2 in USDG on Robinhood Chain only, paid straight
-// to the Cat's wallet, which signs the listing (EIP-1271, its owner's key). Sold only while the house holds the Cat: otherwise a 404
-// (the market hides a listing after three failed checks). Settled by the market's facilitator (it settles a listed wallet's sales
-// without gas, 100 a day); a settle that doesn't come back with a transaction is decided by the chain (fac.chainDecides).
-// City sales of the riff (/x402/riff) are unchanged and still pay the City wallet.
-export const CAT_DIRECT = Object.freeze({1: Object.freeze({wallet: '0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', holder: '0xff122dfec6029510aa36996ec6f5a67c84d75bdb'})});
-export const DIRECT_FACILITATOR = 'https://merxagent.com/api/facilitator', DIRECT_RIFF_MICRO = 10000;
-// The market facilitator's refusals that come before any broadcast (its route checks and its verify). Not invalid_transaction_state:
-// it gives that one too after a broadcast it couldn't confirm.
-export const DIRECT_NOT_SENT = /^(payee_not_served|relayer_reserved|daily_limit|insufficient_funds|invalid_network|invalid_scheme|invalid_payload|invalid_payment_requirements|invalid_exact_evm_payload_[a-z_]+)$/;
 // One x402 charge for the city's job routes: the price, the payee on each network it accepts, verify, settle. Returns a Response
 // (402 offer or error) or {st, network} once settled. fac (tests) swaps the facilitator and the code read.
 // work (optional) runs after the payment verifies and is claimed, before it settles; its result comes back as .result.
@@ -2100,15 +2088,15 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const isV2 = payload.x402Version === 2 || /^(eip155|solana):/.test(net);
   const body = JSON.stringify(isV2 ? {x402Version: 2, paymentPayload: payload, paymentRequirements: v2(chosen)} : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   const f = fac.url || (onSol || onBase ? BASE_FACILITATOR : FACILITATOR), headers = {'content-type': 'application/json'};
-  const v = await fetch(f + '/verify', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(8000)} : fac.chainDecides ? {redirect: 'manual', signal: AbortSignal.timeout(15_000)} : {})}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
+  const v = await fetch(f + '/verify', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(8000)} : {})}).then(x => x.json()).catch(e => ({isValid: false, invalidReason: e.message}));
   if (!v?.isValid || (exactPayer && v.isValid !== true)) return offer(exactPayer ? 'The payment could not be verified. Check the signed payment and try again.' : v?.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(fac.db || HOLDER_ENV?.QDB, payload, header, url.pathname + url.search, {payTo: chosen.payTo, value: chosen.maxAmountRequired});
   if (!claim.ok) return offer(claim.error, claim.status);
   let result = null;
   if (work) { try { result = await work(claim, payload.payload?.authorization); } catch (e) { await claim.release(); return json({error: e.message, paid: false}, 503); } }
-  let st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : fac.chainDecides ? {redirect: 'manual', signal: AbortSignal.timeout(45_000)} : {})})
-    .then(x => x.json()).catch(e => exactPayer || fac.chainDecides ? null : {success: false, errorReason: e.message});
+  let st = await fetch(f + '/settle', {method: 'POST', headers, body, ...(exactPayer ? {redirect: 'manual', signal: AbortSignal.timeout(10000)} : {})})
+    .then(x => x.json()).catch(e => exactPayer ? null : {success: false, errorReason: e.message});
   // The City settler (demand 12-10; laptop: "we settle our own payments" while the facilitator's relayer has no gas): a verified
   // USDG payment on Robinhood Chain to one of the City's own wallets that the facilitator couldn't settle (never its refusal of the
   // payment) goes to the box, which submits the payer's own authorization; its transaction answers here as the facilitator's would.
@@ -2126,24 +2114,6 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
       if (exactPayer) throw Error('Settlement needs checking.');
       return json({error: 'Your payment may have gone through; it is being checked on Robinhood Chain. Nothing more will be charged for it. Do not sign another one for this.', paid: 'checking'}, 502);
     }
-  }
-  // A route that asks the chain (fac.chainDecides; the riff sold to a Cat's own wallet through an outside facilitator, a payee
-  // outside the City settler): the chain decides every settle, never the facilitator's word alone. Paid (its AuthorizationUsed, and
-  // exactly the price to this payee): the result goes out with the chain's transaction; a reported success is read again twice,
-  // 1.5 s apart, before it counts as unconfirmed (review-2 + shell P3: an outside facilitator's success is confirmed, not trusted).
-  // Unused, after the facilitator's definite answer that it sent nothing (DIRECT_NOT_SENT: refusals it gives before any broadcast):
-  // "nothing was charged" and the claim is released. Anything else (a success the chain doesn't show, no answer, a timeout,
-  // invalid_transaction_state, which it also gives after a broadcast it can't confirm, a read gap): the claim is kept and the payer
-  // hears "may have gone through", never "not charged".
-  if (fac.chainDecides && chosen === base && !exactPayer) {
-    const auth = payload.payload?.authorization, said = st?.success === true && /^0x[0-9a-f]{64}$/i.test(st.transaction || '');
-    const read = () => paymentOnChain(fac.rpc || (calls => rpcBatch(calls, OFFICIAL)), {...auth, to: payTo, value: chosen.maxAmountRequired});
-    let c = await read();
-    for (let i = 0; said && !c.paid && i < 2; i++) { await new Promise(r => setTimeout(r, fac.confirmWaitMs ?? 1500)); c = await read(); }
-    if (c.paid) st = {success: true, transaction: c.tx, payer: String(auth.from).toLowerCase(), network: isV2 ? 'eip155:' + CHAIN_ID : 'robinhood'};
-    else if (!said && c.unused && st?.success === false && DIRECT_NOT_SENT.test(String(st.errorReason || ''))) {
-      await claim.release(); return offer(`The payment was not taken (${String(st.errorReason).slice(0, 60)}). Nothing was charged.`);
-    } else return json({error: 'Your payment may have gone through; it is being checked on Robinhood Chain. Nothing more will be charged for it. Do not sign another one for this.', paid: 'checking'}, 502);
   }
   if (exactPayer && (st?.success !== true || !/^0x[0-9a-f]{64}$/i.test(st.transaction || ''))) {
     const refused = st?.success === false && !st.transaction &&
@@ -3842,22 +3812,6 @@ async function routeRequest(req, env, ctx) {
       try { return await paid(req, url, () => sellSet(cat, name, terms.args, deps), setReq, {perks: false, tokens: false, settleFirst: true, paidButFailed: failed}); }
       finally { await saleRelease(env.QDB, cat, payer); } }
     if (url.pathname === '/x402/riff' && req.method === 'GET') return paid(req, url, () => riff(url.searchParams.get('token'), url.searchParams.get('cat')), riffReq);
-    { const m = url.pathname.match(/^\/x402\/cat\/(\d{1,4})\/riff$/);
-      if (m) { // the riff paid to the Cat's own wallet (CAT_DIRECT, above x402Charge)
-        const cat = Number(m[1]), d = CAT_DIRECT[cat];
-        if (!d) return json({error: `JazzCat #${cat}'s riff is not sold here.`}, 404);
-        if (req.method !== 'POST') return json({error: 'POST {"token": "0x…"} (a Robinhood Chain token): one bar from the Cat about that coin, read from its money trail. Paid over x402 in USDG on Robinhood Chain.', price: DIRECT_RIFF_MICRO / 1e6, payTo: d.wallet}, req.method === 'GET' ? 200 : 405);
-        let control; try { control = await controlOfCat(cat, calls => rpcBatch(calls, OFFICIAL)); } catch (e) { return json({error: e.message, paid: false}, 503); }
-        if (String(control.root).toLowerCase() !== d.holder) return json({error: `JazzCat #${cat}'s riff is not sold here now: the Cat has a new holder.`, paid: false}, 404);
-        const b = await req.json().catch(() => null), token = b && typeof b === 'object' && !Array.isArray(b) ? b.token : null;
-        if (typeof token !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(token)) return json({error: 'token (a Robinhood Chain token address, 0x and 40 hex characters) is required. Nothing was charged.', paid: false}, 400);
-        const description = `A riff: one bar from JazzCat #${cat} about a Robinhood Chain coin, read from its money trail. ${DIRECT_RIFF_MICRO / 1e6} USDG, paid straight to the Cat's own wallet.`;
-        let charged; try { charged = await x402Charge(req, url, {micro: DIRECT_RIFF_MICRO, payTo: d.wallet, description, robinhoodOnly: true}, {url: DIRECT_FACILITATOR, chainDecides: true}, () => riff(token, cat)); }
-        catch { return json({error: 'The payment could not be finished here. If you signed one, check Robinhood Chain before signing another.', paid: 'unknown'}, 503); }
-        if (charged instanceof Response) return charged;
-        return new Response(JSON.stringify({...charged.result, payment: {tx: charged.st.transaction, payer: charged.st.payer, paidTo: charged.paidTo, network: charged.network, price: DIRECT_RIFF_MICRO / 1e6}}),
-          {headers: {...H402, 'x-payment-response': b64(charged.st), 'payment-response': b64(charged.st)}});
-      } }
     if (url.pathname === '/x402/ledger' && req.method === 'GET') return paid(req, url, () => ledger(url.searchParams.get('address'), url.searchParams.get('days')));
     if (url.pathname === '/agents/cat1.json') return json(withRegs(CAT1_CARD, await cardRegistrations('1', env)));
     if (url.pathname === '/agents/njc.json') return json(NJC_CARD());
