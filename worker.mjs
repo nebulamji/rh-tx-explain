@@ -49,6 +49,16 @@ import {rheilonCrewsOf, RHEILON_BUDGET_MS} from './rheilon.mjs';
 // hasn't in 8 s is the official node turning the worker away (wallet-actions.mjs), and longer only held the record past the
 // app's 20 s fetch limit (Cat 555: 18.2 s). The record then says the search didn't answer and is retried after 60 s.
 const RECORD_SEARCH_MS = 8_000;
+// 12-14 (laptop: "bound income next (pending, not slow)"): the 30-day chain income read inside a Cat's record has its own deadline.
+// After the 8 s bounds the slowest part of a plain read was income (23.6-36.1 s, Cats 294, 327, 359 cold and warm). Past the
+// deadline the record answers at once with income pending (chain: not read; pending: ['income']); it is not whole, so it is never
+// kept as the last good copy, and the 60 s record cache asks again soon. The read itself may still finish in the background.
+export const RECORD_INCOME_MS = 8_000, INCOME_LATE = 'The chain income read did not answer in time; it is pending, read the record again shortly.';
+/** p, or {error: INCOME_LATE, pending: true} if it hasn't settled within ms. A rejection passes through (the caller's catch). */
+export function incomeWithin(p, ms = RECORD_INCOME_MS) {
+  let t; const late = new Promise(res => { t = setTimeout(() => res({error: INCOME_LATE, pending: true}), ms); });
+  return Promise.race([Promise.resolve(p).finally(() => clearTimeout(t)), late]);
+}
 import {brief, referenceBrief, RAILS, HOLDER_CATALOG, HOLDER_MCP_URL, HOLDER_SETUP, HOLDER_TOOLS, PAIR_STEP, PAIR_URL} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
 import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
@@ -1668,12 +1678,12 @@ async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const {p: parts, joined} = budgetMs && ctx?.waitUntil ? joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full))
     : {p: recordParts(n, env), joined: false};
   const full = parts.then(x => x.full);
-  if (!budgetMs) return full;
+  if (!budgetMs) { ctx?.waitUntil?.(parts.then(x => x.late).catch(() => {})); return full; }   // a plain read answers bounded; a late income still completes the isolate's copy
   const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
   // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
-  if (!joined) ctx?.waitUntil?.(full.then(async v => {
+  if (!joined) ctx?.waitUntil?.(parts.then(x => x.late || x.full).then(async v => {   // the whole record, income included when it came late
     if (v.pending?.length || v.musicUnavailable || !v.whole) return;   // a degraded record (a source failed) is never cached (review f496cdd P3-1)
     await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
     if (!kv) return;
@@ -1697,7 +1707,7 @@ export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITL
   const rest = await within(x.rest, left(), 'record', []); if (rest === PENDING) return {pending: ['record'], partial: true};
   const title = await within(x.title, Math.min(left(), Math.max(0, titleWaitMs - (Date.now() - t0))), 'reputation', []);
   if (title !== PENDING) return x.full;
-  return {...x.build(rest, null), pending: ['reputation']};
+  return {...x.build(rest, null), pending: ['reputation', ...(rest?.[1]?.pending ? ['income'] : [])]};   // income past its deadline stays listed (Codex 829e445)
 }
 async function recordParts(n, env) {
   const t0 = Date.now(), wallet = await catWallet(n);
@@ -1723,21 +1733,31 @@ async function recordParts(n, env) {
   const jobsP = jobsOf(), czTx = jobsP.then(js => js ? new Set(js.receipts.filter(r => r.customerZero === true && /^0x[0-9a-f]{64}$/i.test(r.releaseTx || '')).map(r => r.releaseTx.toLowerCase())) : null);
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
+  // the real income read (receipts first, then the 30-day scan); the answer waits for it only RECORD_INCOME_MS (incomeWithin), and
+  // `late` finishes the record with it when it comes (Codex 5c9ccd4: a scan that is always slow still makes a whole record)
+  const incomeReal = czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}));
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)})).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
+  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', incomeWithin(incomeReal)), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals, mintJobs], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
     return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues, mintJobs}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
   };
-  const full = Promise.all([rest, titleP]).then(([r, title]) => {
+  const finish = (r, title) => {
     const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
+    if (income?.pending) value.pending = [...new Set([...(Array.isArray(value.pending) ? value.pending : []), 'income'])];   // still being read (RECORD_INCOME_MS)
     if (bookPartial) value.partial = [...(Array.isArray(value.partial) ? value.partial : []), ...bookPartial];   // incomplete: a paid read releases payment
     Object.defineProperty(value, 'whole', {value: !bookPartial && r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
     recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial && !r[6]?.error && (!env?.QDB?.prepare || (r[5] && r[5].discovery !== 'unavailable')) ? 300000 : 60000}); // a read with a failed source is retried sooner (12-14: also a Rheilon read or wallet search past its deadline, or wallet actions unread)
     return value;
-  });
-  return {rest, title: titleP, build, full};
+  };
+  const full = Promise.all([rest, titleP]).then(([r, title]) => finish(r, title));
+  // income past its deadline: the same record again with the income read when it ends, through the same whole and cache checks
+  const late = full.then(async v => { if (!v?.pending?.includes?.('income')) return v;
+    const [[r, title], real] = await Promise.all([Promise.all([rest, titleP]), incomeReal]);
+    if (!real || real.error || real.pending) return v; const r2 = [...r]; r2[1] = real; return finish(r2, title); }).catch(() => full);
+  late.catch(() => {});   // a failed read is answered through full; the background rebuild is never left unhandled (Codex 45c24ed)
+  return {rest, title: titleP, build, full, late};
 }
 async function coinPage(url, env, ctx) {
   const token = (url.searchParams.get('token') || '').toLowerCase();
