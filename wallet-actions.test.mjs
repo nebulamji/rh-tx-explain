@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {decodeAction, walletActions, TOPICS, QHOOKS_ROUTER} from './wallet-actions.mjs';
+import {decodeAction, walletActions, TOPICS, QHOOKS_ROUTER, DISCOVER_FROM, LOG_WINDOW, discoverWindows, OUTSIDE_BOARDS, FOUND_PER_READ} from './wallet-actions.mjs';
+import {splitOrTopics} from './worker.mjs';
 import {catRecord} from './cat-record.mjs';
 
 const W = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', QH = '0xaf48a5ab32ef96ee7a72ed6ed4534be1bc928c73';
@@ -58,10 +59,70 @@ test('a qHooks trade from the Cat\'s wallet that nobody recorded is found on cha
   await db.prepare('INSERT INTO njc_cat_actions (tx, cat, kind, note, at) VALUES (?,?,?,?,?)').bind(H('b'), 3, 'qhooks-trade', 'recorded', 1).run();
   const byTx = {[H('b')]: R.sell, [H('c')]: R.buy};
   const seen = [];
-  const acts = await walletActions({db, cat: 3, wallet: W, rpc: async calls => calls.map(([m, p]) => { seen.push(m);
+  const acts = await walletActions({db, cat: 3, wallet: W, rpc: async calls => calls.map(([m, p]) => { seen.push(m); if (m === 'eth_blockNumber') return '0x' + (138_000_000).toString(16);
     if (m === 'eth_getLogs') { if (p[0].address !== QHOOKS_ROUTER) return []; assert.equal(p[0].topics[1], '0x' + W.slice(2).toLowerCase().padStart(64, '0')); return [{transactionHash: H('b')}, {transactionHash: H('c')}]; }
     return byTx[p[0]] || null; })});
   assert.equal(acts.discovery, 'read'); assert.equal(acts.length, 2, 'the recorded hash is not listed twice');
   const found = acts.find(a => a.tx === H('c')); assert.ok(found.verified); assert.match(found.note, /Found on chain/); assert.equal(found.trades.length, 1);
-  assert.equal(seen[0], 'eth_getLogs');
+  assert.deepEqual(seen.slice(0, 2), ['eth_blockNumber', 'eth_getLogs']);
+});
+
+// 12-14: the search ran from DISCOVER_FROM to 'latest' in one query per contract. The official node refuses a log query over
+// 10,000,000 blocks per topic value (100,000 for an OR list): "query spans N blocks (a to b), but only 10000000 are allowed for
+// this request; narrow the block range". The span passed that on 12-09, so the search stopped answering and records waited out
+// the RPC budget. This stub answers like that node: the head, logs by block range, the cap, and the split of OR lists that the
+// worker's rpcBatch does (splitOrTopics); a refused query fails the whole batch, as rpcBatchRaw does.
+const HEAD = DISCOVER_FROM + 14_182_908; // the head on 12-14
+function nodeLike({head = HEAD, logs = [], receipts = {}, down = () => false} = {}) {
+  const spans = [], asked = [];
+  const one = ([m, p]) => {
+    if (m === 'eth_blockNumber') return '0x' + head.toString(16);
+    if (m === 'eth_getTransactionReceipt') { asked.push(p[0]); return receipts[p[0]] || null; }
+    if (m !== 'eth_getLogs') return null;
+    const f = p[0], lo = Number(BigInt(f.fromBlock)), hi = f.toBlock === 'latest' ? head : Number(BigInt(f.toBlock));
+    const or = (f.topics || []).some(t => Array.isArray(t) && t.length > 1), cap = or ? 100_000 : 10_000_000;
+    spans.push([lo, hi]);
+    if (hi - lo + 1 > cap) throw Error(`RPC call failed (query spans ${hi - lo + 1} blocks (${lo} to ${hi}), but only ${cap} are allowed for this request; narrow the block range); nothing was charged.`);
+    if (down(lo, hi)) throw Error('RPC unavailable (HTTP 503); nothing was charged.');
+    const fits = l => l.address === f.address && l.block >= lo && l.block <= hi && (f.topics || []).every((t, i) => t == null || (Array.isArray(t) ? t : [t]).includes(l.topics[i]));
+    return logs.filter(fits).map(l => ({address: l.address, topics: l.topics, transactionHash: l.tx, blockNumber: '0x' + l.block.toString(16), logIndex: '0x0'}));
+  };
+  const rpc = async calls => calls.map(c => { const parts = splitOrTopics(c).map(one); return parts.length === 1 ? parts[0] : parts.flat().sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber))); });
+  return {rpc, spans, asked};
+}
+const HX = i => '0x' + i.toString(16).padStart(64, '0');
+
+test('the search windows cover the start to the head with no gap or overlap, each under the node\'s 10M cap', () => {
+  for (const head of [DISCOVER_FROM, DISCOVER_FROM + LOG_WINDOW - 1, DISCOVER_FROM + LOG_WINDOW, HEAD, DISCOVER_FROM + 5 * LOG_WINDOW + 7]) {
+    const w = discoverWindows(head), end = x => x === 'latest' ? head : x;
+    assert.equal(w[0][0], DISCOVER_FROM); assert.equal(w.at(-1)[1], 'latest', 'the last window ends at latest');
+    w.forEach(([lo, hi], i) => { assert.ok(end(hi) - lo + 1 <= LOG_WINDOW); if (i) assert.equal(lo, w[i - 1][1] + 1, 'contiguous'); });
+  }
+  assert.ok(LOG_WINDOW < 10_000_000);
+});
+
+test('a trade 14M blocks after the start is found: the search runs in windows the node accepts (it refused one wide query)', async () => {
+  const sell = HX(1), buy = HX(2), swapAt = (tx, block) => ({address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx, block});
+  const n = nodeLike({logs: [swapAt(sell, DISCOVER_FROM + 200_000), swapAt(buy, HEAD - 1_000)], receipts: {[sell]: R.sell, [buy]: R.buy}});
+  const acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 5, wallet: W, rpc: n.rpc});
+  assert.equal(acts.discovery, 'read', 'the search answered');
+  assert.deepEqual(acts.map(a => [a.tx, a.kind, a.verified]), [[sell, 'qhooks-trade', true], [buy, 'qhooks-trade', true]], 'one trade in each window, oldest first');
+  assert.ok(n.spans.length && n.spans.every(([lo, hi]) => hi - lo + 1 <= 10_000_000), 'no query over the cap');
+  assert.equal(new Set(n.spans.map(String)).size, 2, 'two windows from the start to the head');
+});
+
+test('a long board history over two windows: the newest are verified first, the rest waiting', async () => {
+  const [board, b] = Object.entries(OUTSIDE_BOARDS)[0], at = (i, block) => ({address: board, topics: [b.accepted, pad('0x' + '0'.repeat(39) + '1'), pad(W)], tx: HX(100 + i), block});
+  const old = Array.from({length: 5}, (_, i) => at(i, DISCOVER_FROM + 10 + i)), recent = Array.from({length: FOUND_PER_READ}, (_, i) => at(5 + i, HEAD - 100 + i));
+  const n = nodeLike({logs: [...old, ...recent]});
+  const acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 6, wallet: W, rpc: n.rpc});
+  assert.equal(acts.discovery, 'read'); assert.equal(acts.waiting, 5);
+  assert.deepEqual([...n.asked].sort(), recent.map(l => l.tx).sort(), 'the newest FOUND_PER_READ are the ones checked this read');
+});
+
+test('a window that does not answer: the search says so, and nothing from the other window is listed as complete', async () => {
+  const sell = HX(3), n = nodeLike({logs: [{address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx: sell, block: HEAD - 5}], receipts: {[sell]: R.sell},
+    down: lo => lo === DISCOVER_FROM});
+  const acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 7, wallet: W, rpc: n.rpc});
+  assert.equal(acts.discovery, 'unavailable'); assert.deepEqual([...acts], []);
 });

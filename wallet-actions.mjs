@@ -153,6 +153,18 @@ const proves = f => f.trades.length + f.approvals.length + f.payments.length + (
 // Discovery keeps each read bounded: at most this many newly found outside-board transactions are verified per read; each
 // verified one is written to the record, so the rest are picked up on the next reads.
 export const FOUND_PER_READ = 40;
+// The official node serves one log query over at most 10,000,000 blocks (one value per topic position; OR lists are split
+// into single values by the caller's rpc). A search from DISCOVER_FROM to 'latest' passed that on 12-09, and every read
+// after it said "the on-chain search did not answer" (the record then waited out the whole RPC budget, ~21 s). So the
+// search runs in windows of LOG_WINDOW blocks, oldest first: rows stay in chain order, and slice(-FOUND_PER_READ) still
+// takes the newest. The last window ends at 'latest' (a node that lags the head can't refuse a block it hasn't seen);
+// it spans under LOG_WINDOW plus the blocks mined between the two reads. Any window without an answer makes the whole
+// search unavailable: never a partial search read as complete.
+export const LOG_WINDOW = 9_000_000;
+export function discoverWindows(head, from = DISCOVER_FROM, size = LOG_WINDOW) {
+  const out = []; for (let a = from; a <= head; a += size) out.push([a, a + size > head ? 'latest' : a + size - 1]);
+  return out;
+}
 export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap}) {
   await db.prepare(ACTIONS_SQL).run();
   // place/block/facts exist once migration 0010 is applied; before that the old columns are read (deploy order can't break reads)
@@ -161,10 +173,18 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
   const rows = [...(results || [])], known = new Set(rows.map(r => String(r.tx).toLowerCase())), grants = await grantsOf(db, cat, wallet);
   let discovery = 'read', waiting = 0;
   try {
-    const from = '0x' + DISCOVER_FROM.toString(16), boards = Object.entries(OUTSIDE_BOARDS);
-    const [logs, links, ...boardLogs] = await rpc([['eth_getLogs', [{address: QHOOKS_ROUTER, fromBlock: from, toBlock: 'latest', topics: [swapTopic, pad(wallet)]}]],
-      ['eth_getLogs', [{address: LINK_REGISTRY.address, fromBlock: from, toBlock: 'latest', topics: [LINK_REGISTRY.topic, pad(wallet)]}]],
-      ...boards.map(([a, b]) => ['eth_getLogs', [{address: a, fromBlock: from, toBlock: 'latest', topics: [[b.accepted, b.submitted, b.paid], null, pad(wallet)]}]])]);
+    const boards = Object.entries(OUTSIDE_BOARDS), hex = b => typeof b === 'number' ? '0x' + b.toString(16) : b;
+    const [headHex] = await rpc([['eth_blockNumber', []]]);
+    const head = /^0x[0-9a-f]+$/i.test(String(headHex)) ? Number(BigInt(headHex)) : NaN;
+    if (!Number.isSafeInteger(head) || head < DISCOVER_FROM) throw Error('no head');
+    const windows = discoverWindows(head), per = 2 + boards.length;
+    const got = await rpc(windows.flatMap(([lo, hi]) => { const span = {fromBlock: hex(lo), toBlock: hex(hi)};
+      return [['eth_getLogs', [{address: QHOOKS_ROUTER, ...span, topics: [swapTopic, pad(wallet)]}]],
+        ['eth_getLogs', [{address: LINK_REGISTRY.address, ...span, topics: [LINK_REGISTRY.topic, pad(wallet)]}]],
+        ...boards.map(([a, b]) => ['eth_getLogs', [{address: a, ...span, topics: [[b.accepted, b.submitted, b.paid], null, pad(wallet)]}]])]; }));
+    // each query's windows joined oldest first; null when any of its windows didn't answer
+    const joined = k => { const parts = windows.map((_, w) => got?.[w * per + k]); return parts.every(Array.isArray) ? parts.flat() : null; };
+    const [logs, links, ...boardLogs] = Array.from({length: per}, (_, k) => joined(k));
     if (!Array.isArray(logs)) throw Error('no answer');
     for (const l of logs) { const tx = String(l.transactionHash || '').toLowerCase(); if (!/^0x[0-9a-f]{64}$/.test(tx) || known.has(tx)) continue; known.add(tx);
       rows.push({tx, kind: 'qhooks-trade', note: 'Found on chain: a trade this Cat\'s own wallet made through qHooks', at: null}); }
