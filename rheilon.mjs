@@ -26,8 +26,9 @@ const MAX_PITCHES = 50; // the newest ones: older pitches have run, been cancell
 // One deadline over the whole read (budgetMs, 12-14): each rpc call has its own ~20 s budget in the worker and this read makes
 // three or more in a row (about 1.6 s each from the worker, ~6 s in all), so under a rate limit it had no ceiling and could
 // hold the Cat's record past the app's fetch limit. Past the deadline the read fails (the record says it wasn't read), never
-// "no crews", and no further batch is sent (Codex abcf8ae P2: a timed-out read must not keep using the node).
-export const RHEILON_BUDGET_MS = 8_000;
+// "no crews", and no further batch is sent (Codex abcf8ae P2: a timed-out read must not keep using the node). 10 s fits a
+// member of one crew (5 batches; Codex 46b48b9 P2) and, after the 1.6 s wallet lookup, a budgeted record's 12 s.
+export const RHEILON_BUDGET_MS = 10_000;
 const TOO_LATE = 'Rheilon read failed (no answer in time)';
 
 // rpc(calls) answers [[method, params], ...] with one result per call, as the worker's rpcBatch does.
