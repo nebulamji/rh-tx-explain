@@ -44,7 +44,11 @@ import {appendTransfers, localStoredTitle, noteTitleRead, priceTransfers, refres
 import {renderPublicCat} from './public-cat.mjs';
 import {catRecord, IN_KIND, stableUnits} from './cat-record.mjs';
 import {walletActions as catWalletActions, recordAction, RECORD_ACTION_TOOL} from './wallet-actions.mjs';
-import {rheilonCrewsOf} from './rheilon.mjs';
+import {rheilonCrewsOf, RHEILON_BUDGET_MS} from './rheilon.mjs';
+// 12-14: the wallet search's deadline inside a Cat's record. A search that answers takes 0.3-4 s from the worker; one that
+// hasn't in 8 s is the official node turning the worker away (wallet-actions.mjs), and longer only held the record past the
+// app's 20 s fetch limit (Cat 555: 18.2 s). The record then says the search didn't answer and is retried after 60 s.
+const RECORD_SEARCH_MS = 8_000;
 import {brief, referenceBrief, RAILS, HOLDER_CATALOG, HOLDER_MCP_URL, HOLDER_SETUP, HOLDER_TOOLS, PAIR_STEP, PAIR_URL} from './njc-brief.mjs';
 import {PROMPTS, promptList, promptGet, RESOURCES, TEMPLATES, resourceOf} from './mcp-prompts.mjs';
 import {issueSetCredit, redeemSetCredit} from './set-credits.mjs';
@@ -1709,8 +1713,8 @@ async function recordParts(n, env) {
   const musicOf = () => env?.CAT_MUSIC_AUDIO ? musicRecord(env.QDB?.withSession?.('first-primary') || env.QDB, n, MUSIC_ORIGIN).catch(() => null) : Promise.resolve([]);
   const worksOf = () => env?.QDB?.prepare ? worksLedger(env.QDB, n).catch(() => null) : Promise.resolve(null); // Texel pieces (texel.mjs)
   const duesOf = () => env?.QDB?.prepare ? catDues(env.QDB, n).catch(() => null) : Promise.resolve(null); // the round's dues (city-dues.mjs)
-  const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
-  const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
+  const actionsOf = () => env?.QDB?.prepare ? catWalletActions({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL), budgetMs: RECORD_SEARCH_MS}).catch(() => null) : Promise.resolve(null); // the Cat's own wallet (wallet-actions.mjs)
+  const rheilonOf = () => rheilonCrewsOf(wallet, {rpc: calls => rpcBatch(calls, OFFICIAL), budgetMs: RHEILON_BUDGET_MS}).catch(e => ({error: e.message})); // Rheilon crews the Cat's wallet is in (rheilon.mjs)
   const approvalsOf = () => env?.QDB?.prepare ? catApprovals({db: env.QDB, cat: n, wallet, rpc: calls => rpcBatch(calls, OFFICIAL)}).catch(() => ({error: 'not read'})) : Promise.resolve(null); // open approvals on the Cat's wallet (cat-approvals.mjs, 12-04)
   const mintOf = () => env?.QDB?.prepare ? mintJobPay(env.QDB, {cat: n, wallet, house: HOUSE_HOLDERS}).catch(() => null) : Promise.resolve(undefined); // job pay from mint jobs (mint-queue.mjs, City 20)
   const zolvaOf = () => zolvaRecord(wallet, {rpc: (m, p) => rpcBatch([[m, p]], OFFICIAL).then(r => r[0])}).catch(() => ({error: 'Zolva did not answer right now.'})); // the Cat's Zolva agent (zolva-record.mjs, KB 12-04)
@@ -1730,7 +1734,7 @@ async function recordParts(n, env) {
     if (bookPartial) value.partial = [...(Array.isArray(value.partial) ? value.partial : []), ...bookPartial];   // incomplete: a paid read releases payment
     Object.defineProperty(value, 'whole', {value: !bookPartial && r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial ? 300000 : 60000}); // a read with a failed source is retried sooner
+    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial && !r[6]?.error && (!env?.QDB?.prepare || (r[5] && r[5].discovery !== 'unavailable')) ? 300000 : 60000}); // a read with a failed source is retried sooner (12-14: also a Rheilon read or wallet search past its deadline, or wallet actions unread)
     return value;
   });
   return {rest, title: titleP, build, full};
