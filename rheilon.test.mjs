@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {rheilonCrewsOf, rheilonSection, RHEILON} from './rheilon.mjs';
+import {rheilonCrewsOf, rheilonSection, RHEILON, newCrewList, CREW_LIST_TTL_MS} from './rheilon.mjs';
 import {catRecord} from './cat-record.mjs';
 
 const CAT = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', CREW = '0xf4251d5d1668c082053aaed0abf39b96e32f470e', OTHER = '0x00000000000000000000000000000000000000aa';
@@ -65,4 +65,34 @@ test('a node that leaves an answer out of a batch fails the read', async () => {
   const full = chain();
   const rpc = async calls => { const got = await full(calls); return calls.some(([, [{data}]]) => data.startsWith('0xa230c524')) ? got.slice(0, 1) : got; };
   await assert.rejects(rheilonCrewsOf(CAT, {rpc}), /Rheilon read failed \(isMember\)/);
+});
+
+// 12-14: the crew list (accountCount, allAccounts) is the same for every Cat, so the worker keeps it per isolate; and the
+// whole read has one deadline, since each rpc call has its own ~20 s budget and the read makes three or more in a row.
+const counting = (rpc, seen) => async calls => { for (const [, [{data}]] of calls) seen.push(data.slice(0, 10)); return rpc(calls); };
+test('the crew list is read once and kept for the next Cat; after 10 minutes it is read again', async () => {
+  const list = newCrewList(), seen = []; let clock = 1_000_000;
+  const rpc = counting(chain(), seen), opts = {rpc, now: 1795800000, list, clock: () => clock};
+  const first = await rheilonCrewsOf(CAT, opts);
+  assert.equal(seen.filter(s => s === '0xe4af29fc').length, 2, 'both factories counted'); assert.equal(first.crews.length, 1);
+  seen.length = 0; clock += CREW_LIST_TTL_MS - 1;
+  assert.deepEqual(await rheilonCrewsOf(CAT, opts), first, 'the same answer from the kept list');
+  assert.ok(!seen.includes('0xe4af29fc') && !seen.includes('0x6c3fda1d'), 'no list round trips'); assert.ok(seen.includes('0xa230c524'), 'membership still read live');
+  seen.length = 0; clock += 2;
+  await rheilonCrewsOf(CAT, opts); assert.ok(seen.includes('0xe4af29fc'), 'read again after the TTL');
+});
+test('a failed list read is never kept as no crews', async () => {
+  const list = newCrewList(), good = chain();
+  const broken = async calls => (await good(calls)).map((r, i) => calls[i][1][0].data.startsWith('0x6c3fda1d') ? null : r);
+  await assert.rejects(rheilonCrewsOf(CAT, {rpc: broken, list}), /Rheilon read failed \(allAccounts\)/);
+  assert.equal(list.addrs, null, 'nothing kept');
+  assert.equal((await rheilonCrewsOf(CAT, {rpc: good, now: 1795800000, list})).crews.length, 1);
+});
+test('one deadline for the whole read: a slow node fails it in time, never as no crews; a late list is kept', async () => {
+  const list = newCrewList(), good = chain(), slow = async calls => { await new Promise(r => setTimeout(r, 40)); return good(calls); };
+  const t = Date.now();
+  await assert.rejects(rheilonCrewsOf(CAT, {rpc: slow, list, budgetMs: 60}), /no answer in time/);
+  assert.ok(Date.now() - t < 500);
+  await new Promise(r => setTimeout(r, 200)); assert.equal(list.addrs?.length, 2, 'the list that answered late is kept for the next read');
+  assert.equal((await rheilonCrewsOf(CAT, {rpc: slow, now: 1795800000, list, budgetMs: 1000})).crews.length, 1);
 });

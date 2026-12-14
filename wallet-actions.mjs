@@ -169,7 +169,10 @@ export function discoverWindows(head, from = DISCOVER_FROM, size = LOG_WINDOW, t
 // splits each OR list into one query per value, so the windows go in batches that fit, one after another. And the head read
 // and every log batch share one deadline: rpcBatch gives each call its own ~20 s budget, and the search must not hold the
 // record past the app's 20 s fetch limit when the nodes are slow. Past the deadline the search is unavailable.
-export const BATCH_CALLS = 40, DISCOVER_BUDGET_MS = 18_000;
+// 12-14 (after d056e28): 8 s, not 18. A search that answers takes 0.3-4 s from the worker; one that doesn't is the official
+// node turning the worker away, and no other node can serve the older windows (publicnode refuses archive logs, drpc's free
+// plan 100 blocks, thirdweb 1,000 blocks), so waiting longer only held the record (Cat 555: 18.2 s, then the app's limit).
+export const BATCH_CALLS = 40, DISCOVER_BUDGET_MS = 8_000;
 export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap, budgetMs = DISCOVER_BUDGET_MS}) {
   await db.prepare(ACTIONS_SQL).run();
   // place/block/facts exist once migration 0010 is applied; before that the old columns are read (deploy order can't break reads)
