@@ -1756,6 +1756,7 @@ async function recordParts(n, env) {
   const late = full.then(async v => { if (!v?.pending?.includes?.('income')) return v;
     const [[r, title], real] = await Promise.all([Promise.all([rest, titleP]), incomeReal]);
     if (!real || real.error || real.pending) return v; const r2 = [...r]; r2[1] = real; return finish(r2, title); }).catch(() => full);
+  late.catch(() => {});   // a failed read is answered through full; the background rebuild is never left unhandled (Codex 45c24ed)
   return {rest, title: titleP, build, full, late};
 }
 async function coinPage(url, env, ctx) {
