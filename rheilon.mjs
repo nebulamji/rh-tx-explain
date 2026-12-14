@@ -23,35 +23,27 @@ const need = (r, what) => { if (typeof r !== 'string' || !r.startsWith('0x')) th
 const answers = async (rpc, calls, what) => { const got = await rpc(calls); return calls.map((_, i) => need(got?.[i], what)); };
 const MAX_PITCHES = 50; // the newest ones: older pitches have run, been cancelled or expired (a pitch lives 3 days)
 
-// The crew list (both factories' accountCount and allAccounts) is the same for every Cat. 12-14: the read's three round trips
-// in a row took ~6 s of every Cat record (each ~1.5-2 s from the worker). A caller may pass `list` (newCrewList()), kept
-// between reads (the worker keeps one per isolate): the list is reused for CREW_LIST_TTL_MS, and kept only when it came back
-// whole, so a failed read is never kept as "no crews". A crew made in the last 10 minutes shows once the list is read again.
-export const CREW_LIST_TTL_MS = 10 * 60_000;
-export const newCrewList = () => ({at: 0, addrs: null});
-// One deadline over the whole read (budgetMs): each rpc call has its own ~20 s budget in the worker and this read makes three
-// or more in a row, so under a rate limit it had no ceiling. Past the deadline the read fails (the record says it wasn't read),
-// never "no crews"; a list that arrives late is still kept for the next read.
+// One deadline over the whole read (budgetMs, 12-14): each rpc call has its own ~20 s budget in the worker and this read makes
+// three or more in a row (about 1.6 s each from the worker, ~6 s in all), so under a rate limit it had no ceiling and could
+// hold the Cat's record past the app's fetch limit. Past the deadline the read fails (the record says it wasn't read), never
+// "no crews", and no further batch is sent (Codex abcf8ae P2: a timed-out read must not keep using the node).
 export const RHEILON_BUDGET_MS = 8_000;
+const TOO_LATE = 'Rheilon read failed (no answer in time)';
 
 // rpc(calls) answers [[method, params], ...] with one result per call, as the worker's rpcBatch does.
-export async function rheilonCrewsOf(wallet, {rpc, now = Math.floor(Date.now() / 1000), list = null, budgetMs = 0, clock = Date.now} = {}) {
-  const read = crewsRead(wallet, {rpc, now, list, clock});
-  if (!budgetMs) return read;
-  read.catch(() => {}); // answered by the race below; a late failure is never left unhandled
-  let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error('Rheilon read failed (no answer in time)')), budgetMs); });
+export async function rheilonCrewsOf(wallet, {rpc, now = Math.floor(Date.now() / 1000), budgetMs = 0} = {}) {
+  if (!budgetMs) return crewsRead(wallet, {rpc, now});
+  const end = Date.now() + budgetMs, inTime = calls => { if (Date.now() >= end) throw new Error(TOO_LATE); return rpc(calls); };
+  const read = crewsRead(wallet, {rpc: inTime, now}); read.catch(() => {}); // answered by the race below; never left unhandled
+  let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(TOO_LATE)), budgetMs); });
   try { return await Promise.race([read, late]); } finally { clearTimeout(t); }
 }
-async function crewsRead(wallet, {rpc, now, list, clock}) {
-  let addrs = list?.addrs && clock() - list.at < CREW_LIST_TTL_MS ? list.addrs : null;
-  if (!addrs) {
-    const facs = Object.entries(RHEILON.factories);
-    const counts = await answers(rpc, facs.map(([, f]) => call(f, SEL.accountCount)), 'accountCount');
-    const idx = facs.flatMap(([v, f], i) => { const n = Math.min(Number(BigInt(counts[i])), MAX_CREWS); return Array.from({length: n}, (_, k) => ({v, f, k})); });
-    addrs = idx.length ? (await answers(rpc, idx.map(x => call(x.f, SEL.allAccounts + word(x.k))), 'allAccounts')).map((r, i) => ({version: idx[i].v, crew: asAddr(words(r)[0])})) : [];
-    if (list) { list.addrs = addrs; list.at = clock(); }
-  }
-  if (!addrs.length) return {crews: []};
+async function crewsRead(wallet, {rpc, now}) {
+  const facs = Object.entries(RHEILON.factories);
+  const counts = await answers(rpc, facs.map(([, f]) => call(f, SEL.accountCount)), 'accountCount');
+  const idx = facs.flatMap(([v, f], i) => { const n = Math.min(Number(BigInt(counts[i])), MAX_CREWS); return Array.from({length: n}, (_, k) => ({v, f, k})); });
+  if (!idx.length) return {crews: []};
+  const addrs = (await answers(rpc, idx.map(x => call(x.f, SEL.allAccounts + word(x.k))), 'allAccounts')).map((r, i) => ({version: idx[i].v, crew: asAddr(words(r)[0])}));
   const member = await answers(rpc, addrs.map(x => call(x.crew, SEL.isMember + addr(wallet))), 'isMember');
   const mine = addrs.filter((_, i) => words(member[i])[0] === 1n);
   const crews = [];
