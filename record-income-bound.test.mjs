@@ -15,7 +15,8 @@ test('income within its deadline: a slow read is pending, a read in time passes,
 
 test('the record reads income through the deadline, marks it pending, and a pending income is never a whole record', () => {
   const src = readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
-  assert.match(src, /timed\('income', czTx\.then\(relatedTx => incomeWithin\(incomeRead\(/, 'the record\'s income read goes through incomeWithin');
+  assert.match(src, /timed\('income', incomeWithin\(czTx\.then\(relatedTx => incomeRead\(/, 'the deadline covers the receipts lookup and the income read together');
+  assert.match(src, /pending: \['reputation', \.\.\.\(rest\?\.\[1\]\?\.pending \? \['income'\] : \[\]\)\]/, 'a late title keeps income listed');
   assert.match(src, /if \(income\?\.pending\) value\.pending = \[\.\.\.new Set\(.*'income'\]\)\];/, 'pending: income on the record');
   assert.match(src, /if \(!title \|\| !Array\.isArray\(rows\) \|\| !income \|\| income\.error/, 'recordWhole: an income with an error (pending) is not whole');
 });

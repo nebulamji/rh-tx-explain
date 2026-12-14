@@ -1707,7 +1707,7 @@ export async function budgetedRecord(parts, budgetMs, {titleWaitMs = RECORD_TITL
   const rest = await within(x.rest, left(), 'record', []); if (rest === PENDING) return {pending: ['record'], partial: true};
   const title = await within(x.title, Math.min(left(), Math.max(0, titleWaitMs - (Date.now() - t0))), 'reputation', []);
   if (title !== PENDING) return x.full;
-  return {...x.build(rest, null), pending: ['reputation']};
+  return {...x.build(rest, null), pending: ['reputation', ...(rest?.[1]?.pending ? ['income'] : [])]};   // income past its deadline stays listed (Codex 829e445)
 }
 async function recordParts(n, env) {
   const t0 = Date.now(), wallet = await catWallet(n);
@@ -1734,7 +1734,7 @@ async function recordParts(n, env) {
   // readMs: when each source answered, in ms from the start (slime P0-2g), so a slow cold read names its slow source.
   const readMs = {wallet: Date.now() - t0}, timed = (k, p) => Promise.resolve(p).finally(() => { readMs[k] = Date.now() - t0; });
   const titleP = timed('title', titleOf());
-  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', czTx.then(relatedTx => incomeWithin(incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)}))).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
+  const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', incomeWithin(czTx.then(relatedTx => incomeRead(wallet, 30, {relatedTx, usdg: w => usdgOf(env, w)}))).catch(e => ({error: e.message}))), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals, mintJobs], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.']} : income;
     return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues, mintJobs}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
