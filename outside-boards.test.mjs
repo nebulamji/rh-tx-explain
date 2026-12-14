@@ -8,6 +8,7 @@ import {d1} from './test-d1.mjs';
 import {decodeAction, walletActions, kindFor, TOPICS, OUTSIDE_BOARDS, LINK_REGISTRY, FOUND_PER_READ} from './wallet-actions.mjs';
 import {placeFor} from './places.mjs';
 import {catRecord, outsideWorkOf} from './cat-record.mjs';
+const HEAD = '0x' + (138_000_000).toString(16); // the chain head the search windows end at (two windows from DISCOVER_FROM)
 
 const W = '0x' + 'c4'.repeat(20), HOLDER = '0x' + 'aa'.repeat(20), KEEPER = '0x' + 'ad'.repeat(20), FAKE = '0x' + 'de'.repeat(20);
 const [BOARD, B] = Object.entries(OUTSIDE_BOARDS)[0], ZENI = B.token, E = 10n ** 18n;
@@ -52,6 +53,7 @@ test('any Cat\'s record finds its outside board work by itself, writes it once v
       return []; }
     if (m === 'eth_getTransactionReceipt') return byTx[p[0]] || null;
     if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (1_796_000_000 + Number(BigInt(p[0]))).toString(16)};
+    if (m === 'eth_blockNumber') return HEAD;
     return null; });
   const acts = await walletActions({db, cat: 4242, wallet: W, rpc});
   assert.equal(acts.discovery, 'read');
@@ -70,7 +72,7 @@ test('a Cat with a long board history: a bounded number verified per read, the r
   const db = d1(new DatabaseSync(':memory:')), H = i => '0x' + i.toString(16).padStart(64, '0');
   const many = Array.from({length: FOUND_PER_READ + 5}, (_, i) => H(i + 1));
   const rpc = async calls => calls.map(([m, p]) => m === 'eth_getLogs' ? (p[0].address === BOARD ? many.map(transactionHash => ({transactionHash})) : [])
-    : m === 'eth_getTransactionReceipt' ? RC.paid : m === 'eth_getBlockByNumber' ? {timestamp: '0x6b0b0b0b'} : null);
+    : m === 'eth_getTransactionReceipt' ? RC.paid : m === 'eth_getBlockByNumber' ? {timestamp: '0x6b0b0b0b'} : m === 'eth_blockNumber' ? HEAD : null);
   const first = await walletActions({db, cat: 77, wallet: W, rpc});
   assert.equal(first.length, FOUND_PER_READ); assert.equal(first.waiting, 5);
   const next = await walletActions({db, cat: 77, wallet: W, rpc});

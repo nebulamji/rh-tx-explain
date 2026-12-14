@@ -31,6 +31,7 @@ const byTx = {[H('1')]: RC.bullRelease, [H('2')]: RC.dust, [H('3')]: RC.escrowPa
 function chain() { const calls = []; return {calls, rpc: async cs => cs.map(([m, p]) => { calls.push(m);
   if (m === 'eth_getTransactionReceipt') return byTx[p[0]] || null;
   if (m === 'eth_getBlockByNumber') return {timestamp: '0x' + (1_795_800_000 + Number(BigInt(p[0]))).toString(16)};
+  if (m === 'eth_blockNumber') return '0x' + (138_000_000).toString(16);
   if (m === 'eth_getLogs') return []; return null; })}; }
 const fresh = () => d1(new DatabaseSync(':memory:'));
 
@@ -44,7 +45,7 @@ test('a Bull release into the Cat wallet is written: kind and place from the rec
   c.calls.length = 0;
   const acts = await walletActions({db, cat: 7, wallet: A, rpc: c.rpc});
   assert.equal(acts.length, 1); assert.equal(acts[0].verified, true); assert.equal(acts[0].verifiedWhen, 'written'); assert.equal(acts[0].place, 'bull-square');
-  assert.ok(c.calls.length && c.calls.every(m => m === 'eth_getLogs'), 'a row verified when written is not re-fetched on every read (only the on-chain searches run)');
+  assert.ok(c.calls.length && c.calls.every(m => m === 'eth_getLogs' || m === 'eth_blockNumber'), 'a row verified when written is not re-fetched on every read (only the head and the on-chain searches run)');
 });
 test('dust from a stranger, a reverted tx and a bad hash are refused, and nothing is written', async () => {
   const db = fresh(), c = chain();
