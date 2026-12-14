@@ -157,34 +157,48 @@ export const FOUND_PER_READ = 40;
 // into single values by the caller's rpc). A search from DISCOVER_FROM to 'latest' passed that on 12-09, and every read
 // after it said "the on-chain search did not answer" (the record then waited out the whole RPC budget, ~21 s). So the
 // search runs in windows of LOG_WINDOW blocks, oldest first: rows stay in chain order, and slice(-FOUND_PER_READ) still
-// takes the newest. The last window ends at 'latest' (a node that lags the head can't refuse a block it hasn't seen);
-// it spans under LOG_WINDOW plus the blocks mined between the two reads. Any window without an answer makes the whole
-// search unavailable: never a partial search read as complete.
-export const LOG_WINDOW = 9_000_000;
-export function discoverWindows(head, from = DISCOVER_FROM, size = LOG_WINDOW) {
-  const out = []; for (let a = from; a <= head; a += size) out.push([a, a + size > head ? 'latest' : a + size - 1]);
-  return out;
+// takes the newest. The last window ends at 'latest' and always starts more than LAST_MIN blocks below the head read
+// (Codex 2a78127 P3: a node a few blocks behind would see [head, 'latest'] reversed); it spans under LOG_WINDOW + LAST_MIN
+// plus the blocks mined between the two reads, so under the cap. Any window without an answer makes the whole search
+// unavailable: never a partial search read as complete.
+export const LOG_WINDOW = 9_000_000, LAST_MIN = 100_000;
+export function discoverWindows(head, from = DISCOVER_FROM, size = LOG_WINDOW, tail = LAST_MIN) {
+  const out = []; for (let a = from; ; a += size) { if (head - a + 1 <= size + tail) { out.push([a, 'latest']); return out; } out.push([a, a + size - 1]); }
 }
-export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap}) {
+// Codex 2a78127 P2s: the City's keyed relay takes a batch of 1 to 40 calls (cat-upoch.mjs), counted after the caller's rpc
+// splits each OR list into one query per value, so the windows go in batches that fit, one after another. And the head read
+// and every log batch share one deadline: rpcBatch gives each call its own ~20 s budget, and the search must not hold the
+// record past the app's 20 s fetch limit when the nodes are slow. Past the deadline the search is unavailable.
+export const BATCH_CALLS = 40, DISCOVER_BUDGET_MS = 18_000;
+export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.swap, budgetMs = DISCOVER_BUDGET_MS}) {
   await db.prepare(ACTIONS_SQL).run();
   // place/block/facts exist once migration 0010 is applied; before that the old columns are read (deploy order can't break reads)
   const {results} = await db.prepare('SELECT tx, kind, note, at, place, block, facts, via FROM njc_cat_actions WHERE cat=? ORDER BY at').bind(Number(cat)).all()
     .catch(() => db.prepare('SELECT tx, kind, note, at FROM njc_cat_actions WHERE cat=? ORDER BY at').bind(Number(cat)).all());
   const rows = [...(results || [])], known = new Set(rows.map(r => String(r.tx).toLowerCase())), grants = await grantsOf(db, cat, wallet);
-  let discovery = 'read', waiting = 0;
-  try {
-    const boards = Object.entries(OUTSIDE_BOARDS), hex = b => typeof b === 'number' ? '0x' + b.toString(16) : b;
+  let discovery = 'read', waiting = 0, timer;
+  const boards = Object.entries(OUTSIDE_BOARDS), hex = b => typeof b === 'number' ? '0x' + b.toString(16) : b;
+  // the network part only: it returns the lists and never touches rows, so a search that answers after the deadline changes nothing
+  const search = async () => {
     const [headHex] = await rpc([['eth_blockNumber', []]]);
     const head = /^0x[0-9a-f]+$/i.test(String(headHex)) ? Number(BigInt(headHex)) : NaN;
     if (!Number.isSafeInteger(head) || head < DISCOVER_FROM) throw Error('no head');
     const windows = discoverWindows(head), per = 2 + boards.length;
-    const got = await rpc(windows.flatMap(([lo, hi]) => { const span = {fromBlock: hex(lo), toBlock: hex(hi)};
+    const query = ([lo, hi]) => { const span = {fromBlock: hex(lo), toBlock: hex(hi)};
       return [['eth_getLogs', [{address: QHOOKS_ROUTER, ...span, topics: [swapTopic, pad(wallet)]}]],
         ['eth_getLogs', [{address: LINK_REGISTRY.address, ...span, topics: [LINK_REGISTRY.topic, pad(wallet)]}]],
-        ...boards.map(([a, b]) => ['eth_getLogs', [{address: a, ...span, topics: [[b.accepted, b.submitted, b.paid], null, pad(wallet)]}]])]; }));
+        ...boards.map(([a, b]) => ['eth_getLogs', [{address: a, ...span, topics: [[b.accepted, b.submitted, b.paid], null, pad(wallet)]}]])]; };
+    const wire = 2 + boards.reduce((n, [, b]) => n + new Set([b.accepted, b.submitted, b.paid]).size, 0); // calls per window once split
+    const step = Math.max(1, Math.floor(BATCH_CALLS / wire)), got = [];
+    for (let i = 0; i < windows.length; i += step) { const calls = windows.slice(i, i + step).flatMap(query), part = await rpc(calls);
+      if (!Array.isArray(part) || part.length !== calls.length) throw Error('no answer'); got.push(...part); }
     // each query's windows joined oldest first; null when any of its windows didn't answer
-    const joined = k => { const parts = windows.map((_, w) => got?.[w * per + k]); return parts.every(Array.isArray) ? parts.flat() : null; };
-    const [logs, links, ...boardLogs] = Array.from({length: per}, (_, k) => joined(k));
+    const joined = k => { const parts = windows.map((_, w) => got[w * per + k]); return parts.every(Array.isArray) ? parts.flat() : null; };
+    return Array.from({length: per}, (_, k) => joined(k));
+  };
+  try {
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(Error('the search took too long')), budgetMs); });
+    const [logs, links, ...boardLogs] = await Promise.race([search(), late]);
     if (!Array.isArray(logs)) throw Error('no answer');
     for (const l of logs) { const tx = String(l.transactionHash || '').toLowerCase(); if (!/^0x[0-9a-f]{64}$/.test(tx) || known.has(tx)) continue; known.add(tx);
       rows.push({tx, kind: 'qhooks-trade', note: 'Found on chain: a trade this Cat\'s own wallet made through qHooks', at: null}); }
@@ -196,7 +210,7 @@ export async function walletActions({db, cat, wallet, rpc, swapTopic = TOPICS.sw
       found.push({tx, kind: i === 0 ? 'agent-link' : 'outside-job', note: i === 0 ? 'Found on chain: this Cat\'s own wallet named its Zolva agent' : `Found on chain: ${boards[i - 1][1].name}`, at: null, found: true}); }
     waiting = Math.max(0, found.length - FOUND_PER_READ);
     rows.push(...found.slice(-FOUND_PER_READ)); // newest first to be verified; older ones on the next reads
-  } catch { discovery = 'unavailable'; }
+  } catch { discovery = 'unavailable'; } finally { clearTimeout(timer); }
   const tag = arr => Object.defineProperty(Object.defineProperty(arr, 'discovery', {value: discovery, enumerable: false}), 'waiting', {value: waiting, enumerable: false});
   if (!rows.length) return tag([]);
   // A row written by recordAction carries the facts its receipt proved when it was verified; only the others (house-recorded

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
-import {decodeAction, walletActions, TOPICS, QHOOKS_ROUTER, DISCOVER_FROM, LOG_WINDOW, discoverWindows, OUTSIDE_BOARDS, FOUND_PER_READ} from './wallet-actions.mjs';
+import {decodeAction, walletActions, TOPICS, QHOOKS_ROUTER, DISCOVER_FROM, LOG_WINDOW, LAST_MIN, BATCH_CALLS, discoverWindows, OUTSIDE_BOARDS, FOUND_PER_READ} from './wallet-actions.mjs';
 import {splitOrTopics} from './worker.mjs';
 import {catRecord} from './cat-record.mjs';
 
@@ -73,8 +73,8 @@ test('a qHooks trade from the Cat\'s wallet that nobody recorded is found on cha
 // the RPC budget. This stub answers like that node: the head, logs by block range, the cap, and the split of OR lists that the
 // worker's rpcBatch does (splitOrTopics); a refused query fails the whole batch, as rpcBatchRaw does.
 const HEAD = DISCOVER_FROM + 14_182_908; // the head on 12-14
-function nodeLike({head = HEAD, logs = [], receipts = {}, down = () => false} = {}) {
-  const spans = [], asked = [];
+function nodeLike({head = HEAD, logs = [], receipts = {}, down = () => false, wait = () => 0} = {}) {
+  const spans = [], asked = [], batches = [];
   const one = ([m, p]) => {
     if (m === 'eth_blockNumber') return '0x' + head.toString(16);
     if (m === 'eth_getTransactionReceipt') { asked.push(p[0]); return receipts[p[0]] || null; }
@@ -87,18 +87,23 @@ function nodeLike({head = HEAD, logs = [], receipts = {}, down = () => false} = 
     const fits = l => l.address === f.address && l.block >= lo && l.block <= hi && (f.topics || []).every((t, i) => t == null || (Array.isArray(t) ? t : [t]).includes(l.topics[i]));
     return logs.filter(fits).map(l => ({address: l.address, topics: l.topics, transactionHash: l.tx, blockNumber: '0x' + l.block.toString(16), logIndex: '0x0'}));
   };
-  const rpc = async calls => calls.map(c => { const parts = splitOrTopics(c).map(one); return parts.length === 1 ? parts[0] : parts.flat().sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber))); });
-  return {rpc, spans, asked};
+  const rpc = async calls => { const ms = wait(calls); if (ms === Infinity) return new Promise(() => {}); if (ms) await new Promise(r => setTimeout(r, ms));
+    batches.push(calls.flatMap(splitOrTopics).length);
+    return calls.map(c => { const parts = splitOrTopics(c).map(one); return parts.length === 1 ? parts[0] : parts.flat().sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber))); }); };
+  return {rpc, spans, asked, batches};
 }
 const HX = i => '0x' + i.toString(16).padStart(64, '0');
 
 test('the search windows cover the start to the head with no gap or overlap, each under the node\'s 10M cap', () => {
-  for (const head of [DISCOVER_FROM, DISCOVER_FROM + LOG_WINDOW - 1, DISCOVER_FROM + LOG_WINDOW, HEAD, DISCOVER_FROM + 5 * LOG_WINDOW + 7]) {
+  const B = DISCOVER_FROM + LOG_WINDOW + LAST_MIN; // the first head that needs two windows
+  for (const head of [DISCOVER_FROM, DISCOVER_FROM + LOG_WINDOW - 1, DISCOVER_FROM + LOG_WINDOW, B - 1, B, B + 1, HEAD, DISCOVER_FROM + 5 * LOG_WINDOW, DISCOVER_FROM + 5 * LOG_WINDOW + 7]) {
     const w = discoverWindows(head), end = x => x === 'latest' ? head : x;
     assert.equal(w[0][0], DISCOVER_FROM); assert.equal(w.at(-1)[1], 'latest', 'the last window ends at latest');
-    w.forEach(([lo, hi], i) => { assert.ok(end(hi) - lo + 1 <= LOG_WINDOW); if (i) assert.equal(lo, w[i - 1][1] + 1, 'contiguous'); });
+    w.forEach(([lo, hi], i) => { assert.ok(end(hi) - lo + 1 <= LOG_WINDOW + LAST_MIN); if (i) assert.equal(lo, w[i - 1][1] + 1, 'contiguous'); });
+    if (w.length > 1) assert.ok(head - w.at(-1)[0] + 1 > LAST_MIN, `head ${head}: the last window starts more than LAST_MIN below the head, so a lagging node never sees it reversed`);
   }
-  assert.ok(LOG_WINDOW < 10_000_000);
+  assert.equal(discoverWindows(B - 1).length, 1); assert.equal(discoverWindows(B).length, 2);
+  assert.ok(LOG_WINDOW + LAST_MIN < 10_000_000);
 });
 
 test('a trade 14M blocks after the start is found: the search runs in windows the node accepts (it refused one wide query)', async () => {
@@ -125,4 +130,25 @@ test('a window that does not answer: the search says so, and nothing from the ot
     down: lo => lo === DISCOVER_FROM});
   const acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 7, wallet: W, rpc: n.rpc});
   assert.equal(acts.discovery, 'unavailable'); assert.deepEqual([...acts], []);
+});
+
+test('years of windows: every batch the relay gets stays within its 40 calls after the OR lists are split', async () => {
+  const head = DISCOVER_FROM + 20 * LOG_WINDOW + 3, sell = HX(4), n = nodeLike({head, logs: [{address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx: sell, block: head - 2}], receipts: {[sell]: R.sell}});
+  const acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 8, wallet: W, rpc: n.rpc});
+  assert.equal(acts.discovery, 'read'); assert.deepEqual(acts.map(a => a.tx), [sell]);
+  assert.ok(n.batches.length > 2 && n.batches.every(k => k <= BATCH_CALLS), `batch sizes ${n.batches}`);
+  assert.equal(new Set(n.spans.map(String)).size, discoverWindows(head).length, 'every window searched');
+});
+
+test('one deadline for the whole search: a slow head and slow logs together run out of time, and the search says so', async () => {
+  const sell = HX(5), slow = calls => calls[0][0] === 'eth_getTransactionReceipt' ? 0 : 60;
+  const n = nodeLike({logs: [{address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx: sell, block: HEAD - 2}], receipts: {[sell]: R.sell}, wait: slow});
+  const t = Date.now(), acts = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 9, wallet: W, rpc: n.rpc, budgetMs: 100});
+  assert.equal(acts.discovery, 'unavailable', 'each part alone fits the budget, the two together do not'); assert.deepEqual([...acts], []);
+  assert.ok(Date.now() - t < 1000);
+  const hung = nodeLike({wait: calls => calls[0][0] === 'eth_getLogs' ? Infinity : 0});
+  const h = await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 10, wallet: W, rpc: hung.rpc, budgetMs: 50});
+  assert.equal(h.discovery, 'unavailable', 'a log read that never answers ends at the deadline');
+  const fine = nodeLike({logs: [{address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx: sell, block: HEAD - 2}], receipts: {[sell]: R.sell}, wait: slow});
+  assert.equal((await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 11, wallet: W, rpc: fine.rpc, budgetMs: 1000})).discovery, 'read');
 });
