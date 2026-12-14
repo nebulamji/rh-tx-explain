@@ -1,0 +1,21 @@
+// 12-14 (laptop: "bound income next (pending, not slow)"): the 30-day chain income read inside a Cat's record has a deadline; past
+// it the record answers with income pending instead of waiting (it was 23.6-36.1 s on Cats 294, 327, 359).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {incomeWithin, INCOME_LATE, RECORD_INCOME_MS} from './worker.mjs';
+
+test('income within its deadline: a slow read is pending, a read in time passes, a failure still fails', async () => {
+  const slow = new Promise(r => setTimeout(() => r({payers: [{usdg: 1}]}), 200)), t = Date.now();
+  assert.deepEqual(await incomeWithin(slow, 30), {error: INCOME_LATE, pending: true}); assert.ok(Date.now() - t < 150, 'answered at the deadline, not when the read ends');
+  assert.deepEqual(await incomeWithin(Promise.resolve({payers: []}), 30), {payers: []});
+  await assert.rejects(incomeWithin(Promise.reject(Error('rpc')), 30), /rpc/);
+  assert.ok(RECORD_INCOME_MS >= 5000 && RECORD_INCOME_MS <= 10000, 'inside the shop budget with the other parts');
+});
+
+test('the record reads income through the deadline, marks it pending, and a pending income is never a whole record', () => {
+  const src = readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
+  assert.match(src, /timed\('income', czTx\.then\(relatedTx => incomeWithin\(incomeRead\(/, 'the record\'s income read goes through incomeWithin');
+  assert.match(src, /if \(income\?\.pending\) value\.pending = \[\.\.\.new Set\(.*'income'\]\)\];/, 'pending: income on the record');
+  assert.match(src, /if \(!title \|\| !Array\.isArray\(rows\) \|\| !income \|\| income\.error/, 'recordWhole: an income with an error (pending) is not whole');
+});
