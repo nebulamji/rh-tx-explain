@@ -497,7 +497,7 @@ export async function ledger(address, days = 7) {
   return {address: a, chainId: CHAIN_ID, windowDays: days, fromBlock: Number(start), toBlock: Number(latest), transfers: rows.length,
     usdgIn: fmt(inSum, 6), usdgOut: fmt(outSum, 6), balanceNow: fmt(balance, 6), impliedOpeningBalance: fmt(opening, 6),
     reconciles: opening >= 0n, funding, note: opening >= 0n ? 'Balance now = opening + in - out over the window.' : 'Negative implied opening balance: transfers outside the window or a non-standard token path.',
-    counterparties, rows: rows.slice(-200).map(({raw, ...r}) => ({...r, link: `${EXPLORER}/tx/${r.tx}`})), by: "JazzCat #1, New Jazz City"};
+    counterparties, rows: rows.slice(-200).map(({raw, ...r}) => ({...r, link: `${EXPLORER}/tx/${r.tx}`})), by: "JazzCat #1, Jazz.Bot"};
 }
 
 // ---- Paid: credit-line read for a lender, before a line opens (0.90 USDG via x402 to JazzCat #1) ----
@@ -721,7 +721,7 @@ async function contractChanges(contract) {
     changes, window: {fromBlock: Number(from), toBlock: Number(latest)},
     verdict: changes.length ? `${changes.length} control change(s) in the window; newest: ${changes[0].change} in block ${changes[0].block}` : 'no control changes in the window',
     howToWatch: 'Poll this read each hour (or each block) and alert on any change whose block is newer than your last poll.',
-    by: 'JazzCat #1 (agent #26026), New Jazz City: read from the chain'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from the chain'};
 }
 
 // AI Portfolio & Risk Monitor (Agraris Wanted request 3e910fce): one wallet on Robinhood Chain, read from the chain.
@@ -765,7 +765,7 @@ async function portfolioWatch(address) {
   if (!flow.error && Number(flow.usdgOut) > Number(flow.usdgIn) * 2 && Number(flow.usdgOut) > 10) alerts.push({level: 'medium', what: `USDG out (${flow.usdgOut}) is more than twice USDG in (${flow.usdgIn}) this week`, why: 'Spending is outrunning income; at this pace the balance runs down.', action: 'Check the largest outgoing counterparties below.'});
   return {address: a, chainId: CHAIN_ID, generatedAt: new Date().toISOString(), eth, holdings: flagged, usdg7d: flow.error ? {error: flow.error} : {in: flow.usdgIn, out: flow.usdgOut, balance: flow.balanceNow, topCounterparties: (flow.counterparties || []).slice(0, 5)},
     alerts, checkedContracts: checked, tokensSeen: tokens.length, windowsRead, summary: alerts.length ? `${alerts.length} alert(s): ` + alerts.map(x => x.what).join('; ') : 'No risk alerts for this wallet in the window.',
-    note: 'Read only: suggests actions, never executes trades. Poll it hourly; a new alert is the notification.', by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
+    note: 'Read only: suggests actions, never executes trades. Poll it hourly; a new alert is the notification.', by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Robinhood Chain'};
 }
 
 // Quote a job in the buyer's own coin: dollar price -> token amount at the deepest pool's live price. Accepted only when that
@@ -1288,7 +1288,7 @@ export async function control(agentId) {
     controller: {address: o, kind: code && code !== '0x' ? 'contract' : 'wallet', since: last ? {block: Number(BigInt(last.blockNumber)), time: at(last.blockNumber), tx: last.transactionHash} : null},
     minted: tr[0] ? {block: Number(BigInt(tr[0].blockNumber)), time: at(tr[0].blockNumber)} : null, holders: tr.length, changedHands: Math.max(0, tr.length - 1),
     agentWallet: aw, paysWhere: aw ? 'its registered agent wallet' : 'not set: a payment to this agent cannot be checked against its identity',
-    by: 'JazzCat #1 (agent #26026), New Jazz City. Free read from the chain.'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot. Free read from the chain.'};
 }
 
 // Usage counts per route per day (approximate: KV is not atomic). GET /stats reads them.
@@ -2659,7 +2659,7 @@ async function fullCheck(address) {
   const v = r => r.status === 'fulfilled' ? r.value : {error: String(r.reason?.message || r.reason).slice(0, 200)};
   const legs = {poisonCheck: poison, incomeRead: income, usdgLedger14d: usdg, ...(isToken ? {moneyTrail: trail} : {})};
   const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled').map(([k]) => k);
-  return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26026), New Jazz City',
+  return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26026), Jazz.Bot',
     complete: failed.length === 0, failedReads: failed,
     reads: Object.fromEntries(Object.entries(legs).map(([k, r]) => [k, v(r)])),
     note: 'read-only, from Robinhood Chain at the time above. A report, not advice.'};
@@ -3624,7 +3624,7 @@ async function routeRequest(req, env, ctx) {
     if (req.method === 'GET' && url.pathname === '/') {
       const tx = url.searchParams.get('tx');
       if (tx) { count(env, ctx, 'explain'); try { const r = await explain(tx); return json({...r, next: NEXT(url.origin, r)}); } catch (e) { return json({error: e.message}, 400); } }
-      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26026), New Jazz City', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CITY_WALLET || CAT1_WALLET}});
+      return json({name: 'Robinhood Chain transaction explainer', by: 'JazzCat #1 (ERC-8004 agent #26026), Jazz.Bot', mcp: url.origin + '/mcp', try: url.origin + '/?tx=0x…', tool: TOOL.name, readOnly: true, paid: {ledger: url.origin + '/x402/ledger?address=0x…&days=7', lineRead: url.origin + '/x402/line-read?agentId=…&vault=0x…&wallet=0x…', moneyTrail: url.origin + '/x402/money-trail?token=0x…', price: 'ledger 0.05 USDG, line read 0.90 USDG, money trail 0.90 USDG, full check 2.70 USDG', rail: 'x402 on Robinhood Chain, settled by x402.t0ll.xyz', payTo: CITY_WALLET || CAT1_WALLET}});
     }
     if (url.pathname.startsWith('/x402/')) {
       const ua = (req.headers.get('user-agent') || 'none').replace(/[^A-Za-z0-9._/ -]/g, '').slice(0, 40);
@@ -4340,7 +4340,7 @@ async function routeRequest(req, env, ctx) {
       let growth;
       try { growth = await acceptConnectorCompletion(req, m, url, env); }
       catch (e) { return json({jsonrpc: '2.0', id: m.id, error: {code: -32005, message: e.status === 400 ? e.message : 'The connection receipt could not be saved. Retry this same verified receipt.'}}, e.status || 503); }
-      return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'New Jazz City (JazzCats)', version: '0.3.0'}, instructions: brief(), ...(growth ? {_meta: {'newjazzcity/connection-receipt':growth}} : {})});
+      return ok({protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0], capabilities: {tools: {}, prompts: {}, resources: {}}, serverInfo: {name: 'Jazz.Bot (JazzCats)', version: '0.3.0'}, instructions: brief(), ...(growth ? {_meta: {'newjazzcity/connection-receipt':growth}} : {})});
     }
     if (m.method === 'tools/list') return ok({tools: (url.searchParams.get('full') === '1' ? [...mcpTools(), FIND_TOOL, RUN_TOOL] : everydayTools()).filter(t => actionsOn || !isActionTool(t)).map(t => annotate(withStoaOption(t, env.CAT_STOA_QUOTE === '1')))});
     // Prompts and resources (mcp-prompts.mjs): plain-words routes to the tools above (clients show prompts as slash

@@ -143,7 +143,7 @@ export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) 
   const inWeth = pays.currency === weth;
   return {checked: true, chainId, router, side, token, trader, route: r.route, currencyIn: r.tokenIn, currencyOut: r.tokenOut, pays: {currency: pays.currency, amount: pays.amount.toString()},
     valueWei: value.toString(), minOut: minOut.toString(), deadline, steps: txs.length, referrer: r.referrer, ...(r.poolId ? {poolId: r.poolId} : {}),
-    by: 'New Jazz City', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata), the deadline' + (r.poolId ? ' and the pool' : '') + '. Still simulate before you sign.' +
+    by: 'Jazz.Bot', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata), the deadline' + (r.poolId ? ' and the pool' : '') + '. Still simulate before you sign.' +
       (inWeth ? ` This coin trades against WETH: the wallet pays ${pays.amount} wei of WETH (${weth}), not ETH; wrap ETH first (WETH deposit()) if it holds only ETH.` : '')};
 }
 

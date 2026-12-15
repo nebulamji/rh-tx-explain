@@ -210,5 +210,5 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
     income: {outsideUsdg: sum('outside'), outsidePayers: n('outside'), ...(outsideFrom?.has ? {outsideFromUsdg: Math.round(rows.filter(r => r.kind === 'outside' && outsideFrom.has(String(r.payer).toLowerCase())).reduce((s, r) => s + r.usdg, 0) * 1e4) / 1e4} : {})}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
     payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',
-    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Robinhood Chain'};
 }

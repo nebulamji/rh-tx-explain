@@ -16,7 +16,7 @@ export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
 // no wallet in between. Env BULL_REF overrides.
 export const BULL_REF_DEFAULT = JAZZ_FEE_FLOW;
 export const BULL_LANE = 'https://newjazzcity.pages.dev/bull/';
-export const BURN_LINE = 'Fees on deals through New Jazz City burn $JAZZ.';
+export const BURN_LINE = 'Fees on deals through Jazz.Bot burn $JAZZ.';
 export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, maxHours: 720, defaultHours: 72};
 // Deal types (TM, Bull's founder, 11-27: "Optimistic for quick jobs, Arbiter escrow for larger ones"); the same rule as the
 // site's Bull lane. With an arbiter: arbiter_escrow. Without: optimistic up to QUICK_MAX_USDG (the payee is paid automatically
@@ -77,8 +77,8 @@ const units = a => { const [w, f = ''] = String(a).split('.'); return BigInt(w) 
 const termsHash = t => '0x' + bytesToHex(keccak_256(utf8ToBytes(t)));
 const low = a => String(a || '').toLowerCase();
 
-export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bull through New Jazz City (unsigned steps)',
-  description: 'Free, plans only. For any two wallets on Robinhood Chain (a JazzCat\'s own wallet can be payer, payee or arbiter): Bull\'s unsigned approve + createAgreement steps for a USDG deal, built with New Jazz City\'s Bull partner ref, for the payer to sign in its own wallet. With arbiter: Bull\'s arbiter_escrow (the arbiter attests delivery, then anyone releases). Without one, up to 100 USDG: optimistic (the payee is paid automatically after windowHours, default 24, unless the payer objects first); above 100: the payer attests delivery to release. kind picks one explicitly. After expiry anyone can refund the payer. A blocklisted address is refused; run send_check({from, to}) for the full payee check. Fees on deals through New Jazz City burn $JAZZ. New Jazz City never holds the funds and sends nothing. Web door: ' + BULL_LANE,
+export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bull through Jazz.Bot (unsigned steps)',
+  description: 'Free, plans only. For any two wallets on Robinhood Chain (a JazzCat\'s own wallet can be payer, payee or arbiter): Bull\'s unsigned approve + createAgreement steps for a USDG deal, built with Jazz.Bot\'s Bull partner ref, for the payer to sign in its own wallet. With arbiter: Bull\'s arbiter_escrow (the arbiter attests delivery, then anyone releases). Without one, up to 100 USDG: optimistic (the payee is paid automatically after windowHours, default 24, unless the payer objects first); above 100: the payer attests delivery to release. kind picks one explicitly. After expiry anyone can refund the payer. A blocklisted address is refused; run send_check({from, to}) for the full payee check. Fees on deals through Jazz.Bot burn $JAZZ. Jazz.Bot never holds the funds and sends nothing. Web door: ' + BULL_LANE,
   inputSchema: {type: 'object', required: ['payer', 'payee', 'amountUsdg', 'terms'], additionalProperties: false, properties: {
     payer: {type: 'string', description: 'full 0x address of the wallet that pays and signs the steps'},
     payee: {type: 'string', description: 'full 0x address of the wallet that gets paid'},
@@ -91,7 +91,7 @@ export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Bul
     expiryHours: {type: 'integer', minimum: LIMITS.minHours, maximum: LIMITS.maxHours, description: `default ${LIMITS.defaultHours}`}}}};
 
 // One line for llms.txt and the City brief, next to the other tools.
-export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?, payerChain?}) or ${BULL_LANE}: settle any USDG deal on Bull through New Jazz City. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
+export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?, payerChain?}) or ${BULL_LANE}: settle any USDG deal on Bull through Jazz.Bot. Returns Bull's unsigned steps with the City's partner ref for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
 
 export function checkDealArgs(a = {}) {
   const payer = String(a.payer || '').trim(), payee = String(a.payee || '').trim(), arbiter = a.arbiter == null || a.arbiter === '' ? null : String(a.arbiter).trim();
@@ -124,7 +124,7 @@ export function checkDealArgs(a = {}) {
   }
   for (const [role, w] of [['payer', payer], ['payee', payee], ['arbiter', arbiter]]) {
     const hit = w && listed(w);
-    if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
+    if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on Jazz.Bot's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
   }
   const payerChain = a.payerChain == null || a.payerChain === '' ? 'robinhood' : String(a.payerChain).trim().toLowerCase();
   if (!PAYER_CHAINS.includes(payerChain)) throw new Error(`payerChain is where the payer's money is now: ${PAYER_CHAINS.join(', ')} (Solana payers: not yet). The deal itself always settles on Robinhood Chain.`);
@@ -200,12 +200,12 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
       : d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
       : `The payer attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`,
     refund: 'After expiresAt, anyone can send refund and the payer gets the money back.',
-    guard: {blocklist: 'clear: no party is on New Jazz City\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
+    guard: {blocklist: 'clear: no party is on Jazz.Bot\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
       note: 'send_check is free when the paying wallet holds a JazzCat or $JAZZ (or is a Cat\'s own wallet), otherwise 0.9 USDG. Always compare all 42 characters.'},
     cats: 'A JazzCat\'s own wallet (ERC-6551) can be payer, payee or arbiter. As payer or arbiter, its holder sends each transaction through the Cat\'s wallet: execute(to, value, data, 0), with the same value.',
-    record: 'A Cat\'s /cat/{N}/record shows Bull escrow from New Jazz City jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
+    record: 'A Cat\'s /cat/{N}/record shows Bull escrow from Jazz.Bot jobs. Other Bull deals are on Bull\'s own record: GET https://www.bull.family/api/v1/agents/{wallet}.',
     burn: {line: BURN_LINE, how: ref === JAZZ_FEE_FLOW
-      ? `New Jazz City's Bull partner ref is ${ref}, JazzFeeFlow: Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) straight to that ownerless buyback & burn contract. Anyone can buy the fees it holds by burning $JAZZ at a falling price, so fees buy back and burn $JAZZ. No wallet in between.`
-      : `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to New Jazz City's ref wallet ${ref}; the City forwards it to buyback & burn (the ownerless contract ${JAZZ_FEE_FLOW}), where fees buy back and burn $JAZZ.`},
+      ? `Jazz.Bot's Bull partner ref is ${ref}, JazzFeeFlow: Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) straight to that ownerless buyback & burn contract. Anyone can buy the fees it holds by burning $JAZZ at a falling price, so fees buy back and burn $JAZZ. No wallet in between.`
+      : `Bull pays its partner share (half of Bull's fee, in BULL, Robinhood Chain only) to Jazz.Bot's ref wallet ${ref}; the City forwards it to buyback & burn (the ownerless contract ${JAZZ_FEE_FLOW}), where fees buy back and burn $JAZZ.`},
     lane: BULL_LANE, custody: false, execution: false};
 }

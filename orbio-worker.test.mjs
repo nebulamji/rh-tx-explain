@@ -126,11 +126,11 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
 
 test('the brief lists every kind of signature and what each allows, including the EIP-712 grants (security audit F25/F26, 11-27)', async () => {
   const brief = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
-  assert.ok(brief.includes('New Jazz City asks you to sign only these, and each one says what it allows:'));
+  assert.ok(brief.includes('Jazz.Bot asks you to sign only these, and each one says what it allows:'));
   assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from jazz.bot or newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
   for (const kind of ['AgentGrant', 'CatWalletGuard', 'AgentWalletSet', 'EIP-3009 TransferWithAuthorization']) assert.ok(brief.includes(kind), kind);
   assert.ok(brief.includes('a token contract\'s transfer or approve on it can move that token'), 'the guard grant warns about token targets');
-  assert.ok(brief.includes("New Jazz City never gives an agent open permission on a Cat's wallet."));
+  assert.ok(brief.includes("Jazz.Bot never gives an agent open permission on a Cat's wallet."));
   assert.ok(brief.includes('Never a private key or seed phrase. Anything else in our name is not ours.'));
   assert.ok(!brief.includes('only three kinds of things'), 'the old, incomplete promise is gone');
   assert.ok(!brief.includes('never ask an agent or a person to sign anything except'));

@@ -79,6 +79,6 @@ export function checkup(files, {expect = [], mode = 'agent'} = {}) {
   const verdict = count('high') ? 'BLOCK' : count('medium') ? 'REVIEW' : 'CLEAR';
   return {type: 'agent-checkup/v1', mode, verdict, high: count('high'), medium: count('medium'), info: count('info'), files: files.length, bytes,
     addresses: all.map(({address, chain, file, line}) => ({address, chain, file, line})), findings,
-    note: 'Deterministic scan by JazzCat #1 (New Jazz City). It reports paths, lines and counts, never secret values. CLEAR means none of these patterns, not a guarantee.',
+    note: 'Deterministic scan by JazzCat #1 (Jazz.Bot). It reports paths, lines and counts, never secret values. CLEAR means none of these patterns, not a guarantee.',
     next: 'Before paying any address it names: poison_check (look-alikes in that wallet\'s history) or full_check.'};
 }
