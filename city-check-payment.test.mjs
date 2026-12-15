@@ -49,10 +49,18 @@ test('City verification binds terms, authorization, signature, time, nonce and b
 });
 
 test('worker delivers once on confirmed City settlement and retains an uncertain claim', async t => {
-  const db = new DatabaseSync(':memory:'), env = {CITY_WALLET: city, QDB: d1(db)};
+  const db = new DatabaseSync(':memory:'), store = d1(db);
+  let losePoll = false;
+  const env = {CITY_WALLET: city, QDB: {prepare(sql) {
+    if (losePoll && sql.startsWith('SELECT status, tx, why FROM njc_settle_queue')) {
+      return {bind: () => ({first: async () => { throw Error('simulated disconnect while the box waits for its receipt'); }})};
+    }
+    return store.prepare(sql);
+  }}};
   const url = 'https://fixture.example/x402/poison-check?address='+payer;
-  let chainGap = false, requestsToToll = 0;
+  let requestsToToll = 0, networkCalls = 0;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
+    networkCalls++;
     if (String(input).endsWith('/verify')) { requestsToToll++; return new Response('error code: 526', {status:526}); }
     const batch = JSON.parse(init.body);
     return Response.json(batch.map(({method,id,params}) => {
@@ -64,7 +72,7 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
       else if (method==='eth_getLogs') result=[];
       else if (method==='eth_call') {
         const selector=params[0].data.slice(0,10);
-        result=selector==='0xe94a0102' ? (chainGap && db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n===2 ? '0x' : word(0)) :
+        result=selector==='0xe94a0102' ? word(0) :
           selector==='0x70a08231' ? word(1000000) : '0x'+'0'.repeat(24)+house;
       } else throw Error('unexpected RPC '+method);
       return {jsonrpc:'2.0',id,result};
@@ -75,7 +83,7 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
   db.exec(`CREATE TRIGGER confirmed AFTER INSERT ON njc_settle_queue WHEN EXISTS (
     SELECT 1 FROM x402_claims WHERE id='robinhood:'||NEW.payer||':'||NEW.nonce AND pay_to=NEW.pay_to AND value=NEW.value AND tx IS NULL)
     BEGIN UPDATE njc_settle_queue SET status='settled', tx='${tx}' WHERE id=NEW.id; END`);
-  const buy = p => worker.fetch(new Request(url, {headers:{'payment-signature':btoa(JSON.stringify(p))}}),env,{});
+  const buy = (p, target = url) => worker.fetch(new Request(target, {headers:{'payment-signature':btoa(JSON.stringify(p))}}),env,{});
   const proof = payment(11, Math.floor(Date.now()/1000));
   const bad = {...proof, payload:{...proof.payload,signature:'0x'+'00'.repeat(65)}};
   assert.equal((await (await buy(bad)).json()).error, 'invalid_signature');
@@ -88,15 +96,30 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
   assert.equal((await res.json()).payment.tx,tx);
   assert.equal(JSON.parse(atob(res.headers.get('payment-response'))).transaction,tx);
   assert.equal((await buy(proof)).status,409);
-  db.exec("DROP TRIGGER confirmed; CREATE TRIGGER refused AFTER INSERT ON njc_settle_queue BEGIN UPDATE njc_settle_queue SET status='refused',why='test refusal' WHERE id=NEW.id; END");
-  chainGap=true;
+  db.exec("DROP TRIGGER confirmed; CREATE TRIGGER in_flight AFTER INSERT ON njc_settle_queue BEGIN UPDATE njc_settle_queue SET status='sent' WHERE id=NEW.id; END");
+  losePoll = true;
   const second = payment(12, Math.floor(Date.now()/1000));
   const unknown=await buy(second);
   assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 2, 'distinct nonces with the same prefix both reached the box');
   assert.equal(unknown.status,502);
   assert.equal((await unknown.json()).paid,'checking');
-  chainGap = false;
-  assert.equal((await buy(second)).status,409);
+  assert.equal((await buy(second)).status,502,'a retry while sent keeps waiting for the receipt');
+  // The box later confirms the send. Its saved answer must survive expiry.
+  db.prepare("UPDATE njc_settle_queue SET status='settled', tx=? WHERE nonce=?").run(tx, second.payload.authorization.nonce);
+  const snap = JSON.parse(db.prepare('SELECT check_answer FROM njc_settle_queue WHERE nonce=?').get(second.payload.authorization.nonce).check_answer);
+  t.mock.method(Date, 'now', () => (Number(second.payload.authorization.validBefore)+60)*1000);
+  const callsBefore = networkCalls;
+  assert.equal((await buy(second,url+'&other=1')).status,409);
+  const wrongProof = {...second,payload:{...second.payload,signature:'0x'+'01'.repeat(65)}};
+  assert.equal((await buy(wrongProof)).status,409);
+  const late = await buy(second);
+  assert.equal(late.status,200);
+  assert.deepEqual(await late.json(), {...snap.result, payment:{...snap.payment,tx}});
+  assert.equal(JSON.parse(atob(late.headers.get('payment-response'))).transaction, tx);
+  assert.equal(networkCalls,callsBefore,'recovery neither reruns the read nor submits another payment');
+  const claim = db.prepare('SELECT tx FROM x402_claims WHERE id=?').get(snap.claimId);
+  assert.equal(claim.tx,tx);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n,2);
   assert.equal(requestsToToll,1);
 });
 

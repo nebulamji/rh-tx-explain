@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {cityCheck, verifyCityCheck, settleCityCheck} from './city-check-payment.mjs';
+import {cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1883,7 +1883,25 @@ const boundRail = network => {
   if (network === 'solana' || network === SOL_V2) return 'solana';
   return null;
 };
+function cityCheckResponse(outcome) {
+  if (outcome.conflict) return json({error: 'This authorization is already assigned to a payment.'}, 409);
+  if (outcome.tooLarge) return json({error: 'This read is too large to deliver safely. Nothing was charged.'}, 503);
+  if (outcome.refused) return json({error: 'Payment was not settled. Request a fresh challenge.'}, 402);
+  if (outcome.checking) return json({paid: 'checking', error: 'Retry this exact request with the same payment proof to collect the result. Do not sign another payment.'}, 502);
+  const encoded = b64(outcome.receipt);
+  return new Response(JSON.stringify({...outcome.result, payment: outcome.payment}), {headers: {...H402, 'x-payment-response': encoded, 'payment-response': encoded}});
+}
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
+  const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+  const payload = paymentPayload(header);
+  const net = paymentNetwork(payload), selected = boundRail(net);
+  const path = url.pathname + url.search;
+  const db = HOLDER_ENV?.QDB;
+  const cityRpc = calls => rpcBatch(calls, OFFICIAL);
+  if (isCheckRoute(url.pathname.slice('/x402/'.length)) && ['robinhood', 'eip155:4663'].includes(net)) {
+    const recovery = await recoverCityCheck(db, path, payload, cityRpc).catch(() => ({checking: true}));
+    if (recovery) return cityCheckResponse(recovery);
+  }
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(req, url.pathname.replace('/x402/', ''), url.searchParams) : null;
   // tg-4d deep review §9.11: a free read that throws or comes back incomplete is given back, as a paid read isn't charged.
@@ -1900,9 +1918,6 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (pass) { let result; try { result = await work(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
-  const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
-  const payload = paymentPayload(header);
-  const net = paymentNetwork(payload), selected = boundRail(net);
   const onBase = selected === 'base', onSol = selected === 'solana', onArb = selected === 'arb';
   // A signed EVM retry must not depend on the live Solana account read.
   let terms;
@@ -1951,9 +1966,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
   // on the Cat's Priors record and in its find_services listing; Toll stays the fallback and settles every other Cat.
-  const db = HOLDER_ENV?.QDB;
   const cityEligible = !external && !settleFirst && cityCheck(route, chosen);
-  const cityRpc = calls => rpcBatch(calls, OFFICIAL);
   const via = async f => {
     const headers = {'content-type': 'application/json', ...(f === PRIORS_FACILITATOR ? {authorization: 'Bearer ' + PRIORS_KEY} : {})};
     try {
@@ -2024,9 +2037,13 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   const changed = await recheckReceiver();
   if (changed) return changed;
-  const st = local ? await settleCityCheck(db, url.pathname, payload, cityRpc) : await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
-  if (local && st.conflict) return json({error: 'This authorization is already assigned to a payment.'}, 409);
-  if (st.checking) return json({paid: 'checking', error: 'Settlement is being checked. Do not sign another payment.'}, 502);
+  if (local) {
+    const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
+      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}).catch(() => ({checking: true}));
+    if (outcome.tooLarge) await claim.release();
+    return cityCheckResponse(outcome);
+  }
+  const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
   if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});

@@ -90,5 +90,5 @@ export async function claimFor(db, payload, header, path, terms = null) {
   let token; try { token = await claimPayment(db, id, path, Date.now(), validBeforeOf(payload), terms); }
   catch { return {ok: false, status: 503, error: 'The payment could not be recorded. Nothing was charged; try again.'}; }
   if (!token) return {ok: false, status: 409, error: 'This payment is already in use or was spent on another answer. One payment buys one answer; sign a new payment.'};
-  return {ok: true, id, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};
+  return {ok: true, id, token, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};
 }

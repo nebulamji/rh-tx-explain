@@ -1,6 +1,8 @@
 // USDG checks sold by the City can use the existing City settler. The worker verifies
 // the payer before doing the read. The box independently checks and simulates the
 // authorization against the open claim, under its existing gas limits.
+import {sha256} from '@noble/hashes/sha2';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {authorizationSigner, USDG_DOMAIN} from './mint-queue.mjs';
 import {CITY_PAYEES, paymentOnChain, selfSettle} from './settle-queue.mjs';
 
@@ -8,6 +10,8 @@ const routes = new Set(['poison-check', 'send-check', 'halt-check', 'full-check'
 const lower = x => typeof x === 'string' ? x.toLowerCase() : '';
 const uintTime = x => typeof x === 'string' && /^(0|[1-9][0-9]{0,14})$/.test(x);
 const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
+
+export const isCheckRoute = route => routes.has(route);
 
 export function cityCheck(route, terms) {
   return routes.has(route) && CITY_PAYEES.has(lower(terms.payTo)) &&
@@ -45,12 +49,54 @@ export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date
   }
 }
 
-export async function settleCityCheck(db, path, payload, rpc) {
-  const {authorization, signature} = payload.payload;
-  const queued = await selfSettle(db, {source: 'tool', sourceId: path, authorization, signature}, {requireNew: true}).catch(() => ({}));
-  if (queued.conflict) return {conflict: true};
-  if (queued.tx) return {success: true, transaction: queued.tx, payer: authorization.from, network: 'eip155:4663'};
-  if ((queued.refused || queued.abandoned) && (await paymentOnChain(rpc, authorization)).unused)
-    return {success: false, errorReason: 'Payment was not settled. Request a fresh challenge.'};
+// Bind recovery to the signed fields and the original URL including its entire query.
+function proofKey(path, payload) {
+  const {authorization: a, signature} = payload.payload, rail = payload.accepted || payload;
+  const fields = [path, payload.x402Version, rail.scheme, rail.network, lower(rail.asset), lower(rail.payTo), rail.amount,
+    lower(a.from), lower(a.to), a.value, a.validAfter, a.validBefore, lower(a.nonce), lower(signature)];
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify(fields))));
+}
+
+export async function recoverCityCheck(db, path, payload, rpc) {
+  const a = payload?.payload?.authorization, signature = payload?.payload?.signature;
+  if (!db?.prepare || !word(a?.nonce) || typeof a.from !== 'string' || typeof signature !== 'string' ||
+      !/^0x[0-9a-f]{130}$/i.test(signature)) return null;
+  let row;
+  try {
+    row = await db.prepare("SELECT id, status, tx, check_answer FROM njc_settle_queue WHERE payer=? AND nonce=? AND source='tool' AND check_answer IS NOT NULL")
+      .bind(lower(a.from), lower(a.nonce)).first();
+  } catch (e) {
+    // Old schemas cannot contain a prepared answer. Other read failures must stop a retry.
+    if (/no such table: njc_settle_queue|no such column: check_answer/i.test(String(e.message))) return null;
+    throw e;
+  }
+  if (!row) return null;
+  const saved = JSON.parse(row.check_answer);
+  if (saved.key !== proofKey(path, payload)) return {conflict: true};
+  if (row.status === 'settled' && word(row.tx)) {
+    const marked = await db.prepare('UPDATE x402_claims SET tx=? WHERE id=? AND token=? AND (tx IS NULL OR tx=?)')
+      .bind(row.tx, saved.claimId, saved.claimToken, row.tx).run();
+    if (!marked.meta?.changes) return {checking: true};
+    // The claim stays spent even after the prepared read has been delivered.
+    await db.prepare('UPDATE njc_settle_queue SET check_answer=NULL WHERE id=?').bind(row.id).run();
+    return {result: saved.result, payment: {...saved.payment, tx: row.tx},
+      receipt: {success: true, transaction: row.tx, payer: saved.payment.payer, network: 'eip155:4663'}};
+  }
+  if (['refused','abandoned','lapsed'].includes(row.status) && (await paymentOnChain(rpc, a)).unused) {
+    await db.prepare('DELETE FROM x402_claims WHERE id=? AND token=? AND tx IS NULL').bind(saved.claimId, saved.claimToken).run();
+    await db.prepare('UPDATE njc_settle_queue SET check_answer=NULL WHERE id=?').bind(row.id).run();
+    return {refused: true};
+  }
   return {checking: true};
+}
+
+export async function settleCityCheck(db, path, payload, rpc, purchase) {
+  const {authorization, signature} = payload.payload;
+  const preparedAnswer = JSON.stringify({key: proofKey(path, payload), ...purchase});
+  // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
+  if (utf8ToBytes(preparedAnswer).length > 1_900_000) return {tooLarge: true};
+  const queued = await selfSettle(db, {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer},
+    {requireNew: true}).catch(() => ({unknown: true}));
+  if (queued.conflict) return {conflict: true};
+  return await recoverCityCheck(db, path, payload, rpc) || {checking: true};
 }
