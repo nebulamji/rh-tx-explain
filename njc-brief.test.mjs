@@ -14,8 +14,12 @@ test('the brief names $JAZZ, every rail and the first calls, from live constants
 test('initialize sends the brief as instructions; /njc.md serves the same text', async () => {
   const init = await mcp({method: 'initialize', params: {protocolVersion: '2025-06-18'}});
   assert.equal(init.result.instructions, brief('https://fixture.example'));
-  const md = await (await worker.fetch(new Request('https://fixture.example/njc.md'), {}, {})).text();
-  assert.equal(md, init.result.instructions);
+  assert.ok(init.result.instructions.includes('https://jazz.bot/brief.md'));
+  for (const path of ['/brief.md', '/njc.md']) {
+    const response = await worker.fetch(new Request('https://fixture.example' + path), {}, {});
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), init.result.instructions);
+  }
 });
 
 test('the default list is the everyday tools; find_tool finds the rest and run_tool runs them', async () => {
