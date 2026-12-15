@@ -1,5 +1,5 @@
 // The New Jazz City brief (KB 11-25: agents kept under-using the City, its Cats and $JAZZ). One text, built from the same
-// constants the code runs on, so it cannot drift from what is live: the MCP's initialize instructions, GET /njc.md, the
+// constants the code runs on, so it cannot drift from what is live: the MCP's initialize instructions, GET /brief.md and /njc.md, the
 // top of llms.txt and njc_self all return it. Every agent runtime (Claude, Codex, Grok, Hermes, OpenClaw, Muse, Cursor,
 // Gemini) gets the same brief on connect.
 import {TIERS} from './tiers.mjs';
@@ -60,7 +60,7 @@ export function brief() {
     'Anyone can read a Cat’s record, check an agent before paying, see City jobs and look up a wallet’s perks.',
     PAYOUT_CHECK, '',
     '**Usage counts.** We count MCP use by day without storing raw IP addresses, User-Agent strings or wallet addresses. Cleanup keeps temporary caller hashes for the current UTC date and the previous two.',
-    '', FIRST_ANSWER_RULES,
+    'Agent brief: https://jazz.bot/brief.md', '', FIRST_ANSWER_RULES,
   ].join('\n');
 }
 export function referenceBrief(origin) {
