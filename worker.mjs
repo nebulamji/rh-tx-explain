@@ -156,6 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
+import {cityCheck, verifyCityCheck, settleCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1950,10 +1951,32 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     : {x402Version: payload.x402Version ?? 1, paymentPayload: payload, paymentRequirements: chosen});
   // JazzCat #1's Robinhood sales settle through the Priors facilitator first (its merchant key), so each one is a receipt
   // on the Cat's Priors record and in its find_services listing; Toll stays the fallback and settles every other Cat.
-  const via = async f => { const headers = {'content-type': 'application/json', ...(f === PRIORS_FACILITATOR ? {authorization: 'Bearer ' + PRIORS_KEY} : {})};
-    const v = await fetch(f + '/verify', {method: 'POST', headers, body}).then(r => r.json()).catch(e => ({isValid: false, invalidReason: e.message})); return {f, headers, v}; };
-  let pick = !external && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase() ? await via(PRIORS_FACILITATOR) : null;
-  if (!pick?.v.isValid) pick = await via(facilitator);
+  const db = HOLDER_ENV?.QDB;
+  const cityEligible = !external && !settleFirst && cityCheck(route, chosen);
+  const cityRpc = calls => rpcBatch(calls, OFFICIAL);
+  const via = async f => {
+    const headers = {'content-type': 'application/json', ...(f === PRIORS_FACILITATOR ? {authorization: 'Bearer ' + PRIORS_KEY} : {})};
+    try {
+      const response = await fetch(f + '/verify', {method: 'POST', headers, body});
+      const v = await response.json();
+      if (typeof v?.isValid !== 'boolean' || (v.isValid && !response.ok)) throw Error();
+      return {f, headers, v};
+    } catch {
+      return {f, headers, v: {isValid: false, unavailable: true, invalidReason: 'Payment verification temporarily unavailable'}};
+    }
+  };
+  // v2 City checks go directly to the City. Preserve legacy verification when
+  // available, and use the same City path on an unavailable legacy verifier.
+  let local = cityEligible && isV2;
+  let pick;
+  if (!local) {
+    if (!external && PRIORS_KEY && chosen.payTo.toLowerCase() === CAT1_WALLET.toLowerCase()) pick = await via(PRIORS_FACILITATOR);
+    if (!pick?.v.isValid) pick = await via(facilitator);
+    local = cityEligible && pick.v.unavailable;
+  }
+  if (local) pick = {v: await verifyCityCheck(payload, chosen, cityRpc)};
+  if (pick.v.unavailable) return offer(pick.v.invalidReason, 503);
+  if (local && pick.v.invalidReason === 'authorization_already_used') return json({error: pick.v.invalidReason}, 409);
   // payment-shortfall.mjs: a short payer (refused at verify, or at settle after the balance moved during the read) gets the
   // facilitator's code as error plus by how much, on which chain, and which other rails this read accepts (journey 14:41Z;
   // the settle case: Codex 11-28). Every other refusal is the plain offer.
@@ -1967,7 +1990,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   };
   if (!pick.v.isValid) return refuse(pick.v.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
-  const claim = await claimFor(HOLDER_ENV?.QDB, payload, header, url.pathname + url.search);
+  const claim = await claimFor(db, payload, header, url.pathname + url.search, local ? {payTo: chosen.payTo, value: chosen.maxAmountRequired} : null);
   if (!claim.ok) return offer(claim.error, claim.status);
   async function recheckReceiver() {
     let current;
@@ -2001,7 +2024,9 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   const changed = await recheckReceiver();
   if (changed) return changed;
-  const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
+  const st = local ? await settleCityCheck(db, url.pathname, payload, cityRpc) : await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
+  if (local && st.conflict) return json({error: 'This authorization is already assigned to a payment.'}, 409);
+  if (st.checking) return json({paid: 'checking', error: 'Settlement is being checked. Do not sign another payment.'}, 502);
   if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed'); }
   await claim.settled(st.transaction);
   return new Response(JSON.stringify({...result, payment: {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}), {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}});

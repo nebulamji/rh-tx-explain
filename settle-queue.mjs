@@ -14,7 +14,7 @@ export async function queueSettle(db, {source, sourceId, role = null, authorizat
   if (!db?.prepare) return {unqueued: true};
   await db.prepare(QUEUE_SQL).run();
   const r = await db.prepare('INSERT OR IGNORE INTO njc_settle_queue(id,source,source_id,role,payer,pay_to,value,valid_after,valid_before,nonce,signature,status,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind('sq_' + low(a.nonce).slice(2, 26) + low(a.from).slice(2, 10), source, String(sourceId), role, low(a.from), low(a.to), String(a.value), String(a.validAfter),
+    .bind('sq_' + crypto.randomUUID(), source, String(sourceId), role, low(a.from), low(a.to), String(a.value), String(a.validAfter),
       Number(a.validBefore), low(a.nonce), String(signature), 'queued', Math.floor(now / 1000)).run();
   return {queued: (r?.meta?.changes ?? r?.changes) === 1};
 }
@@ -51,9 +51,10 @@ export const WAIT_MS = 25_000, POLL_MS = 1_500, TAKEN_WAIT_MS = 20_000;
 /** Queue it, then wait for the box: {tx} settled or sent; {used}; {refused}; {abandoned} (never sent: given up in the same step
  *  that checks it was not taken); {unknown} (the box took it and its transaction isn't read yet: the chain decides). The same
  *  payment again puts an abandoned row back while its window is open. */
-export async function selfSettle(db, {source, sourceId, role = null, authorization: a, signature}, {waitMs = WAIT_MS, pollMs = POLL_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+export async function selfSettle(db, {source, sourceId, role = null, authorization: a, signature}, {requireNew = false, waitMs = WAIT_MS, pollMs = POLL_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
   if (!db?.prepare) return {unqueued: true};
-  await queueSettle(db, {source, sourceId, role, authorization: a, signature, now: now()});
+  const inserted = await queueSettle(db, {source, sourceId, role, authorization: a, signature, now: now()});
+  if (requireNew && !inserted.queued) return {conflict: true};
   await db.prepare("UPDATE njc_settle_queue SET status='queued', next_at=NULL, done_at=NULL WHERE payer=? AND nonce=? AND status='abandoned' AND valid_before>?")
     .bind(low(a.from), low(a.nonce), Math.floor(now() / 1000) + 60).run();
   const read = () => db.prepare('SELECT status, tx, why FROM njc_settle_queue WHERE payer=? AND nonce=?').bind(low(a.from), low(a.nonce)).first();
