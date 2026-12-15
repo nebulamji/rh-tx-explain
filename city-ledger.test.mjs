@@ -31,7 +31,7 @@ test('city-ledger: per-wallet queries find 2906 -> JazzCat #1 and drop transfers
     const r = await worker.fetch(new Request('https://x/city-ledger'), {}, {waitUntil() {}});
     const j = await r.json();
     assert.equal(r.status, 200);
-    assert.deepEqual(j.rows.map(x => [x.from, x.to, x.usdg]), [['New Jazz City (2906)', 'JazzCat #1', 18]]);
+    assert.deepEqual(j.rows.map(x => [x.from, x.to, x.usdg]), [['Jazz.Bot (2906)', 'JazzCat #1', 18]]);
     assert.ok(s.seen.length >= 4 && s.seen.every(t => t.every(v => !Array.isArray(v))), 'no OR arrays in any topic position');
   } finally { globalThis.fetch = real; }
 });

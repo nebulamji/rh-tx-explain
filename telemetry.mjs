@@ -169,7 +169,7 @@ export const LIMITS = [
   'Counts are daily (UTC) aggregates. No IP address, User-Agent or wallet is stored. A client is a hash of the day\'s random salt, its IP and its User-Agent; for that day the hash also marks whether the client has called a tool, so the first tool each client calls is counted.',
   'Returned: when a client first appears in a day, its IP and User-Agent are also hashed with the previous day\'s salt and checked against the previous day\'s hashes; only the number of matches is kept. "measured" is how many clients were checked; a day without it was not measured.',
   'Cleanup keeps client hashes, marks and salts for the current UTC date and the previous two.',
-  'New Jazz City\'s own traffic is counted apart (metrics starting "int:") where it can be told apart; traffic through shared hosts, such as hosted connectors, stays in the main counts.'];
+  'Jazz.Bot\'s own traffic is counted apart (metrics starting "int:") where it can be told apart; traffic through shared hosts, such as hosted connectors, stays in the main counts.'];
 
 export async function usageReport(db, days = 30, now = Date.now()) {
   const from = dayOf(now - (days - 1) * 86400e3);
