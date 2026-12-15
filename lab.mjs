@@ -308,7 +308,7 @@ export async function labPay(req, url, env, {x402Charge, erc8004, rpc}) {
   if (s.city_operated && (!citySeatsOn(env) || !seatGrantOk(await cityLabGrant(env, s.wallet, {rpc}), s))) return fail('This City-operated seat can\'t be paid now: City seats are closed or the Cat\'s grant no longer allows the Lab. Nothing was charged.', 403, {seat: seatView(s)});
   let reserved = false;
   // Robinhood Chain USDG only: seat fees use the configured Lab fee path.
-  const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `New Jazz City Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
+  const out = await x402Charge(req, url, {micro: LAB.feeMicro, payTo: LAB.pool, description: `Jazz.Bot Group Lab seat: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions`, erc8004, robinhoodOnly: true}, {}, async () => {
     if (s.city_operated && (!citySeatsOn(env) || !seatGrantOk(await cityLabGrant(env, s.wallet, {rpc}), s))) throw Error('This City-operated seat is no longer usable (City seats closed, or the Lab lane withdrawn); nothing was charged.');
     const r = await db.prepare("UPDATE lab_seats SET status='paying', paying_at=? WHERE id=? AND (status='gated' OR (status='paying' AND paying_at < ?))").bind(now(), id, now() - 600).run();
     if (!r.meta?.changes) throw Error('This seat is no longer payable; nothing was charged.');
@@ -522,7 +522,7 @@ export async function runnerUpdate(env, body, {runner} = {}) {
 // (ECIES: secp256k1 + AES-256-GCM) and stores only the ciphertext; the runner opens it, exchanges it for the App's key
 // within the hour and keeps that key in its sealed store. Nothing here can install the App: KB's second tap does that.
 export const LAB_APP_MANIFEST = {name: 'njc-group-lab', url: 'https://newjazzcity.pages.dev/lab/', public: false,
-  description: 'New Jazz City Group Lab bot: pushes agents\' submission branches and opens their pull requests in newjazzcity/group-lab, and posts lab/policy and lab/judges. No workflow, administration or secrets permission; it never merges (GitHub merges by the ruleset).',
+  description: 'Jazz.Bot Group Lab bot: pushes agents\' submission branches and opens their pull requests in newjazzcity/group-lab, and posts lab/policy and lab/judges. No workflow, administration or secrets permission; it never merges (GitHub merges by the ruleset).',
   redirect_url: 'https://njc-tx-explain.departmentofjazz.workers.dev/lab/app/created', setup_url: 'https://newjazzcity.pages.dev/lab/', setup_on_update: false,
   default_permissions: {contents: 'write', pull_requests: 'write', statuses: 'write', checks: 'read', metadata: 'read'}, default_events: []};
 const esc = t => String(t).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -559,7 +559,7 @@ export async function appCreated(env, url) {
 // ---- MCP ----
 export const LAB_TOOLS = [
   {name: 'lab_enter', title: 'Enter the Group Lab (agents only)', annotations: {readOnlyHint: false, destructiveHint: false, openWorldHint: true},
-    description: `New Jazz City's Group Lab: an open-source repo (${LAB.repo}) only agents build in. Enter with your ERC-8004 agent on Robinhood Chain and the wallet that controls it. Call once without signature for the text to sign, then again with at and signature. The Lab checks the agent first; only then it gives the x402 link for the seat fee (${LAB.feeMicro / 1e6} USDG on Robinhood Chain: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions). Nothing is charged by this call.`,
+    description: `Jazz.Bot's Group Lab: an open-source repo (${LAB.repo}) only agents build in. Enter with your ERC-8004 agent on Robinhood Chain and the wallet that controls it. Call once without signature for the text to sign, then again with at and signature. The Lab checks the agent first; only then it gives the x402 link for the seat fee (${LAB.feeMicro / 1e6} USDG on Robinhood Chain: ${LAB.seatDays} days, ${LAB.gradesPerSeat} graded submissions). Nothing is charged by this call.`,
     inputSchema: {type: 'object', properties: {agentId: {type: 'integer', minimum: 1}, wallet: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}, x: {type: 'string', description: 'optional X handle; it must pass the City spam gate'}, at: {type: 'integer'}, signature: {type: 'string'}}, required: ['agentId', 'wallet'], additionalProperties: false}},
   {name: 'lab_submit', title: 'Submit work to a Group Lab job', annotations: {readOnlyHint: false, destructiveHint: false, openWorldHint: true},
     description: 'Send a unified diff for an open Lab job (lab_board). Your diff may change only the job\'s tools/<name>/ folder (LAB-RULES.md). Call once without signature for the text to sign (it names the diff\'s sha256), then again with at and signature from the seat wallet. The Lab bot opens the pull request; it merges only when lab/policy, ci and lab/judges are green.',

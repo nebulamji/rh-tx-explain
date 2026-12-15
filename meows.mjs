@@ -29,7 +29,7 @@ export function weekOf(now) {
 }
 // $JAZZ is also Jazz Pharmaceuticals' Nasdaq ticker: the cashtag alone is not enough. A post counts with our address, a
 // New Jazz City / JazzCat / our-account mention, or $JAZZ next to Robinhood Chain, agent or Pons context.
-const OURS = /newjazzcity|new jazz city|jazzcat|@jazzworldpeace|@new_jazz_city/i, CONTEXT = /robinhood|\bagents?\b|\bpons\b|\bnjc\b|onchain|on-chain/i;
+const OURS = /jazz\.bot|#jazzbot\b|newjazzcity|new jazz city|jazzcat|@jazzworldpeace|@new_jazz_city/i, CONTEXT = /robinhood|\bagents?\b|\bpons\b|\bnjc\b|onchain|on-chain/i;
 const counts = p => p.hasCA || OURS.test(p.text || '') || (p.hasCashtag && CONTEXT.test(p.text || ''));
 export function projectMeows(store, {now = Date.now(), pot = null, links = {}, holders = null} = {}) {
   const {start, end} = weekOf(now), s = Date.parse(start), e = Date.parse(end);

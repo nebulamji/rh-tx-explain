@@ -4,7 +4,7 @@
 // never points at a private wallet. send_check blocks a listed payee; poison_check names listed rows.
 export const BLOCKLIST = {
   chainId: 4663, updated: '2026-11-27',
-  by: 'New Jazz City poison watcher: every entry is a transfer into a City wallet you can open on Blockscout',
+  by: 'Jazz.Bot poison watcher: every entry is a transfer into a City wallet you can open on Blockscout',
   entries: [
     {address: '0x48309609749d73113a37fbd1da74805b84fe4e26', kind: 'look-alike', lookalikeOf: '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', realIs: 'the JazzCats contract owner', firstSeen: '2026-11-24'},
     {address: '0x14791c5aa6232334056f66ec273ee1e26fe6806e', kind: 'look-alike', lookalikeOf: '0x1479be07e26976fd712db34f7bc1b8ac523f806e', realIs: 'JazzCat #1\'s own wallet', firstSeen: '2026-11-24'},

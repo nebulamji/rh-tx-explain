@@ -60,7 +60,7 @@ test('a real 402 from the worker carries the same bazaar block in the v1 body an
   const info = check(body.extensions); check(v2.extensions);
   assert.deepEqual(v2.extensions, body.extensions);
   assert.equal(info.input.queryParams.agent, '26026');
-  assert.equal(v2.x402Version, 2); assert.ok(v2.resource.description.length <= 500); assert.equal(v2.resource.serviceName, 'New Jazz City');
+  assert.equal(v2.x402Version, 2); assert.ok(v2.resource.description.length <= 500); assert.equal(v2.resource.serviceName, 'Jazz.Bot');
 });
 
 test('ERC-8004 endpoint-domain verification file lists our agents on the RH registry', async () => {

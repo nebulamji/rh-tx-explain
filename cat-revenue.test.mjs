@@ -76,7 +76,7 @@ test('worker: GET /city/cat-revenue is public; POST …/orbio-claim is the house
     assert.equal((await post()).status, 401); assert.equal((await post('Bearer wrong')).status, 401);
     const ok = await post('Bearer s3cret'); assert.equal(ok.status, 200); assert.equal((await ok.json()).usdg, '12.50');
     const llms = await (await worker.fetch(new Request('https://w.example/llms.txt'), env, ctx)).text();
-    assert.match(llms, /\/city\/cat-revenue: what Cat activity earns New Jazz City/);
+    assert.match(llms, /\/city\/cat-revenue: what Cat activity earns Jazz\.Bot/);
   } finally { globalThis.fetch = realFetch; }
 });
 

@@ -31,7 +31,7 @@ test('resources: list, templates, read', async () => {
   assert.deepEqual((await mcp({method: 'resources/list'})).result.resources.map(r => r.uri), ['njc://brief', 'njc://llms.txt', 'njc://tools']);
   assert.equal((await mcp({method: 'resources/templates/list'})).result.resourceTemplates[0].uriTemplate, 'njc://cat/{cat}/record');
   const brief = (await mcp({method: 'resources/read', params: {uri: 'njc://brief'}})).result.contents[0];
-  assert.equal(brief.mimeType, 'text/markdown'); assert.match(brief.text, /New Jazz City/);
+  assert.equal(brief.mimeType, 'text/markdown'); assert.match(brief.text, /Jazz\.Bot/);
   const llms = (await mcp({method: 'resources/read', params: {uri: 'njc://llms.txt'}})).result.contents[0];
   assert.match(llms.text, /cat_self/);
   const tools = JSON.parse((await mcp({method: 'resources/read', params: {uri: 'njc://tools'}})).result.contents[0].text);

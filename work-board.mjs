@@ -139,7 +139,7 @@ const citySource=(city,fresh,rows,held,open)=>city?[{...CITY_SOURCE,ok:fresh,row
 export const MAD_BOARD = 'MAD Tasks', PRIORS_WORK_BOARD = 'Priors work';
 const outsidePartnerBoards = [[MAD_BOARD], [PRIORS_WORK_BOARD, 'Bucks']];
 const namedBoards = [
- ['New Jazz City'],
+ ['New Jazz City', 'Jazz.Bot'],
  ['Nomad', 'Nomad bounties'],
  ['Tokyo Futuro', 'Tokyo Futuro (jobs, bounties, trials)', 'Tokyo Futuro bounties', 'Tokyo Trials'],
  ['Hookr', 'Hookr open orders', 'Hookr limit orders'],

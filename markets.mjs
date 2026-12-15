@@ -39,7 +39,7 @@ export function marketCapabilities(args={}){
  portfolioCompleteness:'Not established by these reads. Keep costs, liabilities, reserves and unknown assets separate.'};
 }
 export const MARKET_TOOLS=[
- {name:'market_capabilities',title:'New Jazz City market capabilities',description:'Free. Exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid read coverage and execution boundaries. No wallet, payment or X account required.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'market_capabilities',title:'Jazz.Bot market capabilities',description:'Free. Exact RH/Base/BNB/Ethereum/Arbitrum/Solana/Hyperliquid read coverage and execution boundaries. No wallet, payment or X account required.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'market_read',title:'Read a market or exact asset across chains',description:'Free, read-only. RH/Base: QHooks listed launches or exact EVM token detail. BNB/Ethereum/Arbitrum: exact ERC-20 detail from public RPC. Solana: exact mint supply. view=agent on any EVM chain: an ERC-8004 agent\'s holder, agent wallet and card. Hyperliquid view=perps: native mark/oracle/funding context and optional book. Attributed observations, not portfolio completeness, investment advice or execution.',inputSchema:{type:'object',properties:{network:{type:'string',enum:['rh','base','bnb','eth','arb','solana','hyperliquid']},view:{type:'string',enum:['launches','asset','agent','perps']},asset:{type:'string',maxLength:44},agent:{type:'string',pattern:'^[1-9][0-9]{0,9}$'},limit:{type:'integer',minimum:1,maximum:20}},required:['network','view'],additionalProperties:false}}
 ];
 // Workerd's host fetch requires its global receiver; a bare function reference

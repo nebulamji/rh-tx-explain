@@ -120,7 +120,7 @@ function execData(fee, inner) {
 }
 
 export const PONS_TOOL = {name: 'pons_launch', title: 'Launch a coin on Robinhood Chain (unsigned plan)',
-  description: 'Free. Prepares a coin launch on Robinhood Chain for your own wallet, or for a JazzCat\'s own ERC-6551 wallet (then it returns the Cat wallet\'s execute() for its owner to send, and the Cat\'s wallet is the deployer on chain). Pair with ETH or USDG. The factory must approve $JAZZ before it can be used as a pair token. Read live from the launch factory (launch fee, pair, economics) and simulated. No opening buy. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on Robinhood Chain for your own wallet, or for a JazzCat\'s own ERC-6551 wallet (then it returns the Cat wallet\'s execute() for its owner to send, and the Cat\'s wallet is the deployer on chain). Pair with ETH or USDG. The factory must approve $JAZZ before it can be used as a pair token. Read live from the launch factory (launch fee, pair, economics) and simulated. No opening buy. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     deployer: {type: 'string', description: 'the 0x wallet that launches: yours, or a JazzCat\'s ERC-6551 wallet'}, name: {type: 'string'}, symbol: {type: 'string'},
     logo: {type: 'string', description: 'https:// or ipfs:// link to the picture'}, description: {type: 'string'},

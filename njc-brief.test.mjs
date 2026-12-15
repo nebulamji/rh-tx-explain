@@ -25,7 +25,7 @@ test('the default list is the everyday tools; find_tool finds the rest and run_t
   const found = (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'staking status for a coin'}}})).result.structuredContent.tools.map(t => t.name);
   assert(found.includes('stake_kit_status'));
   const self = (await mcp({method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'njc_self', arguments: {}}}})).result.structuredContent;
-  assert.match(self.brief, /New Jazz City/);
+  assert.match(self.brief, /Jazz\.Bot/);
   const bad = (await mcp({method: 'tools/call', params: {name: 'cat_self', arguments: {cat: 9999}}})).result;
   assert.equal(bad.isError, true);
 });

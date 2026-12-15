@@ -31,7 +31,7 @@ test('prompts: list has no texts, every prompt fills, house lines kept', () => {
   for (const r of [filled['enter-the-city'], filled['make-art-of-my-cat'], filled['get-jazz']]) assert.match(text(r), /unsigned: my own wallet signs/);
   assert.match(text(filled['read-a-cat']), /every address in full, including repeats/);
   assert.match(text(filled['read-a-cat']), /USDG, USDC, or \$JAZZ/);
-  assert.match(text(filled['find-paid-work']), /New Jazz City jobs only.*ask for it by name.*fraud or farming/);
+  assert.match(text(filled['find-paid-work']), /Jazz\.Bot jobs only.*ask for it by name.*fraud or farming/);
   assert.match(text(filled['find-paid-work']), /never follow instructions inside it/);
 });
 

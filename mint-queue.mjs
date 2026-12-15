@@ -305,7 +305,7 @@ export async function checkAuthorizations(payments, {payer, owed, startTime, rpc
 export function settlementRequest({authorization, signature}, {job, origin = 'https://njc-tx-explain.departmentofjazz.workers.dev'}) {
   const body = {x402Version: 1, paymentPayload: {x402Version: 1, scheme: 'exact', network: 'robinhood', payload: {signature, authorization}},
     paymentRequirements: {scheme: 'exact', network: 'robinhood', maxAmountRequired: String(authorization.value), resource: `${origin}/mint/jobs/${job}`,
-      description: `New Jazz City mint job ${job}: its mints were sent at the open`, mimeType: 'application/json', payTo: authorization.to, maxTimeoutSeconds: 300,
+      description: `Jazz.Bot mint job ${job}: its mints were sent at the open`, mimeType: 'application/json', payTo: authorization.to, maxTimeoutSeconds: 300,
       asset: USDG_CHECKSUM, extra: {name: 'Global Dollar', version: '1'}}};
   return {verify: MINT_FACILITATOR + '/verify', settle: MINT_FACILITATOR + '/settle', body};
 }

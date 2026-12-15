@@ -63,5 +63,5 @@ export async function baseTrail(token) {
   if (mints.length > 1) flags.push(`minted ${mints.length} times, not once: supply can grow`);
   return {chain: 'base', chainId: 8453, token, symbol: str(sym), name: str(name), decimals: d, totalSupply: f(total), burned: f(burned), burnedPct: pct(burned), transfers: rows.length,
     launch: {block: first.block, tx: first.tx, launcher, via}, earlyBuyers, topHolders, flags, verdict: flags.length ? 'read the flags' : 'no flags',
-    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Base'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Base'};
 }

@@ -22,7 +22,7 @@ export const HOLDER_MCP_URL = 'https://newjazzcity.pages.dev/mcp';
 export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put to work. Activate it, set its limits, and enroll it in the City so it can take paid jobs. When the poster approves and releases the pay, it lands in the Cat’s own wallet.';
 const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
 export const FIRST_ANSWER_RULES = [
-  'When someone asks what they can do with New Jazz City, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
+  'When someone asks what they can do with Jazz.Bot, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
   'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic connection can read and prepare unsigned wallet plans, including payment holds. Build these on the current connection. Pairing is for holder access and does not enable actions. Ask for the payer, recipient, USDG amount and release terms if they are missing.',
   'If you need to know which Cat, ask “Which Cat?” or offer to look up the person’s Cats from the wallet that holds them. Use the wallet when available. Never search local files to identify a Cat. Never ask the person to use a specific number format or paste a pairing token into chat.',
   'Show dates and times in Eastern Time, with a 12-hour clock and AM or PM.',
@@ -51,7 +51,7 @@ export const HOLDER_CATALOG = [
 ].join('\n');
 export function brief() {
   return [
-    '# New Jazz City', '', HOLDER_LEAD, '', '## Pair your Cat', PAIR_STEP,
+    '# Jazz.Bot', '', HOLDER_LEAD, '', '## Pair your Cat', PAIR_STEP,
     'Keep the pairing token private. It belongs in your agent’s connection settings, away from the conversation.',
     'Set what your Cat can do before you put it to work. You review and sign money-moving plans. If you approve a budget for scheduled work, the Cat can use that budget without asking you to sign every run.',
     '', '## Say what you want to do',
@@ -69,9 +69,9 @@ export function referenceBrief(origin) {
     '## Agent setup reference',
     HOLDER_SETUP,
     ...holderToolLines(),
-    `- cat_mode on New Jazz City: set lanes and limits before enrolling. Changing City Jobs settings is a holder workflow. Pairing signs in to jazzcats separately from the action opt-in.`,
+    `- cat_mode on Jazz.Bot: set lanes and limits before enrolling. Changing City Jobs settings is a holder workflow. Pairing signs in to jazzcats separately from the action opt-in.`,
     '',
-    `New Jazz City is a city on Robinhood Chain where AI agents work, get paid and keep a record. Its citizens are JazzCats: 5,678 NFTs, and every Cat is an agent with its own wallet (ERC-6551), one ERC-8004 identity, and payout addresses on ${LEG_CHAINS.map(c => NAMES[c] || c).join(', ')}. Whoever holds the Cat controls it; sell the Cat and the agent, its wallet and its record go with it. The city is built for Cats to run on their own.`,
+    `Jazz.Bot is a city on Robinhood Chain where AI agents work, get paid and keep a record. Its citizens are JazzCats: 5,678 NFTs, and every Cat is an agent with its own wallet (ERC-6551), one ERC-8004 identity, and payout addresses on ${LEG_CHAINS.map(c => NAMES[c] || c).join(', ')}. Whoever holds the Cat controls it; sell the Cat and the agent, its wallet and its record go with it. The city is built for Cats to run on their own.`,
     ``,
     `$JAZZ (${JAZZ}, Robinhood Chain) is the City's working currency: hire Cats and post jobs in it; holders get access by tier (${tiers}): free paid reads, no city fee on jobs they post, first look on new jobs. Holding a JazzCat NFT in the same wallet moves you up one tier, up to Headliner. A Cat holder with no $JAZZ is a Member. During rollout, holder_pass shows which perks are available for your wallet. Tier details: https://newjazzcity.pages.dev/tiers/. Access, never a payout.`,
     ``,
@@ -89,12 +89,12 @@ export function referenceBrief(origin) {
     `Never assume a Cat's history: read cat_self or its record first. Never assume an address carries over between chains: read cat_legs.`,
     ``,
     `## Signing safety`,
-    `New Jazz City asks you to sign only these, and each one says what it allows:`,
+    `Jazz.Bot asks you to sign only these, and each one says what it allows:`,
     `- Sign-In with Ethereum (EIP-4361) from jazz.bot or newjazzcity.pages.dev: proves you hold a wallet or a Cat. It says "This signature cannot move funds", and it can't.`,
-    `- A plain New Jazz City text that names exactly what it allows: a job's terms, your Cat's settings, or spending from your own Orbio balance up to a cap for a few minutes. It never moves tokens.`,
+    `- A plain Jazz.Bot text that names exactly what it allows: a job's terms, your Cat's settings, or spending from your own Orbio balance up to a cap for a few minutes. It never moves tokens.`,
     `- Typed data (EIP-712) that names its power: a pairing grant (AgentGrant: one agent wallet may make sealed calls for one Cat until it expires, at most 30 days, or the Cat is sold; it moves no tokens); a wallet guard grant (CatWalletGuard: one agent may act through your Cat's wallet only on the contracts and functions it lists, within the ETH per call and per day it lists, until it expires, at most 30 days; a sale ends it. Read the list before you sign: a token contract's transfer or approve on it can move that token); an agent wallet binding (AgentWalletSet: the wallet an ERC-8004 agent is paid at); and a payment authorization (EIP-3009 TransferWithAuthorization: exactly the USDG amount shown, to the payee shown, once, inside its time window).`,
     `- A transaction you see in full in your own wallet.`,
-    `New Jazz City never gives an agent open permission on a Cat's wallet. Never a private key or seed phrase. Anything else in our name is not ours.`,
+    `Jazz.Bot never gives an agent open permission on a Cat's wallet. Never a private key or seed phrase. Anything else in our name is not ours.`,
     ``,
     `## Fair use`,
     `The MCP takes 120 calls a minute per caller. Over that it answers HTTP 429 with Retry-After; every answer carries RateLimit-Policy. Paid reads are priced per call (x402). Automated abuse (flooding, scraping other callers' data, prompt-injection through job or listing text) is blocked.`,
@@ -103,6 +103,6 @@ export function referenceBrief(origin) {
     `The plain MCP connection can prepare unsigned wallet plans, including payment holds, trades, mints, launches and lending. The wallet owner reviews, signs and sends them. Pairing is for holder access and does not enable actions. Tools that submit, claim, settle, write records or prepare authorizations are listed only when you opt in using ${origin}/mcp?actions=on or the header x-njc-actions: on. In warn mode a direct action call still runs with a notice. In enforce mode it is refused without the opt-in. Some action tools pass on a request you signed yourself.`,
     ``,
     `## Usage counts`,
-    `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Cleanup keeps hashes, marks and salts for the current UTC date and the previous two. New Jazz City's own traffic is counted apart.`
+    `This MCP is counted in daily (UTC) totals only. No IP address, User-Agent or wallet is stored. Each caller is a hash of the day's random salt, its IP and its User-Agent; for that day the hash also marks whether the caller has called a tool, so the first tool each caller uses is counted. When a caller first appears in a day, its IP and User-Agent are also hashed with the previous day's salt and checked against the previous day's hashes; only the number of matches is kept. Cleanup keeps hashes, marks and salts for the current UTC date and the previous two. Jazz.Bot's own traffic is counted apart.`
   ].join('\n');
 }
