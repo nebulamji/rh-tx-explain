@@ -30,7 +30,7 @@ test('the initial instructions, catalog, City brief and llms.txt lead with holde
   assert.equal(briefPage, instructions);
   assert.ok(llms.startsWith(brief));
   for (const text of [instructions, tools[0].description]) {
-    assert.match(text, /^(?:# New Jazz City\n\n)?Hold a JazzCat NFT/);
+    assert.match(text, /^(?:# Jazz\.Bot\n\n)?Hold a JazzCat NFT/);
     assert.match(text, /activate it, set its limits, and enroll it in the City/i);
     assert.ok(text.indexOf(holder.pair) < text.indexOf('Anyone can'));
     for (const tool of holder.tools) {

@@ -83,7 +83,7 @@ export async function pumpLaunch(args = {}, {fetcher = fetch} = {}) {
 }
 
 export const PUMP_TOOL = {name: 'pump_launch', title: 'Launch a coin on pump.fun, Solana (unsigned plan)',
-  description: 'Free. Prepares a coin launch on pump.fun (Solana) for your own wallet: PumpPortal builds the create transaction and New Jazz City checks it (two signers: your wallet and the new mint; it calls the pump program) before returning it unsigned. You generate the mint keypair, host the metadata document, sign with both and send. Without metadataUri it returns the document to host first. No dev buy unless you ask for one. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on pump.fun (Solana) for your own wallet: PumpPortal builds the create transaction and Jazz.Bot checks it (two signers: your wallet and the new mint; it calls the pump program) before returning it unsigned. You generate the mint keypair, host the metadata document, sign with both and send. Without metadataUri it returns the document to host first. No dev buy unless you ask for one. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     creator: {type: 'string', description: 'your Solana wallet (base58): signs, pays and becomes the creator'},
     mint: {type: 'string', description: 'public key of a new keypair you generated for this coin'},

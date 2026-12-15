@@ -112,7 +112,7 @@ export async function btcFromRobinhood(args = {}, {fetcher = globalThis.fetch, c
 }
 
 export const BTC_TOOL = {name: 'buy_btc', title: 'Buy Bitcoin to your own Bitcoin address (unsigned plan)',
-  description: 'Free. Plain connections get unsigned transactions. An unsigned plan to buy native Bitcoin with ETH or USDG on Robinhood Chain, paid by Relay to a Bitcoin address you name (a bc1 address: native segwit or taproot). The address is checked before any quote and shown in full; Bitcoin can\'t be checked like an EVM address, so confirm every character. Every step is checked: the input, the Bitcoin output to exactly your address with a sats minimum, the order Relay fills, and Relay\'s published depository on Robinhood Chain by address and code. Unsigned only: New Jazz City never holds funds or keys.',
+  description: 'Free. Plain connections get unsigned transactions. An unsigned plan to buy native Bitcoin with ETH or USDG on Robinhood Chain, paid by Relay to a Bitcoin address you name (a bc1 address: native segwit or taproot). The address is checked before any quote and shown in full; Bitcoin can\'t be checked like an EVM address, so confirm every character. Every step is checked: the input, the Bitcoin output to exactly your address with a sats minimum, the order Relay fills, and Relay\'s published depository on Robinhood Chain by address and code. Unsigned only: Jazz.Bot never holds funds or keys.',
   inputSchema: {type: 'object', properties: {
     trader: {type: 'string', description: 'your wallet on Robinhood Chain that will sign (an ordinary wallet, not a contract)'},
     btcAddress: {type: 'string', description: 'your Bitcoin address (bc1q… or bc1p…), where the BTC arrives'},

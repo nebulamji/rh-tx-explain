@@ -589,7 +589,7 @@ export const FLOOR_QUOTE_TOOL = {name: 'floor_quote', title: 'Quote a FLOOR buy 
     amountIn: {type: 'string', description: 'base units as a decimal string: of the quote for a buy, of the token for a sell'}, trader: {type: 'string'},
     slippageBps: {type: 'integer', minimum: 0, maximum: MAX_SLIPPAGE_BPS}}, required: ['side', 'amountIn', 'trader'], additionalProperties: false}};
 export const FLOOR_LAUNCH_TOOL = {name: 'floor_launch', title: 'Launch a JazzCat\'s coin on FLOOR (unsigned plan)',
-  description: 'Free, plans only. A JazzCat\'s own coin on FLOOR (floor.supply) on Robinhood Chain as ONE unsigned transaction for the Cat\'s holder: the Cat\'s wallet creates the launch, so it is the creator of record. FLOOR\'s launch fee in ETH (sent with the transaction) or USDG (from the Cat\'s wallet); no opening buy. Simulated at one block before it is returned. New Jazz City never signs or holds funds.',
+  description: 'Free, plans only. A JazzCat\'s own coin on FLOOR (floor.supply) on Robinhood Chain as ONE unsigned transaction for the Cat\'s holder: the Cat\'s wallet creates the launch, so it is the creator of record. FLOOR\'s launch fee in ETH (sent with the transaction) or USDG (from the Cat\'s wallet); no opening buy. Simulated at one block before it is returned. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {cat: CAT, name: {type: 'string', description: '1-32 bytes'}, symbol: {type: 'string', description: '1-10 letters or digits'},
     quote: {type: 'string', enum: ['ETH', 'USDG'], description: 'default ETH'}}, required: ['cat', 'name', 'symbol'], additionalProperties: false}};
 export const FLOOR_TOOLS = [FLOOR_READ_TOOL, FLOOR_QUOTE_TOOL, FLOOR_LAUNCH_TOOL];

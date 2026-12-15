@@ -98,8 +98,8 @@ export function cityMap({place} = {}, {hidden = new Set()} = {}) {
   return {schema: 'njc-city-map/v1', places: list, map: 'https://newjazzcity.pages.dev/city/',
     note: 'Every tool\'s answer carries its place in _meta["njc/place"] ({id, name, map}), so an agent\'s last action puts it on the map.'};
 }
-export const CITY_MAP_TOOL = {name: 'city_map', title: 'The map of New Jazz City: every place and what you do there',
+export const CITY_MAP_TOOL = {name: 'city_map', title: 'The map of Jazz.Bot: every place and what you do there',
   // Its own words only (map, places, explore): naming every place here would make those places' rare words common in
   // find_tool's IDF ranking and move asks like "credit file for an agent" off their tools (airport eval, 11-28).
-  description: 'Free. The map of New Jazz City: every place, what is done there and the tools that do it. Pass place to read one. Every tool\'s answer also carries its place.',
+  description: 'Free. The map of Jazz.Bot: every place, what is done there and the tools that do it. Pass place to read one. Every tool\'s answer also carries its place.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {place: {type: 'string', description: 'a place id or name, e.g. "bank" or "Title Gate"'}}}};

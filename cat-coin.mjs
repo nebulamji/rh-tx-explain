@@ -225,7 +225,7 @@ export async function catCoinOf(cat, {rpc, env = {}} = {}) {
 }
 
 export const CAT_COIN_TOOL = {name: 'cat_coin_launch', title: 'Launch a JazzCat\'s own coin (unsigned plan)',
-  description: 'Free. Prepares a JazzCat\'s own coin on Robinhood Chain as ONE unsigned transaction for the Cat\'s holder: the Cat\'s wallet makes its fee splitter, launches the coin with the splitter as creator-fee recipient, makes the stakers\' vault and binds them, all or nothing. Creator fees split, fixed at launch: 20% for the $JAZZ burn, the stakers\' share from the holder\'s own mandate (set first in Its coin), the rest to the Cat\'s wallet. Simulated before it is returned. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a JazzCat\'s own coin on Robinhood Chain as ONE unsigned transaction for the Cat\'s holder: the Cat\'s wallet makes its fee splitter, launches the coin with the splitter as creator-fee recipient, makes the stakers\' vault and binds them, all or nothing. Creator fees split, fixed at launch: 20% for the $JAZZ burn, the stakers\' share from the holder\'s own mandate (set first in Its coin), the rest to the Cat\'s wallet. Simulated before it is returned. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     cat: {type: 'integer', description: 'the JazzCat id (its holder signs)'}, name: {type: 'string'}, symbol: {type: 'string'},
     logo: {type: 'string', description: 'https:// or ipfs:// link to the picture'}, description: {type: 'string'},

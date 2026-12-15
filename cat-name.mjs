@@ -34,7 +34,7 @@ export const CAT_NAME_TOOL = {name: 'cat_name', title: 'Give your JazzCat an off
     + '2) POST {nonce, signature} to submit: that reserves the amount for 30 minutes (the name is checked first, so nobody pays for a name the City would refuse); '
     + '3) send the transfer from the wallet that controls the Cat or the Cat\'s own wallet, exactly that amount; 4) POST {nonce, tx} to submit. '
     + 'If the name was taken meanwhile, the payment stays good: call again with another name and tx (its hash) to point it there. Clearing is free (one signature). '
-    + 'Plans only: nothing is signed or sent for you. The name shows next to the number in New Jazz City; the number stays the Cat\'s identifier and marketplaces keep showing it. The name lapses when the Cat changes hands.',
+    + 'Plans only: nothing is signed or sent for you. The name shows next to the number in Jazz.Bot; the number stays the Cat\'s identifier and marketplaces keep showing it. The name lapses when the Cat changes hands.',
   inputSchema: {type: 'object', properties: {cat: {type: 'integer', minimum: 1, maximum: 5678}, name: {type: 'string', description: 'the official name: 2-32 letters A-Z, digits, spaces and \' - . &'},
     clear: {type: 'boolean', description: 'true to clear the Cat\'s official name'}, wallet: {type: 'string', description: 'optional: the 0x address you will sign with; it must control the Cat'},
     tx: {type: 'string', description: 'optional: a $JAZZ transfer that paid an earlier reservation for this Cat whose name became unavailable, to point it at this name'}},

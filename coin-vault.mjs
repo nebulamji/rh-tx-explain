@@ -179,7 +179,7 @@ export async function catCoinVault(args = {}, {rpc, env = {}, now = () => Date.n
 }
 
 export const CAT_COIN_VAULT_TOOL = {name: 'cat_coin_vault', title: 'A JazzCat coin\'s stakers\' vault: what it holds, and unsigned harvest or payout',
-  description: 'Free. Reads a JazzCat\'s coin live on Robinhood Chain: its fee split (fixed at launch: the $JAZZ burn, its stakers, the Cat), what its fees have paid so far, what waits to be harvested, and its stakers\' vault (staked, streaming, and with a wallet, that wallet\'s stake and earnings). action harvest prepares the unsigned harvest anyone can send; action payout prepares one unsigned transaction for the Cat\'s holder that pays the coin\'s stakers from the Cat\'s own wallet. Stake, unstake, claim and exit are stake_kit_tx with the vault this returns. New Jazz City never signs or holds funds.',
+  description: 'Free. Reads a JazzCat\'s coin live on Robinhood Chain: its fee split (fixed at launch: the $JAZZ burn, its stakers, the Cat), what its fees have paid so far, what waits to be harvested, and its stakers\' vault (staked, streaming, and with a wallet, that wallet\'s stake and earnings). action harvest prepares the unsigned harvest anyone can send; action payout prepares one unsigned transaction for the Cat\'s holder that pays the coin\'s stakers from the Cat\'s own wallet. Stake, unstake, claim and exit are stake_kit_tx with the vault this returns. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     cat: {type: 'integer', description: 'the JazzCat id'},
     action: {type: 'string', enum: ['read', 'harvest', 'payout'], description: 'default read'},

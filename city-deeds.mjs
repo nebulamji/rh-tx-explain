@@ -52,7 +52,7 @@ export async function deedRead(deeds, rpc, now = Date.now()) {
     city: addrOf(v.city), paused: big(v.paused) === 1n, rule: '80% of each price is burned and 20% goes to the City. The winner gets the place as an NFT deed. Whatever is built on it is approved by the City first.'};
 }
 
-export const DEEDS_TOOL = {name: 'deed_auction', title: "Bid on a place in New Jazz City",
+export const DEEDS_TOOL = {name: 'deed_auction', title: "Bid on a place in Jazz.Bot",
   description: "Free, plans only. The City's real-estate auction in $JAZZ: see the place up for auction, its high bid and when it ends (action read); get the steps to bid from your wallet or your JazzCat's wallet (action bid, with amount in $JAZZ); end it after the clock runs out (settle, anyone); or take back an outbid bid (withdraw). 80% of each price is burned and 20% goes to the City; the winner gets the place as an NFT deed, and whatever is built on it is approved by the City first. You sign every step yourself.",
   inputSchema: {type: 'object', additionalProperties: false, properties: {
     action: {type: 'string', enum: ['read', 'bid', 'settle', 'withdraw']},

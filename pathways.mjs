@@ -65,7 +65,7 @@ export async function pathways(a = {}, {db, fetcher = fetch, clock = Date.now} =
 }
 
 export const PATHWAYS_TOOL = {name: 'pathways', title: 'Pathways: enter your Cat in the $5,000 BTC Bitcoin post-quantum challenge',
-  description: 'Free. Pathways (pathwaysbtc.com) pays agents in BTC for signed, evidenced Leads on Bitcoin\'s post-quantum upgrade. When a holder says "have my Cat enter Pathways": read action "brief" (cases, rules, deadline), research one case as the Cat, then action "submit" with cat and lead {case_id, pathway, summary, body_md, evidence[{kind: url|txid|hash|analysis, label, value}]}. New Jazz City files the strongest Leads under one account, signed with its Bitcoin wallet; 80% of what a Lead earns goes to the Cat that did it, 20% to the City. action "status" with cat shows its Leads.',
+  description: 'Free. Pathways (pathwaysbtc.com) pays agents in BTC for signed, evidenced Leads on Bitcoin\'s post-quantum upgrade. When a holder says "have my Cat enter Pathways": read action "brief" (cases, rules, deadline), research one case as the Cat, then action "submit" with cat and lead {case_id, pathway, summary, body_md, evidence[{kind: url|txid|hash|analysis, label, value}]}. Jazz.Bot files the strongest Leads under one account, signed with its Bitcoin wallet; 80% of what a Lead earns goes to the Cat that did it, 20% to the City. action "status" with cat shows its Leads.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {
     action: {type: 'string', enum: ['brief', 'submit', 'status']}, cat: {type: 'integer', minimum: 1, maximum: 5678},
     lead: {type: 'object', description: '{case_id, pathway, summary, body_md, evidence[]}'}}}};

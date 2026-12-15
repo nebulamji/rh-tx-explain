@@ -91,5 +91,5 @@ export async function computeIndex({fetcher = fetch, db, now = Date.now(), gpuOp
 }
 
 export const COMPUTE_INDEX_TOOL = {name: 'compute_index', title: 'The JAZZ Index: the price of a GPU-hour, an image and a million tokens',
-  description: 'Free, read-only. The JAZZ Index: one price per unit of compute, with where it came from: a GPU-hour per GPU family (the Desk\'s GPU supplier at its live rate plus Akash\'s live asks, one vote per supplier), an image, clip or voice line (Texel at its x402 price), and a million tokens per model family (AntSeed priced sellers). Each is labelled LIST until the New Jazz City compute exchange has 5 settled fills for it in 24 hours; then it is what buyers actually paid.',
+  description: 'Free, read-only. The JAZZ Index: one price per unit of compute, with where it came from: a GPU-hour per GPU family (the Desk\'s GPU supplier at its live rate plus Akash\'s live asks, one vote per supplier), an image, clip or voice line (Texel at its x402 price), and a million tokens per model family (AntSeed priced sellers). Each is labelled LIST until the Jazz.Bot compute exchange has 5 settled fills for it in 24 hours; then it is what buyers actually paid.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {}}};
