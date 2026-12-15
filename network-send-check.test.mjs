@@ -21,7 +21,7 @@ test('HTTP and MCP contract checks never request or consume another holder’s a
   const {default:worker}=await import('./worker.mjs');
   const supplied={...scope,swapToken:scope.from},url='https://example.com',env={};
   const http=await worker.fetch(new Request(url+'/x402/send-check?'+new URLSearchParams(supplied)),env,{});
-  assert.equal(http.status,200);assert.equal((await http.json()).verdict,'BLOCKED');
+  assert.equal(http.status,402);assert(http.headers.has('payment-required'));
   const request=new Request(url+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'run_tool',arguments:{name:'send_check',arguments:supplied}}})});
   const result=(await (await worker.fetch(request,env,{})).json()).result;
   assert.equal(result.structuredContent.verdict,'BLOCKED');assert.equal(result.structuredContent.paidWith,undefined);
