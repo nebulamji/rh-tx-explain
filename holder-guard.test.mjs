@@ -38,6 +38,10 @@ function chain(x) {
   throw Error('unexpected read ' + x.method);
 }
 globalThis.fetch = async (url, init) => {
+  if (String(url).includes('/api/city/holder?')) {
+    const q = new URL(url).searchParams, at = Number(q.get('at'));
+    return Response.json({address:q.get('address'), holder:true, at, validUntil:at+600, day:new Date().toISOString().slice(0,10)});
+  }
   const body = JSON.parse(init.body);
   if (body.length > 20) throw Error('batch over 20');
   return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result: chain(x)})));
@@ -92,12 +96,19 @@ test('send check: KNOWN for a real payee, BLOCKED for its look-alike or a plante
 
 test('the worker serves a Cat holder\'s check free and still charges everyone else', async () => {
   holdings = {[CATS + ':' + ME]: 1}; tokenOf = {};
-  const free = await worker.fetch(new Request('https://fixture.example/x402/send-check?from=' + ME + '&to=' + LOOK), {QDB: quotaDb()}, {});
-  assert.equal(free.status, 200); const j = await free.json();
-  assert.equal(j.verdict, 'BLOCKED'); assert.equal(j.payment.paidWith, 'holder-guard'); assert.equal(j.payment.perk, 'cat');
-  holdings = {};
-  const charged = await worker.fetch(new Request('https://fixture.example/x402/poison-check?address=' + ME), {QDB: quotaDb()}, {});
-  assert.equal(charged.status, 402);
+  const env = {QDB:quotaDb(), JAZZ_TOKEN:JAZZ}, at = Math.floor(Date.now()/1000);
+  for (const path of ['send-check?from=' + ME + '&to=' + LOOK, 'poison-check?address=' + ME]) {
+    const url = 'https://fixture.example/x402/' + path;
+    for (const key of [null, 'invalid', PAYEE + '.' + at + '.0xab']) {
+      const denied = await worker.fetch(new Request(url,{headers:key ? {'x-jazz-holder':key} : {}}),env,{});
+      assert.equal(denied.status,402);
+      assert(denied.headers.has('payment-required'));
+    }
+    const free = await worker.fetch(new Request(url,{headers:{'x-jazz-holder':ME + '.' + at + '.0xab'}}),env,{});
+    assert.equal(free.status,200);
+    const j = await free.json();
+    assert.equal(j.payment.paidWith,'holder-guard'); assert.equal(j.payment.perk,'cat');
+  }
 });
 
 test('a payee on the public blocklist is BLOCKED, and the list is served free', async () => {

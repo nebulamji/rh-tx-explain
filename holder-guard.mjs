@@ -2,7 +2,7 @@ import {refundQuota} from './holder-entitlement.mjs';
 // Holder guard (KB 11-24): the poison check and the send check are free for the wallets we serve. A JazzCat holder, or a
 // Cat's own ERC-6551 wallet, gets GUARD_CAPS.cat free guard reads a day; a $JAZZ holder (any amount) gets GUARD_CAPS.jazz;
 // everyone else pays the normal x402 price. Access, never a payout. The perk is keyed to the wallet being checked, so
-// anyone can check a holder's wallet for free and nobody else's. Fail closed: a read or quota error means no perk.
+// the caller verifies its signed holder key before spending the guard quota. Fail closed: a read or quota error means no perk.
 const CATS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', CHAIN = 4663n;
 export const GUARD_CAPS = {cat: 200, jazz: 20};
 const balanceOf = a => '0x70a08231' + a.slice(2).padStart(64, '0');

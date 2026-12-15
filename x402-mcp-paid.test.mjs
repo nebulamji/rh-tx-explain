@@ -14,7 +14,7 @@ globalThis.fetch = async (input, init) => {
   assert(Array.isArray(body));
   // The holder flips after the first chain read when a test asks for it: the MCP lookup sees house v2, paid() sees an outside holder.
   const owner = ownerChanged ? '3'.repeat(40) : 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
-  if (body.some(x => x.method === 'eth_call') && flipAfterCalls && ++ethCalls >= flipAfterCalls) ownerChanged = true;
+  if (body.some(x => x.method === 'eth_call' && x.params[0].data.startsWith('0x6352211e')) && flipAfterCalls && ++ethCalls >= flipAfterCalls) ownerChanged = true;
   if (body.some(x => x.method === 'eth_call') && failAfterCalls && ++ethCalls > failAfterCalls) return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, error: {code: -32000, message: 'node down'}})));
   return Response.json(body.map(x => ({jsonrpc: '2.0', id: x.id, result:
     x.method === 'eth_chainId' ? '0x' + (4663).toString(16) :
@@ -50,9 +50,8 @@ test('MCP in-band payment refused by the facilitator: a fresh v2 PaymentRequired
 });
 
 test('Codex 11-28: a refused in-band payment offers the terms paid() checked, not the earlier MCP lookup (the Cat changed hands in between)', async () => {
-  // Chain reads in order: poison_check's holder-guard read, the MCP handler's seller lookup, then paid()'s own reads. Flipping
-  // after the third makes the MCP lookup see house v2 and paid() an outside holder (checked: this test fails on 1887fd1).
-  verify = false; settled = 0; ownerChanged = false; ethCalls = 0; flipAfterCalls = 3;
+  // Flip after the second ownerOf lookup, independent of guard and other RPC batches.
+  verify = false; settled = 0; ownerChanged = false; ethCalls = 0; flipAfterCalls = 2;
   const r = await call({'x402/payment': payment('eip155:4663')});
   flipAfterCalls = 0; const flipped = ownerChanged; ownerChanged = false;
   assert.ok(flipped, 'the owner flipped between the two lookups');

@@ -1862,7 +1862,14 @@ async function paidTerms(url, reqOf, env = null, selected = null) {
 // Guard reads (poison check, send check) are free for JazzCat holders, Cats' own wallets and $JAZZ holders, keyed to
 // the wallet being checked (holder-guard.mjs). Their count is separate from the holder key's free paid reads.
 const GUARD = {'poison-check': q => q.get('address'), 'send-check': q => q.get('from')};
-const guardFor = (route, q) => GUARD[route] ? guardPass(HOLDER_ENV, GUARD[route](q), {rpc: readChain}).catch(() => null) : null;
+async function guardFor(req, route, q) {
+  const wallet = GUARD[route]?.(q);
+  const key = req.headers.get('x-jazz-holder');
+  if (!wallet || !key) return null;
+  const signer = await verifiedSigner(key, HOLDER_ENV);
+  if (!signer || signer.address !== wallet.toLowerCase()) return null;
+  return guardPass(HOLDER_ENV, wallet, {rpc: readChain});
+}
 const guardPaid = perk => ({paidWith: 'holder-guard', holder: perk.wallet, perk: perk.kind, freeGuardReadsLeftToday: perk.left});
 function paymentPayload(value) {
   if (typeof value !== 'string') return value;
@@ -1877,7 +1884,7 @@ const boundRail = network => {
 };
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const cat = url.searchParams.get('cat') || '1';
-  const perk = perks ? await guardFor(url.pathname.replace('/x402/', ''), url.searchParams) : null;
+  const perk = perks ? await guardFor(req, url.pathname.replace('/x402/', ''), url.searchParams) : null;
   // tg-4d deep review §9.11: a free read that throws or comes back incomplete is given back, as a paid read isn't charged.
   if (perk) { let result; try { result = await work(); } catch (e) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
@@ -3021,9 +3028,9 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {address: {type: 'string'}, days: {type: 'number'}}, required: ['address']}},
   {name: 'wallet_handover', route: 'tba-read', price: '1.8', title: 'Agent-wallet handover read (ERC-6551) before you accept or spend from it', description: 'Paid, 1.80 USDG over x402: for an ERC-6551 agent wallet on Base or Robinhood Chain, who owns it now, which callers can still act (live, or dormant from a past owner), overrides and lock.',
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
-  {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. Free when the wallet checked holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+  {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. With a signed x-jazz-holder key for the wallet checked, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
-  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). Free when the paying wallet holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). With a signed x-jazz-holder key for the paying wallet, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {chain: {type:'string'}, swapToken:{type:'string',description:'full token address for a network swap destination check'}, from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
@@ -4293,7 +4300,7 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
     if(url.pathname==='/x402/send-check' && req.method==='GET'){
       if(deploymentCheck(url.searchParams)){
-        try{return json(await readDeployment(url.searchParams));}catch(e){return json({error:e.message},503);}
+        return paid(req, url, () => readDeployment(url.searchParams), sendReq);
       }
       return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}),sendReq);
     }
@@ -5075,7 +5082,7 @@ async function routeRequest(req, env, ctx) {
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx), owner: ctx}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).
-      const free = await freeRead({guard: GUARD[pt.route] ? () => guardFor(pt.route, q) : null, holder: req.headers.get('x-jazz-holder') ? () => holderPass(req) : null,
+      const free = await freeRead({guard: GUARD[pt.route] && req.headers.get('x-jazz-holder') ? () => guardFor(req, pt.route, q) : null, holder: req.headers.get('x-jazz-holder') ? () => holderPass(req) : null,
         run: () => run[0](q, ctx), incomplete: incompleteRead, guardPaid,
         holderPaid: pass => ({paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}),
         refundGuard: g => refundGuardRead(HOLDER_ENV, g.wallet, g.day), refundHolder: h => refundHolderRead(HOLDER_ENV, h.address, h.day),
