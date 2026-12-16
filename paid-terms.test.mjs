@@ -26,7 +26,7 @@ test('house default uses same known treasury for HTTP and exported challenge',as
   assert.equal(r.baseReq.payTo,CITY);
   assert.equal(r.solReq.payTo,'solana-wallet');
   assert.equal(r.requirement.maxAmountRequired,'900000');
-  assert.match(f,/await paidTerms\(url, reqOf, HOLDER_ENV, selected\)/);
+  assert.match(f,/checkRead\(\(\) => paidTerms\(url, reqOf, HOLDER_ENV, selected\)/);
   assert.match(f,/await paidTerms\(resource, run\[1\], env, boundRail/);
   assert.match(f,/const \{accepts[^}]*\} = terms/); // the MCP challenge quotes the same terms (demand lane: plus their v2 entries)
 });

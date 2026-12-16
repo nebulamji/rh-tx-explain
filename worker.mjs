@@ -1885,11 +1885,13 @@ const boundRail = network => {
 };
 function cityCheckResponse(outcome) {
   if (outcome.conflict) return json({error: 'This authorization is already assigned to a payment.'}, 409);
+  if (outcome.balanceCommitted) return json({error: 'Pending authorizations already commit this USDG balance. Retry after settlement.'}, 409);
   if (outcome.tooLarge) return json({error: 'This read is too large to deliver safely. Nothing was charged.'}, 503);
   if (outcome.refused) return json({error: 'Payment was not settled. Request a fresh challenge.'}, 402);
   if (outcome.checking) return json({paid: 'checking', error: 'Retry this exact request with the same payment proof to collect the result. Do not sign another payment.'}, 502);
-  const encoded = b64(outcome.receipt);
-  return new Response(JSON.stringify({...outcome.result, payment: outcome.payment}), {headers: {...H402, 'x-payment-response': encoded, 'payment-response': encoded}});
+  const headers = {...H402};
+  if (outcome.receipt) headers['payment-response'] = headers['x-payment-response'] = b64(outcome.receipt);
+  return new Response(JSON.stringify({...outcome.result, payment: outcome.payment}), {headers});
 }
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
@@ -1897,7 +1899,13 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const net = paymentNetwork(payload), selected = boundRail(net);
   const path = url.pathname + url.search;
   const db = HOLDER_ENV?.QDB;
-  const cityRpc = calls => rpcBatch(calls, OFFICIAL);
+  const timedCheck = payload?.x402Version === 2 && net === 'eip155:4663' &&
+    cityCheck(url.pathname.slice('/x402/'.length), payload.accepted);
+  // Leave time for the durable queue write. Bound only reads: a timed-out task
+  // cannot later claim or enqueue a payment after the client receives an error.
+  const deadline = Date.now() + 4400;
+  const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
+  const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL));
   if (isCheckRoute(url.pathname.slice('/x402/'.length)) && ['robinhood', 'eip155:4663'].includes(net)) {
     const recovery = await recoverCityCheck(db, path, payload, cityRpc).catch(() => ({checking: true}));
     if (recovery) return cityCheckResponse(recovery);
@@ -1921,7 +1929,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const onBase = selected === 'base', onSol = selected === 'solana', onArb = selected === 'arb';
   // A signed EVM retry must not depend on the live Solana account read.
   let terms;
-  try { terms = await paidTerms(url, reqOf, HOLDER_ENV, selected); }
+  try { terms = await checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected)); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, accepts} = terms;
@@ -1935,6 +1943,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
   const route = url.pathname.replace('/x402/', ''), paidTool = PAID_TOOLS.find(t => t.route === route);
   // walls.mjs: the 402 also says what else works (hold, get a Cat) and gives one City link; x402 clients ignore the field.
+  if (cityCheck(route, requirement)) req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
   const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, perks, address: route === 'send-check' ? url.searchParams.get('from') : route === 'poison-check' ? url.searchParams.get('address') : null});
   // x402-order.mjs: the body's accepts only lists networks the reference v1 client knows (Robinhood Chain moves to
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
@@ -1996,7 +2005,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const refuse = async why => {
     if (!isShortReason(why)) return offer(why);
     const payer = payload.payload?.authorization?.from || pick.v.payer || null;
-    const have = onSol || onArb ? null : await liveTokenBalance(network, chosen.asset, payer);
+    const have = onSol || onArb ? null : await checkRead(() => liveTokenBalance(network, chosen.asset, payer)).catch(() => null);
     const sf = shortfallOf({reason: why, tried: net, payer, needMicro: chosen.maxAmountRequired, haveMicro: have,
       rails: [{family: 'robinhood', v1: requirement, v2: req2, v1Field: bodyAccepts(accepts).acceptsRobinhood ? 'acceptsRobinhood' : 'accepts'}, baseReq && {family: 'base', v1: baseReq, v2: base2}, solReq && {family: 'solana', v1: solReq, v2: sol2}, arb2 && {family: 'arbitrum', v2: arb2}]});
     return offer(why, 402, null, {shortfall: sf, next: shortNext(sf, {origin: url.origin, holder: next402()})});
@@ -2007,7 +2016,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (!claim.ok) return offer(claim.error, claim.status);
   async function recheckReceiver() {
     let current;
-    try { current = await paidTerms(url, reqOf, HOLDER_ENV, selected || 'robinhood'); }
+    try { current = await checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected || 'robinhood')); }
     catch { await claim.release(); return offer('Seller ownership unavailable; request a fresh challenge.', 503); }
     const receiver = current && chosenFrom(current);
     if (receiver?.payTo === chosen.payTo && receiver.asset === chosen.asset &&
@@ -2033,14 +2042,16 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
     return new Response(JSON.stringify({...result, payment}), after);
   }
-  let result; try { result = await work(); } catch (e) { await claim.release(); return json({error: e.message}, 400); } // a failed read is never charged
+  let result;
+  try { result = await checkRead(work); }
+  catch (e) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
   const changed = await recheckReceiver();
   if (changed) return changed;
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
-      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}).catch(() => ({checking: true}));
-    if (outcome.tooLarge) await claim.release();
+      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance).catch(() => ({checking: true}));
+    if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
     return cityCheckResponse(outcome);
   }
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));

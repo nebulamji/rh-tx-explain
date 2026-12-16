@@ -4,7 +4,7 @@
 import {sha256} from '@noble/hashes/sha2';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {authorizationSigner, USDG_DOMAIN} from './mint-queue.mjs';
-import {CITY_PAYEES, paymentOnChain, selfSettle} from './settle-queue.mjs';
+import {CITY_PAYEES, paymentOnChain, queueSettle, selfSettle} from './settle-queue.mjs';
 
 const routes = new Set(['poison-check', 'send-check', 'halt-check', 'full-check']);
 const lower = x => typeof x === 'string' ? x.toLowerCase() : '';
@@ -14,7 +14,7 @@ const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
 export const isCheckRoute = route => routes.has(route);
 
 export function cityCheck(route, terms) {
-  return routes.has(route) && CITY_PAYEES.has(lower(terms.payTo)) &&
+  return routes.has(route) && CITY_PAYEES.has(lower(terms?.payTo)) &&
     lower(terms.asset) === lower(USDG_DOMAIN.verifyingContract);
 }
 
@@ -43,7 +43,7 @@ export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date
     if (!word(used) || !word(balance)) throw Error();
     if (BigInt(used) !== 0n) return {isValid: false, invalidReason: 'authorization_already_used'};
     if (BigInt(balance) < BigInt(a.value)) return {isValid: false, invalidReason: 'insufficient_funds'};
-    return {isValid: true, payer: a.from};
+    return {isValid: true, payer: a.from, balance: BigInt(balance).toString()};
   } catch {
     return {isValid: false, unavailable: true, invalidReason: 'Payment verification temporarily unavailable'};
   }
@@ -82,6 +82,9 @@ export async function recoverCityCheck(db, path, payload, rpc) {
     return {result: saved.result, payment: {...saved.payment, tx: row.tx},
       receipt: {success: true, transaction: row.tx, payer: saved.payment.payer, network: 'eip155:4663'}};
   }
+  if (saved.respondOnVerify && ['queued', 'sending', 'sent'].includes(row.status)) {
+    return {result: saved.result, payment: {...saved.payment, settlement: 'pending'}};
+  }
   if (['refused','abandoned','lapsed'].includes(row.status) && (await paymentOnChain(rpc, a)).unused) {
     await db.prepare('DELETE FROM x402_claims WHERE id=? AND token=? AND tx IS NULL').bind(saved.claimId, saved.claimToken).run();
     await db.prepare('UPDATE njc_settle_queue SET check_answer=NULL WHERE id=?').bind(row.id).run();
@@ -90,13 +93,25 @@ export async function recoverCityCheck(db, path, payload, rpc) {
   return {checking: true};
 }
 
-export async function settleCityCheck(db, path, payload, rpc, purchase) {
+export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance) {
   const {authorization, signature} = payload.payload;
-  const preparedAnswer = JSON.stringify({key: proofKey(path, payload), ...purchase});
+  const respondOnVerify = payload.x402Version === 2;
+  const preparedAnswer = JSON.stringify({key: proofKey(path, payload), respondOnVerify, ...purchase});
   // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
   if (utf8ToBytes(preparedAnswer).length > 1_900_000) return {tooLarge: true};
-  const queued = await selfSettle(db, {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer},
-    {requireNew: true}).catch(() => ({unknown: true}));
-  if (queued.conflict) return {conflict: true};
+  const entry = {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer};
+  if (respondOnVerify) {
+    if (typeof verifiedBalance !== 'string' || !/^[0-9]+$/.test(verifiedBalance)) return {checking: true};
+    // Only the box owns retries. A slow confirmation must never abandon the queued job.
+    const inserted = await queueSettle(db, {...entry, verifiedBalance});
+    if (!inserted.queued) {
+      const existing = await db.prepare('SELECT id FROM njc_settle_queue WHERE payer=? AND nonce=?')
+        .bind(lower(authorization.from), lower(authorization.nonce)).first();
+      return existing ? {conflict: true} : {balanceCommitted: true};
+    }
+  } else {
+    const queued = await selfSettle(db, entry, {requireNew: true}).catch(() => ({unknown: true}));
+    if (queued.conflict) return {conflict: true};
+  }
   return await recoverCityCheck(db, path, payload, rpc) || {checking: true};
 }
