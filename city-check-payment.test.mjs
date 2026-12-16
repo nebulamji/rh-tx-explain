@@ -48,7 +48,7 @@ test('City verification binds terms, authorization, signature, time, nonce and b
   }
 });
 
-test('worker delivers once on confirmed City settlement and retains an uncertain claim', async t => {
+test('worker returns verified v2 data while settlement is pending and recovers a confirmed receipt', async t => {
   const db = new DatabaseSync(':memory:'), store = d1(db);
   let losePoll = false;
   const env = {CITY_WALLET: city, QDB: {prepare(sql) {
@@ -58,11 +58,12 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
     return store.prepare(sql);
   }}};
   const url = 'https://fixture.example/x402/poison-check?address='+payer;
-  let requestsToToll = 0, networkCalls = 0;
+  let requestsToToll = 0, networkCalls = 0, stallNonceRead = false;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     networkCalls++;
     if (String(input).endsWith('/verify')) { requestsToToll++; return new Response('error code: 526', {status:526}); }
     const batch = JSON.parse(init.body);
+    if (stallNonceRead && batch.some(call => call.params?.[0]?.data?.startsWith('0xe94a0102'))) return new Promise(() => {});
     return Response.json(batch.map(({method,id,params}) => {
       let result;
       if (method==='eth_getBlockByNumber') result={number:'0x100',hash:word(99),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)};
@@ -101,9 +102,22 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
   const second = payment(12, Math.floor(Date.now()/1000));
   const unknown=await buy(second);
   assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 2, 'distinct nonces with the same prefix both reached the box');
-  assert.equal(unknown.status,502);
-  assert.equal((await unknown.json()).paid,'checking');
-  assert.equal((await buy(second)).status,502,'a retry while sent keeps waiting for the receipt');
+  assert.equal(unknown.status,200);
+  const early = await unknown.json();
+  assert.equal(early.payment.settlement, 'pending');
+  assert.equal(early.payment.tx, undefined);
+  assert.equal(unknown.headers.has('payment-response'), false);
+  assert.equal(unknown.headers.has('x-payment-response'), false);
+  const callsAtDelivery = networkCalls;
+  const retry = await buy(second);
+  assert.equal(retry.status,200);
+  assert.deepEqual(await retry.json(), early);
+  assert.equal(networkCalls, callsAtDelivery);
+  assert.equal(db.prepare('SELECT tx FROM x402_claims WHERE id=?').get('robinhood:'+payer.toLowerCase()+':'+word(12)).tx,null);
+  const overlapping = payment(14, Math.floor(Date.now()/1000));
+  assert.equal((await buy(overlapping)).status, 409);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM x402_claims').get().n, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 2);
   // The box later confirms the send. Its saved answer must survive expiry.
   db.prepare("UPDATE njc_settle_queue SET status='settled', tx=? WHERE nonce=?").run(tx, second.payload.authorization.nonce);
   const snap = JSON.parse(db.prepare('SELECT check_answer FROM njc_settle_queue WHERE nonce=?').get(second.payload.authorization.nonce).check_answer);
@@ -121,6 +135,18 @@ test('worker delivers once on confirmed City settlement and retains an uncertain
   assert.equal(claim.tx,tx);
   assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n,2);
   assert.equal(requestsToToll,1);
+  // A terminal queue failure remains visible, and its nonce cannot buy another read.
+  const third = payment(13, Math.floor(Date.now()/1000));
+  assert.equal((await buy(third)).status, 200);
+  db.prepare("UPDATE njc_settle_queue SET status='refused', why='balance moved' WHERE nonce=?").run(word(13));
+  assert.equal((await buy(third)).status,402);
+  assert.equal(db.prepare('SELECT why FROM njc_settle_queue WHERE nonce=?').get(word(13)).why, 'balance moved');
+  stallNonceRead = true;
+  const before = performance.now();
+  const unavailable = await buy(payment(15, Math.floor(Date.now()/1000)));
+  assert.equal(unavailable.status,503);
+  assert.ok(performance.now() - before < 5000);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(word(15)).n, 0);
 });
 
 test('a queued authorization for a different purchase cannot pay for a check', async () => {
@@ -128,7 +154,7 @@ test('a queued authorization for a different purchase cannot pay for a check', a
   const payload = payment(99, 1700000000);
   await queueSettle(db, {source: 'order', sourceId: 'other', ...payload.payload});
   sqlite.prepare("UPDATE njc_settle_queue SET status='settled', tx=?").run(tx);
-  const result = await settleCityCheck(db, '/x402/poison-check', payload, () => assert.fail('unexpected RPC'));
+  const result = await settleCityCheck(db, '/x402/poison-check', payload, () => assert.fail('unexpected RPC'), {}, '900000');
   assert.deepEqual(result, {conflict: true});
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 1);
 });

@@ -18,7 +18,7 @@ async function ensureAnswerColumn(db) {
 
 /** Queue one verified authorization for the box (idempotent on payer + nonce). Waits for nothing: the GPU's margin round reads the
  *  chain for it, as it does for one the facilitator settled. */
-export async function queueSettle(db, {source, sourceId, role = null, authorization: a, signature, preparedAnswer = null, now = Date.now()}) {
+export async function queueSettle(db, {source, sourceId, role = null, authorization: a, signature, preparedAnswer = null, verifiedBalance = null, now = Date.now()}) {
   if (!db?.prepare) return {unqueued: true};
   await db.prepare(QUEUE_SQL).run();
   const fields = ['id','source','source_id','role','payer','pay_to','value','valid_after','valid_before','nonce','signature','status','at'];
@@ -29,7 +29,17 @@ export async function queueSettle(db, {source, sourceId, role = null, authorizat
     fields.push('check_answer');
     values.push(preparedAnswer);
   }
-  const r = await db.prepare('INSERT OR IGNORE INTO njc_settle_queue (' + fields.join(',') + ') VALUES (' + fields.map(() => '?').join(',') + ')').bind(...values).run();
+  const placeholders = fields.map(() => '?').join(',');
+  let select = 'VALUES (' + placeholders + ')';
+  if (verifiedBalance !== null) {
+    // Reserve this payer's unsettled USDG in the same write that accepts the
+    // answer. Cap only the comparison at SQLite's maximum signed integer.
+    const remaining = BigInt(verifiedBalance) - BigInt(a.value);
+    const maxInt = 9223372036854775807n;
+    select = 'SELECT ' + placeholders + " WHERE (SELECT COALESCE(SUM(CAST(value AS INTEGER)), 0) FROM njc_settle_queue WHERE payer=? AND status IN ('queued','sending','sent')) <= CAST(? AS INTEGER)";
+    values.push(low(a.from), String(remaining > maxInt ? maxInt : remaining));
+  }
+  const r = await db.prepare('INSERT OR IGNORE INTO njc_settle_queue (' + fields.join(',') + ') ' + select).bind(...values).run();
   return {queued: (r?.meta?.changes ?? r?.changes) === 1};
 }
 
