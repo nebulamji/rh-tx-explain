@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {cityRound, DELIVERABLE_WHERE, GUARD_V3} from './city.mjs';
 import {FEE_CLAIM_SQL, FEE_PENDING_STALE_MS} from './worker.mjs';
+import {setKeyed, keyedResting} from './read-proxy.mjs';
 
 const NOW = Date.now();
 function fakeDb(cats) {
@@ -183,4 +184,42 @@ test('CityBridge v3: a v3-tagged grant is unreadable until GUARD_V3 is set, then
     assert.equal(r.enrolled, 0, 'any other version-2 guard stays unreadable');
     assert.deepEqual(reads, []);
   } finally { GUARD_V3.guard = real; }
+});
+
+// 12-17 (laptop diagnosis, build-tickets/city-rounds-chain-errors.md): the round's grant reads ask the City's keyed node
+// (RPC_KEYED) first, like the worker's other readers; the free nodes are the fallback, and the key never reaches the report.
+const KEY_URL = 'https://rh-mainnet.example-provider.test/v2/SECRETKEY123';
+const keyedCat = () => ({cat: 7, holder: '0x' + '7'.repeat(40), control: '0x' + '1'.repeat(64), expires: NOW / 1000 + 86400, checked: 0, grant_json: '{}'});
+// controlOf(genesis, 7): root = holder, fingerprint = control, depth 0, guarded
+const CONTROL_OK = '0x' + '0'.repeat(24) + '7'.repeat(40) + '1'.repeat(64) + '0'.repeat(64) + '0'.repeat(63) + '1';
+const keyedDeps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40), jazzOf: async () => '0x0', skillsOf: async () => new Set()};
+const ok = () => new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: CONTROL_OK}));
+test('round: the keyed node is asked first and its answer keeps the Cat in', async () => {
+  const real = globalThis.fetch, hosts = [];
+  globalThis.fetch = async u => { hosts.push(u === KEY_URL ? 'keyed' : new URL(u).host); return ok(); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 1); assert.deepEqual(r.errors, []); assert.deepEqual(hosts, ['keyed']);
+  } finally { globalThis.fetch = real; setKeyed({}); }
+});
+test('round: a busy keyed node (429) moves on to the free nodes and rests', async () => {
+  const real = globalThis.fetch, hosts = [];
+  globalThis.fetch = async u => { hosts.push(u === KEY_URL ? 'keyed' : new URL(u).host); return u === KEY_URL ? new Response('busy', {status: 429}) : ok(); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 1); assert.deepEqual(hosts, ['keyed', 'rpc.mainnet.chain.robinhood.com']);
+    assert.ok(keyedResting(KEY_URL), 'the keyed node rests');
+  } finally { globalThis.fetch = real; setKeyed({}); }
+});
+test('round: no node answers: the Cat sits the round out (fail closed) and the report never names the keyed node', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async u => { throw new Error('connect failed to ' + u); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 0); assert.ok((r.skipped || []).some(s => s.cat === 7));
+    assert.ok(!JSON.stringify(r).includes('SECRETKEY123'), JSON.stringify(r));
+  } finally { globalThis.fetch = real; setKeyed({}); }
 });
