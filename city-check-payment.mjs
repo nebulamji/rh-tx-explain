@@ -72,6 +72,13 @@ export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date
 }
 
 // Bind recovery to the signed fields and the original URL including its entire query.
+function historyRecoveryPath(path, payload) {
+  if (payload.x402Version !== 2 || !/^\/x402\/(poison-check|send-check)\?/.test(path)) return path;
+  const url = new URL(path, 'https://local.invalid');
+  url.searchParams.sort();
+  return url.pathname + url.search;
+}
+
 function proofKey(path, payload) {
   const {authorization: a, signature} = payload.payload, rail = payload.accepted || payload;
   const fields = [path, payload.x402Version, rail.scheme, rail.network, lower(rail.asset), lower(rail.payTo), rail.amount,
@@ -94,7 +101,7 @@ export async function recoverCityCheck(db, path, payload, rpc) {
   }
   if (!row) return null;
   const saved = JSON.parse(row.check_answer);
-  if (saved.key !== proofKey(path, payload)) return {conflict: true};
+  if (saved.key !== proofKey(historyRecoveryPath(path, payload), payload) && saved.key !== proofKey(path, payload)) return {conflict: true};
   if (row.status === 'settled' && word(row.tx)) {
     const marked = await db.prepare('UPDATE x402_claims SET tx=? WHERE id=? AND token=? AND (tx IS NULL OR tx=?)')
       .bind(row.tx, saved.claimId, saved.claimToken, row.tx).run();
@@ -127,7 +134,7 @@ export function boundedHistoryResult(result) {
 export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance, paidHistory = false) {
   const {authorization, signature} = payload.payload;
   const respondOnVerify = payload.x402Version === 2;
-  const saved = {key: proofKey(path, payload), respondOnVerify, ...purchase};
+  const saved = {key: proofKey(historyRecoveryPath(path, payload), payload), respondOnVerify, ...purchase};
   let preparedAnswer = JSON.stringify(saved);
   // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
   if (utf8ToBytes(preparedAnswer).length > 1_900_000) {

@@ -225,11 +225,16 @@ async function keep(k, v, cache) {
   }
   return v;
 }
+export function blockedSendVerdict(from, to) {
+  const onList = listed(to.toLowerCase());
+  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  return null;
+}
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
   if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
-  const onList = listed(to.toLowerCase());
-  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  const blocked = blockedSendVerdict(from, to);
+  if (blocked) return blocked;
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
   const m = fresh(k); if (m) return {...m.value, cached: true};
   const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }

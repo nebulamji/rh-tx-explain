@@ -184,7 +184,7 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
+import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -810,7 +810,7 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/transfer-read', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/tba-read', version: '1'},
-    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address=0x000000000000000000000000000000000000dEaD', resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', version: '1'},
+    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check', resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/income-read', version: '1'},
     {name: 'llms', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/halt-check', version: '1'},
@@ -1913,9 +1913,15 @@ function cityCheckResponse(outcome) {
 }
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const route = url.pathname.replace('/x402/', '');
-  const inputError = historyInputError(route, url.searchParams);
-  if (inputError) return json({error: inputError}, 400);
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
+  const inputError = historyInputError(route, url.searchParams);
+  if (inputError) {
+    // A bare registered service remains discoverable, without a payable example wallet.
+    if (!header && !url.search && !req.headers.get('x-payment-tx') && !req.headers.get('x-pay-token')) {
+      return json({check: route, method: 'GET', ...reqOf(url.href).outputSchema.input});
+    }
+    return json({error: inputError}, 400);
+  }
   const payload = paymentPayload(header);
   const net = paymentNetwork(payload), selected = boundRail(net);
   const path = url.pathname + url.search;
@@ -2079,15 +2085,16 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
     const q = url.searchParams;
     const subject = route === 'poison-check' ? {address: q.get('address')} : {from: q.get('from'), to: q.get('to')};
-    result = {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
+    const blocked = route === 'send-check' && blockedSendVerdict(subject.from, subject.to);
+    result = blocked || {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
       error: e?.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.',
       note: 'History could not be checked. Verify the destination before sending.'};
-    if (route === 'send-check' && subject.from.toLowerCase() === subject.to.toLowerCase()) {
+    if (!blocked && route === 'send-check' && subject.from.toLowerCase() === subject.to.toLowerCase()) {
       result.verdict = 'REVIEW';
       result.why = 'This is the paying wallet itself.';
     }
     // Existing offers promised no charge on a failed read.
-    if (!billUnavailable) {
+    if (!blocked && !billUnavailable) {
       await claim.release();
       return Response.json({...result, paid: false}, {headers: H402});
     }
