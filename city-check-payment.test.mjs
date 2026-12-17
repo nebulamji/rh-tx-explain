@@ -178,6 +178,13 @@ test('verified poison and send checks queue an explicit unknown when history sta
       return {id, result};
     }));
   });
+  const invalid = await worker.fetch(new Request('https://test.invalid/x402/send-check?from='+dead,
+    {headers: {'payment-signature': btoa(JSON.stringify(payment(100, Math.floor(Date.now()/1000))))}}),
+    {CITY_WALLET: city, QDB: db}, {});
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.has('payment-required'), false);
+  assert.match((await invalid.json()).error, /to/);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='x402_claims'").get().n, 0);
   for (const [route, query, nonce] of [
     ['poison-check', 'address='+dead, 101], ['send-check', 'from='+dead+'&to='+to, 102]
   ]) {

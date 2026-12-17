@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {unknownCityCheck, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1834,6 +1834,18 @@ async function catPaymentLegs(cat, env, selected) {
 }
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
+const guardVerdictTerms = 'A verified City v2 USDG payment buys one wallet-history verdict, including UNKNOWN when history is unavailable.';
+
+function historyRoute(route, q) {
+  return route === 'poison-check' || (route === 'send-check' && !deploymentCheck(q));
+}
+function historyInputError(route, q) {
+  if (!historyRoute(route, q)) return null;
+  const fields = route === 'poison-check' ? ['address'] : ['from', 'to'];
+  const invalid = fields.find(key => !/^0x[0-9a-f]{40}$/i.test(q.get(key) || ''));
+  return invalid ? 'Supply a full wallet address for ' + invalid + '.' : null;
+}
+
 async function paidTerms(url, reqOf, env = null, selected = null) {
   // One fresh holder read per offer (HEY retest: it was read twice, about six node requests per unpaid 402). A failed read
   // throws here, so paid() answers 503 and no payment is attempted; the paid path re-reads the receiver before settling.
@@ -1856,7 +1868,11 @@ async function paidTerms(url, reqOf, env = null, selected = null) {
   const arbReq = env?.CAT_BOUND_ARBITRUM_PAYAI_VERIFIED === '1' && legs?.arb ? {...requirement, network: 'eip155:42161', payTo: legs.arb, asset: EVM.arb.usd.address,
     extra: {name: 'USD Coin', version: '2'}} : null;
   const arb2 = arbReq && {...v2Of(arbReq), network: arbReq.network};
-  const req2 = v2Of(requirement);
+  const req2 = v2Of(requirement), route = url.pathname.slice('/x402/'.length);
+  if (cityCheck(route, requirement)) {
+    req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
+    if (historyRoute(route, url.searchParams)) req2.extra.checkFailure = guardVerdictTerms;
+  }
   return {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, boundOnly, legacyBasePayTo, bindingKeys: legs?.keys,
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
 }
@@ -1894,6 +1910,9 @@ function cityCheckResponse(outcome) {
   return new Response(JSON.stringify({...outcome.result, payment: outcome.payment}), {headers});
 }
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
+  const route = url.pathname.replace('/x402/', '');
+  const inputError = historyInputError(route, url.searchParams);
+  if (inputError) return json({error: inputError}, 400);
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const payload = paymentPayload(header);
   const net = paymentNetwork(payload), selected = boundRail(net);
@@ -1941,9 +1960,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const baseTokenPayTo = terms.boundOnly ? null : baseReq?.payTo;
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
   const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
-  const route = url.pathname.replace('/x402/', ''), paidTool = PAID_TOOLS.find(t => t.route === route);
+  const paidTool = PAID_TOOLS.find(t => t.route === route);
   // walls.mjs: the 402 also says what else works (hold, get a Cat) and gives one City link; x402 clients ignore the field.
-  if (cityCheck(route, requirement)) req2.extra = {...req2.extra, settlementTiming: 'async-after-verification', checkFailure: 'A verified v2 payment buys one JSON answer, including an unknown result if check data is unavailable.'};
   const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, perks, address: route === 'send-check' ? url.searchParams.get('from') : route === 'poison-check' ? url.searchParams.get('address') : null});
   // x402-order.mjs: the body's accepts only lists networks the reference v1 client knows (Robinhood Chain moves to
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
@@ -2042,26 +2060,25 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
     return new Response(JSON.stringify({...result, payment}), after);
   }
+  const paidHistory = local && timedCheck && historyRoute(route, url.searchParams);
   let result;
-  if (local && timedCheck) {
-    // Leave time for the fresh seller check before committing the answer. A
-    // missing data source is an unknown verdict, never an all-clear.
-    try {
-      result = await readDeadline(Math.max(0, deadline - Date.now() - 1500), work);
-      if (incompleteRead(result)) result = {...result, ...unknownCityCheck(route, 'Some check data is unavailable.')};
-    } catch (e) {
-      result = unknownCityCheck(route, e?.name === 'TimeoutError' ? 'Read timed out' : 'Check data is unavailable.');
-    }
-  } else {
-    try { result = await checkRead(work); }
-    catch (e) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
-    if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
+  try {
+    // A late history read must leave time for the fresh seller check.
+    result = paidHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
+  } catch (e) {
+    if (!paidHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
+    const q = url.searchParams;
+    const subject = route === 'poison-check' ? {address: q.get('address')} : {from: q.get('from'), to: q.get('to')};
+    result = {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
+      error: e?.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.',
+      note: 'History could not be checked. Verify the destination before sending.'};
   }
+  if (!paidHistory && incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
   const changed = await recheckReceiver();
   if (changed) return changed;
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
-      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance).catch(() => ({checking: true}));
+      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
     if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
     return cityCheckResponse(outcome);
   }
@@ -3197,7 +3214,7 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
     so && {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), ...so, feePayer: SOL_FEEPAYER}].filter(Boolean);
   const cert = certPayee(cityWallet), certPrice = CERT_PRICE_MICRO / 1e6;
   return {x402Version: 2, provider: 'Jazz.Bot (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
-    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. A failed read is never charged. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
     receivers: owner === 'house' ? 'house: Cat #1 is held by Jazz.Bot' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
     // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
     // pool=&wallet=); optional inputs are listed, to append only with a value.
@@ -3446,7 +3463,7 @@ function entryPage(r) {
 }
 function llmsTxt(origin) {
   return [brief(), ``, referenceBrief(origin), ``, `---`, ``, `# Jazz.Bot · JazzCat reads`, ``,
-    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. A failed read is never charged.`, ``,
+    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `## Market entry (free, any agent or wallet)`, ``, `- market_entry({id | address, payTo?, holder?, lane?}) or GET ${origin}/entry?id=…: an agent's title with the snapshot's age and refreshing flag, payee safety (blocklist; with payTo, exact match or look-alike), open paid work with what each source verified, $JAZZ holder perks only with a verified holder key (x-jazz-holder), and one prepared, unsigned next step. Reads only.`, ``,
@@ -3567,7 +3584,7 @@ function openapi(origin) {
   paths['/cat/{N}/legs/register-tx'] = {get: {operationId: 'cat_register_tx', summary: "Unsigned ERC-8004 registration of the Cat on base, bnb, eth or arb", security: [], parameters: [catParam, ...['chain', 'account'].map(name => ({name, in: 'query', required: true, schema: {type: 'string'}}))], responses: {200: {description: 'njc-unsigned-tx/v1'}}}};
   return {openapi: '3.1.0', info: {title: 'Jazz.Bot · JazzCat reads', version: '1.0.0',
     description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26026 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
-    'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. A failed read is never charged. The free menu is at /llms.txt.'},
+    'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable. The free menu is at /llms.txt.'},
     servers: [{url: origin}], paths};
 }
 const json = (o, s = 200) => new Response(JSON.stringify(o), {status: s, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*'}});
@@ -5138,6 +5155,8 @@ async function routeRequest(req, env, ctx) {
         try{const proof=await readDeployment(q);return ok({content:[{type:'text',text:JSON.stringify(proof)}],structuredContent:proof});}
         catch(e){return ok({isError:true,content:[{type:'text',text:e.message}]});}
       }
+      const inputError = historyInputError(pt.route, q);
+      if (inputError) return ok({content: [{type: 'text', text: inputError}], isError: true});
       const run = PAID_RUN[pt.route], payment = m.params._meta?.['x402/payment'];
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
@@ -5168,7 +5187,7 @@ async function routeRequest(req, env, ctx) {
       // x402 MCP transport (x402-mcp.mjs): structuredContent is the v2 PaymentRequired; the v1 list stays in _meta and acceptsV1.
       const {accepts, requirement, req2, base2, sol2, arb2} = terms, v2 = v2Order([req2, base2, sol2, arb2]), resourceV2 = v2Resource(pay.url, requirement.description);
       const challenge = (error, extra = {}, offer = {accepts: v2, resource: resourceV2}, summary = pay) => mcpChallenge(paymentRequiredV2({error, resource: offer.resource || resourceV2, accepts: offer.accepts, extensions: bazaarMcp(pt)}), {extra: {paymentRequired: summary, ...extra, acceptsV1: extra.acceptsV1 || accepts},
-        prose: `Paid read, ${summary.price}${railsText(offer.accepts) ? ' (' + railsText(offer.accepts) + ')' : ''}, to the settlement address each accepts entry names (${summary.payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. A failed read is never charged.`});
+        prose: `Paid read, ${summary.price}${railsText(offer.accepts) ? ' (' + railsText(offer.accepts) + ')' : ''}, to the settlement address each accepts entry names (${summary.payTo} on Robinhood Chain). Pay in this call: sign one accepts entry and send the x402 payment (the PaymentPayload object, or it base64-encoded) in _meta["x402/payment"], then call again. Or GET ${pay.url} and answer the 402. ${offer.accepts.find(a => a.extra?.checkFailure)?.extra.checkFailure || 'A failed read is never charged.'}`});
       // _meta keeps the full legacy v1 list, Robinhood Chain included: existing MCP clients read it (Codex 11-28). Only the
       // HTTP body splits for the reference v1 parser.
       const v1Meta = (error, list = accepts) => ({'x402/payment-required': {x402Version: 1, ...(error ? {error} : {}), accepts: list, extensions: bazaarMcp(pt)}});
