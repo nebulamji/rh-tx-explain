@@ -13,15 +13,22 @@ const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
 
 export const isCheckRoute = route => routes.has(route);
 
-// EIP-3009 signs the nonce, not the x402 envelope. Bind the timeout policy and
-// exact resource to the high 128 bits; the buyer gets 128 fresh random bits.
-const historyPrefix = path => '0x' + bytesToHex(sha256(utf8ToBytes('wallet-history/paid-unknown/v1\n' + path))).slice(0, 32);
-export function historyOfferNonce(path) {
-  return historyPrefix(path) + bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+// A common policy tag identifies these signed authorizations even if a relay
+// drops the x402 extras. The random salt stays in the offer, off chain; the
+// public nonce reveals neither the checked wallet nor repeated checks of it.
+const historyTag = '0x8a747e3db74fcc1b';
+const historyNonce = (path, salt) => historyTag + bytesToHex(sha256(utf8ToBytes(
+  JSON.stringify(['wallet-history/paid-unknown/v1', path, salt])
+))).slice(0, 48);
+export function historyNonceTerms(path) {
+  const nonceSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(24)));
+  return {nonceSalt, authorizationNonce: historyNonce(path, nonceSalt)};
 }
-export function acceptsHistoryVerdict(path, payload) {
-  const nonce = lower(payload.payload.authorization.nonce);
-  return nonce === lower(payload.accepted?.extra?.authorizationNonce) && nonce.startsWith(historyPrefix(path));
+export function historyConsent(path, payload) {
+  const nonce = lower(payload?.payload?.authorization?.nonce);
+  if (!nonce.startsWith(historyTag)) return null; // ordinary client-generated nonce
+  const {authorizationNonce, nonceSalt} = payload?.accepted?.extra || {};
+  return /^[0-9a-f]{48}$/.test(nonceSalt || '') && nonce === lower(authorizationNonce) && nonce === historyNonce(path, nonceSalt);
 }
 
 export function cityCheck(route, terms) {
@@ -113,8 +120,8 @@ export async function settleCityCheck(db, path, payload, rpc, purchase, verified
   if (utf8ToBytes(preparedAnswer).length > 1_900_000) {
     if (!paidHistory || !respondOnVerify) return {tooLarge: true};
     // Keep the check's conclusion and warnings. History lists can grow without bound.
-    const {chainId, address, from, to, verdict, why, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = purchase.result;
-    saved.result = {chainId, address, from, to, verdict, why, flags, poisonedHistory,
+    const {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = purchase.result;
+    saved.result = {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory,
       blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
       poisoned: poisoned?.slice(0, 25).map(({token, tx, from, to, why}) => ({token, tx, from, to, why: why?.map(reason => reason.slice(0, 200))})),
       truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};

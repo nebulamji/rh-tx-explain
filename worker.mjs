@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {historyOfferNonce, acceptsHistoryVerdict, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {historyNonceTerms, historyConsent, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1872,8 +1872,7 @@ async function paidTerms(url, reqOf, env = null, selected = null) {
   if (cityCheck(route, requirement)) {
     req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
     if (historyRoute(route, url.searchParams)) {
-      req2.extra.checkFailure = guardVerdictTerms;
-      req2.extra.authorizationNonce = historyOfferNonce(url.pathname + url.search);
+      Object.assign(req2.extra, {checkFailure: guardVerdictTerms}, historyNonceTerms(url.pathname + url.search));
     }
   }
   return {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, boundOnly, legacyBasePayTo, bindingKeys: legs?.keys,
@@ -1928,6 +1927,10 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const deadline = Date.now() + 4400;
   const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
   const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL));
+  const consent = historyConsent(path, payload);
+  if (consent === false || (consent === true && !timedCheck)) {
+    return json({error: 'This wallet-history authorization requires its original URL and offer.'}, 409);
+  }
   if (isCheckRoute(url.pathname.slice('/x402/'.length)) && ['robinhood', 'eip155:4663'].includes(net)) {
     const recovery = await recoverCityCheck(db, path, payload, cityRpc).catch(() => ({checking: true}));
     if (recovery) return cityCheckResponse(recovery);
@@ -2064,11 +2067,11 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     return new Response(JSON.stringify({...result, payment}), after);
   }
   const verifiedHistory = local && timedCheck && req2.extra?.checkFailure === guardVerdictTerms;
-  const paidHistory = verifiedHistory && acceptsHistoryVerdict(path, payload);
+  const paidHistory = verifiedHistory && consent === true;
   let result;
   try {
     // A late history read must leave time for the fresh seller check.
-    result = verifiedHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
+    result = paidHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
   } catch (e) {
     if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
     const q = url.searchParams;
@@ -2076,10 +2079,14 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     result = {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
       error: e?.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.',
       note: 'History could not be checked. Verify the destination before sending.'};
+    if (route === 'send-check' && subject.from.toLowerCase() === subject.to.toLowerCase()) {
+      result.verdict = 'REVIEW';
+      result.why = 'This is the paying wallet itself.';
+    }
     // Existing offers promised no charge on a failed read.
     if (!paidHistory) {
       await claim.release();
-      return Response.json({...subject, check: route, error: result.error, complete: false, paid: false}, {headers: H402});
+      return Response.json({...result, paid: false}, {headers: H402});
     }
   }
   if (!paidHistory && incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
@@ -2087,7 +2094,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (changed) return changed;
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
-      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
+      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, verifiedHistory).catch(() => ({checking: true}));
     if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
     return cityCheckResponse(outcome);
   }
