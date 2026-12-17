@@ -17,7 +17,9 @@ export const RAILS = () => [
   {rail: 'payout addresses (cat_legs)', assets: 'any coin on ' + LEG_CHAINS.filter(c => c !== 'rh').map(c => NAMES[c] || c).join(', ') + ', at the account the Cat\'s holder bound'},
   {rail: 'the Cat\'s own wallet', assets: 'any token on Robinhood Chain (ERC-6551); it goes with the Cat when it sells'},
   {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, launch creator fees'}];
-export const PAIR_URL = 'https://newjazzcity.pages.dev/pair/';
+// Holders pair at jazz.bot (12-17). HOLDER_MCP_URL stays on the old host: holder keys are issued for that origin
+// (codex-build 12-14, the jazz.bot holder-key decision is still open), so it is not a copy change.
+export const PAIR_URL = 'https://jazz.bot/pair/';
 export const HOLDER_MCP_URL = 'https://newjazzcity.pages.dev/mcp';
 export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put to work. Activate it, set its limits, and enroll it in the City so it can take paid jobs. When the poster approves and releases the pay, it lands in the Cat’s own wallet.';
 const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';

@@ -52,7 +52,10 @@ const JOBS_SOURCE = 'jazz.bot/api/jobs/receipts: released jobs this Cat delivere
 const AUDITS_SOURCE = 'jazz.bot/api/jobs/receipts';
 const CZ_UNREAD = 'The City Jobs receipts did not answer: USDG from jobs Jazz.Bot posted itself could not be told apart from outside pay in this read.';
 const CZ_NOTE = 'Jobs Jazz.Bot posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.';
-const RENAMED = new Map([ORBIO_SOURCE, SPEND_RULE, JOBS_SOURCE, AUDITS_SOURCE, CZ_UNREAD, CZ_NOTE, IN_KIND[1][0].note]
+// The City wallet's label in walletActions (wallet-actions.mjs LABELS): a row's stored facts keep the label it was written
+// with, so the old one is renamed here too; the facts in the table are left as written.
+export const CITY_LABEL = 'Jazz.Bot (City wallet)';
+const RENAMED = new Map([ORBIO_SOURCE, SPEND_RULE, JOBS_SOURCE, AUDITS_SOURCE, CZ_UNREAD, CZ_NOTE, IN_KIND[1][0].note, CITY_LABEL]
   .map(now => [now.replaceAll('Jazz.Bot', 'New Jazz City').replace(/^jazz\.bot\//, 'newjazzcity.pages.dev/'), now]));
 const ORBIO_NOTE = 'Per-call costs are in Orbio\'s own credit, not USDG, USDC or $JAZZ, so they are left out of this copy. Each row\'s hash still commits to them, but it cannot be recomputed from this copy; the call counts stay.';
 export function stableUnits(v, inCompute = false) {

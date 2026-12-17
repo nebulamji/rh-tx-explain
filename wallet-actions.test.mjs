@@ -6,7 +6,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 import {decodeAction, walletActions, TOPICS, QHOOKS_ROUTER, DISCOVER_FROM, LOG_WINDOW, LAST_MIN, BATCH_CALLS, discoverWindows, OUTSIDE_BOARDS, FOUND_PER_READ} from './wallet-actions.mjs';
 import {splitOrTopics} from './worker.mjs';
-import {catRecord} from './cat-record.mjs';
+import {catRecord, stableUnits, CITY_LABEL} from './cat-record.mjs';
+import {LABELS} from './wallet-actions.mjs';
 
 const W = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', QH = '0xaf48a5ab32ef96ee7a72ed6ed4534be1bc928c73';
 const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc', ZERO = '0x' + '0'.repeat(40);
@@ -151,4 +152,20 @@ test('one deadline for the whole search: a slow head and slow logs together run 
   assert.equal(h.discovery, 'unavailable', 'a log read that never answers ends at the deadline');
   const fine = nodeLike({logs: [{address: QHOOKS_ROUTER, topics: [TOPICS.swap, pad(W)], tx: sell, block: HEAD - 2}], receipts: {[sell]: R.sell}, wait: slow});
   assert.equal((await walletActions({db: d1(new DatabaseSync(':memory:')), cat: 11, wallet: W, rpc: fine.rpc, budgetMs: 1000})).discovery, 'read');
+});
+
+test('the City wallet is labelled Jazz.Bot: fresh decodes, and stored or cached rows on output (12-17)', () => {
+  assert.equal(LABELS[CITY], 'Jazz.Bot (City wallet)'); assert.equal(LABELS[CITY], CITY_LABEL);
+  assert.equal(decodeAction(W, R.sell).referrals[0].referrerIs, 'Jazz.Bot (City wallet)');
+  // a row written before the rename: its stored facts say the old name; the record shows the new one, nothing else changes
+  const stored = {walletActions: {actions: [{tx: '0x' + 'a'.repeat(64), kind: 'qhooks-trade', note: 'Found on chain: a trade', verified: true,
+    referrals: [{referrer: CITY, referrerIs: 'New Jazz City (City wallet)', credit: {raw: '1', amount: '0.000000000000000001', symbol: '$JAZZ'}}],
+    payments: [{to: CITY, toIs: 'New Jazz City (City wallet)'}], approvals: [{spender: QH, spenderIs: 'qHooks (the payTo in qHooks\' published skill file)'}]}]},
+    other: 'paid New Jazz City (City wallet) twice'};
+  const shown = stableUnits(stored), a = shown.walletActions.actions[0];
+  assert.equal(a.referrals[0].referrerIs, 'Jazz.Bot (City wallet)'); assert.equal(a.payments[0].toIs, 'Jazz.Bot (City wallet)');
+  assert.equal(a.approvals[0].spenderIs, stored.walletActions.actions[0].approvals[0].spenderIs, 'other labels as written');
+  assert.equal(a.referrals[0].referrer, CITY); assert.equal(a.tx, stored.walletActions.actions[0].tx);
+  assert.equal(shown.other, 'paid New Jazz City (City wallet) twice', 'only an exact whole label is renamed');
+  assert.doesNotMatch(JSON.stringify(shown.walletActions), /New Jazz City/);
 });

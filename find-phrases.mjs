@@ -3,7 +3,7 @@
 // first, which prepares nothing right now). A phrase here puts its tools first, in order, and adds one plain note; the
 // ranker fills the rest. A tool a phrase names that this server does not list (cat_mode until it ships) is skipped.
 // Pure: no network, no state.
-import {FIRST_ANSWER_RULES} from './njc-brief.mjs';
+import {FIRST_ANSWER_RULES, PAIR_URL} from './njc-brief.mjs';
 
 // The house line (KB): access, never a payout. A Cat is paid for work; holding pays nothing.
 export const NO_YIELD = 'Auto mode is not staking: a Cat is paid only for work it does. Holding a Cat or $JAZZ is access, never a payout.';
@@ -106,13 +106,13 @@ export const PHRASES = [
   {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow|hold (?:[0-9][0-9,.]* )?usdg for|hold (?:a |the )?payment for)\b/i, tools: ['bull_deal', 'send_check'],
     note: 'Prepare the unsigned payment hold on the current connection. Ask for the payer wallet, recipient wallet, USDG amount or release terms if missing. Check the recipient first. The payer reviews and signs in their wallet.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
-    note: 'Sign in with your Cat at https://newjazzcity.pages.dev/pair/ (how: https://newjazzcity.pages.dev/pair/#how): your agent gets the Cat\'s city life, and the session ends when the Cat sells.'},
+    note: `Sign in with your Cat at ${PAIR_URL} (how: ${PAIR_URL}#how): your agent gets the Cat's city life, and the session ends when the Cat sells.`},
   {id: 'cat-graph', re: /\b(what (has|did) (my|the|this|a) cat (made|make|post(ed)?|do(ne)?)|(content |cat'?s? )graph|graph of (my|the|a) cat|lineage|who built on)\b/i,
     tools: ['cat_graph', 'cat_texel', 'cat_self'],
     note: 'cat_graph({cat}) reads what a Cat made, posted, delivered and traded, each edge with its Robinhood Chain tx or URL (read-only, refreshed hourly). cat_texel makes a new piece.'},
   // Places (P4-17): the map's own words.
   {id: 'map', re: /\b(map|explore|places?|where can (i|my cat) go|what'?s in the city|districts?)\b/i, tools: ['city_map'],
-    note: 'city_map lists every place in New Jazz City, what is done there and the tools that do it; every tool\'s answer carries its place.'},
+    note: 'city_map lists every place in Jazz.Bot, what is done there and the tools that do it; every tool\'s answer carries its place.'},
   {id: 'bank', re: /\bbank\b/i, unless: /\bbank of me\b/i, tools: ['cat_legs', 'cat_bind_leg', 'city_map'],
     note: 'Bank of Music: where a Cat is paid on every chain (cat_legs), binding a payout account (cat_bind_leg).'},
   // Quantum readiness of a token-bound wallet (wallet_pq_check, KB 12-04).

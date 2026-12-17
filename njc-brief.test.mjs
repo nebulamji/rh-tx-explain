@@ -47,3 +47,20 @@ test('public MCP copy describes launch fees and launch plans in plain words', as
   assert.ok(found.some(t => t.name === 'stake_kit_setup'));
   assert.doesNotMatch(JSON.stringify(found), /\bPons\b/);
 });
+
+test('holders pair at jazz.bot: the instructions, njc_self and find_tool name https://jazz.bot/pair/ and never the old name (12-17)', async () => {
+  const init = await mcp({method: 'initialize', params: {protocolVersion: '2025-06-18'}});
+  const text = init.result.instructions;
+  assert.ok(text.includes('Pair at https://jazz.bot/pair/ with the wallet that holds your Cat.'));
+  assert.doesNotMatch(text, /newjazzcity\.pages\.dev|New Jazz City|\bNJC\b/);
+  const slim = (await mcp({method: 'tools/list'})).result.tools;
+  const self = slim.find(t => t.name === 'njc_self');
+  assert.ok(self.description.includes('Pair at https://jazz.bot/pair/'));
+  assert.doesNotMatch(self.description, /newjazzcity\.pages\.dev\/pair|New Jazz City|\bNJC\b/);
+  for (const q of ['how do I sign in with my cat', 'what places are in the city map']) {
+    const notes = JSON.stringify((await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent);
+    assert.doesNotMatch(notes, /newjazzcity\.pages\.dev\/pair|New Jazz City/, q);
+  }
+  const signIn = JSON.stringify((await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: 'how do I sign in with my cat'}}})).result.structuredContent);
+  assert.ok(signIn.includes('https://jazz.bot/pair/ (how: https://jazz.bot/pair/#how)'));
+});
