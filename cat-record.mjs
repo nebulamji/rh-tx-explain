@@ -19,6 +19,7 @@
 // A token counts in USDG only at what a pool could pay; a negotiated mark is shown, never added to a total.
 import {rheilonSection} from './rheilon.mjs';
 import {lastPlaceOf, dailyOf, dailyGaps} from './cat-activity.mjs';
+import {SPEND_RULE} from './orbio-budget.mjs';
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const IN_KIND = {
@@ -27,7 +28,7 @@ export const IN_KIND = {
       to: CITY, toIs: 'the City wallet, this house-held Cat\'s payee on Base', tx: '0x798293fc0a09af673ca6ba4a431a97628e7c79af090ec32cf5b8c35a38076b8f',
       via: {from: '0x3d650013f46dd2d96b5afefe4acab7a7f2727561', through: '0x725c7b9e3f5d1839a864fc6c65d22a6e90550f7e', tx: '0xce6b95c2e1918ec4985b528b2e0c8db78d27d51d1dc1950162750304c57024bd'}, date: '2026-11-23',
       mark: {usdg: 15.2, by: 'agreed with Flow for half of Batch 2 (30.40 USDG)'}, usd: null,
-      note: 'Not counted in USDG: RCPT\'s only pool held about 5.54 USDC on 2026-11-24. New Jazz City\'s City wallet holds about 8.2% of RCPT\'s supply.'},
+      note: 'Not counted in USDG: RCPT\'s only pool held about 5.54 USDC on 2026-11-24. Jazz.Bot\'s City wallet holds about 8.2% of RCPT\'s supply.'},
     {label: 'Door Task No. 001, first exact solve (FlowExecutor)', token: 'RCPT', tokenAddress: RCPT, chainId: 8453, amount: '10000',
       to: '0x1479be07e26976fd712db34f7bc1b8ac523f806e', toIs: 'this Cat\'s address on Base, where no account is deployed: may not be spendable', tx: null, date: 'by 2026-11-24',
       mark: null, usd: null, note: 'House-recorded; transfer proof pending. Balance read on Base: 10,000 RCPT at this address.'}]};
@@ -44,9 +45,18 @@ const UNIT_TEXT = [[/\bcounts as USD only at\b/g, 'counts in USDG only at'], [/\
   [/ at \$0\.25 a day in \$JAZZ sent to/g, ', paid in $JAZZ, sent to']];
 // Orbio's per-call figures (Codex review 24eb56b, P2) are in its own credit, priced by Orbio: left out under compute only.
 const ORBIO_AMOUNT = new Set(['maxCost', 'cost', 'charged']);
+// The public name (Jazz.Bot, 12-15): our own labels in a Cat's record. A record cached or kept as last good before the rename
+// shows each one renamed on output, only on an exact match of the whole old text; receipt rows, hashes and signed text never change.
+const ORBIO_SOURCE = 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through Jazz.Bot\'s Orbio app';
+const JOBS_SOURCE = 'jazz.bot/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)';
+const AUDITS_SOURCE = 'jazz.bot/api/jobs/receipts';
+const CZ_UNREAD = 'The City Jobs receipts did not answer: USDG from jobs Jazz.Bot posted itself could not be told apart from outside pay in this read.';
+const CZ_NOTE = 'Jobs Jazz.Bot posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.';
+const RENAMED = new Map([ORBIO_SOURCE, SPEND_RULE, JOBS_SOURCE, AUDITS_SOURCE, CZ_UNREAD, CZ_NOTE, IN_KIND[1][0].note]
+  .map(now => [now.replaceAll('Jazz.Bot', 'New Jazz City').replace(/^jazz\.bot\//, 'newjazzcity.pages.dev/'), now]));
 const ORBIO_NOTE = 'Per-call costs are in Orbio\'s own credit, not USDG, USDC or $JAZZ, so they are left out of this copy. Each row\'s hash still commits to them, but it cannot be recomputed from this copy; the call counts stay.';
 export function stableUnits(v, inCompute = false) {
-  if (typeof v === 'string') return UNIT_TEXT.reduce((t, [re, to]) => t.replace(re, to), v);
+  if (typeof v === 'string') { const t = UNIT_TEXT.reduce((t, [re, to]) => t.replace(re, to), v); return RENAMED.get(t) ?? t; }
   if (Array.isArray(v)) return v.map(x => stableUnits(x, inCompute));
   if (!v || typeof v !== 'object') return v;
   const out = Object.fromEntries(Object.entries(v).filter(([k]) => !USD_KEY.test(k) && !(inCompute && ORBIO_AMOUNT.has(k)))
@@ -110,20 +120,20 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
       leftOut: {jobRows, burnRows, why: 'City Job release rows and $JAZZ burn rows in the Book are not this Cat being paid: jobs are in cityJobs, from the receipts, with their own asset and payee.'}},
     anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
-      differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: 'The City Jobs receipts did not answer: USDG from jobs New Jazz City posted itself could not be told apart from outside pay in this read.'} : {})} : {error: income?.error || 'not read'},
+      differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: CZ_UNREAD} : {})} : {error: income?.error || 'not read'},
     inKind: inKind.map(x => ({...x})),
     // tg-4d deep review §9.5: reads paid in a coin the payer named (any-coin) are listed apart, never as partner-token income.
     tokenPaid: (() => { const any = tokenPaid.filter(t => String(t?.token || '').startsWith('ANY:')), pinned = tokenPaid.filter(t => !String(t?.token || '').startsWith('ANY:'));
       return {source: 'reads paid in $FLOW or $RCPT that name this Cat', rows: pinned.length, payments: pinned.slice(0, 50),
         anyCoin: {rows: any.length, payments: any.slice(0, 50), note: 'reads paid in a coin the payer named; priced from its pool at payment, value not verified, not counted as income'}}; })(),
-    cityJobs: cityJobs ? {source: 'newjazzcity.pages.dev/api/jobs/receipts: released jobs this Cat delivered for outside posters (USDG in Bull escrow, $JAZZ in QHooks escrow)', released: outsideJobs.length,
+    cityJobs: cityJobs ? {source: JOBS_SOURCE, released: outsideJobs.length,
       byAsset: byAsset(outsideJobs), receipts: outsideJobs.slice(0, 50).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null, at: r.at || null, place: 'city-jobs'})),
       ...(czJobs.length ? {customerZero: {released: czJobs.length, byAsset: byAsset(czJobs), receipts: czJobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset || 'USDG', releaseTx: r.releaseTx || null})),
-        note: 'Jobs New Jazz City posted itself (its pool, house wallets or Cats): the City testing its own Cat. Never counted above, in settled, or as income.'}} : {})} : {error: 'not read'},
-    ...(jobAudits.length ? {cityJobAudits: {source: 'newjazzcity.pages.dev/api/jobs/receipts',
+        note: CZ_NOTE}} : {})} : {error: 'not read'},
+    ...(jobAudits.length ? {cityJobAudits: {source: AUDITS_SOURCE,
       note: 'The signed receipt has the exact acceptance line, audit reasons and signature.',
       audits: jobAudits.slice(0, 50).map(a => ({job: a.job, resultHash: a.resultHash,
-        receipt: 'https://newjazzcity.pages.dev/api/jobs/' + encodeURIComponent(a.job) + '/audit',
+        receipt: 'https://jazz.bot/api/jobs/' + encodeURIComponent(a.job) + '/audit',
         winner: a.winner ? {auditor: a.winner.auditor, wallet: a.winner.wallet, verdict: a.winner.verdict,
           reasonsHash: a.winner.reasonsHash, payoutTx: a.winner.payoutTx} : null}))}} : {}),
     reputation: agent ? {agent: agent.erc8004Agent ?? null,
@@ -139,7 +149,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     ...(works === undefined ? {} : {works: works ? {source: 'njc_texel_works: pieces this Cat made on Texel (texel.run), each paid by its holder\'s own wallet in USDG on Robinhood Chain', ...works} : {error: 'not read'}}),
     ...(mintJobs === undefined ? {} : {mintJobs: mintJobs ? {source: 'njc_mint_pay: mint jobs this Cat was hired for (Hire a Cat to mint), each settled payment into this Cat\'s own Robinhood Chain wallet', ...mintJobs} : {error: 'not read'}}),
     ...(dues === undefined ? {} : {dues: dues ? {source: 'cat_calls_on: the City round\'s dues, Cat Calls ON days, paid in $JAZZ, sent to JazzFeeFlow and burned. A Cat takes new work in the round only while its days are paid', ...dues} : {error: 'not read'}}),
-    compute: compute ? {source: 'njc_orbio_spend: every Orbio model and tool call this Cat made on its holder\'s Orbio balance, through New Jazz City\'s Orbio app', ...compute} : {error: 'not read'},
+    compute: compute ? {source: ORBIO_SOURCE, ...compute} : {error: 'not read'},
     flow: {order: 'paid -> settled -> spent',
       paid: {usdg: sum(paid), source: 'paidWork (the Book)'},
       settled: cityJobs ? {released: outsideJobs.length, byAsset: byAsset(outsideJobs), source: 'cityJobs (released from escrow, outside posters only)'} : null,
