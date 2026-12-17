@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {historyNonceTerms, historyConsent, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1834,7 +1834,7 @@ async function catPaymentLegs(cat, env, selected) {
 }
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
-const guardVerdictTerms = 'Sign extra.authorizationNonce as the USDG authorization nonce to buy a wallet-history verdict including UNKNOWN if history is unavailable. With a client-generated nonce, an unavailable read is free.';
+const guardVerdictTerms = 'Sign extra.authorizationNonce as the USDG authorization nonce to buy a wallet-history verdict including UNKNOWN if history is unavailable or a verdict with a truncated evidence list if the full result exceeds the storage limit. With a client-generated nonce, an unavailable read is free.';
 
 function historyRoute(route, q) {
   return route === 'poison-check' || (route === 'send-check' && !deploymentCheck(q));
@@ -1872,7 +1872,7 @@ async function paidTerms(url, reqOf, env = null, selected = null) {
   if (cityCheck(route, requirement)) {
     req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
     if (historyRoute(route, url.searchParams)) {
-      Object.assign(req2.extra, {checkFailure: guardVerdictTerms}, historyNonceTerms(url.pathname + url.search));
+      Object.assign(req2.extra, {checkFailure: guardVerdictTerms}, historyNonceTerms(url.origin + url.pathname + url.search));
     }
   }
   return {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, boundOnly, legacyBasePayTo, bindingKeys: legs?.keys,
@@ -1927,8 +1927,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const deadline = Date.now() + 4400;
   const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
   const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL));
-  const consent = historyConsent(path, payload);
-  if (consent === false || (consent === true && !timedCheck)) {
+  const consent = historyConsent(url.origin + path, payload);
+  if (consent === false || (consent === true && (!timedCheck || !historyRoute(route, url.searchParams)))) {
     return json({error: 'This wallet-history authorization requires its original URL and offer.'}, 409);
   }
   if (isCheckRoute(url.pathname.slice('/x402/'.length)) && ['robinhood', 'eip155:4663'].includes(net)) {
@@ -2068,10 +2068,12 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   }
   const verifiedHistory = local && timedCheck && req2.extra?.checkFailure === guardVerdictTerms;
   const paidHistory = verifiedHistory && consent === true;
+  const historyBudget = Math.max(0, deadline - Date.now() - 1500);
+  const billUnavailable = paidHistory && historyBudget >= 1000;
   let result;
   try {
     // A late history read must leave time for the fresh seller check.
-    result = paidHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
+    result = billUnavailable ? await readDeadline(historyBudget, work) : await checkRead(work);
   } catch (e) {
     if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
     const q = url.searchParams;
@@ -2084,7 +2086,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
       result.why = 'This is the paying wallet itself.';
     }
     // Existing offers promised no charge on a failed read.
-    if (!paidHistory) {
+    if (!billUnavailable) {
       await claim.release();
       return Response.json({...result, paid: false}, {headers: H402});
     }
@@ -2094,8 +2096,13 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (changed) return changed;
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
-      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, verifiedHistory).catch(() => ({checking: true}));
+      payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
     if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
+    if (outcome.tooLarge && verifiedHistory) {
+      return Response.json({check: route, error: 'The full evidence exceeds the delivery limit.', complete: false, paid: false,
+        verdict: result.verdict, flags: result.flags, why: result.why, window: result.window, payeeWindow: result.payeeWindow},
+        {headers: H402});
+    }
     return cityCheckResponse(outcome);
   }
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
@@ -2205,6 +2212,7 @@ async function x402Charge(req, url, {micro, payTo, solPayTo, description, erc800
   const net = payload.accepted?.network ?? payload.network ?? '', onBase = net === 'base' || net === 'eip155:8453', onSol = net === 'solana' || net === SOL_V2;
   const chosen = onSol ? solReq : onBase ? baseReq : base;
   if (!chosen) return offer(`Pay on ${reqs.map(r => r.network).join(' or ')}.`);
+  if (hasHistoryNonce(payload)) return json({error: 'A wallet-history authorization cannot pay for this resource.'}, 409);
   const shape = payloadShapeError(payload); if (shape) return offer(shape); // HEY retest note: before verify
   if (exactPayer) {
     const auth = payload.payload.authorization;
@@ -5193,6 +5201,8 @@ async function routeRequest(req, env, ctx) {
       if (free?.incomplete) { const j = {error: incompleteText(free.incomplete), missing: missingParts(free.incomplete), freeReadReturned: true, note: 'Not counted: call again.'};
         return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, isError: true}); }
       if (free?.pending) return ok({content: [{type: 'text', text: 'PENDING: still checking whether this wallet reads free (JazzCat or $JAZZ holder) and reading its history. Ask again in about 30 seconds. Nothing was charged.'}], isError: true, structuredContent: {pending: true, retryAfter: 30}});
+      // Preserve exact-query recovery for proofs created before history offers.
+      if (historyRoute(pt.route, q) && (!payment || hasHistoryNonce(paymentPayload(payment)))) q.sort();
       const resource = new URL(`${url.origin}/x402/${pt.route}?${q}`);
       let terms;
       try { terms = await paidTerms(resource, run[1], env, boundRail(paymentNetwork(paymentPayload(payment)))); } catch { terms = null; }

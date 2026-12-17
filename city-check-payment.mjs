@@ -24,6 +24,7 @@ export function historyNonceTerms(path) {
   const nonceSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(24)));
   return {nonceSalt, authorizationNonce: historyNonce(path, nonceSalt)};
 }
+export const hasHistoryNonce = payload => lower(payload?.payload?.authorization?.nonce).startsWith(historyTag);
 export function historyConsent(path, payload) {
   const nonce = lower(payload?.payload?.authorization?.nonce);
   if (!nonce.startsWith(historyTag)) return null; // ordinary client-generated nonce
