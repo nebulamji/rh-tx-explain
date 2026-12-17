@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {boundedHistoryResult, historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -810,7 +810,7 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/transfer-read', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/tba-read', version: '1'},
-    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', version: '1'},
+    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address=0x000000000000000000000000000000000000dEaD', resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/income-read', version: '1'},
     {name: 'llms', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/halt-check', version: '1'},
@@ -2073,7 +2073,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   let result;
   try {
     // A late history read must leave time for the fresh seller check.
-    result = billUnavailable ? await readDeadline(historyBudget, work) : await checkRead(work);
+    if (paidHistory && historyBudget === 0) throw new DOMException('Read timed out', 'TimeoutError');
+    result = paidHistory ? await readDeadline(historyBudget, work) : await checkRead(work);
   } catch (e) {
     if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
     const q = url.searchParams;
@@ -2099,8 +2100,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
       payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
     if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
     if (outcome.tooLarge && verifiedHistory) {
-      return Response.json({check: route, error: 'The full evidence exceeds the delivery limit.', complete: false, paid: false,
-        verdict: result.verdict, flags: result.flags, why: result.why, window: result.window, payeeWindow: result.payeeWindow},
+      return Response.json({...boundedHistoryResult(result), check: route, error: 'The full evidence exceeds the delivery limit.', complete: false, paid: false},
         {headers: H402});
     }
     return cityCheckResponse(outcome);
@@ -5222,7 +5222,7 @@ async function routeRequest(req, env, ctx) {
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams, ctx), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
         // A wallet that reads free (guard perk) gets its answer with no settlement: only a settled payment carries x402/payment-response.
-        if (r.status === 200 && j.paid === false && j.error) return ok({isError: true, structuredContent: j, content: [{type: 'text', text: j.error}]});
+        if (r.status === 200 && j.paid === false && j.error) return ok({isError: true, structuredContent: j, content: [{type: 'text', text: JSON.stringify(j)}]});
         if (r.status === 200) { const st = settlementOf(j.payment); return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, ...(st ? {_meta: {'x402/payment-response': st}} : {})}); }
         // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason, built from
         // the terms paid() itself checked (its PAYMENT-REQUIRED header), never from the earlier lookup above (Codex 11-28).

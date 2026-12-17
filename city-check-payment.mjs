@@ -17,9 +17,12 @@ export const isCheckRoute = route => routes.has(route);
 // drops the x402 extras. The random salt stays in the offer, off chain; the
 // public nonce reveals neither the checked wallet nor repeated checks of it.
 const historyTag = '0x8a747e3db74fcc1b';
-const historyNonce = (path, salt) => historyTag + bytesToHex(sha256(utf8ToBytes(
-  JSON.stringify(['wallet-history/paid-unknown/v1', path, salt])
-))).slice(0, 48);
+function historyNonce(resource, salt) {
+  const url = new URL(resource);
+  url.searchParams.sort(); // MCP argument objects have no ordering. Duplicate values retain their order.
+  const commitment = JSON.stringify(['wallet-history/paid-unknown/v1', url.href, salt]);
+  return historyTag + bytesToHex(sha256(utf8ToBytes(commitment))).slice(0, 48);
+}
 export function historyNonceTerms(path) {
   const nonceSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(24)));
   return {nonceSalt, authorizationNonce: historyNonce(path, nonceSalt)};
@@ -112,6 +115,15 @@ export async function recoverCityCheck(db, path, payload, rpc) {
   return {checking: true};
 }
 
+export function boundedHistoryResult(result) {
+  // Keep the check's conclusion and warnings. History lists can grow without bound.
+  const {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = result;
+  return {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory,
+    blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
+    poisoned: poisoned?.slice(0, 25).map(({token, tx, from, to, why}) => ({token, tx, from, to, why: why?.map(reason => reason.slice(0, 200))})),
+    truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};
+}
+
 export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance, paidHistory = false) {
   const {authorization, signature} = payload.payload;
   const respondOnVerify = payload.x402Version === 2;
@@ -120,12 +132,7 @@ export async function settleCityCheck(db, path, payload, rpc, purchase, verified
   // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
   if (utf8ToBytes(preparedAnswer).length > 1_900_000) {
     if (!paidHistory || !respondOnVerify) return {tooLarge: true};
-    // Keep the check's conclusion and warnings. History lists can grow without bound.
-    const {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = purchase.result;
-    saved.result = {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory,
-      blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
-      poisoned: poisoned?.slice(0, 25).map(({token, tx, from, to, why}) => ({token, tx, from, to, why: why?.map(reason => reason.slice(0, 200))})),
-      truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};
+    saved.result = boundedHistoryResult(purchase.result);
     preparedAnswer = JSON.stringify(saved);
   }
   const entry = {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer};
