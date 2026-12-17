@@ -25,7 +25,7 @@ const PAYEE_MAX = 5000, PAYEE_BUDGET = 15000, WIDE_STEP = 9000000n;
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
 const amount = d => BigInt(d && d !== '0x' ? d : '0x0');
-const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
+export const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
 // The City's relay (RPC_KEYED) answers 429 with a retry-after when its share of the official node is spent for now
 // ("rate limited (bulk read; retry shortly)", JSON-RPC -32005). That is a busy signal, not an outage. Before (fix lane
 // 12-09) batch() read it as a bad answer and rested the relay 30 s in this isolate, for every reader in it: each later try
@@ -225,14 +225,19 @@ async function keep(k, v, cache) {
   }
   return v;
 }
+export function blockedSendVerdict(from, to) {
+  const onList = listed(to.toLowerCase());
+  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  return null;
+}
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
   if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
+  const blocked = blockedSendVerdict(from, to);
+  if (blocked) return blocked;
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
   const m = fresh(k); if (m) return {...m.value, cached: true};
   const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
-  const onList = listed(to.toLowerCase());
-  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
   let mine = null;   // no owner: nothing to join, a read of its own
   if (owner) { mine = sendInflight.get(owner); if (!mine) sendInflight.set(owner, mine = new Map()); }
   let p = mine?.get(k);

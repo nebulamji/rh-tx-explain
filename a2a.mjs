@@ -19,8 +19,9 @@ export async function a2aAnswer(body, deps) {
   const {baseVerdict, tools, origin, uuid = () => crypto.randomUUID()} = deps;
   if (!body || body.jsonrpc !== '2.0' || !A2A_METHODS.has(body.method)) return {jsonrpc: '2.0', id: body?.id ?? null, error: {code: -32601, message: 'JazzCat #1 answers A2A message/send (and tasks/send).'}};
   const text = textOf(body.params), token = (text.match(ADDRESS) || [])[0]?.toLowerCase() || null;
-  const menu = tools.map(t => ({read: t.title, priceUsd: t.price, x402: `${origin}/x402/${t.route}`}));
-  const pay = 'Pay per read over x402: USDG on Robinhood Chain, USDC on Base or USDC on Solana. Call the x402 URL, take the 402 offer, pay, call again with the payment header. A failed read is never charged.';
+  const historyQuery = {'poison-check': '?address={address}', 'send-check': '?from={from}&to={to}'};
+  const menu = tools.map(t => ({read: t.title, priceUsd: t.price, x402: `${origin}/x402/${t.route}${historyQuery[t.route] || ''}`}));
+  const pay = 'Pay per read over x402: USDG on Robinhood Chain, USDC on Base or USDC on Solana. Fill any wallet address placeholders, call the x402 URL, take the 402 offer, pay, call again with the payment header. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer.';
   const who = 'JazzCat #1, New Jazz City (ERC-8004 agent #26026 on Robinhood Chain).';
   if (token) {
     let v = null, err = null;

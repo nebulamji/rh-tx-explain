@@ -13,6 +13,28 @@ const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
 
 export const isCheckRoute = route => routes.has(route);
 
+// A common policy tag identifies these signed authorizations even if a relay
+// drops the x402 extras. The random salt stays in the offer, off chain; the
+// public nonce reveals neither the checked wallet nor repeated checks of it.
+const historyTag = '0x8a747e3db74fcc1b';
+function historyNonce(resource, salt) {
+  const url = new URL(resource);
+  url.searchParams.sort(); // MCP argument objects have no ordering. Duplicate values retain their order.
+  const commitment = JSON.stringify(['wallet-history/paid-unknown/v1', url.href, salt]);
+  return historyTag + bytesToHex(sha256(utf8ToBytes(commitment))).slice(0, 48);
+}
+export function historyNonceTerms(path) {
+  const nonceSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(24)));
+  return {nonceSalt, authorizationNonce: historyNonce(path, nonceSalt)};
+}
+export const hasHistoryNonce = payload => lower(payload?.payload?.authorization?.nonce).startsWith(historyTag);
+export function historyConsent(path, payload) {
+  const nonce = lower(payload?.payload?.authorization?.nonce);
+  if (!nonce.startsWith(historyTag)) return null; // ordinary client-generated nonce
+  const {authorizationNonce, nonceSalt} = payload?.accepted?.extra || {};
+  return /^[0-9a-f]{48}$/.test(nonceSalt || '') && nonce === lower(authorizationNonce) && nonce === historyNonce(path, nonceSalt);
+}
+
 export function cityCheck(route, terms) {
   return routes.has(route) && CITY_PAYEES.has(lower(terms?.payTo)) &&
     lower(terms.asset) === lower(USDG_DOMAIN.verifyingContract);
@@ -50,6 +72,13 @@ export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date
 }
 
 // Bind recovery to the signed fields and the original URL including its entire query.
+function historyRecoveryPath(path, payload) {
+  if (payload.x402Version !== 2 || !/^\/x402\/(poison-check|send-check)\?/.test(path)) return path;
+  const url = new URL(path, 'https://local.invalid');
+  url.searchParams.sort();
+  return url.pathname + url.search;
+}
+
 function proofKey(path, payload) {
   const {authorization: a, signature} = payload.payload, rail = payload.accepted || payload;
   const fields = [path, payload.x402Version, rail.scheme, rail.network, lower(rail.asset), lower(rail.payTo), rail.amount,
@@ -72,7 +101,7 @@ export async function recoverCityCheck(db, path, payload, rpc) {
   }
   if (!row) return null;
   const saved = JSON.parse(row.check_answer);
-  if (saved.key !== proofKey(path, payload)) return {conflict: true};
+  if (saved.key !== proofKey(historyRecoveryPath(path, payload), payload) && saved.key !== proofKey(path, payload)) return {conflict: true};
   if (row.status === 'settled' && word(row.tx)) {
     const marked = await db.prepare('UPDATE x402_claims SET tx=? WHERE id=? AND token=? AND (tx IS NULL OR tx=?)')
       .bind(row.tx, saved.claimId, saved.claimToken, row.tx).run();
@@ -93,12 +122,26 @@ export async function recoverCityCheck(db, path, payload, rpc) {
   return {checking: true};
 }
 
-export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance) {
+export function boundedHistoryResult(result) {
+  // Keep the check's conclusion and warnings. History lists can grow without bound.
+  const {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = result;
+  return {chainId, address, from, to, verdict, why, window, payeeWindow, flags, poisonedHistory,
+    blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
+    poisoned: poisoned?.slice(0, 25).map(({token, tx, from, to, why}) => ({token, tx, from, to, why: why?.map(reason => reason.slice(0, 200))})),
+    truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};
+}
+
+export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance, paidHistory = false) {
   const {authorization, signature} = payload.payload;
   const respondOnVerify = payload.x402Version === 2;
-  const preparedAnswer = JSON.stringify({key: proofKey(path, payload), respondOnVerify, ...purchase});
+  const saved = {key: proofKey(historyRecoveryPath(path, payload), payload), respondOnVerify, ...purchase};
+  let preparedAnswer = JSON.stringify(saved);
   // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
-  if (utf8ToBytes(preparedAnswer).length > 1_900_000) return {tooLarge: true};
+  if (utf8ToBytes(preparedAnswer).length > 1_900_000) {
+    if (!paidHistory || !respondOnVerify) return {tooLarge: true};
+    saved.result = boundedHistoryResult(purchase.result);
+    preparedAnswer = JSON.stringify(saved);
+  }
   const entry = {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer};
   if (respondOnVerify) {
     if (typeof verifiedBalance !== 'string' || !/^[0-9]+$/.test(verifiedBalance)) return {checking: true};
