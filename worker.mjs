@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {historyOfferNonce, acceptsHistoryVerdict, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -810,7 +810,7 @@ const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/ledger', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/transfer-read', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/tba-read', version: '1'},
-    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check', version: '1'},
+    {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/poison-check?address={address}', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/income-read', version: '1'},
     {name: 'llms', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/llms.txt', version: '1'},
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/halt-check', version: '1'},
@@ -1834,7 +1834,7 @@ async function catPaymentLegs(cat, env, selected) {
 }
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
-const guardVerdictTerms = 'A verified City v2 USDG payment buys one wallet-history verdict, including UNKNOWN when history is unavailable.';
+const guardVerdictTerms = 'Sign extra.authorizationNonce as the USDG authorization nonce to buy a wallet-history verdict including UNKNOWN if history is unavailable. With a client-generated nonce, an unavailable read is free.';
 
 function historyRoute(route, q) {
   return route === 'poison-check' || (route === 'send-check' && !deploymentCheck(q));
@@ -1871,7 +1871,10 @@ async function paidTerms(url, reqOf, env = null, selected = null) {
   const req2 = v2Of(requirement), route = url.pathname.slice('/x402/'.length);
   if (cityCheck(route, requirement)) {
     req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
-    if (historyRoute(route, url.searchParams)) req2.extra.checkFailure = guardVerdictTerms;
+    if (historyRoute(route, url.searchParams)) {
+      req2.extra.checkFailure = guardVerdictTerms;
+      req2.extra.authorizationNonce = historyOfferNonce(url.pathname + url.search);
+    }
   }
   return {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, boundOnly, legacyBasePayTo, bindingKeys: legs?.keys,
     accepts: [requirement, {...requirement, network: 'eip155:' + CHAIN_ID}, ...(baseReq ? [baseReq] : []), ...(solReq ? [solReq] : [])]};
@@ -2061,7 +2064,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     return new Response(JSON.stringify({...result, payment}), after);
   }
   const verifiedHistory = local && timedCheck && req2.extra?.checkFailure === guardVerdictTerms;
-  const paidHistory = verifiedHistory && payload.accepted.extra?.checkFailure === guardVerdictTerms;
+  const paidHistory = verifiedHistory && acceptsHistoryVerdict(path, payload);
   let result;
   try {
     // A late history read must leave time for the fresh seller check.
@@ -2076,7 +2079,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     // Existing offers promised no charge on a failed read.
     if (!paidHistory) {
       await claim.release();
-      return Response.json({...result, paid: false}, {headers: H402});
+      return Response.json({...subject, check: route, error: result.error, complete: false, paid: false}, {headers: H402});
     }
   }
   if (!paidHistory && incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
@@ -3220,7 +3223,7 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
     so && {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), ...so, feePayer: SOL_FEEPAYER}].filter(Boolean);
   const cert = certPayee(cityWallet), certPrice = CERT_PRICE_MICRO / 1e6;
   return {x402Version: 2, provider: 'Jazz.Bot (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
-    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
     receivers: owner === 'house' ? 'house: Cat #1 is held by Jazz.Bot' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
     // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
     // pool=&wallet=); optional inputs are listed, to append only with a value.
@@ -3469,7 +3472,7 @@ function entryPage(r) {
 }
 function llmsTxt(origin) {
   return [brief(), ``, referenceBrief(origin), ``, `---`, ``, `# Jazz.Bot · JazzCat reads`, ``,
-    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable.`, ``,
+    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer.`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...PAID_TOOLS.map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `## Market entry (free, any agent or wallet)`, ``, `- market_entry({id | address, payTo?, holder?, lane?}) or GET ${origin}/entry?id=…: an agent's title with the snapshot's age and refreshing flag, payee safety (blocklist; with payTo, exact match or look-alike), open paid work with what each source verified, $JAZZ holder perks only with a verified holder key (x-jazz-holder), and one prepared, unsigned next step. Reads only.`, ``,
@@ -3590,7 +3593,7 @@ function openapi(origin) {
   paths['/cat/{N}/legs/register-tx'] = {get: {operationId: 'cat_register_tx', summary: "Unsigned ERC-8004 registration of the Cat on base, bnb, eth or arb", security: [], parameters: [catParam, ...['chain', 'account'].map(name => ({name, in: 'query', required: true, schema: {type: 'string'}}))], responses: {200: {description: 'njc-unsigned-tx/v1'}}}};
   return {openapi: '3.1.0', info: {title: 'Jazz.Bot · JazzCat reads', version: '1.0.0',
     description: 'Chain reads for agents, verdict first, sold by JazzCat #1 (ERC-8004 agent #26026 on Robinhood Chain), independent: read from the chain, nothing taken from the project.',
-    'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. City v2 USDG wallet-history checks charge for an UNKNOWN verdict when history is unavailable. The free menu is at /llms.txt.'},
+    'x-guidance': 'Each read is a GET under /x402/ with query parameters. Call it once to get the 402 with the price, pay over x402 (USDG on Robinhood Chain eip155:4663, USDC on Base eip155:8453 or USDC on Solana), then call again with the payment header. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer. The free menu is at /llms.txt.'},
     servers: [{url: origin}], paths};
 }
 const json = (o, s = 200) => new Response(JSON.stringify(o), {status: s, headers: {'content-type': 'application/json', 'access-control-allow-origin': '*'}});
@@ -5202,6 +5205,7 @@ async function routeRequest(req, env, ctx) {
         const r = await paid(new Request(pay.url, {headers: {'x-payment': hdr}}), u, () => run[0](u.searchParams, ctx), run[1]);
         const j = await r.json().catch(() => ({error: 'bad answer'}));
         // A wallet that reads free (guard perk) gets its answer with no settlement: only a settled payment carries x402/payment-response.
+        if (r.status === 200 && j.paid === false && j.error) return ok({isError: true, structuredContent: j, content: [{type: 'text', text: j.error}]});
         if (r.status === 200) { const st = settlementOf(j.payment); return ok({content: [{type: 'text', text: JSON.stringify(j)}], structuredContent: j, ...(st ? {_meta: {'x402/payment-response': st}} : {})}); }
         // Payment invalid or not settled (402/409): the spec answer is a fresh PaymentRequired carrying the reason, built from
         // the terms paid() itself checked (its PAYMENT-REQUIRED header), never from the earlier lookup above (Codex 11-28).

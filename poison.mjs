@@ -230,6 +230,8 @@ export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
   const onList = listed(to.toLowerCase());
   if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  if (from.toLowerCase() === to.toLowerCase()) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(),
+    verdict: 'REVIEW', why: 'This is the paying wallet itself.', looksLike: [], note: 'The history read was skipped.'};
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
   const m = fresh(k); if (m) return {...m.value, cached: true};
   const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }

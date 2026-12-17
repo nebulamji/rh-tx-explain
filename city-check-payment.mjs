@@ -13,6 +13,17 @@ const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
 
 export const isCheckRoute = route => routes.has(route);
 
+// EIP-3009 signs the nonce, not the x402 envelope. Bind the timeout policy and
+// exact resource to the high 128 bits; the buyer gets 128 fresh random bits.
+const historyPrefix = path => '0x' + bytesToHex(sha256(utf8ToBytes('wallet-history/paid-unknown/v1\n' + path))).slice(0, 32);
+export function historyOfferNonce(path) {
+  return historyPrefix(path) + bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+}
+export function acceptsHistoryVerdict(path, payload) {
+  const nonce = lower(payload.payload.authorization.nonce);
+  return nonce === lower(payload.accepted?.extra?.authorizationNonce) && nonce.startsWith(historyPrefix(path));
+}
+
 export function cityCheck(route, terms) {
   return routes.has(route) && CITY_PAYEES.has(lower(terms?.payTo)) &&
     lower(terms.asset) === lower(USDG_DOMAIN.verifyingContract);
@@ -105,7 +116,7 @@ export async function settleCityCheck(db, path, payload, rpc, purchase, verified
     const {chainId, address, from, to, verdict, why, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = purchase.result;
     saved.result = {chainId, address, from, to, verdict, why, flags, poisonedHistory,
       blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
-      poisoned: poisoned?.slice(0, 25).map(({token, tx, why}) => ({token, tx, why: why?.map(reason => reason.slice(0, 200))})),
+      poisoned: poisoned?.slice(0, 25).map(({token, tx, from, to, why}) => ({token, tx, from, to, why: why?.map(reason => reason.slice(0, 200))})),
       truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};
     preparedAnswer = JSON.stringify(saved);
   }
