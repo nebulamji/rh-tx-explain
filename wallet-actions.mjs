@@ -67,7 +67,7 @@ export const TOPICS = {
 export const TOKENS = {'0x0000000000000000000000000000000000000000': {symbol: 'ETH', decimals: 18}, '0x5fc5360d0400a0fd4f2af552add042d716f1d168': {symbol: 'USDG', decimals: 6},
   '0x1f243c6638a6becd787f326b240227687a3835bc': {symbol: '$JAZZ', decimals: 18}, '0x6354a37799e96ed6ccaecffbe1c100fa7f30cec8': {symbol: 'ZENI', decimals: 18}};
 export const LABELS = {[QHOOKS_ROUTER]: 'qHooks fee router', '0xaf48a5ab32ef96ee7a72ed6ed4534be1bc928c73': 'qHooks (the payTo in qHooks\' published skill file)',
-  '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906': 'New Jazz City (City wallet)', ...Object.fromEntries(Object.entries(OUTSIDE_BOARDS).map(([a, b]) => [a, b.name]))};
+  '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906': 'Jazz.Bot (City wallet)', ...Object.fromEntries(Object.entries(OUTSIDE_BOARDS).map(([a, b]) => [a, b.name]))};
 const addr = w => '0x' + String(w).slice(-40).toLowerCase(), words = d => (String(d).slice(2).match(/.{64}/g) || []).map(x => BigInt('0x' + x));
 const amt = (raw, token) => { const t = TOKENS[token] || {symbol: token, decimals: 18}; const s = raw.toString().padStart(t.decimals + 1, '0');
   return {raw: raw.toString(), amount: (s.slice(0, -t.decimals) + '.' + s.slice(-t.decimals)).replace(/\.?0+$/, ''), symbol: t.symbol}; };
