@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {unknownCityCheck, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -1943,7 +1943,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const ext = bazaarOf(requirement), extensions = ext ? {extensions: ext} : {};
   const route = url.pathname.replace('/x402/', ''), paidTool = PAID_TOOLS.find(t => t.route === route);
   // walls.mjs: the 402 also says what else works (hold, get a Cat) and gives one City link; x402 clients ignore the field.
-  if (cityCheck(route, requirement)) req2.extra = {...req2.extra, settlementTiming: 'async-after-verification'};
+  if (cityCheck(route, requirement)) req2.extra = {...req2.extra, settlementTiming: 'async-after-verification', checkFailure: 'A verified v2 payment buys one JSON answer, including an unknown result if check data is unavailable.'};
   const next402 = () => nextFor('paid', {price: usd, route, tool: paidTool?.name, perks, address: route === 'send-check' ? url.searchParams.get('from') : route === 'poison-check' ? url.searchParams.get('address') : null});
   // x402-order.mjs: the body's accepts only lists networks the reference v1 client knows (Robinhood Chain moves to
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
@@ -2043,9 +2043,20 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     return new Response(JSON.stringify({...result, payment}), after);
   }
   let result;
-  try { result = await checkRead(work); }
-  catch (e) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
-  if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); } // nor an incomplete one
+  if (local && timedCheck) {
+    // Leave time for the fresh seller check before committing the answer. A
+    // missing data source is an unknown verdict, never an all-clear.
+    try {
+      result = await readDeadline(Math.max(0, deadline - Date.now() - 1500), work);
+      if (incompleteRead(result)) result = {...result, ...unknownCityCheck(route, 'Some check data is unavailable.')};
+    } catch (e) {
+      result = unknownCityCheck(route, e?.name === 'TimeoutError' ? 'Read timed out' : 'Check data is unavailable.');
+    }
+  } else {
+    try { result = await checkRead(work); }
+    catch (e) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
+    if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
+  }
   const changed = await recheckReceiver();
   if (changed) return changed;
   if (local) {

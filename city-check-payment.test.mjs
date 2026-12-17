@@ -158,3 +158,44 @@ test('a queued authorization for a different purchase cannot pay for a check', a
   assert.deepEqual(result, {conflict: true});
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 1);
 });
+
+test('verified poison and send checks queue an explicit unknown when history stalls', async t => {
+  const sqlite = new DatabaseSync(':memory:'), db = d1(sqlite);
+  const dead = '0x000000000000000000000000000000000000dEaD';
+  const to = '0x1111111111111111111111111111111111111111';
+  t.mock.method(globalThis, 'fetch', async (_url, {body}) => {
+    const calls = JSON.parse(body);
+    if (calls.some(c => c.method === 'eth_getLogs')) return new Promise(() => {});
+    return Response.json(calls.map(({id, method, params}) => {
+      if (method === 'eth_chainId') return {id, result: '0x1237'};
+      if (method === 'eth_getCode') return {id, result: '0x'};
+      if (method === 'eth_blockNumber') return {id, result: '0x100'};
+      if (method === 'eth_getBlockByNumber') return {id, result: {number: '0x100', hash: word(99), timestamp: '0x'+Math.floor(Date.now()/1000).toString(16)}};
+      assert.equal(method, 'eth_call');
+      const selector = params[0].data.slice(0,10);
+      const result = {'0xe94a0102': word(0), '0x70a08231': word(3000000), '0x6352211e': '0x'+'0'.repeat(24)+house}[selector];
+      assert.ok(result);
+      return {id, result};
+    }));
+  });
+  for (const [route, query, nonce] of [
+    ['poison-check', 'address='+dead, 101], ['send-check', 'from='+dead+'&to='+to, 102]
+  ]) {
+    const proof = payment(nonce, Math.floor(Date.now()/1000));
+    const buy = () => worker.fetch(new Request('https://test.invalid/x402/'+route+'?'+query,
+      {headers: {'payment-signature': btoa(JSON.stringify(proof))}}), {CITY_WALLET: city, QDB: db}, {});
+    const res = await buy();
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    assert.equal(res.headers.get('content-type'), 'application/json');
+    assert.equal(data.check, route);
+    assert.equal(data.complete, false);
+    assert.equal(data.verdict, 'UNKNOWN');
+    assert.equal(data.error, 'Read timed out');
+    assert.equal(data.payment.settlement, 'pending');
+    assert.equal(res.headers.has('payment-response'), false);
+    assert.deepEqual(await (await buy()).json(), data);
+    const rows = sqlite.prepare('SELECT status FROM njc_settle_queue WHERE nonce=?').all(word(nonce));
+    assert.deepEqual(rows.map(r => r.status), ['queued']);
+  }
+});

@@ -13,6 +13,10 @@ const word = x => typeof x === 'string' && /^0x[0-9a-f]{64}$/i.test(x);
 
 export const isCheckRoute = route => routes.has(route);
 
+export function unknownCityCheck(check, error) {
+  return {check, verdict: 'UNKNOWN', complete: false, error};
+}
+
 export function cityCheck(route, terms) {
   return routes.has(route) && CITY_PAYEES.has(lower(terms?.payTo)) &&
     lower(terms.asset) === lower(USDG_DOMAIN.verifyingContract);
@@ -96,9 +100,14 @@ export async function recoverCityCheck(db, path, payload, rpc) {
 export async function settleCityCheck(db, path, payload, rpc, purchase, verifiedBalance) {
   const {authorization, signature} = payload.payload;
   const respondOnVerify = payload.x402Version === 2;
-  const preparedAnswer = JSON.stringify({key: proofKey(path, payload), respondOnVerify, ...purchase});
+  const saved = {key: proofKey(path, payload), respondOnVerify, ...purchase};
+  let preparedAnswer = JSON.stringify(saved);
   // D1 limits rows to 2 MB. Leave room for the authorization and box columns.
-  if (utf8ToBytes(preparedAnswer).length > 1_900_000) return {tooLarge: true};
+  if (utf8ToBytes(preparedAnswer).length > 1_900_000) {
+    if (!respondOnVerify) return {tooLarge: true};
+    saved.result = unknownCityCheck(path.split('?')[0].slice('/x402/'.length), 'The check result exceeds the delivery limit.');
+    preparedAnswer = JSON.stringify(saved);
+  }
   const entry = {source: 'tool', sourceId: path.split('?')[0], authorization, signature, preparedAnswer};
   if (respondOnVerify) {
     if (typeof verifiedBalance !== 'string' || !/^[0-9]+$/.test(verifiedBalance)) return {checking: true};
