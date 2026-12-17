@@ -127,6 +127,8 @@ export async function loadBalance(db, cat, holder) {
 }
 
 const sha256 = async s => '0x' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
+// The ledger's rule line (shown in a Cat's record under compute.rule).
+export const SPEND_RULE = 'Each call is charged at what Orbio said it cost, or at its whole cap (max_cost) when Orbio did not say, plus Jazz.Bot\'s Orbio app fee. Each settled row is hashed with the one before (sha256 over seq-ordered fields).';
 // A Cat's compute receipts, in order: each settled row hashed with the one before into one head, like the Book. A row
 // still running is listed apart and joins the chain once it settles.
 export async function spendLedger(db, cat, {limit = 50} = {}) {
@@ -146,5 +148,5 @@ export async function spendLedger(db, cat, {limit = 50} = {}) {
   }
   return {calls: rows.length, settled: n, spentUsd: usd(spent), byKind: {model: {calls: byKind.model.calls, usd: usd(byKind.model.usd)}, tool: {calls: byKind.tool.calls, usd: usd(byKind.tool.usd)}},
     head, receipts: receipts.slice(-limit), pending,
-    rule: 'Each call is charged at what Orbio said it cost, or at its whole cap (max_cost) when Orbio did not say, plus New Jazz City\'s Orbio app fee. Each settled row is hashed with the one before (sha256 over seq-ordered fields).'};
+    rule: SPEND_RULE};
 }

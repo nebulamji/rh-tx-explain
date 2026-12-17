@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {catRecord, IN_KIND, RCPT, stableUnits} from './cat-record.mjs';
 import {renderPublicCat} from './public-cat.mjs';
+import {SPEND_RULE} from './orbio-budget.mjs';
 const A = '0x' + 'a'.repeat(40), B = '0x' + 'b'.repeat(40), W = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', TX = '0x' + '1'.repeat(64);
 const rows = [{buyer: A, amount: 3, chainId: 4663, payTx: TX, label: 'audit (A)'}, {buyer: A, amount: 1, chainId: 4663, payTx: TX, label: 'trail (A)'},
   {buyer: B, amount: 0, chainId: 8453, payTx: TX, label: 'JazzCat #1 verdict root: 40 Base verdicts'}];
@@ -42,6 +43,23 @@ test('the card splits paid work from anchors and lists in-kind settlements with 
   assert.match(html, /3 house-recorded rows: 2 paid work, 1 anchors/);
   assert.match(html, /Paid in other tokens/); assert.match(html, /82,465,956\.9\d* RCPT/); assert.match(html, /basescan\.org\/tx\/0x798293fc/);
   assert.match(html, /proof pending/); assert.match(html, /\/cat\/1\/record/);
+});
+
+test('the record names Jazz.Bot, and a copy cached before the rename reads the same (only our own labels, on an exact match)', () => {
+  const compute = {calls: 1, settled: 1, head: '0x' + 'cd'.repeat(32), receipts: [{n: 1, kind: 'model'}], pending: [], rule: SPEND_RULE};
+  const r = catRecord({cat: '1', wallet: W, rows, income, title, inKind: IN_KIND[1], cityJobs: [], compute});
+  assert.match(r.compute.source, /^njc_orbio_spend: .*through Jazz\.Bot's Orbio app$/);
+  assert.match(r.cityJobs.source, /^jazz\.bot\/api\/jobs\/receipts: /); assert.match(r.inKind[0].note, /Jazz\.Bot's City wallet/);
+  const fresh = JSON.stringify(stableUnits(r));
+  assert.ok(!/New Jazz City|newjazzcity/.test(fresh), 'no old name in a fresh record');
+  const old = s => s.replaceAll('Jazz.Bot', 'New Jazz City').replace(/^jazz\.bot\//, 'newjazzcity.pages.dev/');
+  const cached = {...r, compute: {...r.compute, source: old(r.compute.source), rule: old(r.compute.rule)}, cityJobs: {...r.cityJobs, source: old(r.cityJobs.source)},
+    inKind: r.inKind.map(x => ({...x, note: old(x.note)})), paidWork: {...r.paidWork, label: 'burn: 10 JAZZ from New Jazz City for receipts #1–#5'}};
+  const shown = stableUnits(cached);
+  assert.equal(shown.compute.source, r.compute.source); assert.equal(shown.compute.rule, SPEND_RULE);
+  assert.equal(shown.cityJobs.source, r.cityJobs.source); assert.equal(shown.inKind[0].note, r.inKind[0].note);
+  assert.equal(shown.paidWork.label, 'burn: 10 JAZZ from New Jazz City for receipts #1–#5', 'any other text is left as written');
+  assert.equal(cached.compute.source, old(r.compute.source), 'the cached copy itself is not changed');
 });
 
 test('compute spent joins the record in order: paid -> settled -> spent, or names that it was not read', () => {
@@ -112,7 +130,7 @@ test('a job audit appears on the Cat record before the job is paid', () => {
     winner: {wallet: 'auditor-wallet', verdict: 'fail', reasons: 'Auditor text.', reasonsHash: 'reasons-hash', payoutTx: null, signature: 'proof'}};
   const r = catRecord({cat: '1', wallet: 'cat-wallet', rows: [], income: null, title: null, cityJobs: [], jobAudits: [audit]});
   const item = stableUnits(r).cityJobAudits.audits[0];
-  assert.equal(item.receipt, 'https://newjazzcity.pages.dev/api/jobs/job-1/audit');
+  assert.equal(item.receipt, 'https://jazz.bot/api/jobs/job-1/audit');
   assert.equal(item.winner.reasonsHash, 'reasons-hash');
   assert.equal(item.winner.verdict, 'fail');
   assert.equal(item.acceptance, undefined);
