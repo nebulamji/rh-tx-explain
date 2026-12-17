@@ -188,7 +188,13 @@ test('verified poison and send checks queue an explicit unknown when history sta
   for (const [route, query, nonce] of [
     ['poison-check', 'address='+dead, 101], ['send-check', 'from='+dead+'&to='+to, 102]
   ]) {
+    const url = 'https://test.invalid/x402/'+route+'?'+query;
+    const challenge = await worker.fetch(new Request(url), {CITY_WALLET: city, QDB: db}, {});
+    assert.equal(challenge.status, 402);
+    const offer = JSON.parse(atob(challenge.headers.get('payment-required')));
     const proof = payment(nonce, Math.floor(Date.now()/1000));
+    proof.accepted = offer.accepts.find(entry => entry.network === accepted.network);
+    assert.match(proof.accepted.extra.checkFailure, /UNKNOWN/);
     const buy = () => worker.fetch(new Request('https://test.invalid/x402/'+route+'?'+query,
       {headers: {'payment-signature': btoa(JSON.stringify(proof))}}), {CITY_WALLET: city, QDB: db}, {});
     const res = await buy();
@@ -204,5 +210,11 @@ test('verified poison and send checks queue an explicit unknown when history sta
     assert.deepEqual(await (await buy()).json(), data);
     const rows = sqlite.prepare('SELECT status FROM njc_settle_queue WHERE nonce=?').all(word(nonce));
     assert.deepEqual(rows.map(r => r.status), ['queued']);
+    const legacy = payment(nonce+100, Math.floor(Date.now()/1000));
+    const old = await worker.fetch(new Request(url, {headers: {'payment-signature': btoa(JSON.stringify(legacy))}}),
+      {CITY_WALLET: city, QDB: db}, {});
+    assert.equal(old.status, 200);
+    assert.equal((await old.json()).paid, false);
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(word(nonce+100)).n, 0);
   }
 });

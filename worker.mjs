@@ -184,7 +184,7 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
+import {isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -674,7 +674,7 @@ const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
 function deploymentCheck(q){return q.has('swapToken')||q.has('chain')&&chainIdOf(q.get('chain'))!==4663;}
 function readDeployment(q){return swapDestinations({chain:String(chainIdOf(q.get('chain'))),from:q.get('from'),to:q.get('to'),swapToken:q.get('swapToken')});}
 const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
-  description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or new (UNKNOWN), with the full address. Read from the chain by JazzCat #1.",
+  description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or unseen in the history checked (UNKNOWN), with the full address. UNKNOWN with complete:false means history was unavailable and prior payments could not be determined. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
 // Agent-wallet handover read (ERC-6551 / Tokenbound V3) on Base or Robinhood Chain: owner now, callers still permitted
 // (live or dormant), overrides and lock. 1.80 USDG to the Cat.
@@ -1842,7 +1842,7 @@ function historyRoute(route, q) {
 function historyInputError(route, q) {
   if (!historyRoute(route, q)) return null;
   const fields = route === 'poison-check' ? ['address'] : ['from', 'to'];
-  const invalid = fields.find(key => !/^0x[0-9a-f]{40}$/i.test(q.get(key) || ''));
+  const invalid = fields.find(key => !validHistoryAddress(q.get(key)));
   return invalid ? 'Supply a full wallet address for ' + invalid + '.' : null;
 }
 
@@ -2060,18 +2060,24 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
     return new Response(JSON.stringify({...result, payment}), after);
   }
-  const paidHistory = local && timedCheck && historyRoute(route, url.searchParams);
+  const verifiedHistory = local && timedCheck && req2.extra?.checkFailure === guardVerdictTerms;
+  const paidHistory = verifiedHistory && payload.accepted.extra?.checkFailure === guardVerdictTerms;
   let result;
   try {
     // A late history read must leave time for the fresh seller check.
-    result = paidHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
+    result = verifiedHistory ? await readDeadline(Math.max(0, deadline - Date.now() - 1500), work) : await checkRead(work);
   } catch (e) {
-    if (!paidHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
+    if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
     const q = url.searchParams;
     const subject = route === 'poison-check' ? {address: q.get('address')} : {from: q.get('from'), to: q.get('to')};
     result = {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
       error: e?.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.',
       note: 'History could not be checked. Verify the destination before sending.'};
+    // Existing offers promised no charge on a failed read.
+    if (!paidHistory) {
+      await claim.release();
+      return Response.json({...result, paid: false}, {headers: H402});
+    }
   }
   if (!paidHistory && incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
   const changed = await recheckReceiver();
@@ -3111,7 +3117,7 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
   {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. With a signed x-jazz-holder key for the wallet checked, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
-  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (never seen here; not the same as unsafe). With a signed x-jazz-holder key for the paying wallet, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (unseen in the history checked). UNKNOWN with complete:false means history was unavailable and prior payments could not be determined. With a signed x-jazz-holder key for the paying wallet, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {chain: {type:'string'}, swapToken:{type:'string',description:'full token address for a network swap destination check'}, from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},

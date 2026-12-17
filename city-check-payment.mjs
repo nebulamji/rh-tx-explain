@@ -105,7 +105,7 @@ export async function settleCityCheck(db, path, payload, rpc, purchase, verified
     const {chainId, address, from, to, verdict, why, flags, poisonedHistory, blocklisted, poisoned, lookalikes} = purchase.result;
     saved.result = {chainId, address, from, to, verdict, why, flags, poisonedHistory,
       blocklisted: blocklisted?.slice(0, 25), lookalikes: lookalikes?.slice(0, 25),
-      poisoned: poisoned?.slice(0, 25).map(({token, tx}) => ({token, tx})),
+      poisoned: poisoned?.slice(0, 25).map(({token, tx, why}) => ({token, tx, why: why?.map(reason => reason.slice(0, 200))})),
       truncated: true, note: 'Evidence lists are truncated. Verify the full destination before sending.'};
     preparedAnswer = JSON.stringify(saved);
   }
