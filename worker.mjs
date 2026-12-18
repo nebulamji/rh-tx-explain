@@ -2784,7 +2784,9 @@ export async function fullCheck(address) {   // exported for tests and timing pr
   const isToken = await tokenTest;
   const v = r => r.status === 'fulfilled' ? r.value : {error: String(r.reason?.message || r.reason).slice(0, 200)};
   const legs = {poisonCheck: poison, incomeRead: income, usdgLedger14d: usdg, ...(isToken ? {moneyTrail: trail} : {})};
-  const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled').map(([k]) => k);
+  // Review FIX 12-18 (01dda44): a leg that answers but says it is partial (incomeRead's `partial` list) is not whole either, as
+  // on /x402/income-read; before, only a leg that threw counted, and a partial income read answered complete:true and settled.
+  const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled' || incompleteRead(r.value)).map(([k]) => k);
   return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26026), Jazz.Bot',
     complete: failed.length === 0, failedReads: failed,
     reads: Object.fromEntries(Object.entries(legs).map(([k, r]) => [k, v(r)])),

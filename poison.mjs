@@ -155,6 +155,10 @@ async function read(address) {
   const susp = rows.filter(r => fakeToken(r.token) || r.from === me && !REAL[r.token]);
   const txs = [...new Set(susp.filter(r => r.from === me).map(r => r.tx))];
   const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]), until)).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
+  // Review FIX 12-18 (01dda44): a lookup that comes back empty (a lagging node) is not "this wallet sent it". Unread, the row
+  // dropped out of `poisoned` and a paid check answered "no poisoning" or UNKNOWN and settled. The read is incomplete instead:
+  // a paid check answers 503 and charges nothing, and send_check keeps nothing (keep() runs only on a whole answer).
+  if (txs.some(t => !senders[t])) throw new Error('Part of this wallet\'s history could not be read right now; nothing was charged.');
   const poisoned = susp.map(r => ({...r, value: String(r.value), symbol: sym[r.token], why: [fakeToken(r.token), r.from === me && senders[r.tx] && senders[r.tx] !== me ? `shows this wallet sending, but the transaction came from ${senders[r.tx]}` : null].filter(Boolean)}))
     .filter(r => r.why.length);
   // lookalikes: any counterparty seen that copies a real counterparty's ends

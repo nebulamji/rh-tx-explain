@@ -201,3 +201,76 @@ test('a full check starts its wallet legs without waiting for the token test', a
   assert.equal(r.kind, 'wallet');
   assert.ok(c.events.indexOf('logs-start') >= 0 && c.events.indexOf('logs-start') < c.events.indexOf('supply-end'), c.events.join(','));
 });
+
+// Review FIX on 01dda44 (STATUS 12-17 10:46 PM, probes in reviews/octio-503-speed-01dda44): two reads that came back incomplete
+// without throwing still answered 200 and settled. A chain with one scripted history: logs(filter) answers each log search,
+// txFrom(hash) the sender of a transaction (null: the node has not got it).
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0');
+const ABC = '0x' + word(32).slice(2) + word(3).slice(2) + '414243'.padEnd(64, '0');
+function historyChain(t, {logs = () => [], txFrom = () => null} = {}) {
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    if (!init.body) return new Response('not found', {status: 404});
+    const calls = JSON.parse(init.body), list = Array.isArray(calls) ? calls : [calls];
+    const out = list.map(({id, method, params}) => {
+      let result = null;
+      if (method === 'eth_chainId') result = '0x1237';
+      else if (method === 'eth_getBlockByNumber') result = {number: '0x100', hash: word(99), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)};
+      else if (method === 'eth_getCode') result = '0x';
+      else if (method === 'eth_blockNumber') result = '0x100';
+      else if (method === 'eth_getTransactionByHash') { const from = txFrom(params[0]); result = from ? {hash: params[0], from} : null; }
+      else if (method === 'eth_getLogs') result = logs(params[0]);
+      else if (method === 'eth_call') {
+        const {to, data} = params[0], sel = data.slice(0, 10);
+        result = sel === '0x95d89b41' ? ABC : sel === '0xe94a0102' ? word(0) : sel === '0x70a08231' ? word(10_000_000)
+          : sel === '0x6352211e' && String(to).toLowerCase() === GENESIS ? '0x' + '0'.repeat(24) + house : '0x';
+      }
+      return {jsonrpc: '2.0', id, result};
+    });
+    return Response.json(Array.isArray(calls) ? out : out[0]);
+  });
+}
+// A "sent by this wallet" transfer of a token that is not USDG, to `payee`: poisoning when someone else sent the transaction.
+const plantedTo = payee => f => !f.address && String(f.topics?.[1]).toLowerCase() === pad(wallet)
+  ? [{address: '0x' + '5a'.repeat(20), topics: [TRANSFER, pad(wallet), pad(payee)], data: word(1), blockNumber: '0xf0', transactionHash: word(4242), logIndex: '0x0'}] : [];
+const PLANTER = '0x' + '7c'.repeat(20);
+
+test('a poison history row whose transaction lookup comes back empty: poison and send checks answer 503, nothing queued', async t => {
+  const payee = '0x' + '6b'.repeat(20);
+  historyChain(t, {logs: plantedTo(payee), txFrom: () => null});
+  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  for (const [name, query, nonce] of [['poison-check', ['address=' + wallet, '900000'], 'offer'], ['send-check', ['from=' + wallet + '&to=' + payee, '900000'], 'client']]) {
+    const buy = await purchase(name, env, {nonce, query}), got = await buy.send();
+    assertNothingCharged(s, buy, got, name + ' (sender lookup empty)');
+    assert.equal(got.body.complete, false);
+  }
+});
+
+test('with the lookup answered, the same history is poisoned and BLOCKED, and billable as before', async t => {
+  const payee = '0x' + '6c'.repeat(20);
+  historyChain(t, {logs: plantedTo(payee), txFrom: () => PLANTER});
+  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const poison = await purchase('poison-check', env, {nonce: 'offer', query: ['address=' + wallet, '900000']}), p = await poison.send();
+  assert.equal(p.res.status, 200, JSON.stringify(p.body));
+  assert.match(p.body.verdict, /^poisoned/);
+  assert.equal(p.body.poisoned.length, 1);
+  assert.match(p.body.poisoned[0].why.join(' '), new RegExp('came from ' + PLANTER));
+  assert.deepEqual(s.queued(poison.nonce), ['queued']);
+  const send = await purchase('send-check', env, {nonce: 'client', query: ['from=' + wallet + '&to=' + payee, '900000']}), b = await send.send();
+  assert.equal(b.res.status, 200, JSON.stringify(b.body));
+  assert.equal(b.body.verdict, 'BLOCKED');
+  assert.deepEqual(s.queued(send.nonce), ['queued']);
+});
+
+test('a full check whose income leg comes back partial answers 503, nothing queued', async t => {
+  // One USDG payment into the wallet whose transaction the node has not got: incomeRead answers with partial, not a throw.
+  const inLog = {address: USDG, topics: [TRANSFER, pad('0x' + '33'.repeat(20)), pad(wallet)], data: word(1_000_000), blockNumber: '0xf0', transactionHash: word(777), logIndex: '0x0'};
+  historyChain(t, {logs: f => typeof f.address === 'string' && f.address.toLowerCase() === USDG && f.topics?.[1] == null && String(f.topics?.[2]).toLowerCase() === pad(wallet) ? [inLog] : [], txFrom: () => null});
+  const leg = await fullCheck(wallet);
+  assert.equal(leg.complete, false);
+  assert.ok(leg.failedReads.includes('incomeRead'), JSON.stringify(leg.failedReads));
+  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const buy = await purchase('full-check', env, {nonce: 'client'}), got = await buy.send();
+  assertNothingCharged(s, buy, got, 'full-check (income leg partial)');
+  assert.ok(got.body.missing.includes('incomeRead'), JSON.stringify(got.body));
+});
