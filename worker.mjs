@@ -156,7 +156,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {boundedHistoryResult, historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
@@ -674,7 +674,7 @@ const poisonReq = resource => ({...ledgerReq(resource), maxAmountRequired: '9000
 function deploymentCheck(q){return q.has('swapToken')||q.has('chain')&&chainIdOf(q.get('chain'))!==4663;}
 function readDeployment(q){return swapDestinations({chain:String(chainIdOf(q.get('chain'))),from:q.get('from'),to:q.get('to'),swapToken:q.get('swapToken')});}
 const sendReq = resource => ({...ledgerReq(resource), maxAmountRequired: '900000',
-  description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or unseen in the history checked (UNKNOWN), with the full address. UNKNOWN with complete:false means history was unavailable and prior payments could not be determined. Read from the chain by JazzCat #1.",
+  description: "Send check before you pay on Robinhood Chain: is the address one this wallet has really paid (KNOWN), a look-alike of one (BLOCKED), or unseen in the history checked (UNKNOWN), with the full address. A read that cannot complete answers HTTP 503 and is never charged. Read from the chain by JazzCat #1.",
   outputSchema: {input: {type: 'http', method: 'GET', discoverable: true, resourceTemplate: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/send-check?from={from}&to={to}', queryParams: {from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}}}});
 // Agent-wallet handover read (ERC-6551 / Tokenbound V3) on Base or Robinhood Chain: owner now, callers still permitted
 // (live or dormant), overrides and lock. 1.80 USDG to the Cat.
@@ -1832,9 +1832,21 @@ async function catPaymentLegs(cat, env, selected) {
   return {base: binding(scope, 'base')?.account, arb: binding(scope, 'arb')?.account, solana,
     keys: {base: key(scope, 'base'), arb: key(scope, 'arb'), solana: solana && key(scope, 'solana')}};
 }
+// Octio relist (12-18). The unpaid offer's seller read and its token quotes are bounded, so a slow chain gives a fast 503 (no
+// payment attempted) instead of a 402 that arrives after a buyer's gateway gave up (00:33Z: a 12.09 s offer, then a 499). Under
+// relay load a whole offer takes 2-5 s (seller ownership is three round trips), so 4.5 s keeps most of them.
+export const OFFER_TERMS_MS = 4500, OFFER_QUOTES_MS = 1000;
+// A signed City check answers within CHECK_DEADLINE_MS (was 4.4 s). Under load the City relay holds a small read up to ~1.5 s
+// for its official-node budget; seller ownership alone is three sequential round trips, read before verify and again after
+// the read, so whole reads became 503s (5 of 5 full checks of an ordinary wallet on main). The read ends
+// CHECK_RECHECK_RESERVE_MS before the deadline, so the fresh seller check after it (Codex 11-28) still has its time. With the
+// bounded offer, offer plus paid answer stays near 12 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
+export const CHECK_DEADLINE_MS = 6500, CHECK_RECHECK_RESERVE_MS = 1500;
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
-const guardVerdictTerms = 'Sign extra.authorizationNonce as the USDG authorization nonce to buy a wallet-history verdict including UNKNOWN if history is unavailable or a verdict with a truncated evidence list if the full result exceeds the storage limit. With a client-generated nonce, an unavailable read is free.';
+// Octio relist (12-18): a read that does not complete answers 503 and is never charged, whichever nonce was signed. The
+// offer's nonce still buys a whole verdict whose evidence list is cut to fit the storage limit.
+const guardVerdictTerms = 'A read that cannot complete (history unavailable or timed out) answers HTTP 503 and is never charged, whichever nonce you sign. Sign extra.authorizationNonce as the USDG authorization nonce to also buy a complete verdict with a truncated evidence list if the full result exceeds the storage limit.';
 
 function historyRoute(route, q) {
   return route === 'poison-check' || (route === 'send-check' && !deploymentCheck(q));
@@ -1930,7 +1942,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     cityCheck(url.pathname.slice('/x402/'.length), payload.accepted);
   // Leave time for the durable queue write. Bound only reads: a timed-out task
   // cannot later claim or enqueue a payment after the client receives an error.
-  const deadline = Date.now() + 4400;
+  const deadline = Date.now() + CHECK_DEADLINE_MS;
   const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
   const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL));
   const consent = historyConsent(url.origin + path, payload);
@@ -1959,8 +1971,14 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
   const onBase = selected === 'base', onSol = selected === 'solana', onArb = selected === 'arb';
   // A signed EVM retry must not depend on the live Solana account read.
+  const offerOnly = !header && isCheckRoute(route) && !req.headers.get('x-payment-tx') && !req.headers.get('x-pay-token');
+  // Octio relist (12-18): a signed City check's payer read (nonce unused, balance covers) starts beside the seller read instead
+  // of after it. It is checked against the offer the payer signed, and its answer is used only if the fresh terms are that offer.
+  const offered = timedCheck && !settleFirst && payload.accepted && typeof payload.accepted === 'object' && !payloadShapeError(payload) ? payload.accepted : null;
+  const earlyVerify = offered ? verifyCityCheck(payload, {payTo: offered.payTo, asset: offered.asset, maxAmountRequired: offered.amount}, cityRpc) : null;
+  earlyVerify?.catch(() => {});   // awaited below only when it applies; an early answer (503, 402) leaves it unread
   let terms;
-  try { terms = await checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected)); }
+  try { terms = await (offerOnly ? readDeadline(OFFER_TERMS_MS, () => paidTerms(url, reqOf, HOLDER_ENV, selected)) : checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected))); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, accepts} = terms;
@@ -1979,7 +1997,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // acceptsRobinhood); the v2 header lists Base first. The internal `accepts` below still decides what was offered.
   const offer = (error, status = 402, alternatives = null, extra = null) => new Response(JSON.stringify({x402Version: 1, error, ...(buyAt ? {market: buyAt} : {}), ...bodyAccepts(accepts, {tokenPay: tokens, baseTokens: !!baseTokenPayTo}), ...(alternatives?.length ? {alternatives} : {}), ...extensions, ...(status === 402 ? {next: next402()} : {}), ...(extra || {})}), {status, headers: {...H402, 'payment-required': b64({x402Version: 2, error, resource: v2Resource(requirement.resource, requirement.description), accepts: v2Order([req2, base2, sol2, arb2]), ...extensions})}});
   if (!header && !tokens) return offer('Payment required');
-  if (!header) return offer('Payment required', 402, [...await tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseTokenPayTo, path: url.pathname + url.search, seal: SEAL()}).catch(() => []),
+  const quotes = () => tokenOffers({usd, payTo: requirement.payTo, basePayTo: baseTokenPayTo, path: url.pathname + url.search, seal: SEAL()});
+  if (!header) return offer('Payment required', 402, [...await (offerOnly ? readDeadline(OFFER_QUOTES_MS, quotes) : quotes()).catch(() => []),
     {token: 'any coin', chains: baseTokenPayTo ? ['robinhood', 'base'] : ['robinhood'], how: `Any ERC-20 on Robinhood Chain${baseTokenPayTo ? ' or Base' : ''} whose deepest pool holds at least $${Math.max(ANY_MIN_LIQ_USD, ANY_LIQ_MULTIPLE * usd)}: call this URL again with X-PAY-TOKEN: <chain>:<token address> for a pinned quote in that coin.`}]);
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return offer('Bad payment header');
   if (onBase && !baseReq) return offer('No current Base receiver is available for this Cat; use an advertised payment alternative');
@@ -2026,7 +2045,9 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     if (!pick?.v.isValid) pick = await via(facilitator);
     local = cityEligible && pick.v.unavailable;
   }
-  if (local) pick = {v: await verifyCityCheck(payload, chosen, cityRpc)};
+  const sameTerms = earlyVerify && String(offered.payTo).toLowerCase() === String(chosen.payTo).toLowerCase() &&
+    String(offered.asset).toLowerCase() === String(chosen.asset).toLowerCase() && offered.amount === chosen.maxAmountRequired;
+  if (local) pick = {v: await (sameTerms ? earlyVerify : verifyCityCheck(payload, chosen, cityRpc))};
   if (pick.v.unavailable) return offer(pick.v.invalidReason, 503);
   if (local && pick.v.invalidReason === 'authorization_already_used') return json({error: pick.v.invalidReason}, 409);
   // payment-shortfall.mjs: a short payer (refused at verify, or at settle after the balance moved during the read) gets the
@@ -2074,43 +2095,34 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   }
   const verifiedHistory = local && timedCheck && req2.extra?.checkFailure === guardVerdictTerms;
   const paidHistory = verifiedHistory && consent === true;
-  const historyBudget = Math.max(0, deadline - Date.now() - 1500);
-  const billUnavailable = paidHistory && historyBudget >= 1000;
-  let result;
-  try {
-    // A late history read must leave time for the fresh seller check.
-    if (paidHistory && historyBudget === 0) throw new DOMException('Read timed out', 'TimeoutError');
-    result = paidHistory ? await readDeadline(historyBudget, work) : await checkRead(work);
-  } catch (e) {
-    if (!verifiedHistory) { await claim.release(); return json({error: e.message}, timedCheck && e.name === 'TimeoutError' ? 503 : 400); }
+  // A City check's read ends CHECK_RECHECK_RESERVE_MS before its deadline: the fresh seller check runs after it, so a seller
+  // that changed during the read settles nothing (Codex 11-28).
+  let result, failed = null;
+  try { result = timedCheck ? await readDeadline(Math.max(0, deadline - CHECK_RECHECK_RESERVE_MS - Date.now()), work) : await work(); }
+  catch (e) { failed = e; }
+  if (failed) {
     const q = url.searchParams;
     const subject = route === 'poison-check' ? {address: q.get('address')} : {from: q.get('from'), to: q.get('to')};
-    const blocked = route === 'send-check' && blockedSendVerdict(subject.from, subject.to);
-    result = blocked || {check: route, ...subject, verdict: 'UNKNOWN', complete: false,
-      error: e?.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.',
-      note: 'History could not be checked. Verify the destination before sending.'};
-    if (!blocked && route === 'send-check' && subject.from.toLowerCase() === subject.to.toLowerCase()) {
-      result.verdict = 'REVIEW';
-      result.why = 'This is the paying wallet itself.';
-    }
-    // Existing offers promised no charge on a failed read.
-    if (!blocked && !billUnavailable) {
+    // A blocklisted payee is a whole verdict without the history read. Every other failed read is given back.
+    const blocked = verifiedHistory && route === 'send-check' && blockedSendVerdict(subject.from, subject.to);
+    if (!blocked) {
       await claim.release();
-      return Response.json({...result, paid: false}, {headers: H402});
+      if (!verifiedHistory) return json(timedCheck ? {error: failed.message, paid: false} : {error: failed.message}, timedCheck && failed.name === 'TimeoutError' ? 503 : 400);
+      // Octio relist (12-18): never a 200 for a read that did not complete (a gateway bills its buyer for every 200), and never
+      // a charge, whichever nonce was signed.
+      return json({check: route, ...subject, complete: false, paid: false,
+        error: failed.name === 'TimeoutError' ? 'Read timed out' : 'Wallet history unavailable.', note: 'Nothing was charged. Call again.'}, 503);
     }
+    result = blocked;
   }
-  if (!paidHistory && incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
+  if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
   const changed = await recheckReceiver();
   if (changed) return changed;
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
       payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
     if (outcome.tooLarge || outcome.balanceCommitted) await claim.release();
-    if (outcome.tooLarge && verifiedHistory) {
-      return Response.json({...boundedHistoryResult(result), check: route, error: 'The full evidence exceeds the delivery limit.', complete: false, paid: false},
-        {headers: H402});
-    }
-    return cityCheckResponse(outcome);
+    return cityCheckResponse(outcome);   // too large to queue: 503, nothing charged
   }
   const st = await fetch(pick.f + '/settle', {method: 'POST', headers: pick.headers, body}).then(r => r.json()).catch(e => ({success: false, errorReason: e.message}));
   if (!st.success) { await claim.release(); return refuse(st.errorReason || 'Settlement failed'); }
@@ -2764,13 +2776,17 @@ async function desksLive(env, ctx) {
 // Full check: one address, every read that applies, in one paid call. Poison check (look-alikes in its history), income by
 // payer (30 days), USDG ledger (14 days), and the money trail when the address is a token. 2.70 USDG, 10% under a record
 // check plus an agent file elsewhere (KB 11-20). A read that fails is reported as such; the others still return.
-async function fullCheck(address) {
+export async function fullCheck(address) {   // exported for tests and timing proofs
   if (!/^0x[0-9a-fA-F]{40}$/.test(address || '')) throw new Error('address=0x… is required');
-  const isToken = await rpcBatch([['eth_call', [{to: address, data: '0x18160ddd'}, 'latest']]]).then(([r]) => !!r && r !== '0x' && r.length >= 66).catch(() => false);
-  const [poison, income, usdg, trail] = await Promise.allSettled([poisonCheck(address), incomeRead(address, 30), ledger(address, 14), isToken ? moneyTrail(address) : Promise.resolve(null)]);
+  // Octio relist (12-18): the wallet legs start at once; only the money trail waits for the token test (one round trip less).
+  const tokenTest = rpcBatch([['eth_call', [{to: address, data: '0x18160ddd'}, 'latest']]]).then(([r]) => !!r && r !== '0x' && r.length >= 66).catch(() => false);
+  const [poison, income, usdg, trail] = await Promise.allSettled([poisonCheck(address), incomeRead(address, 30), ledger(address, 14), tokenTest.then(t => t ? moneyTrail(address) : null)]);
+  const isToken = await tokenTest;
   const v = r => r.status === 'fulfilled' ? r.value : {error: String(r.reason?.message || r.reason).slice(0, 200)};
   const legs = {poisonCheck: poison, incomeRead: income, usdgLedger14d: usdg, ...(isToken ? {moneyTrail: trail} : {})};
-  const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled').map(([k]) => k);
+  // Review FIX 12-18 (01dda44): a leg that answers but says it is partial (incomeRead's `partial` list) is not whole either, as
+  // on /x402/income-read; before, only a leg that threw counted, and a partial income read answered complete:true and settled.
+  const failed = Object.entries(legs).filter(([, r]) => r.status !== 'fulfilled' || incompleteRead(r.value)).map(([k]) => k);
   return {address, kind: isToken ? 'token' : 'wallet', checkedAt: new Date().toISOString(), by: 'JazzCat #1 (ERC-8004 #26026), Jazz.Bot',
     complete: failed.length === 0, failedReads: failed,
     reads: Object.fromEntries(Object.entries(legs).map(([k, r]) => [k, v(r)])),
@@ -3142,7 +3158,7 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {account: {type: 'string', description: '6551 wallet 0x…'}, chain: {type: 'string', description: 'base or robinhood'}}, required: ['account']}},
   {name: 'poison_check', route: 'poison-check', price: '0.9', title: 'Poison check before paying an address copied from a wallet history', description: `Look-alike tokens and look-alike counterparties (same first and last characters, different middle) in a wallet history on Robinhood Chain, with the real address. With a signed x-jazz-holder key for the wallet checked, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet whose history you copy payees from, 0x…'}}, required: ['address']}},
-  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (unseen in the history checked). UNKNOWN with complete:false means history was unavailable and prior payments could not be determined. With a signed x-jazz-holder key for the paying wallet, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
+  {name: 'send_check', route: 'send-check', price: '0.9', title: 'Send check before paying: known payee, look-alike, or new', description: `For free public contract evidence without any holder quota, pass chain and swapToken to verify the router, allowance target and official token deployments on Base, Ethereum, Arbitrum or BNB. An unrecognized destination stops the check. Before a wallet pays an address on Robinhood Chain: KNOWN (this wallet really paid this exact address in USDG or $JAZZ), BLOCKED (a look-alike of an address it paid, or planted by fake transfers), REVIEW, or UNKNOWN (unseen in the history checked). A read that cannot complete answers HTTP 503 and is never charged. With a signed x-jazz-holder key for the paying wallet, free when it holds a JazzCat or is a Cat's own wallet (${GUARD_CAPS.cat} a day) or holds $JAZZ (${GUARD_CAPS.jazz} a day); otherwise 0.90 USDG over x402.`,
     inputSchema: {type: 'object', properties: {chain: {type:'string'}, swapToken:{type:'string',description:'full token address for a network swap destination check'}, from: {type: 'string', description: 'the wallet that will pay, 0x…'}, to: {type: 'string', description: 'the address you are about to pay, 0x…'}}, required: ['from', 'to']}},
   {name: 'full_check', route: 'full-check', price: '2.7', title: 'Full check of one address: poison check, income by payer, USDG ledger, and the money trail if it is a token', description: 'Paid, 2.70 USDG over x402: every read that applies to one Robinhood Chain address, in one call.',
     inputSchema: {type: 'object', properties: {address: {type: 'string', description: 'wallet or token, 0x…'}}, required: ['address']}},
@@ -3245,7 +3261,7 @@ export function wellKnownX402(origin, {cityWallet = CITY_WALLET, owner = null, c
     so && {network: SOL_V2, asset: SOL_USDC, symbol: 'USDC', amount: micro(usd), ...so, feePayer: SOL_FEEPAYER}].filter(Boolean);
   const cert = certPayee(cityWallet), certPrice = CERT_PRICE_MICRO / 1e6;
   return {x402Version: 2, provider: 'Jazz.Bot (JazzCats)', mcp: origin + '/mcp', book: origin + '/book.json', llms: origin + '/llms.txt',
-    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
+    note: 'The 402 of each call is the authority: check its asset, amount and receiver before paying. City v2 USDG checks answer HTTP 503 and charge nothing when a read cannot complete. Each resource\'s accepts describe its default URL only; a per-Cat URL (perCat, &cat=N) names its own terms in its own 402.',
     receivers: owner === 'house' ? 'house: Cat #1 is held by Jazz.Bot' : owner === 'outside' ? 'outside: Cat #1 is held by an outside wallet; Robinhood Chain pays Cat #1\'s own wallet, Base the holder (named in each 402)' : owner === 'contract' ? 'contract: Cat #1 is held by a contract; Robinhood Chain only, to Cat #1\'s own wallet' : 'unknown: the holder read failed or timed out; every receiver is in each 402',
     // Templates carry only required inputs (Codex review round 5: an empty optional value is rejected, e.g. agent-flow's
     // pool=&wallet=); optional inputs are listed, to append only with a value.

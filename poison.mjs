@@ -3,7 +3,7 @@
 // with invisible characters, a USDC that is not USDC's contract), and counterparties that share the first and last
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
@@ -48,7 +48,9 @@ async function batch(calls, until = 0) {
     let busyMs = 0;
     try {
       url = withKeyed([RPC_ALT, RPC])[i % withKeyed([RPC_ALT, RPC]).length];
-      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      // A keyed attempt is capped like every other keyed reader (income.mjs, rpcBatchRaw): a hung relay hands the read to the
+      // next keyed node after 3 s, not 6 (Octio relist 12-18: a paid read has about 3.8 s in all).
+      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(keyed().includes(url) ? KEYED_LIMITS.attemptMs : 6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
       if (r.status === 429 && keyed().includes(url)) {
         const ra = 1000 * Number(r.headers.get('retry-after'));
         if (!(ra > BUSY_LONG)) { busyMs = Math.min(BUSY_WAIT_MAX, Math.max(500, ra || 1000)); await r.body?.cancel?.().catch(() => {}); throw new Error('relay busy'); }
@@ -153,6 +155,10 @@ async function read(address) {
   const susp = rows.filter(r => fakeToken(r.token) || r.from === me && !REAL[r.token]);
   const txs = [...new Set(susp.filter(r => r.from === me).map(r => r.tx))];
   const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]), until)).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
+  // Review FIX 12-18 (01dda44): a lookup that comes back empty (a lagging node) is not "this wallet sent it". Unread, the row
+  // dropped out of `poisoned` and a paid check answered "no poisoning" or UNKNOWN and settled. The read is incomplete instead:
+  // a paid check answers 503 and charges nothing, and send_check keeps nothing (keep() runs only on a whole answer).
+  if (txs.some(t => !senders[t])) throw new Error('Part of this wallet\'s history could not be read right now; nothing was charged.');
   const poisoned = susp.map(r => ({...r, value: String(r.value), symbol: sym[r.token], why: [fakeToken(r.token), r.from === me && senders[r.tx] && senders[r.tx] !== me ? `shows this wallet sending, but the transaction came from ${senders[r.tx]}` : null].filter(Boolean)}))
     .filter(r => r.why.length);
   // lookalikes: any counterparty seen that copies a real counterparty's ends

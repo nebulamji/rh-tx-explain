@@ -5,7 +5,7 @@ import {d1} from './test-d1.mjs';
 import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import {QUEUE_SQL, queueSettle} from './settle-queue.mjs';
 import {cityCheck, verifyCityCheck, settleCityCheck} from './city-check-payment.mjs';
-import worker from './worker.mjs';
+import worker, {CHECK_DEADLINE_MS} from './worker.mjs';
 
 const city = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const house = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
@@ -145,7 +145,7 @@ test('worker returns verified v2 data while settlement is pending and recovers a
   const before = performance.now();
   const unavailable = await buy(payment(15, Math.floor(Date.now()/1000)));
   assert.equal(unavailable.status,503);
-  assert.ok(performance.now() - before < 5000);
+  assert.ok(performance.now() - before < CHECK_DEADLINE_MS + 500);   // Octio relist 12-18: the check's deadline is 6.5 s (was 4.4 s)
   assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(word(15)).n, 0);
 });
 
@@ -159,7 +159,9 @@ test('a queued authorization for a different purchase cannot pay for a check', a
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue').get().n, 1);
 });
 
-test('verified poison and send checks queue an explicit unknown when history stalls', async t => {
+// Octio relist 12-18: this used to queue a paid UNKNOWN (offer nonce) or answer 200 paid:false (client nonce). Octio bills its
+// buyer for every 200, so a read that stalls now answers 503 and queues nothing, whichever nonce was signed.
+test('verified poison and send checks answer 503 and queue nothing when history stalls, whichever nonce was signed', async t => {
   const sqlite = new DatabaseSync(':memory:'), db = d1(sqlite);
   const dead = '0x000000000000000000000000000000000000dEaD';
   const to = '0x1111111111111111111111111111111111111111';
@@ -195,28 +197,32 @@ test('verified poison and send checks queue an explicit unknown when history sta
     const offered = offer.accepts.find(entry => entry.network === accepted.network);
     const proof = payment(nonce, Math.floor(Date.now()/1000), {nonce: offered.extra.authorizationNonce});
     proof.accepted = offered;
-    assert.match(proof.accepted.extra.checkFailure, /UNKNOWN/);
+    assert.match(proof.accepted.extra.checkFailure, /503 and is never charged/);
     const buy = () => worker.fetch(new Request('https://test.invalid/x402/'+route+'?'+query,
       {headers: {'payment-signature': btoa(JSON.stringify(proof))}}), {CITY_WALLET: city, QDB: db}, {});
+    const queued = n => sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name='njc_settle_queue'").get()
+      ? sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(n).n : 0;
+    const open = () => sqlite.prepare('SELECT count(*) AS n FROM x402_claims WHERE tx IS NULL').get().n;
     const res = await buy();
     const data = await res.json();
-    assert.equal(res.status, 200, data.error);
+    assert.equal(res.status, 503, data.error);
     assert.equal(res.headers.get('content-type'), 'application/json');
     assert.equal(data.check, route);
     assert.equal(data.complete, false);
-    assert.equal(data.verdict, 'UNKNOWN');
+    assert.equal(data.paid, false);
+    assert.equal(data.verdict, undefined);
     assert.equal(data.error, 'Read timed out');
-    assert.equal(data.payment.settlement, 'pending');
+    assert.equal(data.payment, undefined);
     assert.equal(res.headers.has('payment-response'), false);
-    assert.deepEqual(await (await buy()).json(), data);
-    const rows = sqlite.prepare('SELECT status FROM njc_settle_queue WHERE nonce=?').all(proof.payload.authorization.nonce);
-    assert.deepEqual(rows.map(r => r.status), ['queued']);
+    assert.equal(queued(proof.payload.authorization.nonce), 0);
+    assert.equal(open(), 0);
     const legacy = payment(nonce+100, Math.floor(Date.now()/1000));
     legacy.accepted = offered; // A refreshed envelope cannot change what this payer signed.
     const old = await worker.fetch(new Request(url, {headers: {'payment-signature': btoa(JSON.stringify(legacy))}}),
       {CITY_WALLET: city, QDB: db}, {});
-    assert.equal(old.status, 200);
+    assert.equal(old.status, 503);
     assert.equal((await old.json()).paid, false);
-    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(word(nonce+100)).n, 0);
+    assert.equal(queued(word(nonce+100)), 0);
+    assert.equal(open(), 0);
   }
 });
