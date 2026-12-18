@@ -16,6 +16,7 @@ import {ensureNodeClaims, NODE_WORK_PHASES} from './outside-node.mjs';
 import {tierOf} from './tiers.mjs';
 import {duesPaid, RULE as DUES_RULE, USD_PER_DAY as DUES_USD} from './city-dues.mjs';
 import {activeReads, decodeBalances, encodeBalances, skillCatalog} from './skills.mjs';
+import {withKeyed, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 const RPCS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const GENESIS = '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', RESOLVER = '0x841d8ec41fc0f8e253e5fc95f8023bca5e1b271d';
 const CALLBOOK = '0xca249d64bc49fb33182c46939816dc4bae0f8189';
@@ -75,15 +76,23 @@ async function liveModes(db, cats) {
 }
 const allows = (modes, j) => !Array.isArray(modes?.work) || modes.work.includes(jobKind(j));
 
+// The City's keyed node first (RPC_KEYED, set by setGlobals before every round), then the free nodes. From Cloudflare's
+// egress the free nodes refuse or limit often enough that 0-10 grant checks failed each round (12-17: 90 Cat errors in 20
+// rounds, none of them through the keyed node, which the round never asked). As in pons.mjs: a keyed attempt is capped and
+// rests on failure (429, 5xx, no answer, not JSON-RPC), so a relay outage costs one short try before the free nodes. A
+// JSON-RPC error that isn't a revert moves on without a rest. The error stays one fixed string: the round report is public.
 async function rpc(env, method, params, {signal} = {}) {
-  for (const url of env.CITY_RPC ? [env.CITY_RPC] : RPCS) {
+  for (const url of env.CITY_RPC ? [env.CITY_RPC] : withKeyed(RPCS)) {
     signal?.throwIfAborted();
+    const isKeyed = keyed().includes(url), cap = isKeyed ? AbortSignal.timeout(KEYED_LIMITS.attemptMs) : null;
     try {
-      const r = await fetch(url, {method: 'POST', signal, headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-round/1'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
+      const r = await fetch(url, {method: 'POST', signal: cap ? (signal ? AbortSignal.any([signal, cap]) : cap) : signal, headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-round/1'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
+      if (isKeyed && (r.status === 429 || r.status >= 500)) throw new Error('busy');
       const j = await r.json().catch(() => null);
-      if (j && 'result' in j) return j.result;
-      if (j?.error && /revert/i.test(j.error.message || '')) return null;
-    } catch {}
+      if (j && 'result' in j) { if (isKeyed) keyedOk(url); return j.result; }
+      if (j?.error && /revert/i.test(j.error.message || '')) { if (isKeyed) keyedOk(url); return null; }
+      if (isKeyed && !j?.error) keyedFailed(url);
+    } catch { if (isKeyed) keyedFailed(url); }
   }
   throw new Error('the chain did not answer');
 }
