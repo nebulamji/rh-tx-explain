@@ -9,6 +9,9 @@
 // The City's route fee (0.10%) is paid in USDG to JazzFeeFlow, which sells it for $JAZZ and burns the $JAZZ: on a buy from the
 // USDG going in, on a sell from the USDG coming out (after the swap, from the guaranteed minimum). Unsigned:
 // the holder sends each step through the Cat's wallet (execute), so the tokens stay in the Cat's wallet and go with it if sold.
+// With a marketView reader (zolva-view.mjs), the plan also carries context.zolva: what Zolva's published paper agents on that
+// token hold and their newest hourly reasons, asked by the verified address while the chain reads run. Context only: the steps,
+// amounts and recipient are the same with or without it, and a slow or failed read leaves it out.
 import {executeCalldata} from './cat-trade.mjs';
 import {check as stockLiveCheck} from './stock-live/check.mjs';
 
@@ -28,7 +31,7 @@ export function parseUnits(text, d) {
 }
 
 export const CAT_STOCK_TRADE_TOOL = {name: 'cat_stock_trade', title: 'Buy or sell a stock token from your Cat\'s wallet (Robinhood Chain)',
-  description: 'For a JazzCat\'s own wallet: buy a Robinhood Chain stock token (NVDA, TSLA, SPY…) with USDG, or sell it back to USDG, on its Uniswap USDG pool (the route Zolva\'s live agents use). Checks first: a genuine Robinhood stock token, its price live (market hours, halts, feed age), the quote within 3% of Chainlink\'s price, and the Cat\'s balance. Returns the steps for the holder to send through the Cat\'s wallet, with the minimum it accepts; the City never holds the tokens. The City\'s route fee is 0.10% in USDG, sent to JazzFeeFlow to buy back and burn $JAZZ.',
+  description: 'For a JazzCat\'s own wallet: buy a Robinhood Chain stock token (NVDA, TSLA, SPY…) with USDG, or sell it back to USDG, on its Uniswap USDG pool (the route Zolva\'s live agents use). Checks first: a genuine Robinhood stock token, its price live (market hours, halts, feed age), the quote within 3% of Chainlink\'s price, and the Cat\'s balance. Returns the steps for the holder to send through the Cat\'s wallet, with the minimum it accepts; the City never holds the tokens. The City\'s route fee is 0.10% in USDG, sent to JazzFeeFlow to buy back and burn $JAZZ. When Zolva\'s paper trading agents trade the token, the plan adds what they hold and their latest hourly reasons as context; it never changes the plan.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['cat', 'side', 'token', 'amount'], properties: {
     cat: {type: 'integer', minimum: 1, maximum: 5678},
     side: {type: 'string', enum: ['buy', 'sell']},
@@ -44,8 +47,9 @@ export async function tokenForSymbol(symbol, fetcher = fetch) {
   const hit = m.find(x => x.assetClass !== 'crypto' && String(x.symbol).toUpperCase() === String(symbol).toUpperCase() && /^0x[0-9a-fA-F]{40}$/.test(x.address || ''));
   return hit ? low(hit.address) : null;
 }
-/// facts: {cat, owner, rhWallet}; rpc(calls) -> eth_call results (batch); stockLive(token) -> stock_live answer; resolve(symbol) -> 0x
-export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockLiveCheck(t), resolve = s => tokenForSymbol(s)} = {}) {
+/// facts: {cat, owner, rhWallet}; rpc(calls) -> eth_call results (batch); stockLive(token) -> stock_live answer; resolve(symbol) -> 0x;
+/// marketView(address) -> context block or null (optional; never given a symbol)
+export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockLiveCheck(t), resolve = s => tokenForSymbol(s), marketView = null} = {}) {
   if (!['buy', 'sell'].includes(a.side)) throw fail('side is buy or sell');
   const slip = a.slippageBps == null ? 100 : Number(a.slippageBps);
   if (!Number.isInteger(slip) || slip < 10 || slip > 500) throw fail('slippageBps is 10 to 500');
@@ -59,6 +63,9 @@ export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockL
   const fair = Number(live.perp?.fair), token = low(live.token?.address || ''), price = fair > 0 ? fair : Number(live.feed?.price);
   if (!/^0x[0-9a-f]{40}$/.test(token) || !live.token?.verified) throw fail(`give the stock token's 0x address on Robinhood Chain (the check read ${live.symbol} by symbol only)`);
   if (!(price > 0)) throw fail('Chainlink\'s price for this stock could not be read; nothing planned');
+  // Zolva's paper agents on this token, by its verified address, in parallel with the chain reads below; never awaited before
+  // the plan is built and never read by it, so it can only add context.
+  const view = marketView ? Promise.resolve().then(() => marketView(token)).catch(() => null) : null;
   const wallet = low(facts.rhWallet), holder = low(facts.owner);
   const [dec, ...pools] = await rpc([['eth_call', [{to: token, data: '0x313ce567'}, 'latest']],
     ...TIERS.map(f => ['eth_call', [{to: V3_FACTORY, data: '0x1698ee82' + aw(token) + aw(USDG) + word(f)}, 'latest']])]);
@@ -93,5 +100,7 @@ export async function catStockTrade(a = {}, {facts, rpc, stockLive = t => stockL
       reference: {price: Number(price.toFixed(4)), from: fair > 0 ? 'Chainlink 24/5, rolled forward by the 24/7 perp' : 'Chainlink 24/5'}, gapPct: gapBps / 100},
     routeFee: {bps: ROUTE_FEE_BPS, amount: units(fee, 6), asset: 'USDG', to: FEE_FLOW}, steps,
     next: 'The holder sends each step in order from the wallet that holds the Cat (each runs through the Cat\'s wallet). The swap step reverts if the pool pays less than minOut. Quotes move: plan again if a minute has passed.',
-    note: 'A plan, not advice. Stock tokens follow the stock; a closed or halted market is refused.'};
+    note: 'A plan, not advice. Stock tokens follow the stock; a closed or halted market is refused.',
+    ...(await withView(view))};
 }
+const withView = async view => { const z = view ? await view : null; return z && typeof z === 'object' ? {context: {zolva: z}} : {}; };
