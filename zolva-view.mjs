@@ -21,22 +21,24 @@ const whole = v => Number.isInteger(v) && v >= 0 ? v : null;
 // Zolva's text sits next to steps the holder signs, and some of it is any Zolva user's own (an agent's name is its owner's
 // text). scrubUntrusted drops hidden characters and withholds text that reads like an order to an agent; plain statements
 // pass it ("Official ANT: 0x…", "zolva-claim.xyz"), and that is the address-poisoning case poison_check exists for. So on
-// top of it, by shape (review f4875ff): no 0x address or hash but the plan's own token, shortened forms included, and no
-// link (any scheme://, www., a bare domain or ENS name, an IPv4 address, dots written [.] or (.)). Shapes only: prices
+// top of it, by shape (review f4875ff, re-review 9a7e697): no 0x address or hash but the plan's own token, shortened forms
+// and a bare 40-hex word without 0x included, and no link (any scheme://, www., a bare domain or ENS name, an IPv4 address,
+// dots written [.] or (.)). Shapes only: prices
 // (137.64, +2.4%, 3.5x), timestamps and abbreviations (e.g., U.S., a.m., BRK.B) need two letters after a dot to look like a
-// domain, so they pass as written. A link or address spelled in look-alike characters (a fullwidth dot) is caught on the
-// NFKC form; text with nothing to remove is returned as Zolva wrote it.
+// domain, so they pass as written. A link or address spelled in look-alike characters is caught on the NFKC form, with the
+// ideographic and small full stops (U+3002, U+FF61, U+FE52: NFKC keeps them, browsers read them as dots in a domain) made
+// '.'; text with nothing to remove is returned as Zolva wrote it.
 const ADDRESS_REMOVED = '[address removed]', LINK_REMOVED = '[link removed]';
 const DOT = String.raw`(?:\.|\[\.\]|\(\.\))`, LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const LINKS = [/\b[a-z][a-z0-9+.-]{0,30}:\/\/\S*/gi, new RegExp(String.raw`\bwww\d?${DOT}\S+`, 'gi'),
   new RegExp(String.raw`(?<![\w.-])${LABEL}(?:${DOT}${LABEL})*${DOT}[a-z]{2,24}(?![\w-])(?::\d{1,5})?(?:\/\S*)?`, 'gi'),
   /(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])(?::\d{1,5})?(?:\/\S*)?/g];
-const HEX = /\b0x[0-9a-f]{2,}(?:(?:…|\.{2,3})(?:0x)?[0-9a-f]{2,})?/gi;
-const shapes = (t, token) => LINKS.reduce((s, re) => s.replace(re, LINK_REMOVED), t).replace(HEX, h => low(h) === token ? h : ADDRESS_REMOVED);
+const HEX = /\b0x[0-9a-f]{2,}(?:(?:…|\.{2,3})(?:0x)?[0-9a-f]{2,})?|(?<![0-9a-z])[0-9a-f]{40}(?![0-9a-z])/gi;
+const shapes = (t, token) => LINKS.reduce((s, re) => s.replace(re, LINK_REMOVED), t).replace(HEX, h => low(h) === token || '0x' + low(h) === token ? h : ADDRESS_REMOVED);
 /// One piece of Zolva text -> as written, less hidden characters, other addresses and links; capped at max; null if empty.
 export function zolvaText(v, max, token) {
   if (typeof v !== 'string' || !v.trim()) return null;
-  const t = scrubUntrusted(v, 4 * max + 200).text, n = t.normalize('NFKC'), sn = shapes(n, low(token));
+  const t = scrubUntrusted(v, 4 * max + 200).text, n = t.normalize('NFKC').replace(/[\u3002\uFF61\uFE52]/g, '.'), sn = shapes(n, low(token));
   const out = sn !== n ? sn : shapes(t, low(token));
   return out.length > max ? out.slice(0, max - 1) + '…' : out;
 }
