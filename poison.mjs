@@ -3,7 +3,7 @@
 // with invisible characters, a USDC that is not USDC's contract), and counterparties that share the first and last
 // characters of a real counterparty but differ in the middle (lookalike.mjs counts the matching ends). Reads the chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
@@ -48,7 +48,9 @@ async function batch(calls, until = 0) {
     let busyMs = 0;
     try {
       url = withKeyed([RPC_ALT, RPC])[i % withKeyed([RPC_ALT, RPC]).length];
-      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      // A keyed attempt is capped like every other keyed reader (income.mjs, rpcBatchRaw): a hung relay hands the read to the
+      // next keyed node after 3 s, not 6 (Octio relist 12-18: a paid read has about 3.8 s in all).
+      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(keyed().includes(url) ? KEYED_LIMITS.attemptMs : 6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
       if (r.status === 429 && keyed().includes(url)) {
         const ra = 1000 * Number(r.headers.get('retry-after'));
         if (!(ra > BUSY_LONG)) { busyMs = Math.min(BUSY_WAIT_MAX, Math.max(500, ra || 1000)); await r.body?.cancel?.().catch(() => {}); throw new Error('relay busy'); }
