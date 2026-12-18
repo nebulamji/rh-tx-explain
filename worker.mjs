@@ -136,6 +136,7 @@ import {partnerStanding, PARTNER_STANDING_TOOL} from './partner-tokens.mjs';
 import {latensStake, LATENS_STAKE_TOOL} from './latens-stake.mjs';
 import {check as stockLive} from './stock-live/check.mjs';
 import {catStockTrade, CAT_STOCK_TRADE_TOOL} from './stock-trade.mjs';
+import {zolvaMarketView} from './zolva-view.mjs';
 import {autoportfolio, AUTOPORTFOLIO_TOOL} from './zolva.mjs';
 import {bindZolva, catZolva, loadZolva, saveZolva, setLinkCall, CAT_ZOLVA_TOOL} from './cat-zolva.mjs';
 import {zolvaRecord} from './zolva-record.mjs';
@@ -4952,8 +4953,9 @@ async function routeRequest(req, env, ctx) {
     }
     if (m.method === 'tools/call' && m.params?.name === CAT_STOCK_TRADE_TOOL.name) {
       // KB 12-04: a Cat trades what Zolva trades, from its own wallet (stock-trade.mjs): unsigned steps through the Cat's wallet.
+      // Zolva DM 12-17: the plan carries Zolva's paper agents on the token as context (zolva-view.mjs: by address, 3 s, fail-open).
       let r;
-      try { const a = m.params.arguments || {}; r = await catStockTrade(a, {facts: await catFacts(String(a.cat ?? '')), rpc: calls => rpcBatch(calls, OFFICIAL), stockLive: stockLiveRead}); } catch (e) { r = {error: e.message}; }
+      try { const a = m.params.arguments || {}; r = await catStockTrade(a, {facts: await catFacts(String(a.cat ?? '')), rpc: calls => rpcBatch(calls, OFFICIAL), stockLive: stockLiveRead, marketView: t => zolvaMarketView(t)}); } catch (e) { r = {error: e.message}; }
       count(env, ctx, 'mcp-' + CAT_STOCK_TRADE_TOOL.name);
       return ok({content: [{type: 'text', text: JSON.stringify(r)}], structuredContent: r, ...(r.error ? {isError: true} : {})});
     }
