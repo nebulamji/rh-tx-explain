@@ -92,7 +92,7 @@ import {spendLedger} from './orbio-budget.mjs';
 import {lastPlaceOf} from './cat-activity.mjs'; // Enter your Cat (KB 11-28): where the Cat last acted, for the map
 import {flagHolding} from './fake-tokens.mjs';
 import {SETS, AUTOPLAY_EVERY, playSet, setsStatus, readSet, autoplayText, autoplaySet, autoplayRound, offerText, offerSet, saleTerms, creditArgs, sellSet, saleClaim, saleRelease, salePayer} from './orbio-sets.mjs';
-import {jazzFees} from './jazz-fees.mjs';
+import {jazzFees, patientRpc, FEES_MAX_AGE_S, FEES_WARM_DEADLINE_MS} from './jazz-fees.mjs';
 import {relayCheck, relayCheckAddress, firstFunding, legacyUsdGFunding, heyProject, RELAY_CHECK_TOOL, withTimeout} from './relay-check.mjs';
 import {RELAY_TOOLS, relayTool} from './relay-board.mjs';
 import {SEALED_TOOL, sealedTool, sealedRoute} from './sealed-calls-mcp.mjs';
@@ -1038,7 +1038,6 @@ const catPass = req => catFlowPass(req.headers.get('x-jazz-holder'), HOLDER_ENV,
 const catPaid = c => ({paidWith: 'cat-holder', holder: c.address, perk: c.kind, freeFullReadsLeftToday: c.left});
 const JAZZ_FEES_TOOL = {name: 'jazz_fees', title: 'Where $JAZZ creator fees go', description: 'Free. Read from Robinhood Chain at one block: the 3.3% creator tax every $JAZZ trade pays into the creator fee escrow, and its route. Before 2026-11-24 05:39 UTC it was credited to the City wallet (and claimed); since then to StakeKit\'s splitter, whose permissionless harvest() sends 20% to the $JAZZ staking vault and 80% to its payee in one transaction; route.now says who each part of the fee pays now. The vault keeps a 10% builder share and streams the rest to stakers. Per asset, raw amounts in USDG, every leg reconciled; plus curve trades and the live curve price. $JAZZ is a utility token (tiers and access). Any amount to stakers depends entirely on trading, is never promised, and may be zero. Not an investment.',
   inputSchema: {type: 'object', properties: {}, additionalProperties: false}};
-// Cached five minutes at the edge: the fee history is a log scan.
 // One live supply read shared by /jazz/supply, /total and /circulating; cached 60 s at the edge. A failed read is never
 // cached (it throws), so a listing site never sees a stale or partial number as current.
 async function jazzSupplyCached(env, ctx) {
@@ -1049,13 +1048,29 @@ async function jazzSupplyCached(env, ctx) {
   if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(v), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=60'}})).catch(() => {}));
   return v;
 }
+// /jazz/fees and jazz_fees: the last complete fee read (last-good.mjs, 'fees'), with its own observedAt and asOfBlock plus
+// ageSeconds and stale; refreshed on FEES_CRON and in the background once FRESH_S old; never a copy older than
+// FEES_MAX_AGE_S (jazz-fees.mjs; build-tickets/log-windows-10m.md). The edge cache it had did nothing on *.workers.dev,
+// so every read, the model guard's every 10 minutes included, was a cold 27-search scan.
 async function jazzFeesCached(env, ctx) {
-  const cache = globalThis.caches?.default, key = new Request('https://jazz-fees.cache/v2'), hit = cache ? await cache.match(key).catch(() => null) : null;
-  if (hit) return hit.json();
-  const r = await jazzFees({rpc: calls => rpcBatch(calls, OFFICIAL), city: CITY_WALLET,
+  return lastGood({kv: env?.USAGE, name: 'fees', compute: () => readFeesLive(env), waitUntil: p => ctx?.waitUntil?.(p), maxAgeS: FEES_MAX_AGE_S});
+}
+function readFeesLive(env, {deadlineMs} = {}) {
+  return jazzFees({rpc: feesRpc({deadlineMs}), city: CITY_WALLET,
     quote: async () => { const p = await jazzBuyPlan({usdg: '1', trader: CITY_WALLET}); return {tokensOut: p.quote.expectedOutputAtoms}; }});
-  if (cache) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(r), {headers: {'content-type': 'application/json', 'cache-control': 'public, max-age=300'}})).catch(() => {}));
-  return r;
+}
+// The fee read's rpc: the City's keyed relay alone, through patientRpc (at most 3 calls a request; a 429 waits its
+// retry-after and asks the relay again). rpcBatch would rest the relay for every read in this isolate on its first 429 and
+// go to nodes that keep no old logs. One deadline per read (a fresh rpc per read). With no keyed relay (local runs, tests)
+// it is rpcBatch on the official list, as before. The relay's URL carries its key: it is never put in an error.
+function feesRpc({deadlineMs} = {}) {
+  const relay = keyed()[0];
+  if (!relay) return calls => rpcBatch(calls, OFFICIAL);
+  return patientRpc({...(deadlineMs ? {deadlineMs} : {}), send: async calls => {
+    const r = await fetch(relay, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'},
+      body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(12_000)});
+    return {status: r.status, body: await r.json().catch(() => null), retryAfter: Number(r.headers.get('retry-after')) || 0};
+  }});
 }
 // $JAZZ burns, the season leaderboard and the flywheel (jazz-burns.mjs): cached two minutes at the edge.
 const BURN_LEADERS_TOOL = {name: 'burn_leaders', title: '$JAZZ burns and the season leaderboard', description: 'Free. Read from Robinhood Chain: every $JAZZ burn (to the dead or zero address) with time, tx, amount, source (auction, city-fees, direct) and the wallet that caused it; the current season\'s leaderboard by score (Σ burned × time weight × tier multiplier; a Cat\'s own wallet counts for its holder; project wallets excluded; formula in the answer); burned $JAZZ counts toward a wallet\'s tier for good. The rewards pool is 5% of the season\'s $JAZZ creator fees, shown in dollars. Leaderboard rewards are for using the City, never a payout for holding. Pass address for one wallet\'s burns, lifetime total and rank.',
@@ -2435,6 +2450,17 @@ function jazzHoldersCached(env, ctx) {
 // (11-27 00:50Z: run inside the */10 invocation with the city round, burns and holders refreshed and top holders never
 // did, so the :00 seal read a stale copy and held its early access until the runner's retry.)
 export const WARM_CRON = '52 * * * *';
+// The fee history's own hourly read (12-19, build-tickets/log-windows-10m.md), at :25: the relay's busiest minutes are
+// about :40 to :02 (the site's hourly scans), and a patient read can take a few minutes there. An hourly cron has a whole
+// invocation; the outcome is kept in KV (lastgood:warm-fees) since the worker keeps no logs.
+export const FEES_CRON = '25 * * * *';
+async function warmFees(env) {
+  const t0 = Date.now();
+  const error = await refreshLastGood({kv: env?.USAGE, name: 'fees', compute: () => readFeesLive(env, {deadlineMs: FEES_WARM_DEADLINE_MS})}).then(() => null, e => String(e?.message || e).slice(0, 200));
+  const step = {warm: 'fees', ok: !error, ms: Date.now() - t0, ...(error ? {error} : {})};
+  console.log(JSON.stringify(step));
+  await env?.USAGE?.put(LAST_GOOD_PREFIX + 'warm-fees', JSON.stringify({at: new Date().toISOString(), ...step})).catch(() => {});
+}
 async function warmHolderReads(env, ctx) {
   const steps = [];
   for (const [name, compute] of [['bandstand', () => bandstandLive(env, ctx)], ['holders', () => replayed(env, 'holders', rpc => jazzHolders({rpc}))]]) {
@@ -5463,6 +5489,7 @@ export default {
   async scheduled(event, env, ctx) {
     setGlobals(env);
     if (event.cron === WARM_CRON) { ctx.waitUntil(warmHolderReads(env, ctx)); return; } // top holders, then holders, before the :00 seal
+    if (event.cron === FEES_CRON) { ctx.waitUntil(warmFees(env)); return; } // the $JAZZ fee history, read patiently and stored
     ctx.waitUntil(wakeCityLive(env).catch(() => console.warn('City Live retry failed.')));
     const work = refreshWork(env).catch(() => null);
     ctx.waitUntil(work);
