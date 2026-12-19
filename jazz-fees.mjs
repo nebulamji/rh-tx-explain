@@ -35,6 +35,42 @@ const SEL = {balanceOf: '0x70a08231', ponsRecord: '0x3cf28b5a', payee: '0xae90b2
   payeeOwed: '0x307f0ab4', pending: '0xe20ccec3', builderBps: '0xe80c97ce', income: '0x84ed8c56', builderPaid: '0x4551700e', builderOwed: '0xe235e29c',
   totalStaked: '0x817b1cd2', stream: '0x2d94d8b5', balanceOfToken: '0xf59e38b7', bringerOf: '0x85bbfa4a', qhooksOwed: '0xb3978648'};
 const WINDOW = 9_000_000n;
+// The fee history as a stored copy (build-tickets/log-windows-10m.md, 12-19). Alchemy, the relay's overflow for old log
+// ranges, ran out of monthly capacity at 03:35Z. From then on the relay could serve a 9-call window batch only from the
+// official node's budget, so it answered 429; the worker rested the relay and fell to nodes that keep no old logs, and
+// /jazz/fees answered 503 after 20 s, every time. The read now runs off the request path (its own hourly cron, FEES_CRON in
+// worker.mjs, or in the background once the copy is FRESH_S old) through patientRpc, and readers get the last complete
+// copy (last-good.mjs). FEES_MAX_AGE_S: a copy older than this is never served; the reader waits on a live read instead,
+// which may fail. Deadlines: FEE_READ_DEADLINE_MS on a request (a background refresh has about 30 s after the answer),
+// FEES_WARM_DEADLINE_MS on the cron. Measured 12-19 through the relay: a read takes 17-45 s, about 40-100 small requests.
+export const FEES_MAX_AGE_S = 2 * 3600, FEE_READ_DEADLINE_MS = 25_000, FEES_WARM_DEADLINE_MS = 180_000, FEE_READ_BATCH = 3;
+/** A batch rpc for one read that asks one node patiently. At most `max` calls a request (on the City's relay a request of
+ *  3 old-range log searches needs 15 of the official node's tokens, where 9 needed 21). A busy answer (429, 5xx, no
+ *  JSON-RPC array, a per-call error that isn't a revert) waits its retry-after (1 s when none, at most maxWaitMs) and asks
+ *  again, inside one deadline for the whole read; past it the read throws, so nothing partial is ever returned. A revert
+ *  is that call's own answer (null). A refused block range (-32602) throws at once: waiting can't fix it.
+ *  send(calls) -> {status, body, retryAfter}, the request sent with ids 0..n-1. */
+export function patientRpc({send, max = FEE_READ_BATCH, deadlineMs = FEE_READ_DEADLINE_MS, maxWaitMs = 3000, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now}) {
+  const until = now() + deadlineMs, reverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
+  return async calls => {
+    const out = [];
+    for (let i = 0; i < calls.length; i += max) {
+      const part = calls.slice(i, i + max);
+      for (;;) {
+        let r = null;
+        try { r = await send(part); } catch {}
+        const items = Array.isArray(r?.body) && r.body.length === part.length ? [...r.body].sort((a, b) => Number(a?.id) - Number(b?.id)) : null;
+        const whole = !!items && items.every((x, k) => x && typeof x === 'object' && Number(x.id) === k);
+        if (whole && items.some(x => x.error?.code === -32602)) throw Error('Fee history could not be read right now (a block range was refused).');
+        if (r?.status === 200 && whole && items.every(x => x.error ? reverted(x.error) : 'result' in x)) { out.push(...items.map(x => x.error ? null : x.result)); break; }
+        const wait = Math.min(maxWaitMs, r?.retryAfter > 0 ? r.retryAfter * 1000 : 1000);
+        if (now() + wait > until) throw Error('Fee history could not be read right now.');
+        await sleep(wait);
+      }
+    }
+    return out;
+  };
+}
 const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0');
 const hx = n => '0x' + n.toString(16);
 const usd = atoms => Number(atoms) / 1e6;

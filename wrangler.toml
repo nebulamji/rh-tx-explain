@@ -30,7 +30,7 @@ binding = "CAT_MUSIC_AUDIO"
 bucket_name = "njc-cat-music"
 
 [triggers]
-crons = ["*/10 * * * *", "52 * * * *"]   # the second is WARM_CRON in worker.mjs: top holders before the :00 seal
+crons = ["*/10 * * * *", "52 * * * *", "25 * * * *"]   # the second is WARM_CRON in worker.mjs: top holders before the :00 seal; the third FEES_CRON: the $JAZZ fee history
 
 # New Jazz City: its ERC-8004 identity and wallet (registered 2026-11-20 by KB from 2906, tx 0xa01b26b2…).
 [vars]

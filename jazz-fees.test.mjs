@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {jazzFees, feeShares, PUSHED, CATS_PAY_WALLET, JAZZ_CURVE, PONS_FEE_ESCROW, PONS_FACTORY, USDG, JAZZ, JAZZ_MINT_BLOCK, ESCROW_CREDIT, HARVESTED, CLAIMED, JAZZ_SPLITTER, JAZZ_VAULT, STAKE_ROUTER} from './jazz-fees.mjs';
+import {jazzFees, patientRpc, FEES_MAX_AGE_S, FEE_READ_DEADLINE_MS, feeShares, PUSHED, CATS_PAY_WALLET, JAZZ_CURVE, PONS_FEE_ESCROW, PONS_FACTORY, USDG, JAZZ, JAZZ_MINT_BLOCK, ESCROW_CREDIT, HARVESTED, CLAIMED, JAZZ_SPLITTER, JAZZ_VAULT, STAKE_ROUTER} from './jazz-fees.mjs';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906', pad = a => '0x' + a.slice(2).padStart(64, '0');
 const w = n => BigInt(Math.round(n * 1e6)).toString(16).padStart(64, '0');
 const log = (from, to, usdg, block = JAZZ_MINT_BLOCK + 5) => ({topics: ['0xddf2', pad(from), pad(to)], data: '0x' + BigInt(Math.round(usdg * 1e6)).toString(16), blockNumber: '0x' + block.toString(16), transactionHash: '0x' + 'ab'.repeat(32)});
@@ -161,4 +161,89 @@ test('jazzFees carries the income block: unknown when the node gave no block tim
   const {rpc} = fakeRpc();
   const r = await jazzFees({rpc, city: CITY, clock: () => 0});
   assert.equal(r.income.timed, false); assert.equal(r.income.cityPerDayMicro, null);
+});
+
+// ---- 12-19 (build-tickets/log-windows-10m.md): the fee read as a stored copy, read patiently through the City's relay.
+// A mock relay shaped like the live one since Alchemy's monthly capacity ran out: any request of more than 3 calls is a 429
+// (retry-after 3), every other request is busy (429, retry-after 1), and the node refuses a log search over 10,000,000 blocks.
+function relayOf(rpc, {refuseOver = 3, busyEvery = 2, never = null} = {}) {
+  const log = {requests: 0, sizes: [], r429: 0, spans: [], froms: new Set()};
+  const send = async calls => {
+    log.requests++; log.sizes.push(calls.length);
+    if (calls.length > refuseOver) { log.r429++; return {status: 429, retryAfter: 3, body: {jsonrpc: '2.0', id: null, error: {code: -32005, message: 'rate limited (bulk read; retry shortly)'}}}; }
+    if (busyEvery && log.requests % busyEvery === 0) { log.r429++; return {status: 429, retryAfter: 1, body: [{jsonrpc: '2.0', id: 0, error: {code: 429, message: 'Too Many Requests'}}]}; }
+    const body = [];
+    for (const [id, [m, p]] of calls.entries()) {
+      if (m === 'eth_getLogs') {
+        const from = Number(BigInt(p[0].fromBlock)), span = Number(BigInt(p[0].toBlock)) - from + 1;
+        log.spans.push(span); log.froms.add(from);
+        if (span > 10_000_000) { body.push({jsonrpc: '2.0', id, error: {code: -32602, message: `query spans ${span} blocks, but only 10000000 are allowed for this request`}}); continue; }
+        if (never != null && from === never) { log.r429++; return {status: 429, retryAfter: 1, body: null}; }
+      }
+      const [result] = await rpc([[m, p]]);
+      body.push({jsonrpc: '2.0', id, result});
+    }
+    return {status: 200, body};
+  };
+  return {send, log};
+}
+const fakeClock = () => { const c = {t: 0}; c.now = () => c.t; c.sleep = async ms => { c.t += ms; }; return c; };
+const HEAD3 = JAZZ_MINT_BLOCK + 20_000_000;   // three windows: about 22M blocks from the mint by 12-19
+
+test('patient read: requests of at most 3, each 429 waited out; every window under 10M blocks; same totals as one direct read', async () => {
+  const direct = await jazzFees({rpc: fakeRpc({head: HEAD3}).rpc, city: CITY, clock: () => 0});
+  const c = fakeClock(), {send, log} = relayOf(fakeRpc({head: HEAD3}).rpc);
+  const r = await jazzFees({rpc: patientRpc({send, now: c.now, sleep: c.sleep}), city: CITY, clock: () => 0});
+  assert.deepEqual(r, direct);
+  assert.ok(log.sizes.every(n => n <= 3), 'never more than 3 calls a request');
+  assert.ok(log.r429 > 0, 'the busy answers were waited out');
+  assert.deepEqual([...log.froms].sort((a, b) => a - b), [JAZZ_MINT_BLOCK, JAZZ_MINT_BLOCK + 9_000_000, JAZZ_MINT_BLOCK + 18_000_000]);
+  assert.ok(Math.max(...log.spans) <= 9_000_000, 'every log search is under the node\'s 10M-block cap');
+  assert.ok(c.t < FEE_READ_DEADLINE_MS);
+  // the same history read as one search from the mint is what the node refuses (22,000,001 blocks)
+  const whole = relayOf(fakeRpc({head: HEAD3}).rpc, {busyEvery: 0});
+  const [[, [f]]] = [['eth_getLogs', [{address: JAZZ_SPLITTER, topics: [HARVESTED, pad(USDG)], fromBlock: '0x' + JAZZ_MINT_BLOCK.toString(16), toBlock: '0x' + HEAD3.toString(16)}]]];
+  await assert.rejects(patientRpc({send: whole.send})([['eth_getLogs', [f]]]), /range was refused/);
+  assert.equal(whole.log.requests, 1, 'a refused range is not retried');
+});
+
+test('patient read: a window that never answers fails the whole read at the deadline, never a partial answer', async () => {
+  const c = fakeClock(), {send, log} = relayOf(fakeRpc({head: HEAD3}).rpc, {never: JAZZ_MINT_BLOCK + 9_000_000});
+  await assert.rejects(jazzFees({rpc: patientRpc({send, now: c.now, sleep: c.sleep}), city: CITY, clock: () => 0}), /could not be read/);
+  assert.ok(c.t <= FEE_READ_DEADLINE_MS, 'it gives up at the deadline');
+  assert.ok(log.requests < 80, 'bounded asks');
+});
+
+test('patient rpc: a revert is the call\'s answer (null); a per-call busy error, a 5xx or no JSON is asked again', async () => {
+  const c = fakeClock(); let n = 0;
+  const send = async calls => {
+    n++;
+    if (n === 1) return {status: 502, body: null};
+    if (n === 2) return {status: 200, body: calls.map((_, id) => ({jsonrpc: '2.0', id, error: {code: -32005, message: 'busy'}}))};
+    return {status: 200, body: calls.map((_, id) => id === 0 ? {jsonrpc: '2.0', id, error: {code: 3, message: 'execution reverted'}} : {jsonrpc: '2.0', id, result: '0x01'}).reverse()};
+  };
+  assert.deepEqual(await patientRpc({send, now: c.now, sleep: c.sleep})([['eth_call', []], ['eth_call', []]]), [null, '0x01']);
+  assert.equal(n, 3); assert.equal(c.t, 2000, 'one second each when no retry-after');
+});
+
+test('stored fee copy: a failed read keeps the last complete copy; a copy past FEES_MAX_AGE_S or none at all fails honestly', async () => {
+  const {lastGood, _reset, FRESH_S} = await import('./last-good.mjs');
+  const T0 = Date.parse('2026-12-19T03:00:00Z'), kvOf = () => { const m = new Map(); return {m, get: async k => m.has(k) ? JSON.parse(m.get(k)) : null, put: async (k, v) => { m.set(k, v); }}; };
+  const failing = () => { const c = fakeClock(); return jazzFees({rpc: patientRpc({send: relayOf(fakeRpc({head: HEAD3}).rpc, {never: JAZZ_MINT_BLOCK}).send, now: c.now, sleep: c.sleep}), city: CITY, clock: () => T0}); };
+  const good = await jazzFees({rpc: fakeRpc({head: HEAD3}).rpc, city: CITY, clock: () => T0});
+  // a copy a little old: served at once with its own observedAt and block; the background read fails and the copy stays
+  _reset(); let kv = kvOf(); kv.m.set('lastgood:fees', JSON.stringify(good)); const bg = [];
+  const a = await lastGood({kv, name: 'fees', compute: failing, waitUntil: p => bg.push(p), maxAgeS: FEES_MAX_AGE_S, now: () => T0 + (FRESH_S + 60) * 1000});
+  assert.equal(a.asOfBlock, HEAD3); assert.equal(a.observedAt, good.observedAt); assert.equal(a.ageSeconds, FRESH_S + 60); assert.equal(a.creatorTax.creditedUsdg, good.creatorTax.creditedUsdg);
+  assert.equal(bg.length, 1); await Promise.allSettled(bg);
+  assert.equal(kv.m.get('lastgood:fees'), JSON.stringify(good), 'a failed read never overwrites the copy');
+  // past FEES_MAX_AGE_S the copy is not served: the reader waits on the live read, which fails (the route's 503)
+  _reset();
+  await assert.rejects(lastGood({kv, name: 'fees', compute: failing, maxAgeS: FEES_MAX_AGE_S, now: () => T0 + (FEES_MAX_AGE_S + 1) * 1000}), /could not be read/);
+  assert.equal(kv.m.get('lastgood:fees'), JSON.stringify(good));
+  // no copy at all: the same
+  _reset(); kv = kvOf();
+  await assert.rejects(lastGood({kv, name: 'fees', compute: failing, maxAgeS: FEES_MAX_AGE_S, now: () => T0}), /could not be read/);
+  assert.equal(kv.m.size, 0);
+  _reset();
 });
