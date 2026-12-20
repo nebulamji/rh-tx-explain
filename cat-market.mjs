@@ -34,7 +34,7 @@ export const SPLIT = Object.freeze({
   direct: {lane: 'direct', appliesTo: 'the fee only', catWallet: '90% of the fee', jazzBurnAuction: '10% of the fee', source: 'the cost goes from your wallet to the source'},
   gpu: {lane: 'gpu', appliesTo: 'the Cat\'s markup', catWallet: 'the markup, straight to the Cat\'s wallet', jazzBurnAuction: '0.5% of the venue price to the $JAZZ buyback', source: 'you pay the venue directly'},
   verified: {lane: 'verified', appliesTo: 'the fee only', catWallet: '90% of the fee', jazzBurnAuction: '10% of the fee',
-    source: 'you pay New Jazz City the whole price; it pays the attested model host the cost and pays the fee out to the Cat\'s payee'}});
+    source: 'you pay Jazz.Bot the whole price; it pays the attested model host the cost and pays the fee out to the Cat\'s payee'}});
 export const DEFAULT_CONFIG = Object.freeze({houseCats: [], houseFeeBps: 0});
 // The output id contract is the existing Texel integration's (texel.mjs, vendor/jazzcat/proof.js): 1 to 128 safe characters.
 const ADDR = /^0x[0-9a-fA-F]{40}$/, SIG = /^0x[0-9a-fA-F]{130}$/, ORDER = /^mo_[0-9a-f]{24}$/, OUTPUT_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -724,7 +724,7 @@ function bookFilled(db, {id, cat, payee, feeMicro, tx, now}) {
   return typeof db.batch === 'function' ? db.batch(writes) : (async () => { for (const w of writes) await w.run(); })();
 }
 export const describeText = q => `JazzCat #${q.cat} sells ${q.req.model}: up to ${q.req.max_tokens} tokens out, priced at that cap, and the input priced at its byte count. ` +
-  `${usdg(q.priceMicro)} USDG = ${usdg(q.costMicro)} live cost + ${usdg(q.feeMicro)} fee (${q.tier.name} tier), paid to New Jazz City, which pays the attested model host; ` +
+  `${usdg(q.priceMicro)} USDG = ${usdg(q.costMicro)} live cost + ${usdg(q.feeMicro)} fee (${q.tier.name} tier), paid to Jazz.Bot, which pays the attested model host; ` +
   'the fee goes to the Cat\'s payee (90% to the Cat\'s wallet, 10% to the $JAZZ burn auction). Charged only after the answer\'s signed receipt checks out.';
 const answerOf = (q, order, made, settlement, tx) => ({id: 'chatcmpl-' + order.id.slice(3), object: 'chat.completion', created: order.at, model: q.req.model,
   choices: made.answer.choices.map((c, i) => ({index: Number.isInteger(c?.index) ? c.index : i, message: {role: 'assistant', content: typeof c?.message?.content === 'string' ? c.message.content : '',
