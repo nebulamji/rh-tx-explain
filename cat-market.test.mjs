@@ -93,10 +93,10 @@ const quoteOf = (w, extra = {}) => mediaQuote(1, {kind: 'image', prompt: 'a cat 
 
 test('per-tier pricing: the holder\'s fee is cut by the buyer\'s $JAZZ tier, never the cost', () => {
   assert.deepEqual(TIER_KEEP_BPS, [10_000, 7_500, 5_000, 2_500, 0]);
-  assert.deepEqual([0, 1, 2, 3, 4].map(l => feeFor(1_000_000n, 2000, l).feeMicro), [200_000n, 150_000n, 100_000n, 50_000n, 0n], 'none 100%, Member 75%, Player 50%, Bandleader 25%, Headliner 0% of a 20% fee on 1 USDG');
+  assert.deepEqual([0, 1, 2, 3, 4].map(l => feeFor(1_000_000n, 2000, l).feeMicro), [200_000n, 150_000n, 100_000n, 50_000n, 0n], 'none 100%, Member 75%, Partner 50%, Major 25%, Prime 0% of a 20% fee on 1 USDG');
   assert.equal(feeFor(100n, 2000, 0).feeMicro, 1_000n, 'at least 0.001 USDG an order before the cut');
   assert.equal(feeFor(100n, 2000, 1).feeMicro, 750n);
-  assert.equal(feeFor(1_000_000n, 2000, 9).feeMicro, 0n, 'a level past Headliner reads as Headliner');
+  assert.equal(feeFor(1_000_000n, 2000, 9).feeMicro, 0n, 'a level past Prime reads as Prime');
 });
 
 test('the media quote: the payer pays the maker; the fee at the payer\'s tier goes to payeeOf(cat); no holder data', async t => {
@@ -109,7 +109,7 @@ test('the media quote: the payer pays the maker; the fee at the payer\'s tier go
   assert.equal(q.sign.typedData.message.to, CREDITS);
   noHolderData(q, 'the quote');
   const p = await quoteOf(w, {payer: RICH.address});
-  assert.equal(p.price.fee, '0.001890', 'a Player keeps half the fee');
+  assert.equal(p.price.fee, '0.001890', 'a Partner keeps half the fee');
   assert.equal(p.price.cost, '0.018900', 'the cost is never cut');
   const est = await catQuote(1, {kind: 'image'}, w.deps);
   assert.equal(est.payTo, payeeOf(1));
@@ -198,7 +198,7 @@ test('put to work with the site\'s one signature: open at 10% until its end date
   w.raw.exec('DROP TABLE city_cats'); assert.equal(await open(), false, 'a read that fails opens nothing');
 });
 
-test('refusals: a maker that refuses leaves the fee unsettled; an expired quote relays nothing; a Headliner pays no fee', async t => {
+test('refusals: a maker that refuses leaves the fee unsettled; an expired quote relays nothing; a Prime pays no fee', async t => {
   const w = world(t, {relay: 402});
   const q = await quoteOf(w);
   const r = await mediaOrder(1, q.order, {signature: BUYER.signAuth(q.sign.typedData.message)}, {...w.deps, paying: true});
@@ -490,7 +490,7 @@ test('the tier from the City\'s reads: holdings and the wallet\'s own burns at o
   const {tierFromReads, walletBurnsAt} = await import('./cat-market.mjs');
   const who = BUYER.address, M = 10n ** 18n;
   const holders = {stale: false, block: 130_000_000, address: who, balance: 600_000};
-  assert.deepEqual(tierFromReads(holders, 500_000n * M, '0'), {level: 2, name: 'Player', verified: true}, '600K held + 500K burned = 1.1M');
+  assert.deepEqual(tierFromReads(holders, 500_000n * M, '0'), {level: 2, name: 'Partner', verified: true}, '600K held + 500K burned = 1.1M');
   assert.equal(tierFromReads(holders, 500_000n * M, '1').level, 3, 'a Cat adds a tier');
   assert.equal(tierFromReads({...holders, stale: true}, 0n, '0').verified, false);
   assert.equal(tierFromReads(holders, null, '0').verified, false);

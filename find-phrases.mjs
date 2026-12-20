@@ -72,7 +72,7 @@ export const PHRASES = [
     tools: ['buy_jazz', 'holder_pass', 'send_check'],
     note: '$JAZZ (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain) is the City\'s working currency. buy_jazz gives you an unsigned plan ' +
       'for your own wallet: its live pool through QHooks with ETH on Robinhood Chain, or in one step from Base (USDC or ETH) or Solana (USDC or SOL) through Relay. holder_pass shows what a wallet unlocks ' +
-      'at each tier (Member 100,000 · Player 1,000,000 · Bandleader 10,000,000 · Headliner 30,000,000): access, never a payout. Never share a key.'},
+      'at each tier (Member 100,000 · Partner 1,000,000 · Major 10,000,000 · Prime 30,000,000): access, never a payout. Never share a key.'},
   {id: 'mint-jazzcats', re: /\bmint\b.*\bjazz\s?cats?\b|\bjazz\s?cats?\b.*\bmint\b/i,
     tools: ['mint_jazzcats'],
     note: 'Prepare a mint from your own wallet on Robinhood Chain. The plan checks the live stage and price. You sign and send from your wallet.'},

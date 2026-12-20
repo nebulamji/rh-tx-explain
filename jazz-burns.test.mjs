@@ -28,7 +28,7 @@ test('burned counts toward tier: holding plus lifetime burned, so burning never 
   const W = 10n ** 18n;
   assert.equal(effectiveTier(0n, 100_000n * W).name, 'Member');
   assert.equal(effectiveTier(0n, 100_000n * W).by, 'burned');
-  assert.equal(effectiveTier(2_000_000n * W, 100_000n * W).name, 'Player');
+  assert.equal(effectiveTier(2_000_000n * W, 100_000n * W).name, 'Partner');
   assert.equal(effectiveTier(0n, 99_999n * W).level, 0);
   assert.equal(effectiveTier(60_000n * W, 50_000n * W).name, 'Member'); assert.equal(effectiveTier(60_000n * W, 50_000n * W).by, 'holding + burned');
   // Burning part of a holding keeps the tier: 150K held, then 60K of it burned, is still 150K.

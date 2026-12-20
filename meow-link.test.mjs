@@ -6,7 +6,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import worker from './worker.mjs';
 import {personalHash} from './legs.mjs';
-import {linkMessage} from './meows.mjs';
+import {linkMessage, oldLinkMessage} from './meows.mjs';
 
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 function evmKey() { const priv = secp256k1.utils.randomPrivateKey(); const pub = secp256k1.getPublicKey(priv, false); return {priv, address: hex(keccak_256(pub.slice(1)).slice(12))}; }
@@ -48,4 +48,16 @@ test('another account posting the wallet does not prove the handle', async () =>
   const env = kv({1: {id: '1', handle: 'someoneelse', text: `New Jazz City meow link ${owner.address}`}});
   const r = await link(env, {handle: 'toposter', address: owner.address, signature: sign(owner.priv, linkMessage('toposter', today()))});
   assert.equal(r.status, 400);
+});
+
+test('back-compat (12-20 rename): a signature over the old text still links, and so does one over the new text', async () => {
+  assert.equal(oldLinkMessage('@Holder', '2026-11-25'), 'New Jazz City meow link @holder 2026-11-25');
+  for (const msg of [oldLinkMessage, linkMessage]) {
+    const owner = evmKey(), env = kv({1: {id: '1', handle: 'toposter', text: `New Jazz City meow link ${owner.address}`}});
+    const r = await link(env, {handle: 'toposter', address: owner.address, signature: sign(owner.priv, msg('toposter', today()))});
+    assert.equal(r.status, 200, msg('toposter', today())); assert.equal(JSON.parse(env.store['yaps:links']).toposter.address, owner.address);
+  }
+  const owner = evmKey(), env = kv({1: {id: '1', handle: 'toposter', text: `New Jazz City meow link ${owner.address}`}});
+  const r = await link(env, {handle: 'toposter', address: owner.address, signature: sign(owner.priv, 'some other text')});
+  assert.equal(r.status, 400); assert.match((await r.json()).error, /Jazz\.Bot meow link @toposter/, 'a bad signature is asked for the new text');
 });
