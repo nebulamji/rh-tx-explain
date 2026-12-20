@@ -37,8 +37,8 @@ test('a linked $JAZZ holder is paid at its wallet and scores more meows a day; a
   posts.u = post('u', 'plain', {text: 'unlinked New Jazz City meow'});
   const b = projectMeows({posts}, {now, links: {holder: {address: wallet}}, holders: [{address: wallet, balance: 1_500_000}]});
   const h = b.rows.find(r => r.handle === 'holder'), p = b.rows.find(r => r.handle === 'plain');
-  assert.equal(h.tier, 'Player'); assert.equal(h.posts, MEOWS_PER_DAY[2]); assert.equal(h.payTo, wallet); assert.equal(h.link, undefined);
+  assert.equal(h.tier, 'Partner'); assert.equal(h.posts, MEOWS_PER_DAY[2]); assert.equal(h.payTo, wallet); assert.equal(h.link, undefined);
   assert.equal(p.payTo, null); assert.match(p.link, /meows\/link/);
   assert.equal(b.excluded["over the day's meow limit"], 6 - MEOWS_PER_DAY[2]);
-  assert.equal(linkMessage('@Holder', '2026-11-25'), 'New Jazz City meow link @holder 2026-11-25');
+  assert.equal(linkMessage('@Holder', '2026-11-25'), 'Jazz.Bot meow link @holder 2026-11-25');
 });

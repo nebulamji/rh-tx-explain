@@ -8,10 +8,13 @@ export const CA = '0x1f243c6638a6becd787f326b240227687a3835bc';
 // Our handles, live or not: a suspended or unclaimed one stays excluded so whoever registers it can't earn the pot as us.
 const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothing|agents4663|jazzdept)$/i;
 const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
-// Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Headliner).
+// Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Prime).
 export const MEOWS_PER_DAY = [MAX_PER_DAY, 4, 5, 6, 8];
 export const meowTier = balance => tierOf(BigInt(Math.floor(balance || 0)) * 10n ** 18n);
-export const linkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
+export const linkMessage = (handle, day) => `Jazz.Bot meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
+// Back-compat: the signed text before the 12-20 rename. meowLink accepts a signature over either, so a holder who signed the
+// old text still links.
+export const oldLinkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
 export const RULES = [
   'Ways to qualify include carrying the contract address ' + CA + ', naming New Jazz City, JazzCats or @JAZZWORLDPEACE, or naming $JAZZ with Robinhood Chain or agents ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
   'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',

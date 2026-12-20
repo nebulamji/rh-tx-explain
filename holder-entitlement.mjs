@@ -88,7 +88,7 @@ export async function consumeHolderRead(req,env,{fetcher=hostFetch,clock=()=>Dat
   if(config.jazz?.toLowerCase()!==OFFICIAL_JAZZ)return null;
   const proof=await read(CITY+'/api/city/holder?'+new URLSearchParams({address,at:String(at),signature}),fetcher);
   const tier=proofTier(proof,wallet,at,day,clock);if(!tier)return null;
-  // Tiers (KB 11-24): Member keeps JAZZ_FREE_CALLS; Player, Bandleader and Headliner read more. Never above 1000 a day.
+  // Tiers (KB 11-24): Member keeps JAZZ_FREE_CALLS; Partner, Elite and Prime read more. Never above 1000 a day.
   if(tier.level>=2)cap=Math.min(1000,Math.max(base,tier.reads));
   // Preserve consumed calls during cutover. The legacy boolean never grants
   // access; only its nonnegative usage floor is retained. Do not run the old

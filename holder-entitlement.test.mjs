@@ -53,11 +53,11 @@ test('migration preserves the legacy consumed quota without trusting its cached 
  f.decline();assert.equal(await consumeHolderRead(request(),f.env,f),null);
 });
 
-test('tiers: a Player wallet (1M $JAZZ) gets 100 free reads a day, a Bandleader 1000, a Member keeps the base 20',async t=>{
+test('tiers: a Partner wallet (1M $JAZZ) gets 100 free reads a day, a Elite 1000, a Member keeps the base 20',async t=>{
  const player=await fixture(t,'1000000000000000000000000'),p=await Promise.all(Array.from({length:130},()=>consumeHolderRead(request(),player.env,player)));
- assert.equal(p.filter(Boolean).length,100);assert.equal(p.find(Boolean).tier,'Player');
+ assert.equal(p.filter(Boolean).length,100);assert.equal(p.find(Boolean).tier,'Partner');
  const band=await fixture(t,'10000000000000000000000000'),b=await consumeHolderRead(request(),band.env,band);
- assert.equal(b.left,999);assert.equal(b.tier,'Bandleader');
+ assert.equal(b.left,999);assert.equal(b.tier,'Elite');
  const member=await fixture(t),m=await consumeHolderRead(request(),member.env,member);
  assert.equal(m.left,19);assert.equal(m.tier,'Member');
 });
@@ -79,9 +79,9 @@ test('a same-wallet signed Cat proof bumps full standing and permits a Cat-only 
  const site=patch=>async u=>Response.json(String(u).endsWith('/api/city')?{jazz:OFFICIAL_JAZZ}:
   {holder:true,address:wallet,day:'2026-11-22',at:AT,validUntil:AT+600,balance:'0',min:'100000000000000000000000',...patch});
  const standing='1000000000000000000000000';
- assert.equal((await verifyHolder(header,f.env,{clock:f.clock,fetcher:site({standing,cats:1})})).tier.name,'Bandleader');
+ assert.equal((await verifyHolder(header,f.env,{clock:f.clock,fetcher:site({standing,cats:1})})).tier.name,'Elite');
  const read=await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:site({standing,cats:1})});
- assert.equal(read.tier,'Bandleader');assert.equal(read.left,999);
+ assert.equal(read.tier,'Elite');assert.equal(read.left,999);
  const member=await consumeHolderRead(request(),f.env,{clock:f.clock,fetcher:site({cats:1})});
  assert.equal(member.tier,'Member');assert.equal(member.left,18);
  for(const patch of [{cats:true},{cats:1,address:'0x'+'c'.repeat(40)},{cats:1,holder:false},{cats:null}]){

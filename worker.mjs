@@ -76,7 +76,7 @@ button{font:inherit;padding:10px 18px;margin:8px 8px 0 0;border-radius:8px;borde
 <button class="yes" name="choice" value="confirm">I hold JazzCat #${Number(r.cat)}: connect my Orbio balance</button><button class="no" name="choice" value="cancel">Cancel</button></form>
 <p style="opacity:.7;font-size:14px">This expires in 10 minutes. Cancel revokes Jazz.Bot's access from this sign-in.</p></body></html>`;
 }
-import {tierOf} from './tiers.mjs';
+import {tierOf, tierName} from './tiers.mjs';
 import {consumeHolderRead, refundHolderRead, verifyHolder, verifiedSigner} from './holder-entitlement.mjs';
 import { ECON_TOOLS, economyCall } from './economics.mjs';
 import {MARKET_TOOLS,marketCapabilities,marketRead,scrubDeep} from './markets.mjs';
@@ -151,7 +151,7 @@ import {coinRoute} from './coins.mjs';
 import {rank} from './search.mjs';
 import {jazzHolders, holderRow} from './jazz-holders.mjs';
 import {revenueTokens} from './revenue-tokens.mjs';
-import {projectMeows, linkMessage} from './meows.mjs';
+import {projectMeows, linkMessage, oldLinkMessage} from './meows.mjs';
 import {holderPass as holderPassCard} from './holder-pass.mjs';
 import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit.mjs';
 import {desksJson, desksPage} from './desks.mjs';
@@ -1103,10 +1103,10 @@ function burnsForWallet(r, address) {
 }
 const W0 = a => `<code>${esc(a)}</code>`;
 // Public copy leads with the amount, not the tier's internal name (KB 20:15Z); the JSON keeps the name.
-const TIER_SHOWN = {Member: '100K+', Player: '1M+', Bandleader: '10M+', Headliner: '30M+', none: '—'};
+const TIER_SHOWN = {Member: '100K+', Partner: '1M+', Elite: '10M+', Prime: '30M+', none: '—'};   // a stored pre-rename name reads through tierName
 function burnsPage(r, kind) {
   const p = r.season.pool, lead = r.leaders.slice(0, kind === 'leaders' ? 100 : 10);
-  const board = `<h2>Season ${r.season.n} leaderboard</h2><table><tr><th>#</th><th>Wallet</th><th>Burned</th><th>Tier</th><th>Score</th></tr>${lead.map(l => `<tr><td>${l.rank}</td><td>${W0(l.wallet)}${l.holdsCat ? ' 😼' : ''}</td><td>${esc(l.burned)}</td><td>${esc(TIER_SHOWN[l.tier] ?? l.tier)}</td><td>${esc(l.score)}</td></tr>`).join('') || '<tr><td colspan="5">No burns yet this season. Be first.</td></tr>'}</table><p class="k">${esc(BURN_FORMULA)}</p>`;
+  const board = `<h2>Season ${r.season.n} leaderboard</h2><table><tr><th>#</th><th>Wallet</th><th>Burned</th><th>Tier</th><th>Score</th></tr>${lead.map(l => `<tr><td>${l.rank}</td><td>${W0(l.wallet)}${l.holdsCat ? ' 😼' : ''}</td><td>${esc(l.burned)}</td><td>${esc(TIER_SHOWN[tierName(l.tier)] ?? l.tier)}</td><td>${esc(l.score)}</td></tr>`).join('') || '<tr><td colspan="5">No burns yet this season. Be first.</td></tr>'}</table><p class="k">${esc(BURN_FORMULA)}</p>`;
   const pool = `<h2>Rewards pool: $${esc(p.usd)}</h2><p class="k">In the pool wallet now. Accrued this season: $${esc(p.accruedUsdg)} (5% of creator fees); awaiting the weekly transfer: $${esc(p.awaitingTransferUsdg)}.</p><p>${esc(BURN_PRIZES)}</p><p class="k">${esc(p.how)} Pool wallet ${W0(p.wallet)}. Season ends ${esc(r.season.end)}.</p>`;
   const list = `<h2>Every $JAZZ burn</h2><table><tr><th>Time</th><th>Wallet</th><th>Amount</th><th>Source</th><th>Tx</th></tr>${r.rows.slice(0, 200).map(x => `<tr><td>${esc(x.at || x.block)}</td><td>${W0(x.from)}</td><td>${esc(x.jazz)}</td><td>${esc(x.source)}</td><td><a href="https://robinhoodchain.blockscout.com/tx/${esc(x.tx)}">${esc(x.tx)}</a></td></tr>`).join('') || '<tr><td colspan="5">No burns yet.</td></tr>'}</table>`;
   const f = r.flywheel.feeFlow, fly = `<h2>The flywheel</h2><table><tr><td>$JAZZ burned, all time</td><td>${esc(r.totalBurned)}</td></tr><tr><td>Burned this season</td><td>${esc(r.season.burned)}</td></tr><tr><td>7-day burn</td><td>${esc(r.burnRate7d)}</td></tr><tr><td>Supply / circulating</td><td>${esc(r.supply?.total)} / ${esc(r.supply?.circulating)}</td></tr><tr><td>Buyback &amp; burn ${W0(f.address)}</td><td>price ${esc(f.price)} $JAZZ, epoch ${esc(f.epoch)}, ${esc(f.auctions)} sold; basket ${esc(f.basket.usdg)} USDG, ${esc(f.basket.bull)} BULL</td></tr>${r.flywheel.creatorFee?.text ? `<tr><td>$JAZZ creator fee</td><td>${esc(r.flywheel.creatorFee.text)}</td></tr>` : ''}${r.flywheel.splitter ? `<tr><td>Fee splitter ${W0(r.flywheel.splitter.address)}</td><td>80% Jazz.Bot · 6% jobs pool · 5% buyback &amp; burn · 5% rewards pool · 2% locked liquidity · 2% gas${r.flywheel.splitter.recipient === r.flywheel.splitter.address ? ' (live)' : ' (deployed; not yet the fee recipient)'}</td></tr>` : ''}${r.flywheel.pools ? `<tr><td>Jobs pool ${W0(r.flywheel.pools.jobs.wallet)}</td><td>${esc(r.flywheel.pools.jobs.jazz)} $JAZZ${r.flywheel.pools.jobs.jazzValueUsd ? ` ($${esc(r.flywheel.pools.jobs.jazzValueUsd)} now)` : ''} · ${esc(r.flywheel.pools.jobs.usdg)} USDG</td></tr><tr><td>Rewards pool ${W0(r.flywheel.pools.season.wallet)}</td><td>${esc(r.flywheel.pools.season.jazz)} $JAZZ${r.flywheel.pools.season.jazzValueUsd ? ` ($${esc(r.flywheel.pools.season.jazzValueUsd)} now)` : ''} · ${esc(r.flywheel.pools.season.usdg)} USDG</td></tr>` : ''}${r.flywheel.bull ? `<tr><td>Bull lane (partner ref)</td><td>${esc(r.flywheel.bull.deals)} deals, $${esc(r.flywheel.bull.volumeUsd)} settled</td></tr>` : ''}</table><p class="k">${esc(f.how)}</p>`;
@@ -2572,7 +2572,9 @@ async function meowLink(env, body) {
   const handle = String(body?.handle || '').replace(/^@/, '').toLowerCase(), address = String(body?.address || '').toLowerCase(), signature = String(body?.signature || '');
   if (!/^[a-z0-9_]{1,15}$/.test(handle) || !/^0x[0-9a-f]{40}$/.test(address)) throw Error('handle (X handle) and address (0x wallet) are required.');
   const days = [0, 1].map(d => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10));
-  let ok = false; for (const day of days) if (await signedBy('rh', address, linkMessage(handle, day), signature)) { ok = true; break; }
+  // The text before the 12-20 rename (oldLinkMessage) still links, so a signature a holder already made keeps working.
+  let ok = false;
+  for (const day of days) for (const text of [linkMessage(handle, day), oldLinkMessage(handle, day)]) if (!ok && await signedBy('rh', address, text, signature)) ok = true;
   if (!ok) throw Error('Sign this with the wallet, then send it as signature: ' + linkMessage(handle, days[0]));
   // The wallet signature proves the wallet; the handle is proved by a public post from it naming this wallet in full (a
   // short code could be matched by a ground vanity address). Without both, anyone could point an account's payout at
