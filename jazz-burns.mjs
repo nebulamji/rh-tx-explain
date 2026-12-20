@@ -8,7 +8,7 @@
 // Leaderboard (handoff 2f/2g, KB 11-26), recomputable by anyone from the same logs:
 //   score = Σ burned × time weight × tier multiplier, over the season's burns;
 //   time weight = 1 + 0.5 × (seasonEnd − t) / seasonLength  (early burns count up to 1.5×);
-//   tier multiplier = Member 1.1, Partner 1.25, Major 1.5, Prime 2.0, else 1.0; plus 0.1 if the wallet holds a JazzCat.
+//   tier multiplier = Member 1.1, Partner 1.25, Elite 1.5, Prime 2.0, else 1.0; plus 0.1 if the wallet holds a JazzCat.
 //   A wallet's tier = its $JAZZ holding plus its lifetime burned $JAZZ (same thresholds; KB 11-27: added, not compared).
 //   A JazzCat's own wallet (ERC-6551) rolls up to the Cat's current holder. Project and infrastructure wallets are excluded.
 //   Ranking only: prizes are rewards for using the City, never a payout for holding.

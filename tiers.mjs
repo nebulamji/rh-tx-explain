@@ -3,13 +3,13 @@
 export const TIERS = [
   {level: 1, name: 'Member', min: 100_000, reads: 20},
   {level: 2, name: 'Partner', min: 1_000_000, reads: 100},
-  {level: 3, name: 'Major', min: 10_000_000, reads: 1000},
+  {level: 3, name: 'Elite', min: 10_000_000, reads: 1000},
   {level: 4, name: 'Prime', min: 30_000_000, reads: 1000},
 ];
 // Renamed 12-20 (KB 12-16: no music terms in public copy). Back-compat alias map, never shown: stored rows (season and burn
 // boards, KV) and a site that still answers with the names before the rename read through tierName / tierByName. The site
 // keeps the same map (functions/_lib/tiers.js).
-export const OLD_TIER_NAMES = Object.freeze({Player: 'Partner', Bandleader: 'Major', Headliner: 'Prime'});
+export const OLD_TIER_NAMES = Object.freeze({Player: 'Partner', Bandleader: 'Elite', Headliner: 'Prime'});
 // any tier name, current or pre-rename, any case -> the current name; anything else ('none', '', unknown) comes back as is.
 export function tierName(n) {
   const s = String(n ?? ''), k = s.toLowerCase(), t = TIERS.find(x => x.name.toLowerCase() === k);

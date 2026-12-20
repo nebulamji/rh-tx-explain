@@ -33,9 +33,9 @@ test('verifyHolder accepts today\'s signed proof and never touches the read quot
 
 test('holder pass: tier, seniority, unlocks, staking off until switched on, and prepared next steps', () => {
   const p = holderPass({address: '0x' + 'c'.repeat(40), balance: 1_200_000, staked: 0, daysAboveMinimum: 40}, {day: '2026-11-24'});
-  assert.equal(p.tier.name, 'Partner'); assert.equal(p.next.name, 'Major'); assert.equal(p.seniority.step, 1);
+  assert.equal(p.tier.name, 'Partner'); assert.equal(p.next.name, 'Elite'); assert.equal(p.seniority.step, 1);
   assert.equal(p.unlocks.freePaidReadsPerDay, 100); assert.equal(p.unlocks.firstLookOnNewJobsMinutes, 360); assert.equal(p.unlocks.meowsPerDay, 5);
-  assert.equal(p.unlocks.cityJobsFirstCall, false); assert.equal(p.tiers.find(t => t.name === 'Major').cityJobsFirstCall, true);
+  assert.equal(p.unlocks.cityJobsFirstCall, false); assert.equal(p.tiers.find(t => t.name === 'Elite').cityJobsFirstCall, true);
   assert.equal(p.staking.live, false); assert(p.next_steps.some(s => s.call?.tool === 'buy_jazz')); assert(!p.next_steps.some(s => s.call?.tool === 'stake_kit_tx'));
   const s = holderPass({address: '0x' + 'c'.repeat(40), balance: 50, daysAboveMinimum: null}, {staking: {splitter: '0x1', vault: '0x2'}});
   assert.equal(s.tier.name, 'none'); assert.equal(s.unlocks.firstLookOnNewJobsMinutes, 0); assert.equal(s.staking.live, true);
@@ -107,6 +107,6 @@ test('holder pass copy (12-20): no music tier names, no old name, and the live s
   assert.equal(p.next_steps.find(s => s.signFrom).signFrom, 'https://jazz.bot/api/city/holder?address=' + a);
   assert.equal(p.next_steps.find(s => s.signFrom).sign, 'Jazz holder ' + a + ' 1', 'the holder key text is unchanged');
   assert.equal(p.next_steps.at(-1).sign, 'Jazz.Bot meow link @<your x handle> 2026-12-20');
-  assert.deepEqual(p.tiers.map(t => t.name), ['Member', 'Partner', 'Major', 'Prime']);
+  assert.deepEqual(p.tiers.map(t => t.name), ['Member', 'Partner', 'Elite', 'Prime']);
   assert.doesNotMatch(JSON.stringify(p), /Player|Bandleader|Headliner|New Jazz City|newjazzcity\.pages\.dev/);
 });

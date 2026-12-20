@@ -20,7 +20,7 @@ export const SCHEMA = 'njc-cat-market/v1';
 export const KINDS = Object.freeze(['image', 'video', 'voice', 'gpu']);
 export const MEDIA = Object.freeze({image: 'image', video: 'video', voice: 'voice'}); // market kind -> Texel kind
 const MEDIA_DEFAULT = Object.freeze({image: TEXEL_DEFAULT.image, video: TEXEL_DEFAULT.clip, voice: TEXEL_DEFAULT.voice});
-// The share of the holder's fee a buyer still pays, by $JAZZ tier (tiers.mjs: none, Member, Partner, Major, Prime).
+// The share of the holder's fee a buyer still pays, by $JAZZ tier (tiers.mjs: none, Member, Partner, Elite, Prime).
 export const TIER_KEEP_BPS = Object.freeze([10_000, 7_500, 5_000, 2_500, 0]);
 export const FEE_BPS_MIN = 100, FEE_BPS_MAX = 10_000;            // a holder's fee: 1% to 100% over the live cost
 export const FEE_MIN_MICRO = 1_000n;                             // and at least 0.001 USDG an order, before the tier cut

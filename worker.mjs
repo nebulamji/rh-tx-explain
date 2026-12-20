@@ -1103,7 +1103,7 @@ function burnsForWallet(r, address) {
 }
 const W0 = a => `<code>${esc(a)}</code>`;
 // Public copy leads with the amount, not the tier's internal name (KB 20:15Z); the JSON keeps the name.
-const TIER_SHOWN = {Member: '100K+', Partner: '1M+', Major: '10M+', Prime: '30M+', none: '—'};   // a stored pre-rename name reads through tierName
+const TIER_SHOWN = {Member: '100K+', Partner: '1M+', Elite: '10M+', Prime: '30M+', none: '—'};   // a stored pre-rename name reads through tierName
 function burnsPage(r, kind) {
   const p = r.season.pool, lead = r.leaders.slice(0, kind === 'leaders' ? 100 : 10);
   const board = `<h2>Season ${r.season.n} leaderboard</h2><table><tr><th>#</th><th>Wallet</th><th>Burned</th><th>Tier</th><th>Score</th></tr>${lead.map(l => `<tr><td>${l.rank}</td><td>${W0(l.wallet)}${l.holdsCat ? ' 😼' : ''}</td><td>${esc(l.burned)}</td><td>${esc(TIER_SHOWN[tierName(l.tier)] ?? l.tier)}</td><td>${esc(l.score)}</td></tr>`).join('') || '<tr><td colspan="5">No burns yet this season. Be first.</td></tr>'}</table><p class="k">${esc(BURN_FORMULA)}</p>`;

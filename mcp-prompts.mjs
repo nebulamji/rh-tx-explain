@@ -47,7 +47,7 @@ export const PROMPTS = [
       {name: 'from', description: 'Where you pay from: robinhood (default), base or solana (optional)', required: false},
       {name: 'usdc', description: 'From base or solana: USDC to spend, e.g. 5 (optional)', required: false}],
     text: a => `I want $JAZZ, Jazz.Bot's working currency (0x1f243c6638a6becd787f326b240227687a3835bc on Robinhood Chain).` +
-      `${a.wallet ? ` Call holder_pass for ${a.wallet} and tell me what it unlocks now and at each tier (Member 100,000; Partner 1,000,000; Major 10,000,000; Prime 30,000,000): access, never a payout.` : ' Tell me what holding it unlocks at each tier (Member 100,000; Partner 1,000,000; Major 10,000,000; Prime 30,000,000): access, never a payout.'} ` +
+      `${a.wallet ? ` Call holder_pass for ${a.wallet} and tell me what it unlocks now and at each tier (Member 100,000; Partner 1,000,000; Elite 10,000,000; Prime 30,000,000): access, never a payout.` : ' Tell me what holding it unlocks at each tier (Member 100,000; Partner 1,000,000; Elite 10,000,000; Prime 30,000,000): access, never a payout.'} ` +
       `${buyLine(a)} ` +
       `Only the official contract above; flag any other token called JAZZ. No price predictions. ${SAFE}`},
 ];

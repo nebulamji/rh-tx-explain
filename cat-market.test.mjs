@@ -93,7 +93,7 @@ const quoteOf = (w, extra = {}) => mediaQuote(1, {kind: 'image', prompt: 'a cat 
 
 test('per-tier pricing: the holder\'s fee is cut by the buyer\'s $JAZZ tier, never the cost', () => {
   assert.deepEqual(TIER_KEEP_BPS, [10_000, 7_500, 5_000, 2_500, 0]);
-  assert.deepEqual([0, 1, 2, 3, 4].map(l => feeFor(1_000_000n, 2000, l).feeMicro), [200_000n, 150_000n, 100_000n, 50_000n, 0n], 'none 100%, Member 75%, Partner 50%, Major 25%, Prime 0% of a 20% fee on 1 USDG');
+  assert.deepEqual([0, 1, 2, 3, 4].map(l => feeFor(1_000_000n, 2000, l).feeMicro), [200_000n, 150_000n, 100_000n, 50_000n, 0n], 'none 100%, Member 75%, Partner 50%, Elite 25%, Prime 0% of a 20% fee on 1 USDG');
   assert.equal(feeFor(100n, 2000, 0).feeMicro, 1_000n, 'at least 0.001 USDG an order before the cut');
   assert.equal(feeFor(100n, 2000, 1).feeMicro, 750n);
   assert.equal(feeFor(1_000_000n, 2000, 9).feeMicro, 0n, 'a level past Prime reads as Prime');

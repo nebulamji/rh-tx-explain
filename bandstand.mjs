@@ -6,7 +6,7 @@
 // Project, infrastructure and pool wallets never take a seat (the burn board's exclusion list). Seats are per wallet: a
 // JazzCat's own wallet is scored like any other wallet. Read-only: no signer, no claim, no payout.
 // Naming (laptop Claude 19:56Z, binding): in public the seats are First Chair (top 10) and Front Line (next 30); the
-// 30M and 10M holder tiers are Prime and Major (renamed 12-20). Internal ids stay headliner/bandleader (seat values,
+// 30M and 10M holder tiers are Prime and Elite (renamed 12-20). Internal ids stay headliner/bandleader (seat values,
 // headliners[]/bandleaders[]) because readers depend on them; firstChair[]/frontLine[] are aliases of the same rows.
 import {EXCLUDED, PONS_FACTORY} from './jazz-burns.mjs';
 import {PRESALE_SNAPSHOT} from './presale.mjs';
