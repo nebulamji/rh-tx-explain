@@ -103,7 +103,7 @@ test('$JAZZ staked lowers the fee by level, never to 0, and a failed read is the
   assert.deepEqual([exchangeFee(10_000_000n, 0n).usdgMicro, exchangeFee(10_000_000n, J(100_000)).usdgMicro, exchangeFee(10_000_000n, J(1_000_000)).usdgMicro, exchangeFee(10_000_000n, J(5_000_000)).usdgMicro],
     [200_000n, 150_000n, 100_000n, 50_000n], '10 USDG at 2 / 1.5 / 1 / 0.5%');
   assert.equal(exchangeFee(10_000_000n, J(5_000_000)).jazzUsdgMicro, 25_000n, '0.25% when burning $JAZZ at the top level');
-  assert.equal(tierFor(J(99_999)).name, 'Open'); assert.equal(tierFor(J(100_000)).name, 'Player'); assert.equal(tierFor(J(50_000_000)).name, 'Headliner');
+  assert.equal(tierFor(J(99_999)).name, 'Open'); assert.equal(tierFor(J(100_000)).name, '100K staked'); assert.equal(tierFor(J(1_000_000)).name, '1M staked'); assert.equal(tierFor(J(50_000_000)).name, '5M staked');
   assert.equal(exchangeFee(100_000n, J(5_000_000)).usdgMicro, 10_000n, 'the 0.01 USDG minimum still holds');
   const rpc = async (m, p) => '0x' + J(1_000_000).toString(16).padStart(64, '0');
   assert.equal(await stakedJazz(rpc, '0x1111111111111111111111111111111111111111'), J(1_000_000));

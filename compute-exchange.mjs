@@ -18,9 +18,9 @@ export const FEE_BPS = 200n, JAZZ_FEE_BPS = 100n, MIN_FEE_MICRO = 10_000n, JAZZ_
 // Never 0: the best customers still pay something. Read at quote time and again when the fee is checked.
 export const JAZZ_VAULT = '0x0e96f2514d87b7b48be2e4ae506a9dc274b5183d', VAULT_STAKED = '0x98807d84'; // staked(address)
 export const FEE_TIERS = Object.freeze([
-  {name: 'Headliner', staked: 5_000_000n * 10n ** 18n, bps: 50n, jazzBps: 25n},
-  {name: 'Bandleader', staked: 1_000_000n * 10n ** 18n, bps: 100n, jazzBps: 50n},
-  {name: 'Player', staked: 100_000n * 10n ** 18n, bps: 150n, jazzBps: 75n},
+  {name: '5M staked', staked: 5_000_000n * 10n ** 18n, bps: 50n, jazzBps: 25n},
+  {name: '1M staked', staked: 1_000_000n * 10n ** 18n, bps: 100n, jazzBps: 50n},
+  {name: '100K staked', staked: 100_000n * 10n ** 18n, bps: 150n, jazzBps: 75n},
   {name: 'Open', staked: 0n, bps: FEE_BPS, jazzBps: JAZZ_FEE_BPS}]);
 export const tierFor = stakedWei => FEE_TIERS.find(t => BigInt(stakedWei || 0n) >= t.staked);
 
