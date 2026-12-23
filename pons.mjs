@@ -62,7 +62,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   if (!pair) return refuse(`pair is ${Object.keys(PAIRS).join(', ')}.`);
   const feeTo = args.creatorFeeRecipient == null ? deployer : String(args.creatorFeeRecipient);
   if (!isAddr(feeTo) || /^0x0{40}$/.test(feeTo)) return refuse('creatorFeeRecipient is a 0x address (it alone can claim the creator fees).');
-  { const l = listed(feeTo); if (l) return refuse(`${feeTo} is on New Jazz City's poisoner blocklist (${l.kind}). Pick another creatorFeeRecipient.`, 'blocklisted'); }
+  { const l = listed(feeTo); if (l) return refuse(`${feeTo} is on Jazz.Bot's poisoner blocklist (${l.kind}). Pick another creatorFeeRecipient.`, 'blocklisted'); }
   const taxBps = Number(args.creatorTaxBps ?? 0);
   if (!(Number.isInteger(taxBps) && taxBps >= 0 && taxBps <= 1000)) return refuse('creatorTaxBps is 0 to 1000 (an extra tax on every trade, paid to the creator fee recipient).');
   const socials = ['twitter', 'telegram', 'discord', 'website', 'farcaster'].map(k => clean(args[k], 256));
@@ -105,7 +105,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
     transaction: tx, deployer, ...(isCatWallet ? {via: `the deployer is an ERC-6551 wallet: its owner ${owner} sends execute(); the deployer must hold the ${Number(fee) / 1e18} ETH launch fee`} : {}),
     launchFeeWei: fee.toString(), predictedToken: simulation.ok ? simulation.token : null, simulation, salt: '0x' + salt.toLowerCase(),
     fees: {to: feeTo, creatorTaxBps: taxBps, how: 'The creator fee recipient gets 70% of the launch venue’s 1% trade fee plus the creator tax, paid in the pair token. The recipient claims it from the creator fee escrow.'},
-    notes: ['No opening buy is included; buy after launch if you want to.', 'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'New Jazz City never signs or holds funds.'],
+    notes: ['No opening buy is included; buy after launch if you want to.', 'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'Jazz.Bot never signs or holds funds.'],
     ...(warnings.length ? {warnings} : {}),
     execution: false, custody: false};
 }

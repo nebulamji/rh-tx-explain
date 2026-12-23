@@ -127,6 +127,7 @@ test('an existing $JAZZ staker is never stuck: unstake, claim and exit are prepa
   for (const r of [un, cl, ex]) { assert.equal(r.execution, false); assert.equal(r.buy, undefined); }
   assert.match(JAZZ_STAKING_CLOSED, /no owner and no pause/); assert.match(JAZZ_STAKING_CLOSED, /unstake, claim and exit/);
   assert.doesNotMatch(JAZZ_STAKING_CLOSED, /soon|reopen|730|paused until/i);
+  assert.match(JAZZ_STAKING_CLOSED, /^Jazz\.Bot's tools /);
 });
 test('the retired timed vault still lets anyone harvest and members leave or claim', async () => {
   const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';

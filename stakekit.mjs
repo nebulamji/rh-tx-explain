@@ -191,7 +191,7 @@ const TV = {coin: '0x11df9995', positionsOf: '0xf867d46b', position: '0xf7a95a9e
 const COOLDOWN_S = 7 * 86400;
 // TimedStakeVault v1 is retired (11-24): it had 0 positions, its epoch roll can pay a base unit more than it queued, and it
 // has no owner or pause, so these tools never build a deposit into it.
-export const JAZZ_STAKING_CLOSED = "New Jazz City's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
+export const JAZZ_STAKING_CLOSED = "Jazz.Bot's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
 // KB-held (11-24): these tools prepare no new $JAZZ stake. A dark path (journey 12-02) opens only when the caller passes
 // jazzOpen, which the worker sets from its env JAZZ_STAKE_DEPOSITS === 'on' and never from a tool argument. It is flipped on KB's
 // word, the same day the public disclosure ("Our tools do not facilitate staking deposits") changes. It serves only the
