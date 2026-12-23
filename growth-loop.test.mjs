@@ -148,7 +148,9 @@ test('dark flag, trusted writer gate and public projection',async t=>{
   assert.deepEqual(publicReceipt({cityJobs:{receipts:[{job:'a',releaseTx:'paid'}]}},'job:a'),{kind:'paid-job'});
 });
 
-test('production-shaped canary proves scoring without changing the public board', async () => {
+test('production-shaped canary proves scoring without changing the public board', async (t) => {
+  // Pin the clock to the receipt's day: on the real clock this began failing once the date passed the season's filing window.
+  t.mock.method(Date,'now',()=>Date.parse('2026-11-24T20:10:00Z'));
   const db=fixture(), key='canary-scorer'.padEnd(32,'x'), entrant=hash(121);
   const env={QDB:db,GROWTH_LOOP:'0',GROWTH_CANARY:'1',GROWTH_LANES:'wear',GROWTH_SCORER_SECRET:key};
   const invoke=(path,body,auth=key)=>growthRoute(new Request('https://worker.invalid/growth/'+path,body?{
