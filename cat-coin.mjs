@@ -74,7 +74,7 @@ export async function delegatedHolder(cat, rpc) {
   const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
   if (!m) return {error: `JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, code: 'holder-is-contract'};
   const delegate = '0x' + m[1].toLowerCase(), name = KNOWN_7702_DELEGATES[delegate];
-  if (!name) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which New Jazz City doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
+  if (!name) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which Jazz.Bot doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
   return {holder, delegated: {delegate, name}};
 }
 
@@ -117,7 +117,7 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   const pct = shares?.coinStakersPct;
   if (!Number.isInteger(pct) || pct < 0 || pct > 100) return refuse(`Set JazzCat #${cat}'s shares first: its stakers' share is fixed when its coin launches.`, 'shares-not-set');
   const stakersBps = stakersBpsOf(pct);
-  { const l = listed(holder); if (l) return refuse(`The Cat's holder ${holder} is on New Jazz City's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
+  { const l = listed(holder); if (l) return refuse(`The Cat's holder ${holder} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
 
   // The City's contracts, the Cat's wallet and the launch factory, read live in one batch.
   const F = s => sel(s);
@@ -203,7 +203,7 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
     ...(delegated ? {holderDelegation: {standard: 'EIP-7702', delegate: delegated.delegate, contract: delegated.name}} : {}),
     notes: [`Send it from the Cat's holder wallet ${holder}, with ${Number(fee) / 1e18} ETH (the launch fee). One transaction; if any step fails, nothing happens.`,
       ...(delegated ? [`The holder's wallet delegates to ${delegated.name} (${delegated.delegate}, EIP-7702); it still signs this as itself.`] : []),
-      'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'No opening buy is included.', 'New Jazz City never signs or holds funds.'],
+      'Name, symbol, logo, description and links are stored on chain at launch and cannot be changed.', 'No opening buy is included.', 'Jazz.Bot never signs or holds funds.'],
     execution: false, custody: false};
 }
 

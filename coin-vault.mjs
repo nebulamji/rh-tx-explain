@@ -175,7 +175,7 @@ export async function catCoinVault(args = {}, {rpc, env = {}, now = () => Date.n
     simulation: {ok: true, how: 'eth_call of the whole transaction from the holder'},
     notes: [`Send it from the Cat's holder wallet ${holder}. One transaction; if either step fails, nothing happens.`,
       ...(total === 0n ? ['Nobody has staked yet: the payment waits in the vault and starts streaming once someone stakes.'] : []),
-      'New Jazz City never signs or holds funds.']};
+      'Jazz.Bot never signs or holds funds.']};
 }
 
 export const CAT_COIN_VAULT_TOOL = {name: 'cat_coin_vault', title: 'A JazzCat coin\'s stakers\' vault: what it holds, and unsigned harvest or payout',
