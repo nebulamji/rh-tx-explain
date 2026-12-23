@@ -48,7 +48,7 @@ test('both launch tools refuse a copycat before reading the chain', async () => 
 // review-2 1:14 AM ET: names under hidden characters and look-alike letters, generated; and ordinary words that must pass.
 test('official names under every hidden character and look-alike letter are refused; ordinary words pass', () => {
   const HIDDEN = [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x00ad, 0x034f, 0x180e, 0xfe0f, 0xe0041, 0xe0001, ...Array.from({length: 5}, (_, i) => 0x202a + i), ...Array.from({length: 4}, (_, i) => 0x2066 + i), 0x0007];
-  const NAMES = ['New Jazz City', 'NewJazzCity', 'Official Cat', '$JAZZ', 'JAZZ', 'USDG'];
+  const NAMES = ['New Jazz City', 'NewJazzCity', 'Jazz.Bot', 'Official Cat', '$JAZZ', 'JAZZ', 'USDG'];
   let n = 0;
   for (const nm of NAMES) {
     for (const cp of HIDDEN) {
@@ -80,4 +80,20 @@ test('review-2 1:38 grid: non-ASCII symbols and digit-for-letter names', () => {
   for (const nm of ['0fficial Cat', 'N3w Jazz City', 'New J4zz City', 'New Jazz C1ty', 'Dep4rtment of Jazz', 'The $J4ZZ Cat'])
     assert.ok(copycatRefusal({symbol: 'MEOW', name: nm}), nm);
   for (const nm of ['Cat 589', 'Agent 007 Cat', 'Whiskers 2', 'Bebop 4 Life']) assert.equal(copycatRefusal({symbol: 'MEOW', name: nm}), null, nm);
+});
+
+// 12-23: the public name is Jazz.Bot, but the guard knew only the old name, so a coin named "Jazz.Bot" or ticketed JAZZBOT passed.
+test('Jazz.Bot names and the JAZZBOT ticker are refused like the old name; Cat names and other words pass', () => {
+  for (const name of ['Jazz.Bot', 'JazzBot', 'Jazz Bot', 'jazz-bot', 'JAZZBOT', 'Jazz_Bot', 'Jazz.Bot Coin', 'The JazzBot Cat', '$JazzBot', 'J4zz B0t'])
+    assert.match(copycatRefusal({symbol: 'MEOW', name}) || '', /claims to be official, Jazz\.Bot/, name);
+  for (const symbol of ['JazzBot', 'JAZZBOT', 'jazzbot', '$JAZZBOT', 'WJAZZBOT', 'JAZZB0T', 'J422807', 'JAZZBOT2'])
+    assert.match(copycatRefusal({symbol, name: 'Cat Coin'}) || '', /reads as JAZZBOT/, symbol);
+  for (const symbol of ['Jazz.Bot', 'Jazz Bot', 'jazz-bot'])   // not plain letters: the symbol rule refuses them before any list
+    assert.match(copycatRefusal({symbol, name: 'Cat Coin'}) || '', /plain letters/, symbol);
+  for (const name of ["JazzCat #5's coin", 'Rocket Dog', 'JazzCat Bot', 'Jazz Robot', 'Jazz Lovers']) assert.equal(copycatRefusal({symbol: 'MEOW', name}), null, name);
+  for (const symbol of ['ROCKET', 'JAZZY', 'BOT', 'CAT5']) assert.equal(copycatRefusal({symbol, name: "JazzCat #5's coin"}), null, symbol);
+  // the old name and $JAZZ read exactly as before
+  for (const name of ['New Jazz City', 'NewJazzCity', 'NJC', 'The $JAZZ Cat', 'JAZZ']) assert.match(copycatRefusal({symbol: 'MEOW', name}) || '', /claims to be official/, name);
+  assert.match(copycatRefusal({symbol: 'JAZZ', name: 'Cat'}), /reads as \$JAZZ/);
+  assert.match(copycatRefusal({symbol: 'NJC', name: 'Cat'}), /reads as NJC/);
 });

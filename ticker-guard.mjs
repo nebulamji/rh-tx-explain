@@ -1,7 +1,7 @@
 // ticker-guard.mjs: the City's own launch tools never mint a copycat (shell 1:10 AM ET 12-02, on cat_coin_launch; the same
 // gap was in pons_launch). A coin's symbol may not be an official or partner token's, nor one after the usual disguises:
 // a leading W, trailing digits, digits standing for letters (JA2Z, U5DG, QH00KS), look-alike letters. A name may not claim
-// to be official, New Jazz City or $JAZZ ("JazzCat #N's coin" is fine). Pure.
+// to be official, Jazz.Bot, New Jazz City or $JAZZ ("JazzCat #N's coin" is fine). Pure.
 import {skeleton} from './lookalike.mjs';
 import {CONFUSABLE_ASCII} from './confusables-ascii.mjs';   // Unicode confusables.txt, generated (review-2 1:38 grid)
 
@@ -15,7 +15,8 @@ const fold = s => skeleton(ascii(ascii(String(s ?? '')).normalize('NFKC').normal
 
 // Official and partner tickers on the chains the City launches on, and the chains' own coins.
 // ETHER and ETHEREUM read as ETH (charts-live counts ETHER as ETH; shell P1 on 1ffb90c: "Ether/ETHER" passed the launch guard)
-export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'ETHER', 'ETHEREUM', 'BTC', 'WBTC', 'CBBTC',
+// JAZZBOT: the project's public name is Jazz.Bot (12-23); NJC, the old name's ticker, stays.
+export const RESERVED = Object.freeze(['JAZZ', 'JAZZCAT', 'JAZZCATS', 'NJC', 'JAZZBOT', 'USDG', 'USDC', 'USDT', 'DAI', 'WETH', 'ETH', 'ETHER', 'ETHEREUM', 'BTC', 'WBTC', 'CBBTC',
   'QHOOKS', 'TEXEL', 'BULL', 'PONS', 'MONTRA', 'FLOOR', 'WAGMI', 'LTNS', 'LATENS', 'ZOLVA', 'UPOCH', 'HYPE', 'WHYPE', 'SOL', 'WSOL', 'BNB', 'WBNB', 'ARC', 'HOOD', 'ROBINHOOD']);
 const DIGIT_AS = {0: 'O', 1: 'I', 2: 'Z', 3: 'E', 4: 'A', 5: 'S', 6: 'G', 7: 'T', 8: 'B', 9: 'G'};
 // Every reading of a ticker: look-alikes folded, separators dropped; then with and without trailing digits or a version (JAZZ1, JAZZV2, but also
@@ -37,7 +38,9 @@ for (const t of RESERVED) for (const k of tickerKeys(t)) if (!RESERVED_KEYS.has(
 // carries a hidden character (zero-width, direction override, tag, variation selector, any control) is refused, never
 // stripped silently, so the plan shows exactly what goes on chain.
 const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Co}\p{Cs}]|[\p{Cc}--[\n\t]]/v;
-const NAME_CLAIMS = ['NEWJAZZCITY', 'OFFICIAL', 'JAZZTOKEN', 'DEPARTMENTOFJAZZ'];
+// matched inside the collapsed name, so "Jazz.Bot", "Jazz Bot", "jazz-bot" and "JazzBot Coin" all read JAZZBOT (12-23: the
+// public name is Jazz.Bot; the old name, New Jazz City, stays)
+const NAME_CLAIMS = ['NEWJAZZCITY', 'JAZZBOT', 'OFFICIAL', 'JAZZTOKEN', 'DEPARTMENTOFJAZZ'];
 
 // null when fine, else the sentence to refuse with.
 export function copycatRefusal({symbol, name, description}) {
