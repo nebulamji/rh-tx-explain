@@ -72,13 +72,13 @@ export async function pumpLaunch(args = {}, {fetcher = fetch} = {}) {
   let tx; try { tx = parseTx(bytes); } catch { return refuse('PumpPortal returned something that is not a transaction.', 'upstream'); }
   const checks = {twoSigners: tx.signatures === 2 && tx.header.required === 2, creatorPays: tx.keys[0] === creator, mintSigns: tx.keys[1] === mint,
     callsPump: tx.programs.includes(PUMP_PROGRAM), v0: tx.version === 0};
-  if (Object.values(checks).some(v => !v)) return refuse('The transaction PumpPortal built did not pass New Jazz City\'s checks: ' + JSON.stringify(checks), 'check-failed');
+  if (Object.values(checks).some(v => !v)) return refuse('The transaction PumpPortal built did not pass Jazz.Bot\'s checks: ' + JSON.stringify(checks), 'check-failed');
   return {schema: 'njc-pump-launch/v1', status: 'ready', chain: 'solana', venue: 'pump.fun',
     transaction: {encoding: 'base64', serialized: b64(bytes), signers: [creator, mint], builtBy: 'PumpPortal local transaction (pumpportal.fun/api/trade-local)'},
     coin: {name, symbol, mint, metadataUri: uri, devBuySol}, checks,
     youGet: 'Your wallet is the coin\'s creator on pump.fun: creator fees on every trade accrue to it (claim them with PumpPortal\'s collectCreatorFee).',
     notes: ['Sign with both keypairs (the mint keypair and your wallet), then send to any Solana RPC. A blockhash expires in about a minute: build, sign and send together.',
-      'pump.fun launches on its bonding curve; the coin moves to its AMM when the curve fills.', 'New Jazz City never signs or holds funds.'],
+      'pump.fun launches on its bonding curve; the coin moves to its AMM when the curve fills.', 'Jazz.Bot never signs or holds funds.'],
     execution: false, custody: false};
 }
 

@@ -57,6 +57,6 @@ export function copycatRefusal({symbol, name, description}) {
   const keyC = collapse(key), spacedL = [...spaced].map(c => DIGIT_AS[c] ?? c).join('');
   const claim = NAME_CLAIMS.some(c => keyC.includes(collapse(c))) || /\$\s*JAZZ\b/.test(spaced) || /\$\s*JAZZ\b/.test(spacedL)
     || [...tickerKeys(String(name ?? ''))].some(k => RESERVED_KEYS.has(k));
-  if (claim) return 'the name claims to be official, New Jazz City or an existing token: pick a name of its own (e.g. "JazzCat #5\'s coin").';
+  if (claim) return 'the name claims to be official, Jazz.Bot or an existing token: pick a name of its own (e.g. "JazzCat #5\'s coin").';
   return null;
 }

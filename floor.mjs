@@ -242,7 +242,7 @@ export function posing(token, rawName, rawSymbol, what = 'a FLOOR launch\'s own 
       : {warning: `Uses the ticker of another token ($${poses})${poses === 'FLOOR' ? '; FLOOR\'s own $FLOOR is on Solana' : ''}. It is ${what} (${token}): check the full address before you trade.`, confirmed: false};
   }
   const claims = rawName ? copycatRefusal({symbol: 'A', name: rawName, description: ''}) : null;
-  return claims ? {warning: `Its name claims to be official, New Jazz City or an existing token (${token}): check the full address before you trade.`, confirmed: false} : null;
+  return claims ? {warning: `Its name claims to be official, Jazz.Bot or an existing token (${token}): check the full address before you trade.`, confirmed: false} : null;
 }
 /// A launch's creator-written name and symbol, as data: hidden characters out, an instruction-like string withheld, and a
 /// flag when it poses as a real token (the fake-token rule, or a symbol that reads as $JAZZ, USDG, ETH…).
@@ -265,7 +265,7 @@ async function readLaunches(rpc, live, block, deadline = Infinity) {
       const n = dec == null ? null : dec;   // amounts shown only with the token's own decimals (review-2 P3)
       out.push({launchId: Number(id), token: s.token, ...launchMeta(s.token, asString(meta[i * 3]), asString(meta[i * 3 + 1])), decimals: n,
         ...(n == null ? {decimalsNote: 'its decimals did not read, so its amounts are not shown'} : {}),
-        quote: q ? {symbol: q.symbol, address: q.address} : {symbol: null, address: s.quote, note: 'a quote this City does not plan trades in', ...(fq || listed(s.quote) ? {fake: true, warning: fq?.why ?? 'New Jazz City\'s blocklist names this quote token.'} : {})},
+        quote: q ? {symbol: q.symbol, address: q.address} : {symbol: null, address: s.quote, note: 'a quote this City does not plan trades in', ...(fq || listed(s.quote) ? {fake: true, warning: fq?.why ?? 'Jazz.Bot\'s blocklist names this quote token.'} : {})},
         raiseTarget: null,
         creator: s.creator, presetId: Number(s.presetId), stage: s.graduated ? 'graduated' : 'bonding',
         price: qd == null || n == null ? null : priceOf(s.priceX64, n, qd), floor: qd == null || n == null || !s.graduated || s.floorX64 === 0n ? null : priceOf(s.floorX64, n, qd),
@@ -377,10 +377,10 @@ async function catSigner(cat, {rpc, walletOf, deadline = Infinity}, block) {
     const m = /^0xef0100([0-9a-fA-F]{40})$/.exec(codeR);
     if (!m) return {error: `JazzCat #${cat} is held by a contract (${holder}), not a wallet that signs for itself. A coin launch from a contract holder isn't supported.`, code: 'holder-is-contract'};
     const delegate = '0x' + m[1].toLowerCase(), dn = KNOWN_7702_DELEGATES[delegate];
-    if (!dn) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which New Jazz City doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
+    if (!dn) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which Jazz.Bot doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
     delegated = {delegate, name: dn};
   }
-  { const l = listed(holder); if (l) return {error: `The Cat's holder ${holder} is on New Jazz City's poisoner blocklist (${l.kind}).`, code: 'blocklisted'}; }
+  { const l = listed(holder); if (l) return {error: `The Cat's holder ${holder} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, code: 'blocklisted'}; }
   let wcode, wownerR;
   try { [wcode, wownerR] = await rpc([['eth_getCode', [wallet, block]], call(wallet, sel(SIG.owner), block)]); } catch { return {error: 'Robinhood Chain did not answer.', code: 'unavailable'}; }
   if (typeof wcode !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(wcode)) return {error: 'Robinhood Chain did not answer for the Cat\'s wallet.', code: 'unavailable'};
@@ -463,7 +463,7 @@ export async function floorLaunch(args = {}, deps0 = {}) {
     notes: [`Send it from the Cat's holder wallet ${holder}${eth ? `, with exactly ${feeExact} (FLOOR's launch fee) plus gas` : ', plus gas'}. One transaction; if a step fails, nothing happens.`,
       ...(eth && !enough ? [`The holder's wallet holds ${exact(holderEth, 18)} ETH at the block shown: it needs ${feeExact} plus gas before it can send this.`] : []),
       'The Cat\'s wallet is the creator of record. While the coin\'s team slot has no members, the creator receives the launch\'s team share once it graduates, after any creator referrals (FLOOR\'s rules for this launch type).',
-      'Name and symbol are on chain and cannot be changed. The picture and links are set on floor.supply.', 'New Jazz City never signs or holds funds.'],
+      'Name and symbol are on chain and cannot be changed. The picture and links are set on floor.supply.', 'Jazz.Bot never signs or holds funds.'],
     execution: false, custody: false};
 }
 
@@ -483,7 +483,7 @@ export async function floorQuote(args = {}, deps = {}) {
   if (!Number.isInteger(slip) || slip < 0 || slip > MAX_SLIPPAGE_BPS) return refuse(S, `slippageBps is 0 to ${MAX_SLIPPAGE_BPS}.`);
   if (!isAddr(args.trader) || zero(args.trader)) return refuse(S, 'trader is the full 0x address that signs.');
   const trader = low(args.trader);
-  { const l = listed(trader); if (l) return refuse(S, `${trader} is on New Jazz City's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
+  { const l = listed(trader); if (l) return refuse(S, `${trader} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
   if ((args.launch != null) === (args.token != null)) return refuse(S, 'Name exactly one: the launch (its id) or its token (a full 0x address).');
   if (args.token != null && !isAddr(args.token)) return refuse(S, 'token is a full 0x address.');
   const h = await head(rpc, deps.pins);
@@ -502,7 +502,7 @@ export async function floorQuote(args = {}, deps = {}) {
   if (!st) return refuse(S, `Launch ${id} doesn't exist on FLOOR on Robinhood Chain.`, 'not-found');
   if (args.token != null && low(st.token) !== low(args.token)) return refuse(S, 'That launch is not this token.', 'mismatch');
   const Q = quoteOf(st.quote);
-  if (!Q) return refuse(S, 'This launch trades against a quote New Jazz City doesn\'t plan trades in (only ETH and USDG).', 'quote-not-supported');
+  if (!Q) return refuse(S, 'This launch trades against a quote Jazz.Bot doesn\'t plan trades in (only ETH and USDG).', 'quote-not-supported');
   const eth = Q.address === QUOTES.ETH.address;
   // the trader's balance of what it pays with, at the same block: a sell's token, a buy's USDG or ETH
   // the quote batch holds only reads a quote needs plus ERC-20 balances; ETH (an ETH buy's spend and everyone's gas) is read after
@@ -551,7 +551,7 @@ export async function floorQuote(args = {}, deps = {}) {
   // Local verdicts first (no remote check can change them). A token whose name and symbol didn't read can't be checked; a token
   // the City flags as fake or blocklisted gets the quote and the warning, never an approval or a trade (fake-tokens.mjs).
   if (tName == null || tSym == null) return {...base, status: 'quote-only', why: 'No plan: the token\'s name and symbol could not be read, so it could not be checked.'};
-  if (meta.lookalike || meta.blocklisted) return {...base, status: 'quote-only', why: `No plan: ${meta.warning ?? 'New Jazz City\'s blocklist names this token.'}`,
+  if (meta.lookalike || meta.blocklisted) return {...base, status: 'quote-only', why: `No plan: ${meta.warning ?? 'Jazz.Bot\'s blocklist names this token.'}`,
     notes: ['Never approve, buy or sell a token posing as another.']};
   // an ERC-20 shortfall is decided before any ETH read (a slow or failed gas read never hides it)
   if (!(side === 'buy' && eth)) { const b = asUint(balR); if (b != null && b < amount) return {...base, status: 'quote-only', why: `No plan: ${trader} holds ${side === 'sell' ? `${exact(b, dec)} tokens` : `${exact(b, Q.decimals)} ${Q.symbol}`} and this needs ${side === 'sell' ? `${exact(amount, dec)} tokens` : `${exact(amount, Q.decimals)} ${Q.symbol}`}.`}; }
@@ -576,7 +576,7 @@ export async function floorQuote(args = {}, deps = {}) {
     notes: ['Quoted by FloorAmm itself (quoteBuy/quoteSell) at the block shown; the trade reverts if it would get less than the minimum out.',
       ...(side === 'sell' ? ['A sell the bid can\'t take in full sells what it can and returns the rest of the tokens; the approval covers the most it can sell.'] : []),
       ...(side === 'buy' ? ['A buy that the launch can\'t fill in full fills what it can and refunds the rest.',
-        'The City\'s round-trip sell check covers QHooks routes, not FLOOR: here a sell is bought back by FLOOR\'s own bid, quoted by floor_quote.'] : []), 'New Jazz City never signs or holds funds.']};
+        'The City\'s round-trip sell check covers QHooks routes, not FLOOR: here a sell is bought back by FLOOR\'s own bid, quoted by floor_quote.'] : []), 'Jazz.Bot never signs or holds funds.']};
 }
 
 const CAT = {type: 'integer', minimum: 1, maximum: 5678};
