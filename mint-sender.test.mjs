@@ -338,6 +338,9 @@ test('the guard lines the box timers carry: with a live lock they exit 0 before 
   const files = {js: [join(dir, 't.mjs'), `#!/usr/bin/env node\n${LOCK_GUARDS.js}\nconsole.log('ran');\n`, 'node'],
     py: [join(dir, 't.py'), `#!/usr/bin/env python3\n${LOCK_GUARDS.py}\nprint('ran')\n`, 'python3'],
     sh: [join(dir, 't.sh'), `#!/bin/bash\nset -euo pipefail\n${LOCK_GUARDS.sh}\necho ran\n`, 'bash']};
+  // The shell guard calls /usr/bin/node by its full path (box timers run without PATH); a host without it (CI's setup-node)
+  // can't run that leg, so it is checked only where the box's node exists.
+  if (!existsSync('/usr/bin/node')) delete files.sh;
   try {
     for (const [lang, [file, src, bin]] of Object.entries(files)) {
       writeFileSync(file, src); assert.ok(src.includes(LOCK_GUARD_MARK), lang);
