@@ -14,7 +14,13 @@ test('every action name is a real tool, and every listed tool is annotated', asy
   const DECLARED = ['lab_enter', 'lab_submit', 'record_action'];
   for (const n of DECLARED) assert.equal(all.find(t => t.name === n)?.annotations.readOnlyHint, false, n + ' declares itself an action');
   for (const t of all) { assert.equal(typeof t.annotations?.readOnlyHint, 'boolean', t.name); assert.equal(t.annotations.readOnlyHint, !isAction(t.name) && !ACTION_MODES[t.name] && t.name !== 'run_tool' && !DECLARED.includes(t.name), t.name); }
-  assert.equal(all.find(t => t.name === 'qhooks_trade').annotations.destructiveHint, true);
+  const plain = (await rpc(base, {method: 'tools/list'}, '?full=1')).result.tools;
+  for (const name of ['bull_deal', 'bull_release', 'buy_jazz', 'mint_jazzcats', 'cat_trade', 'qhooks_trade',
+    'qhooks_launch', 'montra_launch', 'pump_launch', 'pons_launch', 'morpho_plan', 'upoch_plan',
+    'stake_kit_setup', 'stake_kit_tx', 'cat_register_tx', 'cat_call_plan']) {
+    assert.equal(plain.find(t => t.name === name)?.annotations.readOnlyHint, true, name);
+    assert.equal(plain.find(t => t.name === name)?.annotations.destructiveHint, false, name);
+  }
   assert.equal(all.find(t => t.name === 'take_job').annotations.destructiveHint, false);
   assert.equal(all.find(t => t.name === 'cat_self').annotations.readOnlyHint, true);
 });
@@ -29,7 +35,7 @@ test('a named action call without the opt-in: a notice (warn) or a refusal (enfo
     const warn = await rpc(base, {method: 'tools/call', params: {name: 'post_job', arguments: args}});
     assert.match(warn.result._meta['newjazzcity/notice'], /off by default.*It ran this time/); assert.match(warn.result.content.at(-1).text, /^Notice: post_job prepares/);
     const enforce = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'post_job', arguments: args}});
-    assert.equal(enforce.result.isError, true); assert.match(enforce.result.content[0].text, /read-only unless you connect with \?actions=on.*Nothing was prepared/);
+    assert.equal(enforce.result.isError, true); assert.match(enforce.result.content[0].text, /to enable actions, connect with \?actions=on.*Nothing was prepared/);
     const viaRun = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'run_tool', arguments: {name: 'post_job', arguments: args}}});
     assert.equal(viaRun.result.isError, true, 'run_tool honours it');
     const opted = await rpc({...base, MCP_ACTIONS: 'enforce'}, {method: 'tools/call', params: {name: 'post_job', arguments: args}}, '?actions=on');
@@ -48,7 +54,7 @@ test('Codex #242: a tool whose argument selects an acting mode is gated on that 
   assert.deepEqual(by('run_tool').annotations, {title: by('run_tool').title || 'run_tool', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true});
   assert.equal(by('find_tool').annotations.readOnlyHint, true);
   assert.ok(!by('relay_message'), 'relay_message prepares a signature: an action');
-  const refused = r => r.result?.isError === true && /read-only unless you connect with \?actions=on/.test(r.result.content[0].text);
+  const refused = r => r.result?.isError === true && /to enable actions, connect with \?actions=on/.test(r.result.content[0].text);
   for (const action of ['register', 'message']) assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'sealed_calls', arguments: {action, wallet: '0x' + '1'.repeat(40)}}})), action);
   assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'cat_mode', arguments: {cat: 1, mode: 'auto'}}})));
   assert.ok(refused(await rpc(enforce, {method: 'tools/call', params: {name: 'cat_intel', arguments: {cat: 4, price: 1}}})), 'cat_intel with a price prepares a sale offer (Codex #242)');
@@ -66,7 +72,7 @@ test('a tool that declares readOnlyHint false is an action; a declaration only m
   assert.equal(isActionTool(lab), true); assert.equal(annotate(lab).annotations.readOnlyHint, false);
   const spender = {name: 'x_spend', annotations: {readOnlyHint: false, destructiveHint: true}};
   assert.equal(annotate(spender).annotations.destructiveHint, true);
-  const claimsRead = {name: 'qhooks_trade', annotations: {readOnlyHint: true, destructiveHint: false}};
+  const claimsRead = {name: 'award_job', annotations: {readOnlyHint: true, destructiveHint: false}};
   assert.equal(annotate(claimsRead).annotations.readOnlyHint, false, 'ACTIONS wins over a looser declaration');
   assert.equal(annotate(claimsRead).annotations.destructiveHint, true);
   assert.equal(isActionTool({name: 'lab_board', annotations: {readOnlyHint: true}}), false);
@@ -74,14 +80,15 @@ test('a tool that declares readOnlyHint false is an action; a declaration only m
 
 // Rebased onto main 11-28 (tools added after #242): bull_release prepares a Bull release (money moves once signed), so it
 // is a destructive action; the Lab tools and record_action declare readOnlyHint false themselves; city_map only reads.
-test('tools added after #242 are classified: bull_release is a destructive action, city_map reads', async () => {
+test('unsigned release steps are public and record writes still require actions', async () => {
   const {default: worker, ACTIONS} = await import('./worker.mjs');
-  assert.equal(ACTIONS.bull_release, true);
+  assert.equal(ACTIONS.bull_release, undefined);
   const list = async q => (await (await worker.fetch(new Request('https://x.example/mcp' + q, {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})}), {}, {})).json()).result.tools;
   const ro = await list('?full=1'), all = await list('?full=1&actions=on');
-  for (const n of ['bull_release', 'lab_enter', 'lab_submit', 'record_action']) assert.ok(!ro.some(t => t.name === n) && all.some(t => t.name === n), n + ' is listed only with actions on');
+  for (const n of ['lab_enter', 'lab_submit', 'record_action']) assert.ok(!ro.some(t => t.name === n) && all.some(t => t.name === n), n + ' is listed only with actions on');
   const br = all.find(t => t.name === 'bull_release');
-  assert.equal(br.annotations.readOnlyHint, false); assert.equal(br.annotations.destructiveHint, true);
+  assert.equal(br.annotations.readOnlyHint, true); assert.equal(br.annotations.destructiveHint, false);
+  assert.ok(ro.some(t => t.name === br.name));
   for (const n of ['city_map', 'lab_status', 'lab_board']) { const t = ro.find(x => x.name === n); assert.ok(t, n + ' listed read-only'); assert.equal(t.annotations.readOnlyHint, true); }
 });
 
@@ -118,9 +125,8 @@ test('main\'s new tools: cat_name is a destructive action (it has no read); agen
 
 test('Codex on #242 (journey): the brief says what warn and enforce do; the full list includes actions; market_entry gates its holder pass', async () => {
   const env = {}, ctx = {waitUntil() {}};
-  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), env, ctx)).json();
-  const brief = JSON.stringify(init.result);
-  assert.match(brief, /listed only when you opt in/); assert.match(brief, /still runs for now and says it will need it; once enforcement is on, it is refused/);
+  const brief = await (await worker.fetch(new Request('https://x.example/llms.txt'), env, ctx)).text();
+  assert.match(brief, /listed only when you opt in/); assert.match(brief, /In warn mode a direct action call still runs with a notice. In enforce mode it is refused without the opt-in/);
   const self = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'njc_self', arguments: {}}})}), env, ctx)).json();
   const ep = self.result.structuredContent.endpoints;
   assert.equal(ep.fullToolList, 'https://x.example/mcp?full=1&actions=on'); assert.equal(ep.readOnlyToolList, 'https://x.example/mcp?full=1');
@@ -139,6 +145,15 @@ test('Codex on #242 round 2 (journey): cat_portal reads without the opt-in, walk
   assert.equal(ACTIONS.cat_portal, undefined);
   const src = (await import('node:fs')).readFileSync(new URL('./worker.mjs', import.meta.url), 'utf8');
   assert.match(src, /if \(!actionsOn && r === r0 && Array\.isArray\(r0\?\.holder\?\.pass\?\.next_steps\) && r0\.holder\.pass\.next_steps\.some\(x => x\?\.sign != null\)\)\n {10}actionNotice \|\|=/, 'market_entry warns in warn mode');
-  const init = await (await worker.fetch(new Request('https://x.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {}})}), {}, {waitUntil() {}})).json();
-  assert.match(JSON.stringify(init.result), /pass on a request you signed yourself/);
+  const reference = await (await worker.fetch(new Request('https://x.example/llms.txt'), {}, {waitUntil() {}})).text();
+  assert.match(reference, /pass on a request you signed yourself/);
+});
+
+
+test('unchecked QHooks Solana signing steps require action opt-in', async () => {
+  const blocked = await rpc({...base, MCP_ACTIONS: 'enforce'}, {
+    method: 'tools/call', params: {name: 'qhooks_trade', arguments: {chain: 'solana'}}
+  });
+  assert.equal(blocked.result.isError, true);
+  assert.match(blocked.result.content[0].text, /unchecked signing steps/);
 });

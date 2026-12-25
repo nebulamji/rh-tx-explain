@@ -92,7 +92,7 @@ function check(args) {
 }
 
 // Unsigned: what the holder signs. Signed: verify, stamp, chain and store.
-export async function postCallout(args, {db, now = Date.now(), holderOf, signedBy, head, symbolOf, controlOf}) {
+export async function postCallout(args, {db, now = Date.now(), holderOf, signedBy, head, symbolOf, controlOf, committed}) {
   const {cat, token, nonce, note} = check(args);
   const issued = String(args.issued || new Date(now).toISOString());
   const message = calloutMessage({cat, token, nonce, issued});
@@ -119,6 +119,7 @@ export async function postCallout(args, {db, now = Date.now(), holderOf, signedB
   const ins = await db.prepare('INSERT OR IGNORE INTO njc_callouts (n, cat, token, holder, nonce, note, issued, received_at, block, sig, prev, hash, symbol, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(row.n, cat, token, holder, nonce, note, issued, now, row.block, row.sig, row.prev, row.hash, symbol, agent).run();
   if (!ins?.meta?.changes) throw Error('that nonce was already used, or another call landed at the same moment; prepare a fresh message');
+  committed?.();
   return {schema: BOOK_SCHEMA, signed: true, call: publicRow({...row, symbol, agent}), callout: publicRow({...row, symbol, agent}), note: 'Scored from the chain once its 24 h mark has passed.'};
 }
 

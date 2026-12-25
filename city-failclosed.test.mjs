@@ -3,8 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {cityRound, DELIVERABLE_WHERE} from './city.mjs';
+import {cityRound, DELIVERABLE_WHERE, GUARD_V3} from './city.mjs';
 import {FEE_CLAIM_SQL, FEE_PENDING_STALE_MS} from './worker.mjs';
+import {setKeyed, keyedResting} from './read-proxy.mjs';
 
 const NOW = Date.now();
 function fakeDb(cats) {
@@ -78,4 +79,147 @@ test('Enter your Cat: a "guard" enrollment is read on the guard\'s resolver and 
       else assert.equal(r.enrolled, 1, 'a live guard grant keeps the Cat in');
     } finally { globalThis.fetch = real; }
   }
+});
+
+test('a recent v2 enrollment needs live v2 control and revocation reads to participate', async t => {
+  const guard = '0x7978A2F859fB10f3993a97Eeb1310e0cCC41bB49';
+  const resolver = '0x72f131f6dBF783e8ff002D4a27Db15f6a9133f28';
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const word = n => n.toString(16).padStart(64, '0');
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + word(0) + word(1);
+  const grant = {type: 'guard', hash, guard, guardVersion: '2', resolver};
+  const cat = {cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: NOW};
+  const deps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)};
+  const cases = [
+    {name: 'active', revoked: '0x' + word(0), enrolled: 1},
+    {name: 'revoked', revoked: '0x' + word(1), dropped: 'revoked'},
+    {name: 'invalid boolean', revoked: '0x' + word(2), skipped: true},
+    {name: 'unavailable revocation', skipRpc: 'guard', skipped: true},
+    {name: 'unavailable control', skipRpc: 'resolver', skipped: true, controlOnly: true},
+    {name: 'malformed guard address', grants: {...grant, guard: {toLowerCase: 1}}, skipped: true, noRpc: true},
+    {name: 'unreadable stored JSON', rawGrant: '{', skipped: true, noRpc: true},
+    {name: 'wrong resolver metadata', grants: {...grant, resolver: guard}, skipped: true, noRpc: true},
+    {name: 'missing hash on a legacy guard grant', grants: {type: 'guard'}, skipped: true, noRpc: true},
+    {name: 'missing hash on a tagged v1 grant', grants: {type: 'guard', guardVersion: '1', guard: '0xd4fc2c3a3c5ab9a665a7de281587442b906852e9', resolver: '0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1'}, skipped: true, noRpc: true},
+    {name: 'malformed guard version', grants: {...grant, guardVersion: {toString: null}}, skipped: true, noRpc: true},
+    {name: 'unknown guard version', grants: {...grant, guardVersion: '3'}, skipped: true, noRpc: true},
+    {name: 'changed control', control: control.replace(fp.slice(2), '2'.repeat(64)), dropped: 'changed hands', controlOnly: true},
+  ];
+  for (const c of cases) await t.test(c.name, async st => {
+    const reads = [], signals = new Set();
+    st.mock.method(globalThis, 'fetch', async (url, init) => {
+      signals.add(init.signal);
+      const request = JSON.parse(init.body);
+      const {to, data} = request.params[0];
+      const target = to.toLowerCase() === resolver.toLowerCase() ? 'resolver' : 'guard';
+      reads.push([to.toLowerCase(), data.slice(0, 10)]);
+      if (c.skipRpc === target) throw Error('fixture RPC unavailable');
+      return Response.json({jsonrpc: '2.0', id: request.id, result: target === 'resolver' ? c.control ?? control : c.revoked});
+    });
+    const db = fakeDb([{...cat, grant_json: c.rawGrant ?? JSON.stringify(c.grants ?? grant)}]);
+    const r = await cityRound({QDB: db, CITY_RPC: 'https://fixture.example'}, deps);
+    assert.equal(r.enrolled, c.enrolled ?? 0);
+    assert.deepEqual(r.dropped.map(x => x.why), c.dropped ? [c.dropped] : []);
+    assert.equal(!!r.skipped?.length, !!c.skipped);
+    assert.equal(db.updates.length, c.skipped ? 0 : 1);
+    assert.equal(signals.size, c.noRpc ? 0 : 1, 'the grant reads share a deadline');
+    assert.deepEqual(reads, c.noRpc ? [] : [[resolver.toLowerCase(), '0x8127a896'],
+      ...(c.controlOnly ? [] : [[guard.toLowerCase(), '0x328a93e8']])]);
+  });
+});
+
+test('a stale legacy grant sits out when v2 has used the check budget', async t => {
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const guard = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', resolver = '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28';
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + '0'.repeat(127) + '1';
+  const v2 = JSON.stringify({type: 'guard', hash, guard, guardVersion: '2', resolver});
+  const row = n => ({cat: n, holder, control: fp, expires: NOW / 1000 + 86400, checked: 0, grant_json: v2});
+  const rows = [...Array.from({length: 40}, (_, i) => row(i + 1)), {...row(41), grant_json: '{}'}];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const {id, params} = JSON.parse(init.body);
+    assert.ok([guard, resolver].includes(params[0].to), 'the budget prevents another on-chain check');
+    return Response.json({jsonrpc: '2.0', id, result: params[0].to === resolver ? control : '0x' + '0'.repeat(64)});
+  });
+  const report = await cityRound({QDB: fakeDb(rows), CITY_RPC: 'https://fixture.example'},
+    {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)});
+  assert.equal(report.enrolled, 40);
+  assert.deepEqual(report.skipped, [{cat: 41, why: 'grant check deferred to next round'}]);
+});
+
+test('CityBridge v3: a v3-tagged grant is unreadable until GUARD_V3 is set, then reads control and revoked() on the v3 guard', async t => {
+  const v3 = '0x' + 'a3'.repeat(20), v2 = '0x7978a2f859fb10f3993a97eeb1310e0ccc41bb49', resolver = '0x72f131f6dbf783e8ff002d4a27db15f6a9133f28';
+  const holder = '0x' + '7'.repeat(40), fp = '0x' + '1'.repeat(64), hash = '0x' + 'ab'.repeat(32);
+  const word = n => n.toString(16).padStart(64, '0');
+  const control = '0x' + holder.slice(2).padStart(64, '0') + fp.slice(2) + word(0) + word(1);
+  const row = g => ({cat: 7, holder, control: fp, expires: NOW / 1000 + 86400, checked: NOW, grant_json: JSON.stringify(g)});
+  const grant = {type: 'guard', hash, guard: v3, guardVersion: '2', resolver};
+  const deps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40)};
+  assert.equal(GUARD_V3.guard, '0x961c29b9157ad0c32fc7bc7adc2a88ee819fe3c4', 'the v3 guard as deployed 12-01 (from the receipt)');
+  const real = GUARD_V3.guard; GUARD_V3.guard = null; // the unset case first
+  let reads = [], revoked = word(0);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const {id, params} = JSON.parse(init.body);
+    reads.push(params[0].to.toLowerCase());
+    return Response.json({jsonrpc: '2.0', id, result: params[0].to.toLowerCase() === resolver ? control : '0x' + revoked});
+  });
+  const round = g => cityRound({QDB: fakeDb([row(g)]), CITY_RPC: 'https://fixture.example'}, deps);
+  let r = await round(grant);
+  assert.equal(r.enrolled, 0);
+  assert.ok(r.skipped?.some(s => s.why === 'grant metadata unreadable'), 'unset: a v3 grant is unreadable, nothing read');
+  assert.deepEqual(reads, []);
+  GUARD_V3.guard = v3;
+  try {
+    r = await round(grant);
+    assert.equal(r.enrolled, 1, 'set: the v3 grant participates');
+    assert.deepEqual(reads, [resolver, v3], 'control on v1.2 B, revoked() on the v3 guard (live every round, checked or not)');
+    reads = []; revoked = word(1);
+    r = await round(grant);
+    assert.deepEqual(r.dropped.map(x => x.why), ['revoked'], 'revoked on the v3 guard ends it');
+    assert.deepEqual(reads, [resolver, v3]);
+    reads = []; revoked = word(0);
+    r = await round({...grant, guard: v2});
+    assert.deepEqual(reads, [resolver, v2], 'a v2 grant still reads the v2 guard');
+    reads = [];
+    r = await round({...grant, guard: '0x' + 'a4'.repeat(20)});
+    assert.equal(r.enrolled, 0, 'any other version-2 guard stays unreadable');
+    assert.deepEqual(reads, []);
+  } finally { GUARD_V3.guard = real; }
+});
+
+// 12-17 (laptop diagnosis, build-tickets/city-rounds-chain-errors.md): the round's grant reads ask the City's keyed node
+// (RPC_KEYED) first, like the worker's other readers; the free nodes are the fallback, and the key never reaches the report.
+const KEY_URL = 'https://rh-mainnet.example-provider.test/v2/SECRETKEY123';
+const keyedCat = () => ({cat: 7, holder: '0x' + '7'.repeat(40), control: '0x' + '1'.repeat(64), expires: NOW / 1000 + 86400, checked: 0, grant_json: '{}'});
+// controlOf(genesis, 7): root = holder, fingerprint = control, depth 0, guarded
+const CONTROL_OK = '0x' + '0'.repeat(24) + '7'.repeat(40) + '1'.repeat(64) + '0'.repeat(64) + '0'.repeat(63) + '1';
+const keyedDeps = {run: {}, catWallet: async () => '0x' + 'c'.repeat(40), jazzOf: async () => '0x0', skillsOf: async () => new Set()};
+const ok = () => new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: CONTROL_OK}));
+test('round: the keyed node is asked first and its answer keeps the Cat in', async () => {
+  const real = globalThis.fetch, hosts = [];
+  globalThis.fetch = async u => { hosts.push(u === KEY_URL ? 'keyed' : new URL(u).host); return ok(); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 1); assert.deepEqual(r.errors, []); assert.deepEqual(hosts, ['keyed']);
+  } finally { globalThis.fetch = real; setKeyed({}); }
+});
+test('round: a busy keyed node (429) moves on to the free nodes and rests', async () => {
+  const real = globalThis.fetch, hosts = [];
+  globalThis.fetch = async u => { hosts.push(u === KEY_URL ? 'keyed' : new URL(u).host); return u === KEY_URL ? new Response('busy', {status: 429}) : ok(); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 1); assert.deepEqual(hosts, ['keyed', 'rpc.mainnet.chain.robinhood.com']);
+    assert.ok(keyedResting(KEY_URL), 'the keyed node rests');
+  } finally { globalThis.fetch = real; setKeyed({}); }
+});
+test('round: no node answers: the Cat sits the round out (fail closed) and the report never names the keyed node', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async u => { throw new Error('connect failed to ' + u); };
+  setKeyed({RPC_KEYED: KEY_URL});
+  try {
+    const r = await cityRound({QDB: fakeDb([keyedCat()])}, keyedDeps);
+    assert.equal(r.enrolled, 0); assert.ok((r.skipped || []).some(s => s.cat === 7));
+    assert.ok(!JSON.stringify(r).includes('SECRETKEY123'), JSON.stringify(r));
+  } finally { globalThis.fetch = real; setKeyed({}); }
 });

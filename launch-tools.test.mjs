@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pumpLaunch, parseTx, b58decode, b58encode, PUMP_PROGRAM, PUMPPORTAL} from './pump.mjs';
 import {ponsLaunch, PONS_FACTORY, RH_RPC, PAIRS} from './pons.mjs';
+import {setKeyed} from './read-proxy.mjs';
 import {coinRoute, JAZZCAT_RESULT, JAZZCAT_RESULT_HASH} from './coins.mjs';
 import {keccak_256} from '@noble/hashes/sha3.js';
 import {sel} from './montra.mjs';
@@ -20,13 +21,16 @@ test('base58 round trip and v0 parse', () => {
 });
 
 test('pump_launch: returns the checked, unsigned create transaction; refuses one that fails the checks', async () => {
-  const args = {creator: CREATOR, mint: MINT, name: 'Jazz Cat', symbol: '$jazzcat', metadataUri: 'https://w.example/coins/jazzcat.json'};
+  const args = {creator: CREATOR, mint: MINT, name: 'Downbeat', symbol: '$meow', metadataUri: 'https://w.example/coins/jazzcat.json'};
   const r = await pumpLaunch(args, {fetcher: pumpFetch(fakeTx())});
-  assert.equal(r.status, 'ready'); assert.deepEqual(r.transaction.signers, [CREATOR, MINT]); assert.equal(r.coin.symbol, 'JAZZCAT'); assert.equal(r.execution, false);
+  assert.equal(r.status, 'ready'); assert.deepEqual(r.transaction.signers, [CREATOR, MINT]); assert.equal(r.coin.symbol, 'MEOW'); assert.equal(r.execution, false);
   assert.equal(Buffer.from(r.transaction.serialized, 'base64').length, fakeTx().length);
   for (const bad of [fakeTx(MINT, CREATOR), fakeTx(CREATOR, MINT, '11111111111111111111111111111111'), fakeTx(CREATOR, MINT, PUMP_PROGRAM, 1)])
     assert.equal((await pumpLaunch(args, {fetcher: pumpFetch(bad)})).code, 'check-failed');
   assert.equal((await pumpLaunch({...args, metadataUri: undefined}, {fetcher: () => { throw Error('no'); }})).status, 'needs-metadata');
+  for (const bad of [{symbol: 'JAZZ'}, {symbol: '$jazzcat'}, {symbol: 'U5DG'}, {name: 'New Jazz City'}]) {   // 12-09: never a copycat, as pons_launch
+    const r2 = await pumpLaunch({...args, ...bad}, {fetcher: () => { throw Error('no'); }}); assert.equal(r2.code, 'copycat', JSON.stringify(bad));
+  }
   for (const a of [{...args, creator: '0xabc'}, {...args, mint: CREATOR}, {...args, symbol: 'TOO-LONG-SYMBOL'}, {...args, metadataUri: 'http://x'}, {...args, devBuySol: 9}])
     assert.equal((await pumpLaunch(a, {fetcher: () => { throw Error('no'); }})).status, 'refused');
 });
@@ -52,7 +56,7 @@ function rhFetch({catWallet = false} = {}) {
     })), {status: 200});
   };
 }
-const base = {name: 'Jazz Cat', symbol: 'JAZZCAT', logo: 'https://w.example/coins/jazzcat.jpg', twitter: 'https://x.com/JAZZCAT1_NFA'};
+const base = {name: 'Downbeat', symbol: 'MEOW', logo: 'https://w.example/coins/jazzcat.jpg', twitter: 'https://x.com/JAZZCAT1_NFA'};   // not JAZZCAT: the copycat guard refuses it (shell 1:10 AM ET 12-02)
 
 test('pons_launch: plain wallet sends launchToken with the fee; a Cat wallet is the deployer through execute(); $JAZZ refused until approved', async () => {
   const eoa = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
@@ -96,6 +100,58 @@ test('pons_launch: when the official node refuses the batch, the next node answe
   assert.equal(r.status, 'ready'); assert.ok(tries >= 1); assert.equal(r.predictedToken, '0x' + TOKEN);
 });
 
+// 12-09 (feature audit): from Cloudflare the free nodes refused 2 of 3 live reads, so the City's keyed relay goes first; a relay
+// that fails rests and the free nodes answer; the relay's URL (its token is in the path) never reaches the answer.
+test('pons_launch: the keyed relay answers first; a failing relay rests, the free nodes answer, its URL is never shown', async () => {
+  const K = 'https://relay.example/tok-abcdef0123456789abcdef', inner = rhFetch();
+  setKeyed({RPC_KEYED: K});
+  try {
+    const seen = [];
+    const ok = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => { seen.push(u);
+      if (u === K) return inner(RH_RPC, init);
+      return new Response('You are using a public node: rate limited', {status: 429}); }});
+    assert.equal(ok.status, 'ready'); assert.equal(ok.predictedToken, '0x' + TOKEN);
+    assert.deepEqual([...new Set(seen)], [K]);   // both reads (factory batch, simulation) on the relay; no free node asked
+
+    // review 7cd01e8 P3: the free nodes answer an empty list (no usable answer, no error), so the relay's own error is the one shown
+    const down = async u => { throw Error(`connect ECONNREFUSED ${u}`); };
+    const r1 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => u === K ? down(u) : new Response('[]', {status: 200})});
+    assert.equal(r1.status, 'refused'); assert.equal(r1.code, 'unavailable');
+    assert.match(r1.error, /ECONNREFUSED \[keyed node\]/);
+    assert.ok(!JSON.stringify(r1).includes('tok-abcdef'), 'the relay token never reaches the answer');
+
+    const seen2 = [];   // the relay is resting now: the free nodes alone are asked, and the official one answers
+    const r2 = await ponsLaunch({...base, deployer: OWNER}, {fetcher: async (u, init) => { seen2.push(u); return u === K ? down(u) : inner(RH_RPC, init); }});
+    assert.equal(r2.status, 'ready'); assert.ok(!seen2.includes(K));
+  } finally { setKeyed({}); }
+});
+
+// review 7cd01e8: a relay that answers part of the batch hands the rest to the next node under their original ids (a Cat wallet
+// still gets its owner's execute() plan); a busy relay (429 with a JSON list of errors) is not marked healthy and rests.
+test('pons_launch: a partial relay answer is completed by the next node; a busy relay rests', async () => {
+  const K = 'https://relay.example/tok-abcdef0123456789abcdef', inner = rhFetch({catWallet: true});
+  setKeyed({RPC_KEYED: K});
+  try {
+    const partial = async (u, init) => {
+      const res = await (await inner(RH_RPC, init)).json();
+      if (u !== K) return new Response(JSON.stringify(res), {status: 200});
+      // the relay drops both eth_getCode answers (ids 3 and 5 of the factory batch)
+      return new Response(JSON.stringify(res.map(x => [3, 5].includes(x.id) ? {jsonrpc: '2.0', id: x.id, error: {code: -32005, message: 'limit'}} : x)), {status: 200});
+    };
+    const r = await ponsLaunch({...base, deployer: CAT}, {fetcher: partial});
+    assert.equal(r.status, 'ready'); assert.equal(r.transaction.from.toLowerCase(), OWNER); assert.equal(r.transaction.to.toLowerCase(), CAT);
+
+    setKeyed({}); setKeyed({RPC_KEYED: K});   // a fresh rest table
+    const asked = [];
+    const busy = async (u, init) => { asked.push(u); if (u === K) return new Response(JSON.stringify(JSON.parse(init.body).map(c => ({jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'rate limited'}}))), {status: 429});
+      return inner(RH_RPC, init); };
+    assert.equal((await ponsLaunch({...base, deployer: OWNER}, {fetcher: busy})).status, 'ready');
+    const first = asked.length; assert.equal(asked.filter(u => u === K).length, 1);   // the simulation skipped the resting relay
+    assert.equal((await ponsLaunch({...base, deployer: OWNER}, {fetcher: busy})).status, 'ready');
+    assert.ok(!asked.slice(first).includes(K), 'a busy relay rests');
+  } finally { setKeyed({}); }
+});
+
 // 11-27: a contract fee recipient that can't make the claim and transfer calls strands Pons fees (the $JAZZ splitter, 11-24).
 test('pons_launch: warns when creatorFeeRecipient is a contract with no owner; refuses a blocklisted recipient', async () => {
   const SPLITTER = '0x6cf1456958a7853b4e9114e08b723745fcd857a2';
@@ -105,7 +161,7 @@ test('pons_launch: warns when creatorFeeRecipient is a contract with no owner; r
     return new Response(JSON.stringify(res.map((x, i) => calls[i].method === 'eth_getCode' && String(calls[i].params[0]).toLowerCase() === SPLITTER ? {...x, result: '0x6080'} : x)), {status: 200});
   };
   const r = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: SPLITTER}, {fetcher: f});
-  assert.equal(r.status, 'ready'); assert.match(r.warnings.join(' '), /stuck until Pons's owner/);
+  assert.equal(r.status, 'ready'); assert.match(r.warnings.join(' '), /stuck until the launch operator/);
   const plain = await ponsLaunch({...base, deployer: OWNER}, {fetcher: rhFetch()});
   assert.equal(plain.warnings, undefined);
   const bad = await ponsLaunch({...base, deployer: OWNER, creatorFeeRecipient: '0x14791c5aa6232334056f66ec273ee1e26fe6806e'}, {fetcher: rhFetch()});

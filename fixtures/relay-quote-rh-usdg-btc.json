@@ -1,0 +1,401 @@
+{
+ "requestId": "0x179619006429424d7877292c91f43610c2f040332a30b6119f295cd9b87cecb0",
+ "steps": [
+  {
+   "id": "approve",
+   "action": "Confirm transaction in your wallet",
+   "description": "Sign an approval for USDG",
+   "kind": "transaction",
+   "items": [
+    {
+     "status": "incomplete",
+     "data": {
+      "from": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+      "to": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+      "data": "0x095ea7b30000000000000000000000004cd00e387622c35bddb9b4c962c136462338bc310000000000000000000000000000000000000000000000000000000001312d00",
+      "value": "0",
+      "chainId": 4663,
+      "gas": "76425",
+      "maxFeePerGas": "28053200",
+      "maxPriorityFeePerGas": "0"
+     }
+    }
+   ],
+   "requestId": "0x179619006429424d7877292c91f43610c2f040332a30b6119f295cd9b87cecb0"
+  },
+  {
+   "id": "deposit",
+   "action": "Confirm transaction in your wallet",
+   "description": "Depositing funds to the relayer to execute the swap for BTC",
+   "kind": "transaction",
+   "items": [
+    {
+     "status": "incomplete",
+     "data": {
+      "from": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+      "to": "0x4cd00e387622c35bddb9b4c962c136462338bc31",
+      "data": "0xe8017952000000000000000000000000a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a70000000000000000000000005fc5360d0400a0fd4f2af552add042d716f1d1680000000000000000000000000000000000000000000000000000000001312d0057a7ac09f443e507ebbeac93bdfbcb080625ec32f10d31678c8053549439914a",
+      "value": "0",
+      "chainId": 4663,
+      "gas": "80588",
+      "maxFeePerGas": "28053200",
+      "maxPriorityFeePerGas": "0"
+     },
+     "check": {
+      "endpoint": "/intents/status?requestId=0x179619006429424d7877292c91f43610c2f040332a30b6119f295cd9b87cecb0",
+      "method": "GET"
+     }
+    }
+   ],
+   "requestId": "0x179619006429424d7877292c91f43610c2f040332a30b6119f295cd9b87cecb0",
+   "depositAddress": ""
+  }
+ ],
+ "fees": {
+  "gas": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x0000000000000000000000000000000000000000",
+    "symbol": "ETH",
+    "name": "Ether",
+    "decimals": 18,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/1/light.png",
+     "verified": true
+    }
+   },
+   "amount": "2260751281600",
+   "amountFormatted": "0.0000022607512816",
+   "amountUsd": "0.003774",
+   "minimumAmount": "2260751281600"
+  },
+  "relayer": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "596407",
+   "amountFormatted": "0.596407",
+   "amountUsd": "0.596384",
+   "minimumAmount": "596407"
+  },
+  "relayerGas": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "560814",
+   "amountFormatted": "0.560814",
+   "amountUsd": "0.560792",
+   "minimumAmount": "560814"
+  },
+  "relayerService": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "35593",
+   "amountFormatted": "0.035593",
+   "amountUsd": "0.035592",
+   "minimumAmount": "35593"
+  },
+  "app": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "0",
+   "amountFormatted": "0.0",
+   "amountUsd": "0",
+   "minimumAmount": "0"
+  },
+  "subsidized": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "0",
+   "amountFormatted": "0.0",
+   "amountUsd": "0",
+   "minimumAmount": "0"
+  }
+ },
+ "details": {
+  "operation": "swap",
+  "sender": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "recipient": "bc1qak7f4nxpgjmcdkhv5nz5mgqmjjelu4afhqczus",
+  "currencyIn": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "20000000",
+   "amountFormatted": "20.0",
+   "amountUsd": "19.999220",
+   "minimumAmount": "20000000"
+  },
+  "currencyOut": {
+   "currency": {
+    "chainId": 8253038,
+    "address": "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8",
+    "symbol": "BTC",
+    "name": "Bitcoin",
+    "decimals": 8,
+    "metadata": {
+     "logoURI": "https://assets.relay.link/icons/currencies/btc.png",
+     "verified": true
+    }
+   },
+   "amount": "32310",
+   "amountFormatted": "0.0003231",
+   "amountUsd": "19.358109",
+   "minimumAmount": "31663"
+  },
+  "refundCurrency": {
+   "currency": {
+    "chainId": 4663,
+    "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "symbol": "USDG",
+    "name": "Global Dollar",
+    "decimals": 6,
+    "metadata": {
+     "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+     "verified": true
+    }
+   },
+   "amount": "20000000",
+   "amountFormatted": "20.0",
+   "amountUsd": "19.999220",
+   "minimumAmount": "20000000"
+  },
+  "totalImpact": {
+   "usd": "-0.641111",
+   "percent": "-3.21"
+  },
+  "swapImpact": {
+   "usd": "-0.044727",
+   "percent": "-0.22"
+  },
+  "expandedPriceImpact": {
+   "swap": {
+    "usd": "-0.048321"
+   },
+   "execution": {
+    "usd": "-0.580791"
+   },
+   "relay": {
+    "usd": "-0.011999"
+   },
+   "app": {
+    "usd": "0"
+   },
+   "sponsored": {
+    "usd": "0"
+   }
+  },
+  "rate": "0.000016155",
+  "slippageTolerance": {
+   "total": "200",
+   "origin": {
+    "usd": "0.000000",
+    "value": "0",
+    "percent": "0.00"
+   },
+   "destination": {
+    "usd": "0.387162",
+    "value": "647",
+    "percent": "2.00"
+   }
+  },
+  "timeEstimate": 296,
+  "userBalance": "0",
+  "isFixedRate": false,
+  "route": {
+   "origin": {
+    "inputCurrency": {
+     "currency": {
+      "chainId": 4663,
+      "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+      "symbol": "USDG",
+      "name": "Global Dollar",
+      "decimals": 6,
+      "metadata": {
+       "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+       "verified": true
+      }
+     },
+     "amount": "20000000",
+     "amountFormatted": "20.0",
+     "amountUsd": "19.999220",
+     "minimumAmount": "20000000"
+    },
+    "outputCurrency": {
+     "currency": {
+      "chainId": 4663,
+      "address": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+      "symbol": "USDG",
+      "name": "Global Dollar",
+      "decimals": 6,
+      "metadata": {
+       "logoURI": "https://assets.coingecko.com/coins/images/51281/standard/GDN_USDG_Token_200x200.png",
+       "verified": true
+      }
+     },
+     "amount": "20000000",
+     "amountFormatted": "20.0",
+     "amountUsd": "19.999220",
+     "minimumAmount": "20000000"
+    },
+    "router": "relay"
+   },
+   "destination": {
+    "inputCurrency": {
+     "currency": {
+      "chainId": 8253038,
+      "address": "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8",
+      "symbol": "BTC",
+      "name": "Bitcoin",
+      "decimals": 8,
+      "metadata": {
+       "logoURI": "https://assets.relay.link/icons/currencies/btc.png",
+       "verified": true
+      }
+     },
+     "amount": "32310",
+     "amountFormatted": "0.0003231",
+     "amountUsd": "19.358109",
+     "minimumAmount": "31663"
+    },
+    "outputCurrency": {
+     "currency": {
+      "chainId": 8253038,
+      "address": "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8",
+      "symbol": "BTC",
+      "name": "Bitcoin",
+      "decimals": 8,
+      "metadata": {
+       "logoURI": "https://assets.relay.link/icons/currencies/btc.png",
+       "verified": true
+      }
+     },
+     "amount": "32310",
+     "amountFormatted": "0.0003231",
+     "amountUsd": "19.358109",
+     "minimumAmount": "31663"
+    },
+    "router": "relay"
+   }
+  }
+ },
+ "protocol": {
+  "v2": {
+   "orderId": "0x57a7ac09f443e507ebbeac93bdfbcb080625ec32f10d31678c8053549439914a",
+   "hubType": "onchain",
+   "orderData": {
+    "version": "v1",
+    "solverChainId": "base",
+    "solver": "0xf70da97812cb96acdf810712aa562db8dfa3dbef",
+    "salt": "0x5ca3ca935d67993d5043c00d243f899cd654a788935e2a4680903506b71a1810",
+    "inputs": [
+     {
+      "payment": {
+       "chainId": "robinhood",
+       "currency": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+       "amount": "20000000",
+       "weight": "1"
+      },
+      "refunds": [
+       {
+        "chainId": "robinhood",
+        "recipient": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+        "currency": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+        "minimumAmount": "0",
+        "deadline": 1796794864,
+        "extraData": "0x0000000000000000000000000729e2a4716d9f7dd17858d5d504426d228697f7"
+       },
+       {
+        "chainId": "bitcoin",
+        "recipient": "bc1qak7f4nxpgjmcdkhv5nz5mgqmjjelu4afhqczus",
+        "currency": "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8",
+        "minimumAmount": "0",
+        "deadline": 1796794864,
+        "extraData": "0x"
+       }
+      ]
+     }
+    ],
+    "output": {
+     "chainId": "bitcoin",
+     "payments": [
+      {
+       "recipient": "bc1qak7f4nxpgjmcdkhv5nz5mgqmjjelu4afhqczus",
+       "currency": "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8",
+       "minimumAmount": "31663",
+       "expectedAmount": "32310"
+      }
+     ],
+     "calls": [],
+     "deadline": 1796794864,
+     "extraData": "0x"
+    },
+    "fees": []
+   },
+   "paymentDetails": {
+    "chainId": "robinhood",
+    "depository": "0x4cd00e387622c35bddb9b4c962c136462338bc31",
+    "currency": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "amount": "20000000"
+   }
+  }
+ },
+ "deprecation": {
+  "message": "POST /quote is deprecated. Migrate to POST /quote/v3 with an API key or access token. Relay reduces the POST /quote rate limit in stages from January 9, 2027. Relay retires POST /quote on February 23, 2027.",
+  "deprecatedAt": "2026-11-25T00:00:00Z",
+  "migrationGuide": "https://docs.relay.link/references/api/api_guides/migrating-to-quote-v3",
+  "throttledFrom": "2027-01-09T00:00:00Z",
+  "sunsetAt": "2027-02-23T00:00:00Z",
+  "successor": "https://api.relay.link/quote/v3"
+ }
+}

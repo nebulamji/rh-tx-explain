@@ -12,9 +12,9 @@
 export const isShortReason = r => /insufficient[_ ]?(funds|balance)/i.test(String(r || ''));
 
 const FAMILY = n => { const s = String(n ?? '').toLowerCase();
-  return s === 'base' || s === 'eip155:8453' ? 'base' : s === 'solana' || s.startsWith('solana:') ? 'solana' : 'robinhood'; };
-const LABEL = {robinhood: 'Robinhood Chain', base: 'Base', solana: 'Solana'};
-const ASSET = {robinhood: 'USDG', base: 'USDC', solana: 'USDC'};
+  return s === 'base' || s === 'eip155:8453' ? 'base' : s === 'eip155:42161' ? 'arbitrum' : s === 'solana' || s.startsWith('solana:') ? 'solana' : 'robinhood'; };
+const LABEL = {robinhood: 'Robinhood Chain', base: 'Base', arbitrum: 'Arbitrum', solana: 'Solana'};
+const ASSET = {robinhood: 'USDG', base: 'USDC', arbitrum: 'USDC', solana: 'USDC'};
 export const units = micro => micro == null ? null : (Number(BigInt(micro)) / 1e6).toFixed(6).replace(/0{1,4}$/, '');
 
 // rails: [{family, v1, v2}] for each rail the read offers; tried: the network the payer signed for.
@@ -34,7 +34,7 @@ export function shortfallOf({reason, tried, payer, needMicro, haveMicro = null, 
 // when standard-client entries lead it), the v2 PAYMENT-REQUIRED header, and over MCP structuredContent.accepts.
 export function whereOf(r) {
   const v1 = r?.v1Field || 'accepts';
-  return `the body's ${v1} (x402 v1), the PAYMENT-REQUIRED header (x402 v2), or structuredContent.accepts over MCP`;
+  return (r?.v1 ? `the body's ${v1} (x402 v1), ` : '') + 'the PAYMENT-REQUIRED header (x402 v2), or structuredContent.accepts over MCP';
 }
 
 // The `next` for a short payment, in the walls.mjs shape ({wall, why, options, link, then, say}). holder: the route's own

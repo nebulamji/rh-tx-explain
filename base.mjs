@@ -5,7 +5,7 @@
 // fail over to the next node). llamarpc no longer answers (11-27).
 // From Cloudflare egress, publicnode and base.org rate-limit eth_getLogs, and tenderly/thirdweb cap it at 1,000 blocks
 // (probed 11-27), so the Worker goes through our read proxy's Base route first (Vercel egress, publicnode/base.org upstream).
-const BASE_RPCS = [...(globalThis.NJC_LOCAL ? [] : ['https://njc-read-proxy.vercel.app/api/base']), 'https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://gateway.tenderly.co/public/base', 'https://base-mainnet.public.blastapi.io'];
+const BASE_RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://gateway.tenderly.co/public/base', 'https://base-mainnet.public.blastapi.io'];
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const ZERO = '0x0000000000000000000000000000000000000000', DEAD = '0x000000000000000000000000000000000000dead';
 const KNOWN_BASE = {'0x498581ff718922c3f8e6a244956af099b2652b2b': 'Uniswap v4 PoolManager: pool liquidity, not a holder'};
@@ -63,5 +63,5 @@ export async function baseTrail(token) {
   if (mints.length > 1) flags.push(`minted ${mints.length} times, not once: supply can grow`);
   return {chain: 'base', chainId: 8453, token, symbol: str(sym), name: str(name), decimals: d, totalSupply: f(total), burned: f(burned), burnedPct: pct(burned), transfers: rows.length,
     launch: {block: first.block, tx: first.tx, launcher, via}, earlyBuyers, topHolders, flags, verdict: flags.length ? 'read the flags' : 'no flags',
-    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Base'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Base'};
 }

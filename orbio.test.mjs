@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {orbioStatus, orbioConnect, orbioCallback, orbioConfirm, orbioDisconnect, orbioDisconnectText, orbioAsk, orbioTool, orbioBudget, orbioBudgetText, orbioCredit, orbioSweep, connectMessage, askMessage,
-  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest} from './orbio.mjs';
+  disconnectMessage, seal, unseal, ORBIO, ORBIO_TOOLS, HOUSE_SOCIAL_TOOLS, HOLDER_SOCIAL_TOOLS, HOUSE_HOLDERS, SCOPE, DEFAULT_MODEL, MAX_TOKENS, postMessage, postDigest, QUOTES_SQL, orbioPrivacyText, orbioPrivacy} from './orbio.mjs';
 import {budgetMessage, spendLedger, charged} from './orbio-budget.mjs';
+import {PRIVATE_MODEL} from './cat-privacy.mjs';
 import {EXCHANGE, USDG, CREDIT} from './orbio-credit.mjs';
 
 const HOLDER = '0x' + 'a'.repeat(40), OTHER = '0x' + 'b'.repeat(40), FP1 = '0x' + '1'.repeat(64), FP2 = '0x' + '2'.repeat(64);
@@ -14,7 +15,7 @@ function d1(db) {
     const self = {bind: (...args) => ({first: async () => db.prepare(sql).get(...args) ?? null, run: async () => run(args), all: async () => ({results: db.prepare(sql).all(...args)})}),
       run: async () => { db.exec(sql); return {meta: {changes: 0}}; }}; return self; }};
 }
-const MODELS = {data: [
+let MODELS = {data: [
   {id: DEFAULT_MODEL, pricing: {prompt: '0.000002', completion: '0.00001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-opus-x', pricing: {prompt: '0.00001', completion: '0.0001'}, architecture: {output_modalities: ['text']}},
   {id: 'anthropic/claude-tiered', pricing: {prompt: '0.000001', completion: '0.000005', overrides: [{min_prompt_tokens: 100000, prompt: '0.000004', completion: '0.00002'}]}, architecture: {output_modalities: ['text']}},
@@ -548,7 +549,7 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps); // the pacing, not the budget, is under test
   const quote = (id, extra = {}) => ({text: 'Agents paying agents, live on Robinhood Chain.', platforms: ['twitter'], quote: id, ...extra});
   for (const [args, why] of [[quote('2126116520992371005', {reply_to: '2126116520992371005'}), /reply_to is not allowed/], [quote('https://evil.example/status/1'), /quote is the id/],
-    [quote('2126116520992371005', {text: 'see newjazzcity.pages.dev'}), /never posts a link/], [quote('2126116520992371005', {poll: {options: ['a', 'b']}}), /poll is not allowed/],
+    [quote('2126116520992371005', {text: 'gm @JAZZCATSOL'}), /not ours any more/], [quote('2126116520992371005', {poll: {options: ['a', 'b']}}), /poll is not allowed/],
     [quote('2126116520992371005', {platforms: ['twitter', 'linkedin']}), /X only/]])
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).length, 0);
@@ -596,17 +597,13 @@ test('house quotes: Cat #1 may quote a post, paced 20 in 24 hours and 10 minutes
   f.state.tool.body = null;
   assert.equal((await orbioTool('1', {name: 'social.post', arguments: quote('2126116520992374100')}, f.deps, {runtime: true})).tool, 'social.post',
     'not marked as quoted, and no 10-minute wait: nothing went out');
-  // laptop's lane decision 11-27: Cat #1's only own post is a URL post: one x.com status link + an @mention of that author
+  // the cold-touch URL post (laptop 11-27): one x.com status link + an @mention of that author and no one else, no other link or media.
+  // Any other own post is a plain own post now (KB 7:2x 11-30; its own test below), so only these are refused here:
   f.state.clock += 86400 * 1000;
   const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra});
   const U = 'https://x.com/HorizonPulseAPI/status/2124564152534372835';
-  for (const [args, why] of [[own('@HorizonPulseAPI a mention alone'), /is a URL post/],
-    [own(`A store would want both answers. ${U}`), /mentions the linked post's author \(@HorizonPulseAPI\)/],
-    [own(`@someone_else look ${U}`), /mentions the linked post's author/], [own(`@HorizonPulseAPI and @another ${U}`), /and no one else/],
-    [own(`@HorizonPulseAPI see newjazzcity.pages.dev ${U}`), /no link but one x.com post link/], [own(`@a look https://x.com/a/status/1 and https://x.com/a/status/2`), /exactly one x.com/],
-    [own(`@HorizonPulseAPI ${U}`, {media: ['https://v3.fal.media/files/cat.png']}), /carries no media/],
-    [own('Look https://x.com/alice/status/123?ref=@alice'), /no link but one x.com post link|is a URL post/], [own('Look https://x.com/alice/status/123#@alice'), /no link but one x.com post link|is a URL post/],
-    [own(`look ${U}?s=20 @HorizonPulseAPI`), /no link but one x.com post link|is a URL post/], [own(`@HorizonPulseAPI ${U}`, {poll: {options: ['a', 'b']}}), /own post is text and media/]])
+  for (const [args, why] of [[own(`@HorizonPulseAPI see newjazzcity.pages.dev ${U}`), /Put links at the end/], [own(`look ${U}?s=20 @HorizonPulseAPI`), /Put links at the end/],
+    [own(`@HorizonPulseAPI ${U}`, {poll: {options: ['a', 'b']}}), /own post is text and media/], [own(`@JAZZCATSOL ${U}`), /not ours any more/]])
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
   assert.equal(spent(f).filter(c => /status\/2124564152534372835/.test(c.body?.text || '')).length, 0, 'nothing refused reached Orbio');
   const urlPost = await orbioTool('1', {name: 'social.post', arguments: own(`@horizonpulseapi a store would want both answers. ${U}`)}, f.deps, {runtime: true});
@@ -882,7 +879,7 @@ test('the public status reads the Cat\'s facts and control once each, at the sam
   assert.equal((await orbioStatus('7', f.deps)).connected, false);
 });
 
-test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.dev that names what it allows and never moves tokens', async () => {
+test('every Orbio text a holder signs is a SIWE message from jazz.bot that names what it allows and never moves tokens', async () => {
   const {checksum} = await import('./siwe-text.mjs');
   const {budgetMessage} = await import('./orbio-budget.mjs');
   const {autoplayMessage, autoplayStopMessage, offerMessage, offerStopMessage} = await import('./orbio-sets.mjs');
@@ -897,10 +894,10 @@ test('every Orbio text a holder signs is a SIWE message from newjazzcity.pages.d
     offer: offerMessage({cat: '7', holder, fingerprint, name: 'wallet', price: 250_000, at}), offerStop: offerStopMessage({cat: '7', holder, name: 'wallet', at})};
   for (const [kind, m] of Object.entries(texts)) {
     const lines = m.split('\n');
-    assert.equal(lines[0], 'newjazzcity.pages.dev wants you to sign in with your Ethereum account:', kind);
+    assert.equal(lines[0], 'jazz.bot wants you to sign in with your Ethereum account:', kind);
     assert.equal(lines[1], checksum(holder), kind); assert.equal(lines[2], '', kind);
     assert.match(lines[3], /^New Jazz City: .* It never moves tokens\.$/, kind); assert.equal(lines[4], '', kind);
-    assert.deepEqual(lines.slice(5, 8), ['URI: https://newjazzcity.pages.dev', 'Version: 1', 'Chain ID: 4663'], kind);
+    assert.deepEqual(lines.slice(5, 8), ['URI: https://jazz.bot', 'Version: 1', 'Chain ID: 4663'], kind);
     assert.match(lines[8], /^Nonce: [0-9a-f]{16}$/, kind); assert.equal(lines[9], 'Issued At: 2026-11-27T11:56:38Z', kind);
     assert.match(lines[10], /^Expiration Time: 2026-11-27T12:\d\d:38Z$/, kind);
     assert.ok(lines.includes('- urn:njc:cat:7'), kind);
@@ -943,7 +940,7 @@ test('daily cap: a signed cap refuses an Orbio call its own budget would allow, 
   assert.equal(spent(g).length, 0);
 });
 
-test('KB 11-28: JazzCat #1 makes plain own posts (text only, no link, no @mention), at most 6 a day and 2 hours apart; other house Cats only reply', async t => {
+test('KB 11-28 + KB 7:2x 11-30: JazzCat #1 makes own posts, at most 6 a day and 2 hours apart; other house Cats only reply', async t => {
   const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
   const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
   await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
@@ -952,13 +949,91 @@ test('KB 11-28: JazzCat #1 makes plain own posts (text only, no link, no @mentio
   const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra});
   const p1 = await orbioTool('1', {name: 'social.post', arguments: own('Majors are playing a slow blues. I am bearish until the leverage clears.')}, f.deps, {runtime: true});
   assert.equal(p1.tool, 'social.post'); assert.equal(spent(f).at(-1).body.allow_links, undefined, 'no link rate on a plain post');
-  for (const [args, why] of [[own('A thesis with media', {media: ['https://v3.fal.media/files/cat.png']}), /plain own post is text only/],
-    [own('see newjazzcity.pages.dev for more'), /is a URL post|no link/], [own('gm @someone'), /is a URL post/]])
+  for (const [args, why] of [[own('see newjazzcity.pages.dev for more'), /Put links at the end/], [own('gm @JAZZCATSOL'), /not ours any more/],
+    [own('https://newjazzcity.pages.dev/jobs/'), /needs words besides its link/], [own('x'.repeat(25_001)), /1-25,000 characters/],
+    [own('five', {media: Array(5).fill('https://v3.fal.media/files/cat.png')}), /media is up to 4/], [own('a poll', {poll: {options: ['a', 'b']}}), /own post is text and media/],
+    [own('a thread', {thread: ['more']}), /own post is text and media/], [own('pay the link rate', {allow_links: true}), /allow_links is not allowed/]])
     await assert.rejects(orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), why);
+  assert.equal(spent(f).length, 1, 'nothing refused reached Orbio');
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('Second idea, too soon.')}, f.deps, {runtime: true}), e => e.status === 429 && /2 hours apart/.test(e.message));
   for (let i = 0; i < 5; i++) { f.state.clock += 7201 * 1000; assert.equal((await orbioTool('1', {name: 'social.post', arguments: own('Idea number ' + (i + 2) + ' on the tape.')}, f.deps, {runtime: true})).tool, 'social.post'); }
   f.state.clock += 7201 * 1000;
   await assert.rejects(orbioTool('1', {name: 'social.post', arguments: own('A seventh idea in 24 hours.')}, f.deps, {runtime: true}), e => e.status === 429 && /6 own posts in 24 hours/.test(e.message));
+});
+
+// KB 7:2x PM ET 11-30 (binding): on X JazzCat #1 is an on-chain agent; his one content rule is theses, never financial advice
+// (his caller's job). The worker keeps only money and safety limits: long posts (Premium), @mentions, media and links, with an own
+// post's links in the first comment under it at X's link rate; every pace; never @JAZZCATSOL; other house Cats unchanged.
+test('KB 7:2x 11-30: JazzCat #1 posts long, @mentions, media and links; an own post\'s links go in the first comment', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const own = (text, extra = {}) => ({text, platforms: ['twitter'], ...extra}), go = args => orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true});
+  const last = () => spent(f).at(-1).body, next = () => { f.state.clock += 7201 * 1000; };
+  // long (Premium), with an @mention and media: posted as written, no link rate
+  const long = 'Agents settle in public, and the book is the proof. '.repeat(60) + 'Ask @HorizonPulseAPI how they price it.';
+  assert.ok(long.length > 3000); await go(own(long, {media: ['https://v3.fal.media/files/cat.png']}));
+  assert.equal(last().text, long); assert.deepEqual(last().media, ['https://v3.fal.media/files/cat.png']); assert.equal(last().allow_links, undefined); assert.equal(last().thread, undefined);
+  assert.ok(Number(last().max_cost) <= 0.05, 'no link: the plain post cap');
+  // links at the end go in the first comment (Orbio's thread: one follow-up post replying to it), at X's link rate
+  next(); await go(own('The receipts are public, every job and every payout: https://newjazzcity.pages.dev/jobs/ https://x.com/JAZZCAT1_NFA/status/2124564152534372835.'));
+  assert.equal(last().text, 'The receipts are public, every job and every payout');
+  assert.deepEqual(last().thread, ['https://newjazzcity.pages.dev/jobs/\nhttps://x.com/JAZZCAT1_NFA/status/2124564152534372835']);
+  assert.equal(last().allow_links, true); assert.ok(Number(last().max_cost) > 0.2 && Number(last().max_cost) <= 0.3, 'the link rate, capped');
+  // a link in the middle is refused (the words are posted as written), and so is a bare domain
+  next();
+  for (const [args, why] of [[own('Read https://a.example/x first, then decide.'), /Put links at the end/], [own('Pools priced (see dexscreener.com) on the weekend.'), /Put links at the end/],
+    [own('Pools priced (see dexscreener\u200B.com) on the weekend.'), /invisible characters/], [own('a \u202Eflipped line'), /invisible characters/], [own('The old handle ＠JAZZCATSOL is gone.'), /never tag it or link it/]])
+    await assert.rejects(go(args), why);
+  // replies and quotes answer other people: their links are New Jazz City's own only (a stranger's tag must never make him post
+  // someone else's link: review cat1-post-rules P0-1), however the link is dressed
+  f.state.clock += 301 * 1000;
+  const P = 'https://newjazzcity.pages.dev';
+  for (const text of ['Love it https://evil.com<3', 'see https://evil.com>', 'the guide: bit.ly/claim-jazz', 'drainer.site/claim', 'airdrop.finance now', P + '.evil.com/x',
+    P + '@evil.com/', 'https://x.com/someone/status/1', 'www.evil.to',
+    // round 2: X ends our link at these and links what follows; x.com of any kind; a domain in another script
+    `see ${P}/x{https://evil.com`, `${P}/x\\evil.com`, `${P}/x“evil.com`, `see (${P}/x)evil.com`, `${P}／evil.com`, `${P}/x%2e%2e/evil.com`,
+    'https://x.com/JAZZCAT1_NFA/status/2126116520992371005', 'https://x.com/JAZZWORLDPEACE/../JAZZCATSOL', 'https://x.com/JAZZCAT1_NFA', 'claim at airdrop.онлайн', 'evil.みんな',
+    // round 3: a combining mark before the dot (X links it; U+034F is invisible)
+    'evil\u0334.com', 'evil\u0140.com', 'e\u0300.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u0334.xyz/claim`])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /links only to New Jazz City's own pages|never tag it or link it/, text);
+  for (const text of [`${P}/\u200Devil.com`, `${P}/x\u061Cevil.com`, `a \uFFF9b`, `x\u{E0041}y`, 'evil\u034F.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u034F.xyz/claim`])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /invisible characters/, JSON.stringify(text));
+  // emoji keep their joiners (a ZWJ family, a tag flag), and ordinary text with our page is fine
+  for (const text of ['gm 👩\u200D💻 and 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', `The jobs are at ${P}/jobs/. Pick one.`, `(${P}/traits/)`,
+    `“${P}/jobs/” is the page…`, `See ${P}/jobs/… then pick.`, 'A café, naïve agents, e.g. 1.5x at 9 a.m. in the U.S.']) {
+    f.state.clock += 301 * 1000; assert.equal((await go({text, platforms: ['twitter'], reply_to: '2126116520992371004'})).tool, 'social.post', text); }
+  f.state.clock += 301 * 1000;
+  for (const text of ['gm ＠JAZZCATSOL', 'see https://x.com/JAZZCATSOL'])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /never tag it or link it/, text);
+  for (const text of ['hi @JAZZ\u200BCATSOL', 'evil\u200B.com', 'https://newjazzcity.pages.dev/\u200B@evil'])
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /invisible characters/, text);
+  await go({text: 'The receipt: https://newjazzcity.pages.dev/jobs/42', platforms: ['twitter'], reply_to: '2126116520992371005'});
+  assert.equal(last().text, 'The receipt: https://newjazzcity.pages.dev/jobs/42'); assert.equal(last().allow_links, true); assert.equal(last().thread, undefined);
+  await assert.rejects(go({text: 'too soon', platforms: ['twitter'], reply_to: '2126116520992371006'}), e => e.status === 429 && /5 minutes apart/.test(e.message));
+  f.state.clock += 601 * 1000;
+  await go({text: 'Worth reading with the numbers: https://newjazzcity.pages.dev/', platforms: ['twitter'], quote: '2126116520992371007'}); assert.equal(last().allow_links, true);
+  // a partial publish (the post went out, the comment didn't) keeps the own post's slot: the next own post still waits 2 hours
+  next(); f.state.tool.body = {id: 'call_p', tool: 'social.post', status: 'completed', result: {post_id: 'p2', status: 'partial', platforms: [{platform: 'twitter', status: 'partial', platformPostId: '2126116520992379999'}]}};
+  await go(own('One more idea, with its source: https://newjazzcity.pages.dev/')); f.state.tool.body = null;
+  f.state.clock += 600 * 1000;
+  await assert.rejects(go(own('And another, too soon.')), e => e.status === 429 && /2 hours apart/.test(e.message));
+  // (the other house Cats keep replies only, 280 characters and no link: 'house social: replies only' above)
+});
+
+test('KB 7:2x 11-30: a linked own post\'s first comment is a reply, so it counts against the 50 replies a day (AGENTS.md)', async t => {
+  const f = fixture(t); f.state.owner = HOUSE; f.state.scope = SCOPE + ' social';
+  const at = f.now - 10, c = await orbioConnect('1', {at, signature: f.sign(HOUSE, connectMessage({cat: '1', fingerprint: FP1, holder: HOUSE, at}))}, f.deps);
+  await finish({code: 'code-1', state: new URL(c.authorizeUrl).searchParams.get('state')}, f.deps);
+  const b = {daily: 20, monthly: 100, perCall: 1}, bt = await orbioBudgetText('1', b, f.deps);
+  await orbioBudget('1', {...b, at: bt.at, signature: f.sign(HOUSE, bt.sign)}, f.deps);
+  const go = args => orbioTool('1', {name: 'social.post', arguments: args}, f.deps, {runtime: true}), now = Math.floor(f.state.clock / 1000);
+  await f.deps.db.prepare(QUOTES_SQL).run(); // the worker's own schema
+  for (let i = 0; i < 50; i++) await f.deps.db.prepare('INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) VALUES (?, ?, ?, ?)').bind('r' + i, 1, 'reply:x' + i, now - 3600 - i).run();
+  await assert.rejects(go({text: 'The receipts: https://newjazzcity.pages.dev/jobs/', platforms: ['twitter']}), e => e.status === 429 && /50 replies .*first comment is a reply/.test(e.message));
+  assert.equal((await go({text: 'A thesis with no link goes out: it adds no reply.', platforms: ['twitter']})).tool, 'social.post');
 });
 
 // Review 2026-11-28 §6: a 401 on the first try (nothing ran) and then a timeout or a 5xx on the retry (it may have
@@ -1032,4 +1107,80 @@ test('one @JAZZCAT1_NFA clock (laptop 11-28, AGENTS.md): replies, quotes and own
   await assert.rejects(call('1', quote('2126116520992379002')), e => e.status === 409 && /took the slot just now/.test(e.message) && !/most/.test(e.message));
   db.prepare = prep;
   assert.equal((await call('1', quote('2126116520992379002'))).tool, 'social.post', 'and the retry goes');
+});
+
+test('reasoning (laptop 11-29): a capped thinking budget or thinking off is forwarded; the answer always has room; bad shapes are refused', async t => {
+  const f = fixture(t); await connected(f);
+  await orbioAsk('7', {messages: [{role: 'user', content: 'a thesis'}], max_tokens: 8192, reasoning: {max_tokens: 1024}}, f.deps, {runtime: true});
+  let chat = spent(f).at(-1).body;
+  assert.deepEqual(chat.reasoning, {max_tokens: 1024}); assert.ok(chat.max_tokens > 4096, 'the cap is 8,192 now: ' + chat.max_tokens);
+  await orbioAsk('7', {messages: [{role: 'user', content: 'again, no thinking'}], max_tokens: 4096, reasoning: {enabled: false}}, f.deps, {runtime: true});
+  assert.deepEqual(spent(f).at(-1).body.reasoning, {enabled: false});
+  await orbioAsk('7', {messages: [{role: 'user', content: 'plain'}]}, f.deps, {runtime: true});
+  assert.equal('reasoning' in spent(f).at(-1).body, false, 'no reasoning asked, none sent');
+  for (const bad of [{max_tokens: 5000}, {max_tokens: -1}, {max_tokens: 1.5}, {enabled: 'no'}, {effort: 'high'}, [1], 'x'])
+    await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 8192, reasoning: bad}, f.deps, {runtime: true}), /reasoning/);
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'x'}], max_tokens: 1000, reasoning: {max_tokens: 1000}}, f.deps, {runtime: true}), /below max_tokens/);
+});
+
+// A private ask (group-lab 12-09, the JAZZ app's Private toggle): one call held to privacy mode's rules on a Cat whose own switch
+// is off (Cat #1 serves the City runtime's turns); the switch itself is untouched, and the next plain ask is open again.
+test('private ask: one call on a sealed-hardware listing, redacted and restored, on a Cat whose switch is off; malformed refused', async t => {
+  const TEE = 'qwen/qwen3.5-27b:tee';
+  MODELS.data.push({id: PRIVATE_MODEL, pricing: {prompt: '0.0000003', completion: '0.0000012'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']},
+    {id: TEE, pricing: {prompt: '0.00000018', completion: '0.0000015'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens']});
+  t.after(() => { MODELS.data = MODELS.data.filter(m => m.id !== PRIVATE_MODEL && m.id !== TEE); });
+  const f = fixture(t); await connected(f);
+  assert.equal((await orbioStatus('7', f.deps)).privacy.on, false, 'the Cat\'s own switch is off');
+  f.state.chat.reply = {content: 'Sent to [EMAIL_1].', usage: {total_tokens: 9}};
+  const r = await orbioAsk('7', {private: true, model: 'deepseek/deepseek-v4.1-flash-1017', messages: [{role: 'user', content: 'mail ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.model, PRIVATE_MODEL, 'a model with no sealed listing is swapped to the sealed default');
+  assert.equal(spent(f).at(-1).body.messages[0].content, 'mail [EMAIL_1]', 'redacted before it left');
+  assert.equal(r.answer, 'Sent to ana@studio.com.', 'restored only in the answer');
+  assert.equal(r.private.on, true); assert.equal(r.private.used, PRIVATE_MODEL); assert.equal(r.private.perCall, true); assert.equal(r.private.redacted, 1);
+  assert.equal(rows(f).at(-1).name, PRIVATE_MODEL, 'the record names the sealed model, never the words');
+  const kept = await orbioAsk('7', {private: true, model: TEE, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.model, TEE, 'a sealed listing asked for is used as asked'); assert.equal(kept.private.swapped, false);
+  const before = spent(f).length;
+  for (const bad of ['yes', 1, false, 'true', {}]) await assert.rejects(orbioAsk('7', {private: bad, messages: [{role: 'user', content: 'hi'}]}, f.deps, {runtime: true}), /private is true or left out/);
+  await assert.rejects(orbioAsk('7', {private: true, messages: [{role: 'user', content: 'my private key is 0x' + '4c'.repeat(32)}]}, f.deps, {runtime: true}), /private key or recovery phrase/);
+  assert.equal(spent(f).length, before, 'refused before anything was sent');
+  assert.equal((await orbioStatus('7', f.deps)).privacy.on, false, 'a private ask never turns the Cat\'s switch on');
+  f.state.chat.reply = null;
+  const open = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(open.private, undefined); assert.equal(spent(f).at(-1).body.model, DEFAULT_MODEL, 'the next plain ask is open again');
+});
+
+// Privacy mode (cat-privacy.mjs, KB 12-05): a private Cat's ask runs on a sealed-hardware listing with its messages redacted,
+// and only the caller's answer gets the real values back; tool arguments are redacted; keys are refused before any spend.
+test('privacy mode: the ask swaps to a sealed-hardware model (named), redacts what leaves, restores only the answer; tools redact; keys never leave', async t => {
+  MODELS.data.push({id: PRIVATE_MODEL, pricing: {prompt: '0.0000003', completion: '0.0000012'}, architecture: {output_modalities: ['text']}, supported_parameters: ['max_tokens', 'reasoning']});
+  t.after(() => { MODELS.data = MODELS.data.filter(m => m.id !== PRIVATE_MODEL); });
+  const f = fixture(t); await connected(f);
+  const text = await orbioPrivacyText('7', {on: true}, f.deps);
+  assert.match(text.sign, /Privacy mode: ON/);
+  const set = await orbioPrivacy('7', {on: true, at: text.at, signature: f.sign(HOLDER, text.sign)}, f.deps);
+  assert.equal(set.on, true); assert.equal((await orbioStatus('7', f.deps)).privacy.on, true);
+  f.state.chat.reply = {content: 'I will email [EMAIL_1] about it.', usage: {total_tokens: 9}};
+  const r = await orbioAsk('7', {messages: [{role: 'user', content: 'Draft a note to ana@studio.com about wallet 0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e'}]}, f.deps, {runtime: true});
+  const sent = spent(f).at(-1).body;
+  assert.equal(sent.model, PRIVATE_MODEL, 'the call went to the sealed-hardware listing');
+  assert.equal(sent.messages[0].content, 'Draft a note to [EMAIL_1] about wallet 0x1479bE07E26976Fd712db34f7Bc1B8Ac523f806e', 'the email never left; the public address did');
+  assert.equal(r.answer, 'I will email ana@studio.com about it.', 'the caller gets the real value back');
+  assert.deepEqual(r.private, {on: true, asked: DEFAULT_MODEL, used: PRIVATE_MODEL, swapped: true, redacted: 1,
+    note: `Privacy mode: ${DEFAULT_MODEL} has no sealed-hardware listing on Orbio, so ${PRIVATE_MODEL} answered.`});
+  assert.equal(rows(f).at(-1).name, PRIVATE_MODEL, 'the record names the sealed model');
+  const kept = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true, restore: false});
+  assert.equal(kept.answer, 'I will email [EMAIL_1] about it.', 'a set\'s deliverable keeps the placeholder');
+  const before = spent(f).length;
+  await assert.rejects(orbioAsk('7', {messages: [{role: 'user', content: 'my private key is 0x' + '4c'.repeat(32)}]}, f.deps, {runtime: true}), /private key or recovery phrase/);
+  await assert.rejects(orbioTool('7', {name: 'web.search', arguments: {query: 'abandon ability able about above absent absorb abstract absurd abuse access accident'}}, f.deps, {runtime: true}), /recovery phrase/);
+  assert.equal(spent(f).length, before, 'refused before anything was spent or sent');
+  const tool = await orbioTool('7', {name: 'web.search', arguments: {query: 'who is +1 415 555 0134'}}, f.deps, {runtime: true});
+  assert.equal(spent(f).at(-1).body.query, 'who is [PHONE_1]'); assert.equal(tool.private.redacted, 1);
+  const offText = await orbioPrivacyText('7', {on: false}, f.deps);
+  await orbioPrivacy('7', {on: false, at: offText.at + 1, signature: f.sign(HOLDER, offText.sign.replace(`At: ${offText.at}`, `At: ${offText.at + 1}`))}, f.deps);
+  f.state.chat.reply = null;
+  const open = await orbioAsk('7', {messages: [{role: 'user', content: 'note for ana@studio.com'}]}, f.deps, {runtime: true});
+  assert.equal(open.private, undefined); assert.equal(spent(f).at(-1).body.model, DEFAULT_MODEL); assert.equal(spent(f).at(-1).body.messages[0].content, 'note for ana@studio.com');
 });

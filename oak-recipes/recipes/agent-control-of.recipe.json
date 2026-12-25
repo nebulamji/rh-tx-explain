@@ -1,0 +1,50 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "new-jazz-city",
+  "name": "agent-control-of",
+  "description": "Before you pay an agent: who really controls it (root), and whether permissions its earlier holders gave end when it changes hands (guarded). One check of four: the whole grade, free, is https://newjazzcity.pages.dev/grade/<agent number>.json (pass, check or fail).",
+  "chainId": 4663,
+  "contract": "0x8955eCCC6a4cb38eDBDAc58f17C96A3c532c24c1",
+  "function": {
+    "type": "function",
+    "name": "controlOfAgent",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "agentId"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "tuple",
+        "components": [
+          {
+            "type": "address",
+            "name": "root"
+          },
+          {
+            "type": "bytes32",
+            "name": "fingerprint"
+          },
+          {
+            "type": "uint8",
+            "name": "depth"
+          },
+          {
+            "type": "bool",
+            "name": "guarded"
+          }
+        ]
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "agentId",
+      "type": "uint256",
+      "description": "ERC-8004 agent number on Robinhood Chain, e.g. 26026."
+    }
+  ],
+  "kind": "read"
+}

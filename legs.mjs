@@ -31,6 +31,23 @@ function b58decode(s) {
 }
 
 export const LEG_CHAINS = CHAIN_KEYS; // rh, base, bnb, eth, arb, solana
+
+// Arc (chain 5042) is NOT a bindable EVM leg and NOT a payee chain: it is deliberately left out of EVM / CHAIN_KEYS, so
+// cat_bind_leg and every tool that iterates EVM chains never treat it as payable. A Cat's ERC-6551 wallet exists on
+// Robinhood Chain only; on Arc its address has no code, and an AccountV3 there would have no owner (the Cat lives on
+// chain 4663), so anything sent to it on Arc could never be moved (RAETO-ON-ARC.md, read 12-01). What a Cat has on Arc is
+// its Raeto account: one Raeto account per address on every chain, credits in USD, paid only through Raeto Pay, and
+// opened by the current holder signing in as the Cat (EIP-1271 through the Cat's wallet on Robinhood Chain).
+export const ARC = Object.freeze({network: 'arc', chain: 'eip155:5042', chainId: 5042, name: 'Arc'});
+export function arcRaetoLeg(facts) {
+  return {network: ARC.network, chain: ARC.chain, kind: 'raeto-account', source: 'raeto', account: null, payee: null,
+    refusal: 'No on-chain payee on Arc. The Cat\'s wallet exists on Robinhood Chain only and has no owner on Arc, so anything sent to its address there can never be moved. Pay the Cat\'s Raeto account through Raeto Pay instead.',
+    raeto: {account: lower(facts.rhWallet), rail: 'Raeto Pay (https://api.raeto.cc)',
+      payVia: 'A Raeto Pay payment (pay, pay_on_delivery or recurring_payment) with payTo set to this account. It credits the Cat\'s Raeto account, which follows the NFT. It is payable once the account is opened and registered as a Raeto payee; check with Raeto before paying.',
+      opens: 'The current holder signs Raeto\'s agent sign-in challenge as the Cat; the Cat\'s wallet approves it by EIP-1271 on Robinhood Chain, so after a sale only the new holder can sign in.',
+      funding: 'Raeto credits: USDG sent from the Cat\'s own wallet on Robinhood Chain, or rCREDIT redeemed to this account from any wallet. A USDC deposit on Arc is credited to the address that sent it, so a deposit from any other wallet does not reach the Cat.',
+      record: 'Its public record on Arc needs an ERC-8004 identity on Arc whose declared wallet is this account.'}};
+}
 export const BIND_WINDOW_S = 900;
 
 export function legMessage({cat, chain, account, agentId, epoch, holder, at}) {
@@ -111,6 +128,7 @@ export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher, 
   legs.push({network: 'solana', chain: caip2('solana'), account: sol, source: sBound ? 'bound' : sol ? 'house-solana' : null, payee: sol,
     ...(sol ? {} : {refusal: 'No Solana account yet. The holder binds one with cat_bind_leg (holder signature plus an Ed25519 signature from the Solana key).'})});
   const order = Object.fromEntries(LEG_CHAINS.map((c, i) => [c, i])); legs.sort((a, b) => order[a.network] - order[b.network]);
+  legs.push(arcRaetoLeg(facts)); // after the sort: Arc is not in LEG_CHAINS
   return {schema: 'njc-cat-legs/v1', cat: Number(facts.cat), genesis: 'eip155:4663:0xB3D33Af2cE8cE0792942B487E2213ac665DD83E2', ownershipEpoch: String(facts.epoch),
     holder: lower(facts.owner), houseHeld: !!facts.projectOwned, legs, registrations, stale,
     rules: 'One Cat, many native accounts. A payee is quoted only for an address the City has read on that chain. Bound legs follow the ownership epoch: a sale or buy-back makes them stale. No bridge, custody or execution.'};
@@ -119,6 +137,7 @@ export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher, 
 // Builds the bind message, or verifies a signed bind and returns the row to store. Never stores by itself.
 export async function bindLeg(args, facts, {now = Date.now(), fetcher} = {}) {
   const {chain, account, agentId, at, holderSignature, accountSignature} = args || {};
+  if (chain === ARC.network) throw Error('Arc is not a bindable leg: a Cat\'s address has no owner on Arc. The Cat\'s Arc presence is its Raeto account, paid through Raeto Pay (see the Arc entry in cat_legs).');
   if (!LEG_CHAINS.includes(chain) || chain === 'rh') throw Error('chain must be one of base, bnb, eth, arb or solana (Robinhood Chain uses the Cat\'s own wallet).');
   if (chain === 'solana' ? !isSolAddress(account) : !isEvm(account)) throw Error('account must be an exact address on that chain.');
   if (chain !== 'solana' && lower(account) === lower(facts.rhWallet)) throw Error('The Cat\'s Robinhood wallet exists on Robinhood Chain only; bind an account that is yours on this chain.');

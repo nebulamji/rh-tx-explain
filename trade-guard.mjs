@@ -57,6 +57,29 @@ export function tradeRefusal(a = {}) {
 }
 
 // After QHooks answers: the City's check of the plan, or a thrown refusal (status 502).
+// QHooks asks for an approval of 2^128-1 on a sell (read 12-10 for the City wallet: approve(router, 340282366920938463463374607431768211455)),
+// and checkApproval rightly refuses anything but exactly amountIn, so no token sell reached anyone. The approval step is written here
+// instead (box-build 12-10; shell's condition): approve(router, amount) on the token the swap spends, where the router is exactly the
+// one the swap calls and the amount is exactly the swap's own amountIn, decoded from its calldata, never QHooks' answer. Only a two-step
+// plan whose first step approves at least that amount to that router, on that token, with no native value, is rewritten; anything
+// else is left as QHooks sent it, and checkQhooksPlan refuses it as before. A batch, if there is one, gets the same step.
+export function exactApproval(plan, req) {
+  try {
+    const chainId = chainIdOf(req?.chain), router = QHOOKS_ROUTERS[chainId], txs = plan?.transactions;
+    if (!router || !Array.isArray(txs) || txs.length !== 2) return plan;
+    const [a, swap] = txs;
+    if (addr(swap?.to) !== router || typeof a?.data !== 'string') return plan;
+    const r = routerCall(String(swap.data), chainId, () => { throw Error('not a trade'); }), d = a.data.toLowerCase();
+    if (d.length !== 138 || !d.startsWith('0x095ea7b3') || d.slice(10, 34) !== '0'.repeat(24) || '0x' + d.slice(34, 74) !== router || big(a.value) !== 0n) return plan;
+    if (r.tokenIn === ZERO || addr(a.to) !== r.tokenIn || !(r.amountIn > 0n) || BigInt('0x' + d.slice(74)) < r.amountIn) return plan;
+    const data = '0x095ea7b3' + '0'.repeat(24) + router.slice(2) + r.amountIn.toString(16).padStart(64, '0');
+    const next = {...plan, transactions: [{...a, data}, swap], approval: 'exactly the trade amount, written by New Jazz City'};
+    const calls = plan.batch?.params?.calls;
+    if (Array.isArray(calls) && calls.length === 2) next.batch = {...plan.batch, params: {...plan.batch.params, calls: [{...calls[0], data}, calls[1]]}};
+    return next;
+  } catch { return plan; }
+}
+
 export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) {
   const fail = m => { throw Object.assign(Error('New Jazz City refused this QHooks plan: ' + m + '. Nothing to sign.'), {status: 502}); };
   const chainId = chainIdOf(req.chain), router = QHOOKS_ROUTERS[chainId];
@@ -120,7 +143,7 @@ export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) 
   const inWeth = pays.currency === weth;
   return {checked: true, chainId, router, side, token, trader, route: r.route, currencyIn: r.tokenIn, currencyOut: r.tokenOut, pays: {currency: pays.currency, amount: pays.amount.toString()},
     valueWei: value.toString(), minOut: minOut.toString(), deadline, steps: txs.length, referrer: r.referrer, ...(r.poolId ? {poolId: r.poolId} : {}),
-    by: 'New Jazz City', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata), the deadline' + (r.poolId ? ' and the pool' : '') + '. Still simulate before you sign.' +
+    by: 'Jazz.Bot', note: 'Checked before it reached you: the router, the native value, the approval, the traded pair and amount, the minimum output (in the calldata), the deadline' + (r.poolId ? ' and the pool' : '') + '. Still simulate before you sign.' +
       (inWeth ? ` This coin trades against WETH: the wallet pays ${pays.amount} wei of WETH (${weth}), not ETH; wrap ETH first (WETH deposit()) if it holds only ETH.` : '')};
 }
 

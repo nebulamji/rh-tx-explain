@@ -1,4 +1,4 @@
-// Every wall returns one `next`: why, the options in plain words, ONE City link (newjazzcity.pages.dev/get), and the
+// Every wall returns one `next`: why, the options in plain words, ONE City link (jazz.bot/get), and the
 // re-check. Pure builders first, then the real worker: the HTTP 402 and the MCP paid-tool challenge both carry it, and the
 // x402 terms (accepts, the v2 header) are unchanged.
 import test from 'node:test';
@@ -31,7 +31,7 @@ test('the link takes only a known need and plain values: no URLs, no injection',
   assert.throws(() => getLink('anything'));
   const l = getLink('read', {tool: 'https://evil.example/x', cat: '1&return=https://evil.example'});
   assert.equal(new URL(l).searchParams.get('tool'), null); assert.equal(new URL(l).searchParams.get('cat'), null);
-  assert.equal(new URL(l).searchParams.get('return'), 'agent'); assert.equal(new URL(l).origin, 'https://newjazzcity.pages.dev');
+  assert.equal(new URL(l).searchParams.get('return'), 'agent'); assert.equal(new URL(l).origin, 'https://jazz.bot', 'jazz.bot, where the texts it signs name');
   assert.equal(nextFor('needs-cat', {cat: 99999}).then.arguments.cat, '<cat>');
 });
 

@@ -1,10 +1,11 @@
+import {gated} from './read-proxy.mjs';
 // Official JAZZ only. Public RPC reads and unsigned ERC-20/curve calldata; no signer.
 import {checkQhooksPlan} from './trade-guard.mjs';
 export const JAZZ='0x1f243c6638a6becd787f326b240227687a3835bc';
 export const USDG='0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 export const FACTORY='0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e';
-const RPCS=['https://njc-read-proxy.vercel.app/api/rpc','https://robinhood-rpc.publicnode.com'];
-const hostFetch=(...a)=>globalThis.fetch(...a);
+const RPCS=['https://robinhood-rpc.publicnode.com','https://4663.rpc.thirdweb.com','https://rpc.mainnet.chain.robinhood.com'];
+const hostFetch=gated((...a)=>globalThis.fetch(...a));   // the proxy behind the shared gate (read-proxy.mjs)
 const U256=(1n<<256n)-1n, BPS=10000n;
 const address=a=>typeof a==='string'&&/^0x[0-9a-f]{40}$/i.test(a)&&!/^0x0{40}$/i.test(a);
 const word=n=>{n=BigInt(n);if(n<0n||n>U256)throw Error('uint256 out of range');return n.toString(16).padStart(64,'0');};
@@ -82,7 +83,7 @@ export function parseETH(v) {
   return n;
 }
 /** USDG per ETH from the v3 pool's slot0 (sqrtPriceX96 of USDG-atoms per WETH-wei). */
-export const PRICE_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://4663.rpc.thirdweb.com', 'https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com'];
+export const PRICE_RPCS = ['https://4663.rpc.thirdweb.com', 'https://robinhood-rpc.publicnode.com', 'https://rpc.mainnet.chain.robinhood.com'];
 export async function ethUsdg({fetcher = hostFetch, rpcs = PRICE_RPCS} = {}) {
   let last;
   for (const source of rpcs) { try {
@@ -102,7 +103,7 @@ export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs 
   const slip = args.slippageBps ?? 100; if (!Number.isSafeInteger(slip) || slip < 0 || slip > 500) throw Error('slippageBps must be an integer from 0 to 500');
   let wei, fromUsdg = null;
   if (args.eth != null) wei = parseETH(String(args.eth));
-  else { if (args.usdg == null) throw Error('Pass eth (ETH to spend) or usdg (a USDG value to spend in ETH).'); const usdg = parseUSDG(args.usdg); const px = await ethUsdg({fetcher, rpcs}).catch(e => { throw Object.assign(Error(e.message + '; pass eth instead'), {status: 503}); }); wei = usdg * 10n ** 12n * 1000000n / BigInt(Math.round(px * 1e6)); fromUsdg = {usdg: args.usdg, usdgPerEth: px}; if (wei < 10n ** 12n) throw Error('Amount too small'); }
+  else { if (args.usdg == null) throw Error('Pass eth (ETH to spend) or usdg (a USDG value to spend in ETH).'); const usdg = parseUSDG(args.usdg); const px = await ethUsdg({fetcher, rpcs}).catch(e => { throw Object.assign(Error(e.message + '; pass eth instead'), {status: 503}); }); wei = usdg * 10n ** 12n * 1000000n / BigInt(Math.round(px * 1e6)); fromUsdg = {usdg: args.usdg, usdgPerEth: px}; if (wei < 10n ** 12n) throw Object.assign(Error('Amount too small for the ETH route'), {status: 503}); }
   const res = await qhooks('prepare_trade', {chain: '4663', token: JAZZ, side: 'buy', amountIn: wei.toString(), trader, slippageBps: slip, ...(referrer ? {referrer} : {})});
   let plan = res?.structuredContent; if (!plan) { try { plan = JSON.parse(res?.content?.[0]?.text || ''); } catch { plan = null; } }
   if (res?.isError || !plan || !Array.isArray(plan.transactions) || !plan.transactions.length) throw Object.assign(Error('Graduated $JAZZ route unavailable: ' + String(res?.content?.[0]?.text || 'QHooks did not return a plan').slice(0, 200)), {status: 503});
@@ -110,9 +111,11 @@ export async function jazzBuyGraduated(args, {qhooks, fetcher = hostFetch, rpcs 
   // The router, the value, the pair, the amount, the minimum output and the deadline, checked (trade-guard.mjs).
   const check = checkQhooksPlan(plan, {chain: '4663', token: JAZZ, side: 'buy', amountIn: wei.toString(), trader, slippageBps: slip});
   return {schema: 'njc-jazz-buy-plan/v1', chainId: 4663, token: JAZZ, trader, route: 'qhooks', graduated: true, inputCurrency: 'ETH (native)', amountInWei: wei.toString(), ...(fromUsdg ? {fromUsdg} : {}),
-    slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, router: check.router, cityCheck: check,
+    // review-2 12-01 (c6/plan-jazzbuy P1): QHooks' quote goes out with the plan, as qhooks_trade's does, so a signer (the
+    // plan card) can check the minimum output against it. checkQhooksPlan above refused any plan without a positive one.
+    slippageBps: slip, deadline: check.deadline, minimumOutputAtoms: check.minOut, quote: plan.quote, router: check.router, cityCheck: check,
     transactions: plan.transactions.map(t => ({...t, chainId: 4663, from: trader})), referrer: referrer || null,
-    note: '$JAZZ graduated off its Pons curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
+    note: '$JAZZ graduated off its launch curve; this buys official JAZZ on its live pool through QHooks with native ETH (New Jazz City named as the referrer). New Jazz City checked the router, the value, the minimum output (minimumOutputAtoms, enforced in the calldata) and the deadline.',
     execution: false, spendingAuthority: false, signed: false, broadcast: false, simulation: false,
     warning: 'Unsigned preparation only. Check the value, the minimum output and chain 4663 in your signer, simulate, then sign. Prices move; re-request if the deadline passed.'};
 }

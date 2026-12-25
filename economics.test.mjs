@@ -44,7 +44,9 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  const get=p=>worker.fetch(new Request('https://fixture.example'+p),{JAZZ_TOKEN:w},{});
  const call=(method,params)=>worker.fetch(new Request('https://fixture.example/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),{JAZZ_TOKEN:w},{});
  const listing=(await (await worker.fetch(new Request('https://fixture.example/mcp?full=1&actions=on',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),{JAZZ_TOKEN:w},{})).json()).result.tools;
- assert.equal(listing.length,101); // +upoch_read, +upoch_plan, +agent_flow, +agent_flow_full (11-28), +cat_name (11-28), +cat_graph (11-28), +city_map (11-28), +lab_enter, +lab_submit, +lab_status, +lab_board (11-28), +bull_release (11-28), +record_action (11-27), +cat_mode (11-27), +cat_texel (11-27), +cat_trade (11-27), +pump_launch, +pons_launch (11-27), +montra_launch (11-26), +market_entry, +cat_calls_method (11-26), +airport, +tao_subnets, +tao_subnet, +burn_leaders, +jazz_flywheel, +bull_deal, +callout_score, +relay_check, +cat_intel (11-26), +callout_post, +callouts, +band_action, +bands, +paper_portfolio, +callout_grant, +bandstand (11-26), +sealed_calls (11-26)
+ assert.equal(listing.length,136); // 136 with agent_grade, 135 with cat_market; 134 with cat_services; 133 with pathways; 132 with compute_seat; 131 with compute_reserve; 130 with compute_index; 129 with compute_job; 128 with compute_quote; 127 with wallet_pq_check; 126 with mint_plan; 125 with cat_approvals, 124 with cat_stock_trade, 123 with stock_live (12-04); 122 with partner_standing + latens_stake (12-03)
+ assert.ok(['city_market_search','city_paper_quote','cat_strategy_draft'].every(name=>listing.some(t=>t.name===name))); // Includes the three Morpho tools. prop_desk_claim (11-30) is listed only once PROP_DESK=on.
+ assert(listing.some(t=>t.name==='cat_music'));
  assert(['call_lookup','cat_call_post','cat_calls_log','cat_calls_grant','call_group','call_groups'].every(n=>listing.some(t=>t.name===n)) && !listing.some(t=>t.name==='callout_score'));
  assert(listing.some(t=>t.name==='bandstand'));
  assert(listing.some(t=>t.name==='bull_deal'));
@@ -53,7 +55,7 @@ test('MCP, GET, card, llms, and OpenAPI agree; duplicates and public holder requ
  assert(['cat_orbio','cat_orbio_ask','cat_orbio_tool','cat_sets','market_entry'].every(n=>listing.some(t=>t.name===n)));
  assert(['cat_self','njc_self','find_tool','run_tool'].every(n=>listing.some(t=>t.name===n)));
  const slim=(await (await call('tools/list')).json()).result.tools;
- assert(slim.length<=15&&slim[0].name==='cat_self'&&slim.some(t=>t.name==='find_tool'));
+ assert(slim.length<=15&&slim[0].name==='njc_self'&&slim[1].name==='cat_self'&&slim.some(t=>t.name==='find_tool'));
  assert(listing.some(t=>t.name==='send_check'));
  assert(listing.some(t=>t.name==='partner_doors'));
  assert(listing.some(t=>t.name==='agent_title'));

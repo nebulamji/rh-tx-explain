@@ -2,7 +2,7 @@
 // so after a sale (or a buyback) the previous holder's payTo is never served. Synthetic values only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {legsCacheKey, legsCacheable} from './worker.mjs';
+import {legsCacheKey, legsCacheable, catSelfOwnership} from './worker.mjs';
 const A = '0x' + 'aa'.repeat(20), B = '0x' + 'bb'.repeat(20);
 test('the legs cache key changes with the owner and with the epoch; no live read, no key', () => {
   const k = legsCacheKey('61', {owner: A, epoch: '3'});
@@ -18,4 +18,11 @@ test('legs are stored only when computed under the same hands as the live read',
   assert.equal(legsCacheable({holder: A, ownershipEpoch: '4'}, live), false);
   assert.equal(legsCacheable({error: 'x'}, live), false);
   assert.equal(legsCacheable({holder: A, ownershipEpoch: '3'}, null), false);
+});
+
+test('an unfinished payout read preserves the independent on-chain holder and epoch',()=>{
+  const live = {owner:A, epoch:'3'};
+  assert.deepEqual(catSelfOwnership({error:'payout addresses pending'},live),{holder:A,ownershipEpoch:'3',houseHeld:null});
+  assert.deepEqual(catSelfOwnership({},null),{holder:null,ownershipEpoch:null,houseHeld:null});
+  assert.deepEqual(catSelfOwnership({holder:B,ownershipEpoch:'4',houseHeld:false},live),{holder:B,ownershipEpoch:'4',houseHeld:false});
 });

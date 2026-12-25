@@ -99,3 +99,58 @@ test('record route: a failed live read serves the epoch-checked last good copy, 
     assert.equal(r2.status, 503, 'no live epoch read: nothing served, and a rate limit is not a missing Cat');
   } finally { globalThis.fetch = real; }
 });
+
+// 12-01 (quant): GET /cat/N/record?budget=<ms> takes cat_self's budgeted read. A cold site title takes 11-18 s, and the
+// plain route waits for it (Talk gives the record about 10 s, so it answered "my record didn't load in time").
+test('record route ?budget: the answer comes without the slow title (reputation pending); no budget still waits for it', async () => {
+  const {recordBudgetOf} = await import('./worker.mjs');
+  assert.equal(recordBudgetOf(null), 0); assert.equal(recordBudgetOf(''), 0); assert.equal(recordBudgetOf('abc'), 0);
+  assert.equal(recordBudgetOf('8000'), 8000); assert.equal(recordBudgetOf('5'), 1000); assert.equal(recordBudgetOf('999999'), 20000);
+  const real = globalThis.fetch, hadCaches = 'caches' in globalThis, TITLE_MS = 4000;
+  if (!hadCaches) globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};   // the Workers edge cache, empty
+  globalThis.fetch = async (u, o) => {
+    if (String(u).includes('/api/public/title')) { await new Promise(r => setTimeout(r, TITLE_MS)); return Response.json({transfers: {agent: {reviews: 1}}}); }
+    const b = String(o?.body || '');
+    if (!b.startsWith('[') && !b.startsWith('{')) return new Response('no', {status: 404});
+    const one = c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_blockNumber' ? '0x10' : c.method === 'eth_getLogs' ? [] : '0x' + '0'.repeat(63) + '1'});
+    const j = JSON.parse(b); return Response.json(Array.isArray(j) ? j.map(one) : one(j));
+  };
+  try {
+    const n = 4000 + Math.floor(Math.random() * 1000);   // a Cat no other test has cached
+    let t = Date.now();
+    const fast = await worker.fetch(new Request(`https://example.com/cat/${n}/record?budget=1500`), {}, {waitUntil: () => {}});
+    const fastMs = Date.now() - t, fj = await fast.json();
+    assert.equal(fast.status, 200, JSON.stringify(fj).slice(0, 200));
+    assert.ok(fastMs < TITLE_MS - 500, `budgeted answer in ${fastMs} ms, before the ${TITLE_MS} ms title`);
+    assert.ok((fj.pending || []).length > 0, 'it says what is still pending');
+    t = Date.now();
+    const slow = await worker.fetch(new Request(`https://example.com/cat/${n + 1}/record`), {}, {waitUntil: () => {}});
+    await slow.json();
+    assert.ok(Date.now() - t >= TITLE_MS - 100, 'the plain route still waits for the whole record');
+  } finally { globalThis.fetch = real; if (!hadCaches) delete globalThis.caches; }
+});
+
+// Review f496cdd: the budget covers the whole answer (a slow side read is left out and named), <= 0 is off, a degraded
+// record is never cached.
+test('record route ?budget: a slow side read (the paper book) is cut at the budget and named in pending', async () => {
+  const {recordBudgetOf} = await import('./worker.mjs');
+  for (const v of ['0', '-5', ' ', null, '']) assert.equal(recordBudgetOf(v), 0, `${JSON.stringify(v)} is off`);
+  const real = globalThis.fetch, hadCaches = 'caches' in globalThis;
+  if (!hadCaches) globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  globalThis.fetch = async (u, o) => {
+    if (String(u).includes('/api/public/title')) { await new Promise(r => setTimeout(r, 4000)); return Response.json({}); }
+    const b = String(o?.body || '');
+    if (!b.startsWith('[') && !b.startsWith('{')) return new Response('no', {status: 404});
+    const one = c => ({jsonrpc: '2.0', id: c.id, result: c.method === 'eth_blockNumber' ? '0x10' : c.method === 'eth_getLogs' ? [] : '0x' + '0'.repeat(63) + '1'});
+    const j = JSON.parse(b); return Response.json(Array.isArray(j) ? j.map(one) : one(j));
+  };
+  const env = {USAGE: {get: async k => { if (String(k).startsWith('autoportfolio:cat:')) { await new Promise(r => setTimeout(r, 4000)); return null; } return null; }, put: async () => {}}};
+  try {
+    const n = 4000 + Math.floor(Math.random() * 1000), t = Date.now();
+    const r = await worker.fetch(new Request(`https://example.com/cat/${n}/record?budget=1500`), env, {waitUntil: () => {}});
+    const ms = Date.now() - t, j = await r.json();
+    assert.ok(ms < 3500, `answered in ${ms} ms, not after the 4 s paper read`);
+    assert.ok([200, 202].includes(r.status), String(r.status));
+    assert.ok((j.pending || []).includes('autoportfolio'), JSON.stringify(j.pending));
+  } finally { globalThis.fetch = real; if (!hadCaches) delete globalThis.caches; }
+});

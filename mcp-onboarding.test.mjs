@@ -39,6 +39,12 @@ test('cat_self resolves common Cat labels and rejects conflicting aliases before
     assert.equal(result.isError, undefined);
     assert.equal(result.structuredContent.cat, 1);
     assert.deepEqual(result.structuredContent.next.call, {tool: 'cat_self', arguments: {cat: 1}});
+    // laptop 11-29: a pending answer says to call cat_self again soon, and carries no raw-record link to fetch instead.
+    assert.match(result.structuredContent.next.do, /^Call cat_self again in a few seconds/);
+    assert.match(result.structuredContent.next.do, /Do not fetch the record link/);
+    assert.equal(result.structuredContent.links.record, undefined);
+    assert.ok(result.structuredContent.links.card, 'the other links stay');
+    assert.doesNotMatch(result.content[0].text, /30 seconds|\/cat\/1\/record/);
   } finally { globalThis.fetch = real; }
 });
 

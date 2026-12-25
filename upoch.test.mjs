@@ -72,7 +72,7 @@ test('Upoch pause and unpause use only the supplied wallet and fixed contract', 
   }
 });
 
-test('MCP finds both Upoch tools, exposes the free read and gates unsigned plans', async () => {
+test('MCP finds both Upoch tools, exposes the free read and exposes unsigned plans', async () => {
   const invoke = async (method, params, query = '') => {
     const req = new Request('https://example.com/mcp' + query, {method: 'POST',
       headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params})});
@@ -80,7 +80,7 @@ test('MCP finds both Upoch tools, exposes the free read and gates unsigned plans
   };
   const list = await invoke('tools/list', {}, '?full=1');
   assert.equal(list.tools.find(t => t.name === 'upoch_read')?.annotations.readOnlyHint, true);
-  assert.ok(!list.tools.some(t => t.name === 'upoch_plan'));
+  assert.ok(list.tools.some(t => t.name === 'upoch_plan'));
   const found = await invoke('tools/call', {name: 'find_tool', arguments: {query: 'upoch'}});
   const names = found.structuredContent.tools.map(t => t.name);
   assert.ok(names.includes('upoch_read'));
@@ -88,10 +88,7 @@ test('MCP finds both Upoch tools, exposes the free read and gates unsigned plans
   const read = await invoke('tools/call', {name: 'run_tool', arguments: {name: 'upoch_read'}});
   assert.equal(read.structuredContent.contract, UPOCH);
   assert.equal(read.structuredContent.publicApiDocs, 'https://upoch.tech/docs/verified');
-  const params = {name: 'run_tool', arguments: {name: 'upoch_plan', arguments: {workflowId: '2', action: 'pause', from}}};
-  const blocked = await invoke('tools/call', params);
-  assert.equal(blocked.isError, true);
-  assert.match(blocked.content[0].text, /actions=on/);
+  assert.equal(found.structuredContent.tools.find(t => t.name === 'upoch_plan').needsActions, undefined);
 });
 
 test('Upoch registration uses separate roles and checks the unsigned transaction', async () => {

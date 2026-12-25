@@ -71,7 +71,7 @@ test('GET /cat/N/orbio shows the budget, tools and call routes while disconnecte
   assert.equal(s.connected, false); assert.equal(s.budget.source, 'default'); assert.equal(s.budget.daily, '1.00');
   assert.ok(s.tools.includes('chain.read')); assert.match(s.calls.tool, /\/cat\/7\/orbio\/tool/); assert.ok(s.connect.sign);
   const b = await (await worker.fetch(new Request(origin + '/cat/7/orbio/budget?daily=2&monthly=20&perCall=0.5'), env, {})).json();
-  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^newjazzcity\.pages\.dev wants you to sign in with your Ethereum account:\n/);
+  assert.match(b.sign, /up to \$2\.00 a UTC day/); assert.match(b.sign, /^jazz\.bot wants you to sign in with your Ethereum account:\n/);
 });
 
 test('Sets through the worker: listed and found, documented, public list hides content, plays refuse strangers', async () => {
@@ -125,13 +125,45 @@ test('x402 set sales: no offer is a 404 before any payment; with one, the 402 as
 });
 
 test('the brief lists every kind of signature and what each allows, including the EIP-712 grants (security audit F25/F26, 11-27)', async () => {
-  const brief = await (await worker.fetch(new Request(origin + '/njc.md'), env, {})).text();
-  assert.ok(brief.includes('New Jazz City asks you to sign only these, and each one says what it allows:'));
-  assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
+  const brief = await (await worker.fetch(new Request(origin + '/llms.txt'), env, {})).text();
+  assert.ok(brief.includes('Jazz.Bot asks you to sign only these, and each one says what it allows:'));
+  assert.ok(brief.includes('Sign-In with Ethereum (EIP-4361) from jazz.bot or newjazzcity.pages.dev') && brief.includes('"This signature cannot move funds", and it can\'t.'));
   for (const kind of ['AgentGrant', 'CatWalletGuard', 'AgentWalletSet', 'EIP-3009 TransferWithAuthorization']) assert.ok(brief.includes(kind), kind);
   assert.ok(brief.includes('a token contract\'s transfer or approve on it can move that token'), 'the guard grant warns about token targets');
-  assert.ok(brief.includes("New Jazz City never gives an agent open permission on a Cat's wallet."));
+  assert.ok(brief.includes("Jazz.Bot never gives an agent open permission on a Cat's wallet."));
   assert.ok(brief.includes('Never a private key or seed phrase. Anything else in our name is not ours.'));
   assert.ok(!brief.includes('only three kinds of things'), 'the old, incomplete promise is gone');
   assert.ok(!brief.includes('never ask an agent or a person to sign anything except'));
+});
+
+// group-lab 12-09: the City runtime's backup brain answers a failed plain ask, never a private one (even a malformed flag).
+test('the runtime backup brain never answers an ask that names private', async () => {
+  let ran = 0; const ai = {run: async () => { ran++; return {response: 'backup answer'}; }};
+  const ask = body => worker.fetch(new Request(origin + '/cat/9/orbio/ask', {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer runtime-secret'},
+    body: JSON.stringify(body)}), {...env, AI: ai}, {});
+  const plain = await ask({messages: [{role: 'user', content: 'hi'}]});
+  assert.equal(plain.status, 200); assert.equal((await plain.json()).via, 'city-brain'); assert.equal(ran, 1, 'a plain failed ask falls back (Cat #9 has no connection)');
+  for (const p of [true, 'yes', false]) {
+    const r = await ask({private: p, messages: [{role: 'user', content: 'hi'}]});
+    assert.notEqual(r.status, 200, `private: ${JSON.stringify(p)} is not answered`); assert.notEqual((await r.json()).via, 'city-brain');
+  }
+  assert.equal(ran, 1, 'the backup model never saw a private prompt');
+  // qvault 12-09: backup: false gets the Orbio refusal itself (here: no connection), so the caller can say what happened and
+  // answer through its own meter; any other backup value keeps today's fallback
+  const off = await ask({backup: false, messages: [{role: 'user', content: 'hi'}]}), j = await off.json();
+  assert.notEqual(off.status, 200); assert.equal(typeof j.error, 'string'); assert.equal(j.answer, undefined); assert.notEqual(j.via, 'city-brain'); assert.equal(ran, 1, 'no backup call');
+  for (const v of [true, 'false', 0, null]) assert.equal((await (await ask({backup: v, messages: [{role: 'user', content: 'hi'}]})).json()).via, 'city-brain', `backup: ${JSON.stringify(v)}`);
+  assert.equal(ran, 5);
+});
+
+// KB 12-09, nothing built with Llama: the backup brain and the guard run on DeepSeek V4.1 Flash, which answers only in the
+// OpenAI shape (choices[0].message.content). The backup answer is read from it, and the model is never a Llama.
+test('the runtime backup brain runs on DeepSeek and reads its answer from the OpenAI shape', async () => {
+  const seen = []; const ai = {run: async (model, input) => { seen.push([model, input.chat_template_kwargs?.thinking]); return {choices: [{message: {content: ' backup from choices '}}], usage: {prompt_tokens: 9, completion_tokens: 3}}; }};
+  const r = await worker.fetch(new Request(origin + '/cat/9/orbio/ask', {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer runtime-secret'},
+    body: JSON.stringify({messages: [{role: 'user', content: 'hi'}]})}), {...env, AI: ai}, {});
+  const j = await r.json(); assert.equal(r.status, 200); assert.equal(j.via, 'city-brain'); assert.equal(j.answer, 'backup from choices');
+  assert.deepEqual(seen, [['@cf/deepseek-ai/deepseek-v4.1-flash-1017', false]]); assert.doesNotMatch(j.model, /llama/i);
+  const {modelText} = await import('./worker.mjs');
+  assert.equal(modelText({response: 'a'}), 'a'); assert.equal(modelText({choices: [{message: {content: 'b'}}]}), 'b'); assert.deepEqual(modelText({response: {reply: 'c'}}), {reply: 'c'}); assert.equal(modelText(null), null);
 });

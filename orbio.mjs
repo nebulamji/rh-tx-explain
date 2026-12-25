@@ -12,6 +12,7 @@ import {capFor, spendToday, spendView} from './spend-ledger.mjs';
 import {APP_FEE_BPS, BPS, MICRO, BUDGET_WINDOW_S, budgetMessage, budgetNow, budgetView, budgetRefusal, charged, credit, loadBalance, loadBudget,
   parseUsd, release, reserve, resolveBudget, saveBalance, saveBudget, settle, usd} from './orbio-budget.mjs';
 import {creditPlan} from './orbio-credit.mjs';
+import {privacyOf, privateModel, vault, redact, restore, redactArgs, redactedCount, privacyText, setPrivacy, privacyTerms} from './cat-privacy.mjs';
 
 export const ORBIO = Object.freeze({authorize: 'https://www.orbio.so/oauth/authorize', token: 'https://www.orbio.so/api/oauth/token',
   revoke: 'https://www.orbio.so/api/oauth/revoke', userinfo: 'https://www.orbio.so/api/oauth/userinfo', gateway: 'https://api.orbio.so/api/v1',
@@ -20,7 +21,9 @@ export const SCOPE = 'openid wallet balance inference tools';
 export const CONNECT_WINDOW_S = 900, STATE_TTL_S = 600, ASK_WINDOW_S = 600, LEASE_S = 30;
 // Renew a session this long before it expires; the cron sweep renews anything expiring within its window.
 export const REFRESH_EARLY_S = 300, SWEEP_WINDOW_S = 900, SWEEP_LIMIT = 10, KEY_TTL_S = 60, MODELS_TTL_S = 3600;
-export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 4096, MIN_TOKENS = 16, MAX_PROMPT_CHARS = 60000, MAX_ARGS_BYTES = 32768;
+// MAX_TOKENS 8,192 (laptop 11-29): a reasoning model can spend 4,096 thinking and write nothing (the 11-29 06:30Z thesis);
+// with a capped thinking budget (reasoning.max_tokens) the text always has room. The cost cap still bounds every call.
+export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5', MAX_TOKENS = 8192, MIN_TOKENS = 16, MAX_PROMPT_CHARS = 60000, MAX_ARGS_BYTES = 32768;
 // The tools a Cat may run on its holder's balance, by Orbio's exact names (orbio.so/api/v1/tools), each with its own
 // cap in micro-USD: web search and scrape, X reads, chain reads, text.decide, image generation and collecting a slow
 // image. Publishing is the social tools below, never video or infrastructure.
@@ -39,15 +42,44 @@ export const QUOTE_CATS = Object.freeze([1]);
 // Cold outreach (laptop's lane decision 11-27, "X's named route"): X refuses API quotes of cold posts, so Cat #1 may also
 // make ONE kind of its own top-level post, a URL POST: exactly one x.com/<handle>/status/<id> link of the post it answers
 // (X shows it as a quote card), an @mention of that same handle and no one else, no other link and no media, sent with
-// allow_links at X's link rate ($0.20, capped at HOUSE_URL_POST_CAP). Any other own post is refused. Quotes and URL posts
+// allow_links at X's link rate ($0.20, capped at HOUSE_URL_POST_CAP). Any other own post is a plain own post (below). Quotes and URL posts
 // share one pace (QUOTE_PACE: 25 in 24 hours, 10 minutes apart), never the same post twice.
 export const HOUSE_URL_POST_CAP = 300_000;
 export const QUOTE_PACE = Object.freeze({perDay: 25, gapS: 600});
 // JazzCat #1's own big-idea posts (KB 11-28 via laptop: "jazzcat#1 should post super high level shit too... theses, painting
-// pictures... every few hours"): a PLAIN own post, text only, with no link, no @mention and no media, at most PLAIN_PACE.perDay in
-// any 24 hours and PLAIN_PACE.gapS apart (on top of the shared QUOTE_PACE). Its caller (jc-jobs cat1/tg-market/thesis.mjs) does
-// the research and the checks first: numbers read live, no buy/sell calls, no $JAZZ talk, no partner names.
+// pictures... every few hours"): an OWN post, at most PLAIN_PACE.perDay in any 24 hours and PLAIN_PACE.gapS apart (on top of the
+// shared QUOTE_PACE). Its caller (jc-jobs cat1/tg-market/thesis.mjs) does the research and the checks first.
+// KB 7:2x PM ET 11-30 (binding: "on X he is an on-chain agent; his one content rule is theses, never financial advice"; keep only
+// money and safety limits): his posts are long (the account is Premium: up to CAT1_TEXT_MAX), may @mention and carry media, and
+// may carry links: in his own post every link goes in the FIRST COMMENT under it (Orbio's thread, one follow-up post replying to
+// it, sent with allow_links at X's link rate, capped at HOUSE_URL_POST_CAP; that comment counts against REPLY_PACE). A reply or a
+// quote answers other people, so its links stay in the text and may only be New Jazz City's own pages (strayLink): a stranger's tag
+// must never make him post someone else's link (review cat1-post-rules P0-1, round 2).
+// That first comment is KB's explicit exception to "no reply-for-show on our own posts". Still refused: @JAZZCATSOL (not ours
+// any more), a bare domain in his own post's words (write it in full, https://…, so it goes in the comment), and every pace.
+// The other house Cats keep the reply-only, 280-character, no-link rules.
 export const PLAIN_PACE = Object.freeze({perDay: 6, gapS: 7200});
+export const CAT1_TEXT_MAX = 25_000; // X Premium's post length (a free account allows 280)
+// what X would read for @-tags and look-alike forms (a fullwidth ＠ is an @)
+const visible = t => String(t).replace(/[\p{Cf}\u00AD]/gu, '').normalize('NFKC');
+// Invisible characters can end a link or hide a tag on X: none, except the joiners inside an emoji (a ZWJ family, a tag flag).
+const EMOJI_SEQ = /\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)+|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
+export const hidden = t => /[\p{Cf}͏]/u.test(String(t).replace(EMOJI_SEQ, '')); // U+034F: an invisible combining mark
+// The only link a reply or quote from JazzCat #1 may carry: a New Jazz City page, https, plain path characters, ending cleanly
+// (at the end, a space, or ordinary punctuation then a space). Checked on the RAW text: X ends a link at characters a cleaned copy
+// hides ({, \, “, ／, a joiner…) and links whatever follows (review round 2 P0-1). No x.com links: any status id there renders
+// as a card of anyone's post (round 2 P1-1).
+const OWN_PAGE = /(^|[\s("“‘«—])https:\/\/newjazzcity\.pages\.dev(?:\/[A-Za-z0-9._~\/-]*)?(?=[.,;:!?'")\]…—”’»]*(?:\s|$))/g;
+// a domain in any script (airdrop.онлайн), combining marks included (evil͏.com: X links it; review round 3 P0-1)
+const UNI_DOMAIN = /[\p{L}\p{N}\p{M}-]\.\p{L}{2,}/u;
+const domainish = t => LINKISH.test(t) || UNI_DOMAIN.test(t) || LINKISH.test(visible(t)) || UNI_DOMAIN.test(visible(t)); // raw and as X folds it
+export function strayLink(raw) {
+  const t = String(raw ?? '');
+  if (hidden(t)) return 'invisible characters';
+  const rest = t.replace(OWN_PAGE, '$1 '), n = rest.normalize('NFKC');
+  if (/:\/\//.test(n) || domainish(rest)) return 'a link that isn\'t a New Jazz City page written plainly (https://newjazzcity.pages.dev/…, then a space)';
+  return null;
+}
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
 export const HOUSE_HOLDERS = Object.freeze(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
 export const HOUSE_SOCIAL_TOOLS = Object.freeze({'social.accounts': 1_000, 'social.post': 50_000});
@@ -107,23 +139,33 @@ function housePost(input, cat) {
   if (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== 'twitter') throw fail('platforms is ["twitter"]: a house Cat posts on X only.', 400);
   if (kind === 'quote') { if (typeof input.quote !== 'string' || !POST_ID.test(input.quote)) throw fail('quote is the id or status URL of the X post being quoted.', 400); }
   else if (kind === 'reply' && (typeof input.reply_to !== 'string' || !POST_ID.test(input.reply_to))) throw fail('reply_to is the id or status URL of the X post being answered: a house Cat only replies.', 400);
-  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 280) throw fail('text is 1-280 characters.', 400);
+  const max = one ? CAT1_TEXT_MAX : 280;
+  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > max) throw fail(`text is 1-${max.toLocaleString('en-US')} characters.`, 400);
+  // invisible characters (zero-width spaces, bidi controls, tags…) can end a link or hide a tag on X (an emoji's joiners stay)
+  if (hidden(input.text)) throw fail('text carries invisible characters (zero-width or direction marks): write it plainly.', 400);
+  if (/@JAZZCATSOL\b|(?:x|twitter)\.com\/JAZZCATSOL\b/i.test(visible(input.text))) throw fail('@JAZZCATSOL is not ours any more: never tag it or link it. JazzCat #1 is @JAZZCAT1_NFA.', 400);
   let result = {kind, target: kind === 'quote' ? postIdOf(input.quote) : null};
   if (kind === 'own') {
     // Mentions are read from the text outside the link, never from inside it (Codex, #223).
     const urls = [...input.text.matchAll(STATUS_URL)], handles = input.text.replace(STATUS_URL, ' ').match(/@[A-Za-z0-9_]{1,15}/g) || [];
-    if (!urls.length && !handles.length && !LINKISH.test(input.text)) { // a plain own post (PLAIN_PACE)
-      if (input.media != null) throw fail('JazzCat #1\'s plain own post is text only.', 400);
-      return {kind: 'plain', target: 'plain:' + random(8)};
-    }
-    if (LINKISH.test(input.text.replace(STATUS_URL, ' '))) throw fail('JazzCat #1\'s own post carries no link but one x.com post link.', 400);
-    if (urls.length !== 1) throw fail('JazzCat #1\'s own post is a URL post: exactly one x.com/<handle>/status/<id> link of the post it answers, and an @mention of that handle.', 400);
-    const author = urls[0][1];
-    if (handles.length !== 1 || handles[0].slice(1).toLowerCase() !== author.toLowerCase())
-      throw fail(`A URL post @mentions the linked post's author (@${author}) and no one else.`, 400);
-    if (input.media != null) throw fail('A URL post carries no media: X shows the linked post.', 400);
-    return {kind: 'url', target: urls[0][2]};
-  } else if (LINKISH.test(input.text)) throw fail('A house Cat never posts a link.', 400);
+    // The cold-touch URL post, unchanged (QUOTE_PACE, never twice for one post): exactly one x.com post link, an @mention of
+    // its author and no one else, no other link and no media. X shows the linked post as a card, so its link stays in the text.
+    if (urls.length === 1 && !domainish(input.text.replace(STATUS_URL, ' ')) && handles.length === 1
+      && handles[0].slice(1).toLowerCase() === urls[0][1].toLowerCase() && input.media == null) return {kind: 'url', target: urls[0][2]};
+    // Any other own post (PLAIN_PACE): words, @mentions and media in the post; its links, written in full at the end of the
+    // text, go in the first comment. The words are posted exactly as written.
+    let words = input.text.trimEnd(); const links = [];
+    for (let m; (m = words.match(/(?:^|\s)(https?:\/\/[^\s<>"]+?)[.,;:!?)\]'"]*$/));) { links.unshift(m[1]); words = words.slice(0, m.index).trimEnd(); }
+    if (links.length) words = words.replace(/[\s:→]+$/u, '').trim();
+    if (/:\/\//.test(visible(words)) || domainish(words)) throw fail('Put links at the end of JazzCat #1\'s own post, written in full (https://…): they go in the first comment under it.', 400);
+    if (!words) throw fail('JazzCat #1\'s own post needs words besides its link.', 400);
+    result = links.length ? {kind: 'plain', target: 'plain:link:' + random(8), send: {text: words, thread: [links.join('\n')]}, links: true} : {kind: 'plain', target: 'plain:' + random(8)};
+  } else if (!one) { if (domainish(input.text)) throw fail('A house Cat never posts a link.', 400); }
+  else {
+    const bad = strayLink(input.text);
+    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): ${bad}.`, 400);
+    if (/https:\/\//.test(input.text)) result.links = true; // its own page link stays in the text, at X's link rate
+  }
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
     && input.media[0].type === 'video' && typeof input.media[0].url === 'string' && /^https:\/\/\S+$/.test(input.media[0].url) && Object.keys(input.media[0]).length === 2;
   if (input.media != null && !video && (!Array.isArray(input.media) || input.media.length > 4 || input.media.some(m => typeof m !== 'string' || !MEDIA.test(m))))
@@ -149,16 +191,17 @@ async function reservePost(db, cat, touch, now) {
   const token = random(12), c = Number(cat), kind = touch.kind;
   const target = kind === 'reply' ? 'reply:' + random(8) : touch.target;
   const isReply = kind === 'reply', isPlain = kind === 'plain', dedupe = !isReply && !isPlain;
+  const asReply = isReply || String(target).startsWith('plain:link:'); // a linked own post's first comment is a reply too
   const r = await db.prepare(`INSERT INTO njc_orbio_quotes (token, cat, quote_of, at) SELECT ?, ?, ?, ?
     WHERE COALESCE((SELECT MAX(at) FROM njc_orbio_quotes), 0) <= ?
-    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) < ?)
+    AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) < ?)
     AND (? = 1 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) < ?)
     AND (? = 1 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%'), 0) <= ?)
     AND (? = 0 OR (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) < ?)
     AND (? = 0 OR COALESCE((SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%'), 0) <= ?)
     AND (? = 0 OR NOT EXISTS (SELECT 1 FROM njc_orbio_quotes WHERE cat = ? AND quote_of = ?))`)
     .bind(token, c, target, now, now - SHARED_GAP_S,
-      isReply ? 1 : 0, now - 86400, REPLY_PACE.perDay,
+      asReply ? 1 : 0, now - 86400, REPLY_PACE.perDay,
       isReply ? 1 : 0, c, now - 86400, QUOTE_PACE.perDay,
       isReply ? 1 : 0, c, now - QUOTE_PACE.gapS,
       isPlain ? 1 : 0, c, now - 86400, PLAIN_PACE.perDay,
@@ -166,7 +209,7 @@ async function reservePost(db, cat, touch, now) {
       dedupe ? 1 : 0, c, target).run();
   if (r?.meta?.changes) return token;
   const m = await db.prepare(`SELECT (SELECT MAX(at) FROM njc_orbio_quotes) AS lastAny,
-    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS nReply, (SELECT MIN(at) FROM njc_orbio_quotes WHERE quote_of LIKE 'reply:%' AND at > ?) AS oldReply,
+    (SELECT COUNT(*) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) AS nReply, (SELECT MIN(at) FROM njc_orbio_quotes WHERE (quote_of LIKE 'reply:%' OR quote_of LIKE 'plain:link:%') AND at > ?) AS oldReply,
     (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS nQuote, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%' AND at > ?) AS oldQuote,
     (SELECT MAX(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of NOT LIKE 'reply:%') AS lastQuote,
     (SELECT COUNT(*) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS nPlain, (SELECT MIN(at) FROM njc_orbio_quotes WHERE cat = ? AND quote_of LIKE 'plain:%' AND at > ?) AS oldPlain,
@@ -181,7 +224,7 @@ async function reservePost(db, cat, touch, now) {
   if (!isReply && m.lastQuote && now - n(m.lastQuote) < QUOTE_PACE.gapS)
     throw fail(`Quotes go at least ${QUOTE_PACE.gapS / 60} minutes apart: the next can go at ${isoS(n(m.lastQuote) + QUOTE_PACE.gapS)}. Nothing was called.`, 429);
   if (!isReply && n(m.nQuote) >= QUOTE_PACE.perDay) throw fail(`${QUOTE_PACE.perDay} quotes and URL posts in 24 hours is the most: the next can go at ${isoS(n(m.oldQuote) + 86400)}. Nothing was called.`, 429);
-  if (isReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCAT1_NFA in 24 hours is the most: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
+  if (asReply && n(m.nReply) >= REPLY_PACE.perDay) throw fail(`${REPLY_PACE.perDay} replies from @JAZZCAT1_NFA in 24 hours is the most${isReply ? '' : ' (a linked own post\'s first comment is a reply)'}: the next can go at ${isoS(n(m.oldReply) + 86400)}. Nothing was called.`, 429);
   if (m.lastAny && now - n(m.lastAny) < SHARED_GAP_S)
     throw fail(`@JAZZCAT1_NFA posts go at least ${SHARED_GAP_S / 60} minutes apart (replies, quotes and own posts share one clock): the next can go at ${isoS(n(m.lastAny) + SHARED_GAP_S)}. Nothing was called.`, 429);
   throw fail('Another @JAZZCAT1_NFA post took the slot just now; nothing was called. Try again in a moment.', 409);
@@ -406,10 +449,12 @@ export async function preflight(cat, {at, signature} = {}, model, deps, runtime 
   return model == null ? null : checkModel(model, deps);
 }
 // The body of one chat call: for an orbio/* model, only the parameters it lists.
-export function chatRequest(model, info, {messages, maxTokens, maxCost}) {
-  if (!info.own || !info.params) return {model, messages, max_tokens: maxTokens, max_cost: credit(maxCost)};
+// reasoning (optional): {max_tokens: N} caps the thinking budget, {enabled: false} turns thinking off. Sent as is to models
+// on Orbio's gateway, and to Orbio's own models only when they list 'reasoning' among their parameters.
+export function chatRequest(model, info, {messages, maxTokens, maxCost, reasoning = null}) {
+  if (!info.own || !info.params) return {model, messages, max_tokens: maxTokens, max_cost: credit(maxCost), ...(reasoning ? {reasoning} : {})};
   return {model, messages, ...(info.params.has('max_tokens') ? {max_tokens: maxTokens} : {max_completion_tokens: maxTokens}),
-    ...(info.params.has('max_cost') ? {max_cost: credit(maxCost)} : {})};
+    ...(info.params.has('max_cost') ? {max_cost: credit(maxCost)} : {}), ...(reasoning && info.params.has('reasoning') ? {reasoning} : {})};
 }
 async function modelPrice(model, deps) {
   const now = sec(deps.clock()); let c = modelCache.get(deps.fetcher);
@@ -458,7 +503,7 @@ async function authorizePost(cat, {name, args, at, signature}, deps, runtime) {
     const sign = postMessage({cat, holder: facts.owner, at: now, digest});
     throw fail(`To publish this post, JazzCat #${cat}'s holder (${facts.owner}) personal_signs exactly the text below and sends the same arguments with {at: ${now}, signature} within 10 minutes. Nothing was posted or charged.\n\n${sign}`, 401, {sign, at: now, digest});
   }
-  return {via: 'holder', id: `${Number(cat)}:${lower(facts.owner)}:${t}:${digest}`, at: t};
+  return {via: 'holder', id: `${Number(cat)}:${lower(facts.owner)}:${t}:${digest}`, at: t, holder: lower(facts.owner), epoch: String(facts.epoch)};
 }
 // Each signed post is used once (a retry signs again with a new time), so a signature can never post twice.
 async function usePost(cat, post, deps) {
@@ -519,6 +564,7 @@ export async function orbioStatus(cat, deps) {
       how: `Also lets the Cat post to the social accounts the holder connects at https://www.orbio.so/dashboard#tools, on the holder's own balance, each post only when the holder signs it. Sign this text instead, POST {at, signature, social: true} to /cat/${cat}/orbio/connect, and sign in with Orbio${live.row ? ' again with the same account (the Cat stays connected)' : ''}.`}} : {}),
     ...(live.row ? {balance, ask: {sign: askMessage({cat, holder: facts.owner, at}), at,
       how: `The holder personal_signs this text and sends {at, signature} with POST /cat/${cat}/orbio/ask or /tool for the next 10 minutes (a social.post takes its own signature over that post: call it unsigned for the text). The City runtime calls under the same budget, and never posts for a holder's Cat.`}} : {}),
+    privacy: await privacyOf(deps.db, cat).then(p => ({...p, ...privacyTerms(p.on), set: `GET /cat/${cat}/orbio/privacy?on=true (or false) for the text the holder signs, then POST it`})).catch(() => null),
     budget, tools: [...Object.keys(ORBIO_TOOLS), ...(isHouse(facts.owner) || (live.row && hasSocial(live.row.scope)) ? Object.keys(HOUSE_SOCIAL_TOOLS) : [])],
     calls: {ask: `POST /cat/${cat}/orbio/ask {messages, model?, max_tokens?, max_cost?, at, signature}`, tool: `POST /cat/${cat}/orbio/tool {name, arguments, max_cost?, at, signature}`,
       budget: `GET /cat/${cat}/orbio/budget?daily=&monthly=&perCall= then POST it signed`, credit: `GET /cat/${cat}/orbio/credit?usd=10 (unsigned, for the holder's own wallet)`,
@@ -652,15 +698,35 @@ export async function orbioDisconnect(cat, {at, signature} = {}, deps) {
 // The Cat asks a model on its holder's Orbio balance. The cost is capped before the call: the prompt is priced at an
 // upper bound of its tokens (UTF-8 bytes / 2, plus 8 a message) and the model's highest per-token rate, and max_tokens
 // is cut so the prompt and the whole answer fit under the cap, which is sent as max_cost as well.
-export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, signature} = {}, deps, {runtime = false} = {}) {
+// reasoning: {max_tokens: 0..4096} and/or {enabled: boolean}, nothing else; it must leave the answer room inside max_tokens.
+export function reasoningOption(r, maxTokens) {
+  if (r == null) return null;
+  if (typeof r !== 'object' || Array.isArray(r) || Object.keys(r).some(k => k !== 'max_tokens' && k !== 'enabled')) throw fail('reasoning is {max_tokens: 0-4096} and/or {enabled: true|false}.', 400);
+  const out = {};
+  if ('enabled' in r) { if (typeof r.enabled !== 'boolean') throw fail('reasoning.enabled is true or false.', 400); out.enabled = r.enabled; }
+  if ('max_tokens' in r) { const n = r.max_tokens; if (!Number.isInteger(n) || n < 0 || n > 4096) throw fail('reasoning.max_tokens is a whole number, 0 to 4096.', 400);
+    if (maxTokens != null && n >= Number(maxTokens)) throw fail('reasoning.max_tokens must be below max_tokens, so the answer has room.', 400); out.max_tokens = n; }
+  return Object.keys(out).length ? out : null;
+}
+// restore: false keeps a private Cat's placeholders in the answer (a set's sealed deliverable never holds the real values).
+export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reasoning: reasoningIn, private: askPrivate, at, signature} = {}, deps, {runtime = false, restore: putBack = true} = {}) {
   configured(deps);
+  // A private ask (group-lab 12-09, the JAZZ app's Private toggle): this one call keeps privacy mode's rules whatever the Cat's
+  // own switch says (a sealed-hardware listing only, redacted, keys refused). The route never falls back on it (worker.mjs).
+  if (askPrivate != null && askPrivate !== true) throw fail('private is true or left out.', 400);
   const via = await authorize(cat, {at, signature}, deps, runtime);
   if (!Array.isArray(messages) || !messages.length || messages.length > 50 || messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string'))
     throw fail('messages is 1-50 {role: system|user|assistant, content: string}.', 400);
   if (messages.reduce((n, m) => n + m.content.length, 0) > MAX_PROMPT_CHARS) throw fail('messages are over ' + MAX_PROMPT_CHARS + ' characters.', 400);
-  const want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
+  let want = typeof model === 'string' && MODEL_ID.test(model) ? model : DEFAULT_MODEL;
+  const reasoningOpt = reasoningOption(reasoningIn, max_tokens);
+  // Privacy mode (cat-privacy.mjs): the model is swapped to a sealed-hardware listing (named in the answer, never silent) and
+  // the messages are redacted; a key or recovery phrase refuses the call. All of it before anything is spent or sent.
+  const priv = await privacyOf(deps.db, cat), sealed = priv.on || askPrivate === true, pv = sealed ? vault() : null;
+  const pm = sealed ? await privateModel(want, async id => !!await checkModel(id, deps)) : null;
+  if (pm) want = pm.used;
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
-  const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: m.content}));
+  const price = await checkModel(want, deps), body = messages.map(m => ({role: m.role, content: pv ? redact(m.content, pv) : m.content}));
   // The prompt's cost at most. With Orbio's max_cost on the call, bytes / 2 is a fair bound, since Orbio stops the call at
   // the cap anyway. A call that cannot carry max_cost (an orbio/* model that doesn't list it) has only this bound to keep
   // it under the cap, so it counts a token per UTF-8 byte, the most a byte-level tokenizer can make, plus framing for
@@ -677,12 +743,15 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, at, 
     },
     send: (token, p) => orbioCall(deps, ORBIO.gateway + '/chat/completions', {method: 'POST', signal: AbortSignal.timeout(120000),
       headers: {'content-type': 'application/json', authorization: 'Bearer ' + token},
-      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost}))}),
+      // Codex P2: the cost cap can cut max_tokens below the asked thinking budget; the budget then shrinks so the text keeps room
+      body: JSON.stringify(chatRequest(want, price, {messages: body, maxTokens: p.maxTokens, maxCost: p.maxCost, reasoning: reasoningOpt && reasoningOpt.max_tokens != null && reasoningOpt.max_tokens >= p.maxTokens ? {...reasoningOpt, max_tokens: Math.max(0, Math.floor(p.maxTokens / 2))} : reasoningOpt}))}),
     done: res => Array.isArray(res.j?.choices) && res.j.choices.length > 0}, deps);
   const j = res.j, answer = j.choices[0].message?.content ?? '', reasoning = Number(j.usage?.completion_tokens_details?.reasoning_tokens) || 0;
   // A reasoning model spends part of max_tokens thinking; when that leaves no text, say so (tg-4d: 199 of 200 went to reasoning).
-  const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens.` : undefined;
-  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer, usage: j.usage ?? null,
+  const note = !String(answer).trim() && reasoning ? `The model spent ${reasoning} of its ${p.maxTokens} tokens reasoning and wrote no text. Ask again with a higher max_tokens, a capped reasoning.max_tokens, or reasoning.enabled false.` : undefined;
+  return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: pv && putBack ? restore(answer, pv) : answer, usage: j.usage ?? null,
+    ...(pm ? {private: {on: true, asked: pm.asked, used: pm.used, swapped: pm.swapped, redacted: redactedCount(pv), ...(askPrivate === true && !priv.on ? {perCall: true} : {}),
+      ...(pm.swapped ? {note: `Privacy mode: ${pm.asked} has no sealed-hardware listing on Orbio, so ${pm.used} answered.`} : {})}} : {}),
     maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
 }
 
@@ -697,16 +766,24 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
   const via = typeof auth === 'string' ? auth : auth.via, post = typeof auth === 'string' ? null : auth;
   if (!Object.hasOwn(ORBIO_TOOLS, name) && !social) throw fail(`${String(name ?? '').slice(0, 60) || 'That'} is not one of the Orbio tools a Cat may run: ${Object.keys(ORBIO_TOOLS).join(', ')}.`, 400);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('arguments is an object, as the tool\'s schema at https://www.orbio.so/api/v1/tools describes.', 400);
-  const {max_cost: _drop, ...input} = args; // only the City sets max_cost
+  const {max_cost: _drop, ...asked} = args; // only the City sets max_cost
   const maxBytes = name === 'media.image' || name === 'media.video' ? MAX_IMAGE_ARGS_BYTES : MAX_ARGS_BYTES;
-  if (enc.encode(JSON.stringify(input)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  if (enc.encode(JSON.stringify(asked)).length > maxBytes) throw fail('arguments are over ' + maxBytes + ' bytes.', 400);
+  // Privacy mode: a private Cat's tool arguments are redacted, and keys or recovery phrases refused, before Orbio is called.
+  // Tools run with third parties and are not sealed. A social post is the holder's signed public text: only API keys and
+  // secrets in it are refused.
+  const priv = await privacyOf(deps.db, cat), pv = priv.on ? vault() : null;
+  let input = asked;
+  if (pv) { const clean = redactArgs(asked, pv);
+    if (!social) input = clean;
+    else if ([...pv.byLabel.keys()].some(l => l.startsWith('[API_KEY'))) throw fail('Privacy mode: the post holds an API key, so nothing was posted.', 400); }
   let touch = null; // what a house Cat's social.post is (housePost), for the cold-touch pace and the URL post's link rate
   if (social) {
     const g = await loadGrant(deps.db, cat);
     if (g && !hasSocial(g.scope)) throw fail(`JazzCat #${cat}'s Orbio connection was made without the social scope, so nothing was called. Its holder connects again with connectWithSocial from GET /cat/${cat}/orbio.`, 409);
     if (name === 'social.post') { if (house) touch = housePost(input, cat); else holderPost(input); }
   }
-  const cap = touch?.kind === 'url' ? HOUSE_URL_POST_CAP : social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
+  const cap = touch?.kind === 'url' || touch?.links ? HOUSE_URL_POST_CAP : social ? (house ? HOUSE_SOCIAL_TOOLS : HOLDER_SOCIAL_TOOLS)[name] : ORBIO_TOOLS[name];
   const ceiling = max_cost == null || max_cost === '' ? null : parseUsd(max_cost, 'max_cost');
   // A house quote's pacing slot is taken last, after every check that can refuse the call (Codex, #220), and given back
   // only when nothing can have been published: the request never went out, or Orbio answered with a refusal (4xx) and
@@ -721,7 +798,7 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
       // Each attempt is judged on its own answer (review 2026-11-28 §6): a 401 then a lost or 5xx retry is uncertain.
       sent = true; refused = false; published = false;
       const r = await orbioCall(deps, ORBIO.gateway + '/tools/' + encodeURIComponent(name), {method: 'POST', signal: AbortSignal.timeout(120000),
-        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.kind === 'url' ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
+        headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify({...input, ...(touch?.send || {}), ...(touch?.kind === 'url' || touch?.links ? {allow_links: true} : {}), max_cost: credit(p.maxCost)})});
       if (r?.status >= 200 && r.status < 300) published = true; else if (r?.status >= 400 && r.status < 500) refused = true;
       // (a 401 here is retried once by withToken; the retry's own answer decides)
       return r; },
@@ -735,8 +812,26 @@ export async function orbioTool(cat, {name, arguments: args = {}, max_cost, at, 
     if ((j.result?.status === 'failed' || (pls.length && pls.every(p => p?.status === 'failed'))) && !pls.some(p => p?.platformPostId))
       await deps.db.prepare('DELETE FROM njc_orbio_quotes WHERE token = ?').bind(quoteSlot).run().catch(() => {});
   }
+  if (name === 'social.post' && !house && post) {
+    for (const p of Array.isArray(j.result?.platforms) ? j.result.platforms : []) {
+      if (!['twitter','x'].includes(p?.platform) || p.status === 'failed' || !/^\d{5,25}$/.test(p.platformPostId || '')) continue;
+      await deps.db.prepare('INSERT OR IGNORE INTO growth_cat_social_posts(id,cat,holder,epoch) VALUES (?,?,?,?)')
+        .bind(p.platformPostId, Number(cat), post.holder, post.epoch).run().catch(() => {});
+    }
+  }
   return {schema: 'njc-cat-orbio-tool/v1', cat: Number(cat), tool: name, id: j.id ?? null, status: j.status ?? (res.status === 202 ? 'running' : 'completed'),
-    result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend};
+    result: j.result ?? null, ...(j.status === 'running' || res.status === 202 ? {next: 'Collect it with media.status {id} (free); it counts at its cap until it settles.'} : {}), spend,
+    ...(pv ? {private: {on: true, redacted: social ? 0 : redactedCount(pv), note: 'Privacy mode: the arguments were redacted first; tools run with third parties and are not sealed.'}} : {})};
+}
+
+// Privacy mode (cat-privacy.mjs): the text the Cat's current holder signs (GET), and setting it with the signature (POST).
+export async function orbioPrivacyText(cat, q = {}, deps) {
+  const {ctl} = await holderControl(cat, deps), on = !(q.on === false || q.on === 'false' || q.on === '0');
+  return {...privacyText(cat, on, {ctl, now: sec(deps.clock())}), current: await privacyOf(deps.db, cat), ...privacyTerms(on)};
+}
+export async function orbioPrivacy(cat, body = {}, deps) {
+  const {ctl} = await holderControl(cat, deps);
+  return setPrivacy(deps.db, cat, body, {ctl, signedBy: deps.signedBy, now: sec(deps.clock())});
 }
 
 // The holder's budget for the Cat's Orbio calls: the text to sign (GET), and setting it with the signature (POST).

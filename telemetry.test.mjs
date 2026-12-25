@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import worker from './worker.mjs';
 import {clientKey, toolOf, classify, clientHash, record, purge, usageReport, bump, KEY_CAP, dayOf, withMcpTelemetry, isInternal, INTERNAL_HEADER, LIMITS, prevDay} from './telemetry.mjs';
-import {brief} from './njc-brief.mjs';
+import {referenceBrief} from './njc-brief.mjs';
 
 const d1 = () => {
   const db = new DatabaseSync(':memory:');
@@ -226,10 +226,10 @@ test('purge still clears hashes, marks and salts after 2 days', async () => {
 });
 
 test('the privacy note says exactly what is stored, in the brief and in /usage\'s limits', () => {
-  const text = brief('https://fixture.example'), note = text.slice(text.indexOf('## Usage counts'));
+  const text = referenceBrief('https://fixture.example'), note = text.slice(text.indexOf('## Usage counts'));
   assert.ok(text.includes('## Usage counts'), 'the brief has the note');
   for (const s of ['daily (UTC) totals only', 'No IP address, User-Agent or wallet is stored', "hash of the day's random salt, its IP and its User-Agent",
-    'whether the caller has called a tool', "hashed with the previous day's salt", 'only the number of matches is kept', 'deleted after 2 days', "New Jazz City's own traffic is counted apart"])
+    'whether the caller has called a tool', "hashed with the previous day's salt", 'only the number of matches is kept', 'the current UTC date and the previous two', "Jazz.Bot's own traffic is counted apart"])
     assert.ok(note.includes(s), `the note says: ${s}`);
   assert.doesNotMatch(note, /x-njc-internal|TELEMETRY_INTERNAL_IPS/, 'how ours is marked is not published');
   assert.doesNotMatch(LIMITS.join(' '), /nothing can be linked/i); assert.ok(LIMITS.some(l => /previous day's salt/.test(l) && /only the number of matches/.test(l)));

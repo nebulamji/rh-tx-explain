@@ -10,6 +10,7 @@ const A = {
   jazz: getAddress('0x1f243c6638a6becd787f326b240227687a3835bc'),
   payees: getAddress('0x5a493b2555fceea537d4674b27c050bbcfbd172f'),
   rounds: getAddress('0x11a2e26a2233dbddeb73854ac15c827c14aba3ca'),
+  control: getAddress('0x8955eccc6a4cb38edbdac58f17c96a3c532c24c1'),
 };
 const CALL = '(bytes32 asset, bool up, uint8 size, bytes32 salt, bytes32 inputs)';
 const fn = sig => parseAbi([sig])[0];
@@ -30,7 +31,7 @@ const R = [
   {name: 'fee-flow-burn-held', contract: A.feeFlow, kind: 'tx', function: fn('function burnHeld() returns (uint256 burned)'),
     description: 'Buyback & burn (JazzFeeFlow): burn every $JAZZ the contract holds (fees paid in $JAZZ, such as Cat call fees). Anyone can call it; it reverts when there is nothing to burn. Moves none of your funds.', inputs: []},
   {name: 'cat-payee-of', contract: A.payees, kind: 'read', function: fn('function payeeOf(uint256 cat) view returns (address)'),
-    description: "CatPayees: a JazzCat's payee address, where its sales are paid (known before it is deployed).",
+    description: "CatPayees: the address a JazzCat's Cat market sales are paid to, split 90% to the Cat's own wallet and 10% to buyback & burn (known before it is deployed). Jobs and direct payments don't go here: read a Cat's pay address from New Jazz City's MCP tool cat_self first.",
     inputs: [{name: 'cat', type: 'uint256', description: 'JazzCat number, 1 to 5678.'}]},
   {name: 'cat-wallet-of', contract: A.payees, kind: 'read', function: fn('function walletOf(uint256 cat) view returns (address)'),
     description: "CatPayees: a JazzCat's own ERC-6551 wallet on Robinhood Chain (it goes with the Cat when it sells).",
@@ -66,6 +67,9 @@ const R = [
   {name: 'call-rounds-stats-of', contract: A.rounds, kind: 'read', function: fn('function statsOf(uint256 tokenId, uint8 mode) view returns ((int32 chops, uint32 settled, uint32 wins, uint32 losses, uint32 flat, uint32 forfeits, int64 edgeBps) current, (int32 chops, uint32 settled, uint32 wins, uint32 losses, uint32 flat, uint32 forfeits, int64 edgeBps) lifetime, bytes32 control)'),
     description: "Call Book v3: a JazzCat's record under its current owner and over its life (right, wrong, flat, forfeit, and its track record score in the chops field). A record, not advice.",
     inputs: [{name: 'tokenId', type: 'uint256', description: 'JazzCat number.'}, {name: 'mode', type: 'uint8', description: '0 = PAPER, 1 = LIVE.'}]},
+  {name: 'agent-control-of', contract: A.control, kind: 'read', function: fn('function controlOfAgent(uint256 agentId) view returns ((address root, bytes32 fingerprint, uint8 depth, bool guarded))'),
+    description: 'Before you pay an agent: who really controls it (root), and whether permissions its earlier holders gave end when it changes hands (guarded). One check of four: the whole grade, free, is https://newjazzcity.pages.dev/grade/<agent number>.json (pass, check or fail).',
+    inputs: [{name: 'agentId', type: 'uint256', description: 'ERC-8004 agent number on Robinhood Chain, e.g. 26026.'}]},
 ];
 mkdirSync(OUT, {recursive: true});
 for (const f of readdirSync(OUT)) if (f.endsWith('.recipe.json')) rmSync(new URL(f, OUT));

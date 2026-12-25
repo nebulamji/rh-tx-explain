@@ -6,7 +6,7 @@ import worker from './worker.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 const CITY='0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906',A='0x'+'1'.repeat(40),TX='0x'+'2'.repeat(64);
-let lag=0,verified=0,settled=0,reads=0,verify=true,ownerChanged=false,changeDuringWork=false;
+let failHistory=false,lag=0,verified=0,settled=0,reads=0,verify=true,ownerChanged=false,changeDuringWork=false;
 globalThis.fetch=async(input,init)=>{
  const url=String(input),body=JSON.parse(init.body);
  if(url.endsWith('/verify')){verified++;if(lag)await new Promise(r=>setTimeout(r,lag));return Response.json({isValid:verify,invalidReason:'synthetic denial'});}
@@ -18,7 +18,7 @@ globalThis.fetch=async(input,init)=>{
   else if(x.method==='eth_getBlockByNumber')result={number:'0x100',hash:'0x'+'a'.repeat(64),timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)};
   else if(x.method==='eth_call')result='0x'+'0'.repeat(24)+(ownerChanged?'3'.repeat(40):'ff122dfec6029510aa36996ec6f5a67c84d75bdb');
   else if(x.method==='eth_getCode')result='0x';
-  else if(x.method==='eth_blockNumber'){result='0x10';reads++;}
+  else if(x.method==='eth_blockNumber'){result=failHistory?'invalid-block':'0x10';reads++;}
   else if(x.method==='eth_getLogs'){result=[];reads++;if(changeDuringWork)ownerChanged=true;}
   else throw Error('Unexpected synthetic native read');
   return {jsonrpc:'2.0',id:x.id,result};
@@ -39,7 +39,12 @@ for(const network of ['robinhood','eip155:8453','solana'])test('successful '+net
 test('a failed read is never settled and a rejected payment never runs work',async()=>{
  verified=settled=reads=0;verify=true;ownerChanged=changeDuringWork=false;
  const bad=await worker.fetch(request('robinhood','bad'),ENV,{});
- assert.equal(bad.status,400);assert.equal(verified,1);assert.equal(settled,0);assert.equal(reads,0);
+ assert.equal(bad.status,400);assert.equal(verified,0);assert.equal(settled,0);assert.equal(reads,0);
+ failHistory=true;
+ try {
+   const unavailable=await worker.fetch(request('robinhood'),ENV,{});
+   assert.equal(unavailable.status,400);assert.equal(verified,1);assert.equal(settled,0);assert.ok(reads>0);
+ } finally {failHistory=false;}
  verified=settled=reads=0;verify=false;
  const refused=await worker.fetch(request('robinhood'),ENV,{});
  assert.equal(refused.status,402);assert.equal(settled,0);assert.equal(reads,0);

@@ -20,7 +20,11 @@ function fakeDb({cats, modes, jobs, paid = cats.map(c => c.cat)}) {
         return {results: []};
       },
       async run() { if (/INSERT OR IGNORE INTO city_bids/.test(sql)) bids.push({job: this.args[0], cat: this.args[3]}); if (/INSERT INTO city_rounds/.test(sql)) rounds.push(JSON.parse(this.args[1])); return {}; },
-      async first() { return null; }};
+      async first() {
+        if (!/^SELECT 1 FROM city_cats/.test(sql)) return null;
+        const c = cats.find(c => c.cat === this.args[0]);
+        return c && [c.cat, c.expires, c.holder, c.control, c.grant_json].every((value, i) => this.args[i] === value) ? {ok: 1} : null;
+      }};
     return q;
   }, async batch() { return []; }};
   return db;
@@ -114,7 +118,11 @@ test('past its end date, a Cat that owes taken work still delivers it, and bids 
   const db = fakeDb({cats: [owing, cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail', hire_cat: 5}]});
   const prep = db.prepare.bind(db), updates = [];
   db.prepare = sql => { const q = prep(sql);
-    if (/WHERE \(status='funded'/.test(sql)) q.all = async () => ({results: [{id: 'f1', taker_cat: 5, read: 'money-trail', read_args: '{}', status: 'funded'}]});
+    if (/WHERE \(status='funded'/.test(sql)) q.all = async () => {
+      assert.match(sql, /taker_cat IN \(SELECT value FROM json_each\(\?\)\) LIMIT/);
+      assert.deepEqual(JSON.parse(q.args[0]), [5, 6]);
+      return {results: [{id: 'f1', taker_cat: 5, read: 'money-trail', read_args: '{}', status: 'funded'}]};
+    };
     // it owes a funded job, so the guarded switch-off changes nothing
     const run = q.run.bind(q); q.run = async () => { if (/UPDATE city_cats SET active=0/.test(sql)) { assert.match(sql, /NOT EXISTS \(SELECT 1 FROM city_jobs WHERE taker_cat=\? AND status IN \('awarded','funded'\)\)/); updates.push(q.args); return {meta: {changes: 0}}; } return run(); };
     return q; };
@@ -127,7 +135,8 @@ test('past its end date, a Cat that owes taken work still delivers it, and bids 
 test('a bid whose guarded insert lands nothing (enrollment ended mid-round) is not counted as taken (Codex P2)', async () => {
   const db = fakeDb({cats: [cat(6, E1)], modes: [], jobs: [{id: 'j1', read: 'money-trail'}]});
   const prep = db.prepare.bind(db);
-  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires=\? AND holder=\? AND control=\? AND expires > CAST\(strftime\('%s','now'\) AS INTEGER\)\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
+  db.prepare = sql => { const q = prep(sql); if (/INSERT OR IGNORE INTO city_bids/.test(sql)) { assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM city_cats WHERE cat=\? AND active=1 AND expires=\? AND holder=\? AND control=\? AND grant_json=\? AND expires > CAST\(strftime\('%s','now'\) AS INTEGER\)/); q.run = async () => ({meta: {changes: 0}}); } return q; };
   const r = await cityRound(env(db), deps);
   assert.deepEqual(r.took, [], 'nothing reported as taken');
+  assert.deepEqual(r.errors, []);
 });

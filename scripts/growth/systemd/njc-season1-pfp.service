@@ -1,0 +1,9 @@
+[Unit]
+Description=Observe linked X profile pictures for New Jazz City Season 1
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/njc/integration/rh-tx-explain
+Environment=NJC_GROWTH_STAMP_MANIFEST=/srv/njc/tg/drafts/wear-cat-stamp2/final5/manifest.json
+ExecStart=/bin/bash -c 'set -a; . /srv/njc/private/ops/cf-wrangler.env; set +a; exec /usr/bin/node scripts/growth/score.mjs wear'
+TimeoutStartSec=25min

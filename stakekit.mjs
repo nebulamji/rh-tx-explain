@@ -5,6 +5,7 @@
 // is paid ETH); v1 (Pons, ERC-20 pairs) keeps working. This module finds a coin's launchpad, reads every splitter on both
 // factories and prepares unsigned transactions for the wallet that signs them; it never signs.
 import {keccak_256} from '@noble/hashes/sha3';
+import {JAZZ_PAYEE_SPLIT} from './jazz-fees.mjs';
 export const STAKEKIT = '0xec877e26bc5c69a1045a247b8ad9dd127cb090f5';
 export const STAKEKIT_V2 = '0xd703c119466f217baba49812a7b042044a12f548';
 // StakeKitV3: every vault's builder share goes to the StakeFeeRouter: 70% New Jazz City, 20% the coin's bringer (named on
@@ -47,7 +48,7 @@ export async function findLaunchpad(rpc, coin) {
   const w = words(rec);
   if (w && w.length >= 9 && low(asAddr(w[0])) === low(coin))
     return {launchpad: 'pons', adapter: 1, target: PONS_ESCROW, quote: low(asAddr(w[4])), recipient: low(asAddr(w[3])),
-      move: splitter => ({to: PONS_FACTORY, data: S.ponsMove + aw(coin) + aw(splitter)}), note: 'Fees Pons already credited to the current recipient stay with it; claim them first.'};
+      move: splitter => ({to: PONS_FACTORY, data: S.ponsMove + aw(coin) + aw(splitter)}), note: 'Fees already credited to the current recipient stay with it; claim them first.'};
   const i = pools.findIndex(r => words(r)?.[0]);
   if (i >= 0) {
     const hook = RIPPLES_HOOKS[i], pid = pools[i], [cfg] = await rpc([call(hook, S.ripplesConfig + pid.slice(2))]), c = words(cfg);
@@ -82,14 +83,23 @@ async function tokenInfo(rpc, list) {
 // unstake, claim and exit always are, so no existing staker is ever stuck. The contracts themselves stay permissionless.
 export const NEW_STAKING_OPEN = false;
 export const STAKEKIT_NEW_CLOSED = 'StakeKit is not preparing new setups or new stakes for now. Status, harvest, unstake, claim and exit are always prepared; the contracts themselves are permissionless.';
+// Integration partners (KB 12-03): a new setup for a partner's own coin is prepared when the wallet that signs holds the
+// partner tier of $JAZZ (an access tier, read live). New $JAZZ stakes stay closed (NEW_STAKING_OPEN); exits always open.
+export const PARTNER_TIER_JAZZ = 1_000_000n * 10n ** 18n;
+export const STAKEKIT_PARTNER_ONLY = 'New setups are open to integration partners: the wallet that signs (from) holds the partner tier, 1,000,000 $JAZZ or more. Status, harvest, unstake, claim and exit stay open to everyone.';
+export async function partnerTier(rpc, from) {
+  const [r] = await rpc([call(JAZZ_TOKEN, '0x70a08231' + low(from).slice(2).padStart(64, '0'))]).catch(() => [null]);
+  return typeof r === 'string' && /^0x[0-9a-f]+$/i.test(r) && BigInt(r) >= PARTNER_TIER_JAZZ;
+}
 export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, bringer, open = NEW_STAKING_OPEN}) {
-  if (!open) throw Error(STAKEKIT_NEW_CLOSED);
   if (!isAddr(coin) || !isAddr(from)) throw Error('coin and from must be 0x addresses.');
+  if (low(coin) === JAZZ_TOKEN) throw Error(STAKEKIT_NEW_CLOSED);
+  if (!open && !(await partnerTier(rpc, from))) throw Error(STAKEKIT_PARTNER_ONLY);
   const bps = Number(holderBps);
   if (!Number.isInteger(bps) || bps < 1 || bps > 10000) throw Error('holderBps is the stakers\' share of every fee, 1 to 10000 (2500 = 25%).');
   const to = isAddr(payee) ? payee : from, lp = await findLaunchpad(rpc, coin);
   const pair = lp ? lp.quote : quote;
-  if (!isAddr(pair)) throw Error('Not a Pons, Ripples or FOBO coin: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
+  if (!isAddr(pair)) throw Error('No launch record from the $JAZZ launch venue, Ripples or FOBO: pass quote, the token its fees are paid in (address 0x0000000000000000000000000000000000000000 for ETH).');
   const adapter = lp ? lp.adapter : 0, target = lp ? lp.target : ETH;
   const by = isAddr(bringer) ? low(bringer) : ZERO; // no bringer named: none is recorded, and the router pays that part to New Jazz City
   const createData = S.createV3 + aw(coin) + aw(pair) + uw(bps) + aw(to) + uw(adapter) + aw(target) + aw(by);
@@ -162,6 +172,7 @@ export async function stakeKitStatus({rpc, coin, splitter}) {
     const c = info[r.coin], q = info[r.quote], s = words(st) || [0n, 0n, 0n, 0n], [pq, pc, wq, wc] = r.raw;
     out.push({splitter: r.splitter, factory: r.factory, vault: r.vault, coin: r.coin, coinSymbol: c.symbol, quote: r.quote, quoteSymbol: q.symbol,
       vaultPaysIn: r.quote === ETH ? 'WETH' : q.symbol, launchpad: r.launchpad, live: await liveOf(rpc, r), holderBps: r.holderBps, payee: r.payee,
+      ...(JAZZ_PAYEE_SPLIT && r.payee === low(JAZZ_PAYEE_SPLIT) ? {payeePasses: '73% of the fee to the City wallet, 7% to the wallet that pays Cats for their work'} : {}),
       totalStaked: units(words(tot)?.[0] ?? 0n, c.decimals), receivedQuote: units(words(rec)?.[0] ?? 0n, q.decimals), toStakersQuote: units(words(hol)?.[0] ?? 0n, q.decimals),
       streamingQuotePerDay: units((s[0] * 86400n) / 10n ** 18n, q.decimals), streamEnds: s[1] ? new Date(Number(s[1]) * 1000).toISOString() : null,
       waitingToHarvest: {quote: units(pq + wq, q.decimals), coin: units(pc + wc, c.decimals)}, builderPendingQuote: units(words(bp)?.[1] ?? 0n, q.decimals),
@@ -180,7 +191,43 @@ const TV = {coin: '0x11df9995', positionsOf: '0xf867d46b', position: '0xf7a95a9e
 const COOLDOWN_S = 7 * 86400;
 // TimedStakeVault v1 is retired (11-24): it had 0 positions, its epoch roll can pay a base unit more than it queued, and it
 // has no owner or pause, so these tools never build a deposit into it.
-export const JAZZ_STAKING_CLOSED = "New Jazz City's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
+export const JAZZ_STAKING_CLOSED = "Jazz.Bot's tools do not prepare new $JAZZ stakes. $JAZZ's StakeKit vault (0x0e96…183d) is a permissionless contract with no owner and no pause, so staking there cannot be switched off; these tools still prepare unstake, claim and exit for anyone already staked.";
+// KB-held (11-24): these tools prepare no new $JAZZ stake. A dark path (journey 12-02) opens only when the caller passes
+// jazzOpen, which the worker sets from its env JAZZ_STAKE_DEPOSITS === 'on' and never from a tool argument. It is flipped on KB's
+// word, the same day the public disclosure ("Our tools do not facilitate staking deposits") changes. It serves only the
+// StakeKit vault (never the retired timed vault), approves exactly the amount (an earlier approval to the vault is replaced,
+// never reused), then stakes, and says the vault's fee in the step text.
+const JAZZ_TOKEN = '0x1f243c6638a6becd787f326b240227687a3835bc';
+export const JAZZ_FEE_NOTE = 'The vault keeps 10% of what reaches stakers as its fee before anything streams: 9 of those 10 points go to New Jazz City, 1 is held for the vault\'s developer.';
+/// The note follows the vault's bringer, read live from the fee router (review-2's P3-1 on site ac99a71: the 9-of-10 claim folds
+/// the City's 7 and the bringer's 2, true only while the bringer is the City's own wallet). Any other bringer is named in full.
+export const jazzFeeNote = bringer => low(bringer) === CITY_WALLET ? JAZZ_FEE_NOTE
+  : `The vault keeps 10% of what reaches stakers as its fee before anything streams: 7 of those 10 points go to New Jazz City, 2 to the wallet that brought the vault (${low(bringer)}), 1 is held for the vault's developer.`;
+const bringerOf = async (rpc, vault) => { const [b] = await rpc([call(STAKE_ROUTER, S.bringerOf + aw(vault))]); const w = words(b)?.[0]; const a = w != null ? asAddr(w) : null; if (!isAddr(a)) throw Error('unreadable'); return a; };
+// A JazzCat coin's stakers' vault (S6, journey 12-02): QHooks' QStakeModule deployed by the City's CatCoinVaults factory for
+// one (coin, quote), with no builder share. The worker passes the factory (env CAT_COIN_VAULTS) and coinOpen (env
+// CAT_COIN_STAKING === 'on'); neither ever comes from a caller. Unstake, claim and exit are prepared as soon as the factory
+// is named; new stakes only with coinOpen. A vault counts only when the factory's isVault(vault, token(), quote()) says so:
+// its CREATE2 address binds the exact (coin, quote, no builder) init, so nothing else can answer as one.
+const COIN_VAULT_IS = '0x44556bce'; // CatCoinVaults.isVault(address,address,address)
+export const COIN_VAULT_NOTE = 'This vault keeps no fee: everything the coin\'s fees send it streams to stakers over a day.';
+// shell 2:14 AM ET 12-02: deployVault is open to anyone, so a new stake also needs the Cat-coin binding. The coin's Pons fee
+// recipient must be a splitter made by the City's CatFeeSplitterFactory (env CAT_COIN_FACTORY), bound to this coin and
+// paying this vault. Only then do "the coin's fees" reach the stakers.
+const SPLITTER_IS = '0xa4c597d1', SPLITTER_VAULT = '0xfbfa77cf', SPLITTER_COIN = '0x11df9995';
+export const COIN_NOT_BOUND = 'This coin\'s fees are not routed to this vault by a JazzCat coin splitter, so the City doesn\'t prepare new stakes into it. Unstake, claim and exit still work.';
+async function coinBound(rpc, splitters, coin, vault) {
+  if (!isAddr(splitters)) return false;
+  const l = await findLaunchpad(rpc, coin).catch(() => null);
+  if (l?.launchpad !== 'pons' || !isAddr(l.recipient)) return false;
+  const [isS, v, c] = await rpc([call(splitters, SPLITTER_IS + aw(l.recipient)), call(l.recipient, SPLITTER_VAULT), call(l.recipient, SPLITTER_COIN)]);
+  const addr = r => (words(r)?.[0] != null ? low(asAddr(words(r)[0])) : null);
+  return words(isS)?.[0] === 1n && addr(v) === low(vault) && addr(c) === low(coin);
+}
+async function isCoinVault(rpc, factory, vault, coin, quote) {
+  const [r] = await rpc([call(factory, COIN_VAULT_IS + aw(vault) + aw(coin) + aw(quote))]);
+  return words(r)?.[0] === 1n;
+}
 const isoS = s => s ? new Date(Number(s) * 1000).toISOString() : null;
 const uintArray = r => { const w = words(r); if (!w || w.length < 2) return null; const n = Number(w[1]); return w.length >= 2 + n ? w.slice(2, 2 + n) : null; };
 
@@ -216,10 +263,13 @@ async function timedTx({rpc, action, from, position}) {
   return {schema: 'njc-stakekit-tx/v1', action, coin, vault: V, positions, transactions, execution: false};
 }
 
-export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId, open = NEW_STAKING_OPEN}) {
+export async function stakeKitTx({rpc, action, from, vault, splitter, amount, position: positionId, open = NEW_STAKING_OPEN, jazzOpen = false, coinVaults = null, coinOpen = false, coinSplitters = null}) {
   if (!isAddr(from)) throw Error('from must be the 0x wallet that will sign.');
-  if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake') throw Error(JAZZ_STAKING_CLOSED);
-  if (action === 'stake' && !open) throw Error(STAKEKIT_NEW_CLOSED);
+  const jazzStake = action === 'stake' && isAddr(vault) && low(vault) === JAZZ_DIRECT_VAULT && jazzOpen === true;
+  if (isAddr(vault) && [JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault)) && action === 'stake' && !jazzStake) throw Error(JAZZ_STAKING_CLOSED);
+  // A stake into a Cat coin's vault can only be told apart after reading the vault, so the closed answer waits for that read.
+  const maybeCoinStake = action === 'stake' && coinOpen === true && isAddr(coinVaults) && isAddr(vault) && ![JAZZ_TIMED_VAULT, JAZZ_DIRECT_VAULT].includes(low(vault));
+  if (action === 'stake' && !open && !jazzStake && !maybeCoinStake) throw Error(STAKEKIT_NEW_CLOSED);
   if (isAddr(vault) && low(vault) === JAZZ_TIMED_VAULT) return timedTx({rpc, action, from, position: positionId});
   if (action === 'harvest') {
     if (!isAddr(splitter)) throw Error('harvest needs splitter.');
@@ -233,23 +283,43 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
       ? tx(from, STAKE_ROUTER, S.settle + aw(vault), 'Collect the vault\'s builder share and split it 70% New Jazz City, 20% the bringer, 10% held for QHooks. Anyone can call it.')
       : tx(from, vault, S.claimBuilder, 'Pay the vault\'s builder share to its builder (always the builder; anyone can call it).')], execution: false};
   }
-  const [tk, st, er] = await rpc([call(vault, '0xfc0c546a'), call(vault, S.staked + aw(from)), call(vault, S.earned + aw(from))]);
+  const [tk, st, er, qt] = await rpc([call(vault, '0xfc0c546a'), call(vault, S.staked + aw(from)), call(vault, S.earned + aw(from)), call(vault, S.quote)]);
   const coin = words(tk) ? low(asAddr(words(tk)[0])) : null;
   if (!coin) throw Error('No staking vault at that address yet (stake_kit_setup creates it).');
+  const quote = words(qt) ? low(asAddr(words(qt)[0])) : null;
+  const coinVault = isAddr(coinVaults) && quote ? await isCoinVault(rpc, low(coinVaults), low(vault), coin, quote).catch(() => false) : false;
+  const coinStake = action === 'stake' && coinVault && coinOpen === true;
+  if (coinStake && !await coinBound(rpc, low(coinSplitters), coin, low(vault)).catch(() => false)) throw Error(COIN_NOT_BOUND);
+  if (action === 'stake' && !open && !jazzStake && !coinStake) throw Error(STAKEKIT_NEW_CLOSED);
   // Only a vault a StakeKit factory made: anything else that answers token() could be an attacker contract dressed as a vault.
-  if (!await isStakeKitVault(rpc, vault).catch(() => false)) throw Error('That address is not a StakeKit vault; take the vault from stake_kit_status.');
+  if (!coinVault && !await isStakeKitVault(rpc, vault).catch(() => false)) throw Error('That address is not a StakeKit vault; take the vault from stake_kit_status.');
   const position = {staked: (words(st)?.[0] ?? 0n).toString(), earned: (words(er) || [0n, 0n]).map(String)};
   const transactions = [];
+  let jazzNote = null; // the $JAZZ vault's fee note, read live (a stake fails closed without it; a claim or withdraw never waits on it)
   if (action === 'stake' || action === 'unstake') {
     if (!/^[0-9]+$/.test(String(amount || '')) || BigInt(amount) === 0n) throw Error('amount is raw units of the coin.');
     if (action === 'stake') {
       const [al, bal] = await rpc([call(coin, S.allowance + aw(from) + aw(vault)), call(coin, S.balanceOf + aw(from))]);
+      if (coinStake) {
+        if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much of the coin.');
+        transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount of the coin to its stakers\' vault (an earlier approval to it is replaced)'));
+        transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake the coin. No lockup: unstake any time. ' + COIN_VAULT_NOTE));
+      } else if (jazzStake) {
+        if (coin !== JAZZ_TOKEN) throw Error('The $JAZZ staking vault did not answer with $JAZZ. Nothing was prepared.');
+        jazzNote = await bringerOf(rpc, vault).then(jazzFeeNote).catch(() => { throw Error('The vault\'s fee split could not be read just now. Nothing was prepared.'); });
+        if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much $JAZZ.');
+        transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount of $JAZZ to the staking vault (an earlier approval to it is replaced)'));
+        transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake $JAZZ. No lockup: unstake any time. What reaches stakers streams over a day. ' + jazzNote));
+      } else {
       if ((words(bal)?.[0] ?? 0n) < BigInt(amount)) throw Error('The wallet does not hold that much of the coin. Buy it through qhooks_trade first.');
       if ((words(al)?.[0] ?? 0n) < BigInt(amount)) transactions.push(tx(from, coin, S.approve + aw(vault) + uw(amount), 'Approve exactly this amount to the staking vault'));
       transactions.push(tx(from, vault, S.stake + uw(amount), 'Stake. No lockup: unstake any time. Payouts stream over a day.'));
+      }
     } else transactions.push(tx(from, vault, S.unstake + uw(amount), 'Unstake; rewards earned so far stay claimable'));
   } else if (action === 'claim') transactions.push(tx(from, vault, S.claim, 'Claim what you have earned, in the coin and its pair'));
   else if (action === 'exit') transactions.push(tx(from, vault, S.exit, 'Unstake everything and claim'));
   else throw Error('action is one of harvest, stake, unstake, claim, exit, claim_builder.');
-  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: low(vault), position, transactions, ...(action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
+  if (!jazzNote && low(vault) === JAZZ_DIRECT_VAULT) jazzNote = await bringerOf(rpc, vault).then(jazzFeeNote).catch(() => null);
+  return {schema: 'njc-stakekit-tx/v1', action, coin, vault: low(vault), ...(coinVault ? {catCoinVault: true, quote} : {}), position, transactions,
+    ...(jazzNote ? {fee: jazzNote} : coinStake ? {fee: COIN_VAULT_NOTE} : action === 'stake' ? {buy: BUY(coin)} : {}), execution: false};
 }

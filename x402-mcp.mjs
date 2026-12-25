@@ -8,7 +8,7 @@
 // The City's own fields stay beside the spec ones (paymentRequired, acceptsV1, next, alternatives), and a plain-words
 // instruction for LLM-driven clients follows as content[1].
 
-const CAIP = {robinhood: 'eip155:4663', base: 'eip155:8453', solana: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'};
+const CAIP = {robinhood: 'eip155:4663', base: 'eip155:8453', arbitrum: 'eip155:42161', solana: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'};
 
 // v2: the PaymentRequired object; v2 accepts in the order a client should try them.
 export function paymentRequiredV2({error = 'Payment required', resource, accepts, extensions}) {
@@ -20,7 +20,7 @@ export function railsText(accepts) {
   const names = [];
   for (const a of accepts || []) {
     const n = String(a?.network || '');
-    const w = n === CAIP.robinhood ? 'USDG on Robinhood Chain' : n === CAIP.base ? 'USDC on Base' : n.startsWith('solana:') ? 'USDC on Solana' : null;
+    const w = n === CAIP.robinhood ? 'USDG on Robinhood Chain' : n === CAIP.base ? 'USDC on Base' : n === CAIP.arbitrum ? 'USDC on Arbitrum' : n.startsWith('solana:') ? 'USDC on Solana' : null;
     if (w && !names.includes(w)) names.push(w);
   }
   return names.length <= 1 ? names.join('') : names.slice(0, -1).join(', ') + ' or ' + names[names.length - 1];

@@ -5,7 +5,8 @@
 // Wording is access and use only (free reads, no city fee, act as your Cat): never a payout or a return.
 import {GUARD_CAPS} from './holder-guard.mjs';
 
-export const GET_PAGE = 'https://newjazzcity.pages.dev/get/';
+// jazz.bot, where the texts it has holders sign name (siwe-text.mjs; review-2 + shell P2 12-09)
+export const GET_PAGE = 'https://jazz.bot/get/';
 // What the City page offers, by need. `return` is display text on the page, never a redirect target.
 export const NEEDS = ['read', 'jazz', 'cat', 'signin', 'grant', 'wait'];
 const MEMBER = 100000, GUARD_ROUTES = new Set(['send-check', 'poison-check']);
@@ -33,7 +34,7 @@ export function nextFor(wall, info = {}) {
     return {wall, why: `This read is paid: ${price} per call, or free for holders.`,
       options: [
         {do: 'Pay once', how: 'x402: USDG on Robinhood Chain, USDC on Base or Solana (the accepts list has the exact terms).'},
-        guard ? {do: 'Hold a JazzCat or any $JAZZ', how: `Send and poison checks are free for the wallet being checked: ${GUARD_CAPS.cat} a day for JazzCat holders and Cats' own wallets, ${GUARD_CAPS.jazz} a day for $JAZZ holders. Access, never a payout.`}
+        guard ? {do: 'Hold a JazzCat or any $JAZZ', how: `Send and poison checks are free with the signed x-jazz-holder key for the wallet being checked: ${GUARD_CAPS.cat} a day for JazzCat holders and Cats' own wallets, ${GUARD_CAPS.jazz} a day for $JAZZ holders. Access, never a payout.`}
           : {do: `Hold ${MEMBER.toLocaleString('en-US')} $JAZZ (Member)`, how: `20 free paid reads a day with your holder key: holder_pass gives the text to sign; then send the key as the x-jazz-holder header: on your MCP connection (add it to this server's entry), or on a GET of ${info.url ? 'this read\'s own URL (' + info.url + ')' : 'the read\'s own URL'}. No city fee on jobs you post, first look on new jobs. Access, never a payout.`},
         {do: 'Get a JazzCat', how: 'Needed only to act as a Cat; reading never needs one.'}],
       link: getLink(guard ? 'jazz' : 'read', {tool: info.tool}), then: {tool: 'holder_pass', arguments: {address: who || '<your wallet>'}}, say: SAY};

@@ -1,9 +1,10 @@
+import {proxyFetch, withKeyed, scrub, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 // Income read: who actually paid an agent. Every USDG into the agent's wallet over N days (max 60), sorted by payer and
 // labelled: its own wallets (ERC-8004 owner / agent wallet), its own withdrawals (transfers its wallet started), loans
 // (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
 // Also each Priors or Longbow (Morpho Blue) loan as a loop (borrow, paid while open, repay; see loanLoops). Reads Robinhood Chain only.
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
-const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://njc-read-proxy.vercel.app/api/rpc', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
+const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com', REGISTRY = '0x8004a169fb4a3325136eb29fa0ceb6d2e539a432';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 const RPC_ALT = 'https://rpc.mainnet.chain.robinhood.com';
 const BINDER = '0x000000009d62675362a58911e3f32fecf46f5e18', REG6551 = '0x000000006551c19487814612e58fe06813775758', ACCOUNT_V3 = '0x41c8f39463a868d3a88af00cd0fe7102f30e44ec';
@@ -20,16 +21,17 @@ const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = w => 
 export const reverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
 export async function rpc(calls) {
   if (!calls.length) return [];
-  let last = 'no answer';
+  let last = 'no answer', url = null;
   for (let i = 0; i < 9; i++) {
     try {
-      const r = await fetch(i % 2 ? RPC : RPC_ALT, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(6000)}); // a hung proxy call (~10.7 s under load) retries instead of waiting
-      const j = await r.json(); if (!Array.isArray(j) || j.length !== calls.length) throw new Error('the node did not answer the whole batch');
+      const order = withKeyed([RPC_ALT, RPC]); url = order[i % order.length];
+      const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(keyed().includes(url) ? KEYED_LIMITS.attemptMs : 6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      const j = await r.json().catch(() => null); if (!Array.isArray(j) || j.length !== calls.length) { keyedFailed(url); throw new Error('the node did not answer the whole batch'); }
       const bad = j.find(x => x?.error && !reverted(x.error)); if (bad) throw new Error(String(bad.error.message || 'call error').slice(0, 120));
       const out = new Array(calls.length); const got = new Set();
       for (const x of j) { if (!Number.isInteger(x?.id) || x.id < 0 || x.id >= calls.length || got.has(x.id)) throw new Error('the node answered with unknown ids'); got.add(x.id); out[x.id] = x.error ? null : x.result; }
-      return out;
-    } catch (e) { last = String(e?.message || 'error').slice(0, 120); await new Promise(res => setTimeout(res, (globalThis.NJC_RPC_BACKOFF_MS ?? 300) * (i + 1))); }
+      keyedOk(url); return out;
+    } catch (e) { if (/abort|timeout|fetch failed|network/i.test(String(e?.name) + ' ' + String(e?.message))) keyedFailed(url); last = scrub(String(e?.message || 'error')).slice(0, 120); await new Promise(res => setTimeout(res, (globalThis.NJC_RPC_BACKOFF_MS ?? 300) * (i + 1))); }
   }
   throw new Error('Robinhood Chain RPC unavailable right now (' + last + '); nothing was charged.');
 }
@@ -85,7 +87,17 @@ async function morphoMarkets(borrowLogs, repayLogs, partial = new Set()) {
 // customerZero rows). USDG they release to the agent is the City paying its own Cat: related party, never outside pay.
 // outsideFrom: payer addresses (lowercase) whose outside USDG is also totalled over every row, before the payer list is
 // cut to 40 (income.outsideFromUsdg), e.g. the escrows a credit file holds back when the receipts can't be read.
-export async function incomeRead(target, days = 30, {relatedTx = null, outsideFrom = null} = {}) {
+// The indexer's USDG in/out for a Cat wallet (index-snapshots.mjs usdgOf, kind njc-usdg; quant's 12-02 ask): used only when the
+// wallet is listed, complete, fresh (shell 5:19: complete and ageMs) and covers the read's window; the tail after its block is
+// read on chain, and the Morpho loans still are. Otherwise the read is the RPC path, unchanged.
+export const USDG_SNAPSHOT_MAX_AGE_MS = 30 * 60e3;
+const rawUsdg = d => { const [i, f = ''] = String(d).split('.'); return BigInt(i) * 1_000_000n + BigInt((f + '000000').slice(0, 6)); };
+export const usdgLog = r => ({transactionHash: r.tx, blockNumber: '0x' + Number(r.block).toString(16), logIndex: '0x' + Number(r.logIndex ?? 0).toString(16), topics: [TRANSFER, pad(r.from), pad(r.to)], data: '0x' + rawUsdg(r.amount).toString(16).padStart(64, '0')});
+export function usdgSnapshotUsable(snap, {from, latest}) {
+  return !!snap && snap.listed === true && snap.complete === true && Number.isFinite(Number(snap.ageMs)) && Number(snap.ageMs) <= USDG_SNAPSHOT_MAX_AGE_MS
+    && Array.isArray(snap.rows) && BigInt(snap.fromBlock) <= from && BigInt(snap.asOfBlock) >= from && BigInt(snap.asOfBlock) <= latest;
+}
+export async function incomeRead(target, days = 30, {relatedTx = null, outsideFrom = null, usdg = null} = {}) {
   days = Math.min(60, Math.max(1, Math.floor(Number(days)) || 30)); // HEY I-6: days=1.5 was a BigInt error
   let agentId = null, wallet = null, own = new Set();
   if (/^\d+$/.test(String(target || ''))) {
@@ -116,12 +128,34 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
   { let cur = wallet; for (let i = 0; i < 3; i++) { let r; try { [r] = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]); } catch { throw new Error('The wallet\'s holder could not be read right now; nothing was charged.'); }
       if (typeof r !== 'string' || r.length < 66) break; const h = addr(r); if (/^0x0{40}$/.test(h) || own.has(h) || holders.has(h)) break; holders.add(h); cur = h; } }
   const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
-  const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set();
+  const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set(), starter = new Map();
+  let snap = null; if (usdg) { try { snap = await usdg(wallet); } catch { snap = null; } }
+  let useSnap = false;
+  // a snapshot (or a row of it) that doesn't convert sends the whole read to the chain path, never a failed read (reviews
+  // b2310fc P3, e2a5607 P3-a: the usable check and the log index are inside the same fallback)
+  try { useSnap = usdgSnapshotUsable(snap, {from, latest}); } catch { useSnap = false; }
+  if (useSnap) {
+    try {
+      const inL = [], outL = [], st = new Map();
+      for (const r of snap.rows) {
+        if (BigInt(r.block) < from) continue;
+        if (!Number.isSafeInteger(Number(r.logIndex ?? 0)) || Number(r.logIndex ?? 0) < 0) throw Error('bad log index');
+        const l = usdgLog(r);
+        (r.dir === 'in' ? inL : r.dir === 'out' ? outL : null).push(l);
+        if (r.dir === 'in' && /^0x[0-9a-fA-F]{40}$/.test(r.txFrom || '')) st.set(r.tx, r.txFrom.toLowerCase());
+      }
+      logs.push(...inL); sent.push(...outL); for (const [k, v] of st) starter.set(k, v);
+    } catch { useSnap = false; logs.length = 0; sent.length = 0; starter.clear(); }
+  }
+  const tail = useSnap ? BigInt(snap.asOfBlock) + 1n : null;
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
     const range = {fromBlock: '0x' + s.toString(16), toBlock: '0x' + e.toString(16)};
-    const [l, o, mb, mr] = await rpc([['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, null, pad(wallet)]}]], ['eth_getLogs', [{address: USDG, ...range, topics: [TRANSFER, pad(wallet)]}]],
-      ['eth_getLogs', [{address: MORPHO, ...range, topics: [BORROW, null, pad(wallet)]}]], ['eth_getLogs', [{address: MORPHO, ...range, topics: [REPAY, null, null, pad(wallet)]}]]]);
+    // with the snapshot, USDG is read on chain only after its block (the tail); the Morpho loans always are
+    const us = tail != null ? (tail > s ? tail : s) : s, usdgRange = us <= e ? {fromBlock: '0x' + us.toString(16), toBlock: '0x' + e.toString(16)} : null;
+    const morpho = [['eth_getLogs', [{address: MORPHO, ...range, topics: [BORROW, null, pad(wallet)]}]], ['eth_getLogs', [{address: MORPHO, ...range, topics: [REPAY, null, null, pad(wallet)]}]]];
+    const got = await rpc(usdgRange ? [['eth_getLogs', [{address: USDG, ...usdgRange, topics: [TRANSFER, null, pad(wallet)]}]], ['eth_getLogs', [{address: USDG, ...usdgRange, topics: [TRANSFER, pad(wallet)]}]], ...morpho] : morpho);
+    const [l, o, mb, mr] = usdgRange ? got : [[], [], got[0], got[1]];
     // Income is the read: a window whose incoming transfers can't be read fails the read (nothing is charged), never a silent
     // gap. Outgoing and loan windows that fail are named in partial (round-2 review).
     if (!Array.isArray(l)) throw new Error('Incoming transfers could not be read right now; nothing was charged.');
@@ -130,10 +164,14 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
       if (Array.isArray(got)) arr.push(...got); else partial.add(what);
     }
   }
+  // chain order (block, then log index) for both paths, so a payer's lastTx doesn't depend on how the index wrote its rows
+  // (review b2310fc P3)
+  const ord = l => [BigInt(l.blockNumber ?? 0), BigInt(l.logIndex ?? 0)];
+  for (const arr of [logs, sent]) arr.sort((a, b) => { const [x1, y1] = ord(a), [x2, y2] = ord(b); return x1 < x2 ? -1 : x1 > x2 ? 1 : y1 < y2 ? -1 : y1 > y2 ? 1 : 0; });
   // A transfer the agent's own wallet started (a withdrawal, refund or claim from a vault, jar or escrow) is its own money
   // coming back, or a claim it made, whatever contract the USDG moved from: label it by who sent the transaction, not by the
 // token's sender, and never count it as outside pay.
-  const hashes = [...new Set(logs.map(l => l.transactionHash))], starter = new Map();
+  const hashes = [...new Set(logs.map(l => l.transactionHash))].filter(h => !starter.has(h));   // the snapshot's rows carry their sender (txFrom)
   // The read proxy answers at most 40 calls per batch (a batch of 50 came back as an error and the read failed for any busy agent).
   // HEY R-1: a sender that can't be read is named in partial (a partial read is never charged), never guessed as outside pay.
   let unread = 0;
@@ -168,9 +206,9 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
     flags.push(loans.summary);
   }
   if (partial.size) flags.push(`partial read: ${[...partial].join(', ')} could not be read for part of the window`);
-  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, ...(partial.size ? {partial: [...partial]} : {}),
+  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, read: useSnap ? {from: 'index', asOfBlock: Number(snap.asOfBlock), ageMs: Number(snap.ageMs)} : {from: 'chain'}, ...(partial.size ? {partial: [...partial]} : {}),
     income: {outsideUsdg: sum('outside'), outsidePayers: n('outside'), ...(outsideFrom?.has ? {outsideFromUsdg: Math.round(rows.filter(r => r.kind === 'outside' && outsideFrom.has(String(r.payer).toLowerCase())).reduce((s, r) => s + r.usdg, 0) * 1e4) / 1e4} : {})}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
     payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',
-    by: 'JazzCat #1 (agent #26026), New Jazz City: read from Robinhood Chain'};
+    by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Robinhood Chain'};
 }

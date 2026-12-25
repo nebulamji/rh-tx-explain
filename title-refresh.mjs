@@ -1,3 +1,4 @@
+import {proxyFetch} from './read-proxy.mjs';
 import {readDeadline} from './read-deadline.mjs';
 import {readCapped} from './agent-title.mjs';
 
@@ -96,10 +97,10 @@ export async function refreshTitles(env, {call = publicCall, read = ids => readC
 // handoff of a new agent to its first holder; anything else is a change of hands.
 export const REGISTRARS = new Set(["0x103040545ac5031a11e8c03dd11324c7333a13c7", "0x3c7d246e1a2eaaa6a6002cf503315152068f055e", "0x4e48859094f1b746682ceed90b1388e16933eb14", "0x62d304d1df6b102c43470a4b27f53bc4c009575c", "0x830a8b346acae3f16c396be3725267b075fc08b3", "0xafe3f3ad96710fdad753a6c8641011f8fcb904e6", "0xdc7a139c58701faac4b1c0b209989f1230ae5489", "0xe6942c8bf6cdb60dcc9d105265a0fd1297b61d38"]);
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', MAX_SPAN = 200000, HANDOFF_BLOCKS = 100;
-const LOG_RPCS = ['https://njc-read-proxy.vercel.app/api/rpc', 'https://rpc.mainnet.chain.robinhood.com'];
+const LOG_RPCS = ['https://4663.rpc.thirdweb.com', 'https://rpc.mainnet.chain.robinhood.com'];
 async function rpcAny(method, params) {
   for (const u of LOG_RPCS) {
-    try { const j = await (await fetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();
+    try { const j = await (await proxyFetch(u, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}), signal: AbortSignal.timeout(25000)})).json();
       if (j.result !== undefined) return j.result; } catch {}
   }
   throw Error('no RPC answered ' + method);
@@ -195,8 +196,10 @@ async function fetchFreshTitle(id, fetcher, budget, now, requireReceipt = false)
       });
     } catch (error) {
       if (signal.aborted) throw signal.reason;
-      if (error?.name !== 'TypeError') return {status: 'fetch-error'};
-      return {status: error.message?.startsWith('Invalid redirect value') ? 'invalid-redirect-option' : 'fetch-type-error'};
+      const status = error?.name === 'TypeError'
+        ? error.message?.startsWith('Invalid redirect value') ? 'invalid-redirect-option' : 'fetch-type-error'
+        : 'fetch-error';
+      return {status, error};
     }
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => {});
@@ -232,21 +235,39 @@ export async function refreshRequestedTitle(db, id, maxAgeMs = REQUESTED_TITLE_M
   return (await fetchFreshTitle(id, fetcher, allowWithoutClaim ? 45_000 : 27_000, now)).title ?? null;
 }
 
+function refreshError(stage, error) {
+  const knownNames = ['Error', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError', 'RangeError', 'ReferenceError'];
+  const name = knownNames.includes(error?.name) ? error.name : 'Error';
+  // Exception text can quote response bodies or URLs. Keep actionable runtime messages without logging that data.
+  const raw = typeof error?.message === 'string' ? error.message : '';
+  let message = 'Unexpected exception. Original message withheld.';
+  if (raw.startsWith('Invalid redirect value')) message = 'Invalid redirect value. Workers accepts follow or manual.';
+  else if (raw.startsWith('Too many subrequests')) message = 'Too many subrequests.';
+  else if (name === 'TimeoutError') message = 'Read timed out.';
+  else if (name === 'AbortError') message = 'Read aborted.';
+  else if (stage === 'response' && name === 'SyntaxError') message = 'Title response was not valid JSON.';
+  else if (stage === 'fetch' && raw === 'Failed to fetch') message = raw;
+  else if (['selection', 'claim', 'read-back'].includes(stage) && raw.startsWith('D1_ERROR')) message = 'D1 operation failed.';
+  return {stage, name, message};
+}
+
 export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = Date.now(), clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
   const db = env.QDB;
   if (!db) return {attempted: 0, refreshed: 0};
   const deadline = clock() + CRON_WALL_MS;
   // An unsuccessful source read rotates within its demand tier instead of camping at the head of the backlog.
-  const {results} = await db.prepare(`SELECT t.id FROM agent_titles t
+  const selection = await Promise.resolve().then(() => db.prepare(`SELECT t.id FROM agent_titles t
     LEFT JOIN title_meta demand ON demand.k = 'full_title_read:' || t.id
     LEFT JOIN title_meta attempt ON attempt.k = 'full_title_attempt:' || t.id
     WHERE t.observed < ? AND (attempt.v IS NULL OR CAST(attempt.v AS INTEGER) <= ?)
     ORDER BY CASE WHEN CAST(demand.v AS INTEGER) >= ? THEN 0 ELSE 1 END,
       MAX(t.observed, COALESCE(CAST(attempt.v AS INTEGER), 0)), t.observed, t.id
-    LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all();
-  const rows = results || [];
+    LIMIT ?`).bind(now - FULL_TITLE_MAX_AGE_MS, now - CRON_RETRY_MS, now - TITLE_DEMAND_WINDOW_MS, FULL_TITLES_PER_RUN).all()).catch(error => ({selectionError: refreshError('selection', error)}));
+  if (selection.selectionError) return {attempted: 0, refreshed: 0,
+    failures: {'refresh-error': 1}, failureDetails: {'refresh-error': [selection.selectionError]}};
+  const rows = selection.results || [];
   let attempted = 0, refreshed = 0, nextStart = 0;
-  const failures = {};
+  const failures = {}, exceptions = [];
   const count = reason => { failures[reason] = (failures[reason] ?? 0) + 1; };
   for (const {id} of rows) {
     if (!Number.isSafeInteger(id) || id < 1) continue;
@@ -269,11 +290,15 @@ export async function refreshFullTitles(env, {fetcher = globalThis.fetch, now = 
         else count('worker-write-unconfirmed');
       } else {
         count(result.status);
+        if ('error' in result) exceptions.push(refreshError('fetch', result.error));
         for (const source of new Set(result.missing)) count('missing-' + source);
       }
     } catch (error) {
       count(error?.name === 'TimeoutError' ? 'timeout' : failureStage + '-error');
+      exceptions.push(refreshError(failureStage, error));
     }
   }
-  return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {})};
+  if (exceptions.length) failures['refresh-error'] = exceptions.length;
+  return {attempted, refreshed, ...(Object.keys(failures).length ? {failures} : {}),
+    ...(exceptions.length ? {failureDetails: {'refresh-error': exceptions}} : {})};
 }

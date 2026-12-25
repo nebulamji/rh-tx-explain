@@ -17,15 +17,17 @@ export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for
     address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: '0x wallet (or pass id)'},
     payTo: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'optional: the address you are about to pay this agent at'},
     holder: {type: 'string', description: 'optional holder key address.at.signature (personal_sign of the City holder text); unlocks holder perks'},
+    explorerKey: {type:'string',description:'Optional ten-minute holder read key (the signed read-key message) for holder-only jobs. A signed-in holder session also works.'},
     lane: {type: 'string', enum: LANES, description: 'optional work lane filter'}}, additionalProperties: false}};
 
 const lc = a => String(a || '').toLowerCase();
 export function parseEntryArgs(a = {}) {
-  const {id, address} = agentRef(a, {tool: 'market_entry', also: ['payTo', 'holder', 'lane']});
+  const {id, address} = agentRef(a, {tool: 'market_entry', also: ['payTo', 'holder', 'lane', 'explorerKey']});
   if (a.payTo != null && (typeof a.payTo !== 'string' || !ADDR.test(a.payTo.trim()))) throw Object.assign(Error('payTo is a full 0x address (40 hex characters).'), {status: 400});
   if (a.holder != null && typeof a.holder !== 'string') throw Object.assign(Error('holder is a holder key string. Omit holder for the public read.'), {status: 400});
+  if (a.explorerKey != null && typeof a.explorerKey !== 'string') throw Object.assign(Error('explorerKey must be a holder read key.'),{status:400});
   if (a.lane != null && a.lane !== '' && !LANES.includes(a.lane)) throw Object.assign(Error('lane is ' + LANES.join(', ') + '.'), {status: 400});
-  return {id, address, payTo: a.payTo ? a.payTo.trim() : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
+  return {id, address, explorerKey:a.explorerKey || null, payTo: a.payTo ? a.payTo.trim() : null, holder: a.holder ? String(a.holder) : null, lane: a.lane || ''};
 }
 
 // The title's own clock: when it was observed, how many minutes old that is, whether the source says it is refreshing.
@@ -63,6 +65,7 @@ export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true})
 }
 
 export function workView(b, {limit = 5} = {}) {
+  if (b?.accessRequired) return {ok:false,accessRequired:true,sources:[],note:b.note};
   const sources = (b?.sources || []).map(s => ({name: s.name, ok: !!s.ok, rows: s.rows ?? null, read: s.read ?? null,
     ...(s.error === 'Read timed out' ? {error: s.error} : {})}));
   if (!b || !sources.some(source => source.ok)) return {ok: false, sources, note: 'The jobs board did not answer; nothing is claimed about open work.'};
@@ -95,7 +98,7 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
       call: {tool: 'agent_title', arguments: subject.id ? {id: subject.id} : {address: subject.address}}};
   }
   if (titleError?.status === 404) return {why: 'no ERC-8004 agent found',
-    do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, call jobs_board.',
+    do: 'Check the agent ID or wallet address on Robinhood Chain and call market_entry again. For open work, sign in at https://newjazzcity.pages.dev/app/ and open Build.',
     call: {tool: 'jobs_board', arguments: filters}};
   if (title?.agents?.length === 0) return {why: 'wallet index has no match',
     do: 'The stored wallet index returned no matches. Check the wallet address and retry, or call market_entry with the ERC-8004 agent ID if you know it.',
@@ -112,13 +115,14 @@ export function nextStep({subject, title, titleError, payee, work, holder, lane}
     call: {tool: 'market_entry', arguments: {...subject, ...filters}}};
   if (!title.agentId || !title.wallet) return {why: 'agent identity unresolved', do: 'The title has no verified wallet. Check the full title before paying.',
     call: {tool: 'agent_title', arguments: subject}};
-  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Retry jobs_board to check for open work.', call: {tool: 'jobs_board', arguments: filters}};
+  if (work?.accessRequired) return {why:'holder sign-in required', do:work.note};
+  if (!work?.ok) return {why: 'jobs board unavailable', do: 'Sign in at https://newjazzcity.pages.dev/app/ and open Build, or retry jobs_board with a holder read key.', call: {tool: 'jobs_board', arguments: filters}};
   const job = work?.take?.[0];
   if (job) return {why: 'source-reported work candidate', do: `Review "${job.title}" on ${job.board} before deciding whether to take it. Source path: ${job.take}`,
     job: {board: job.board, title: job.title, url: job.url, closes: job.closes},
     caution: 'Source-reported listing only: verify eligibility, terms, any bond, funding and acceptance at the source before taking work. Funding and acceptance have not been verified here.'};
   if (work.firstLook?.initializing) return {why: 'jobs board still initializing',
-    do: 'Call jobs_board to load the public jobs board.', call: {tool: 'jobs_board', arguments: filters}};
+    do: 'Call jobs_board to load your signed holder board.', call: {tool: 'jobs_board', arguments: filters}};
   if (work.partial) return {why: 'jobs board partially read',
     do: 'Some boards did not answer. Call jobs_board to check for more open work.', call: {tool: 'jobs_board', arguments: filters}};
   if (holder?.verificationTimedOut) return {why: 'holder verification timed out',
@@ -135,7 +139,7 @@ export async function marketEntry(args, deps, {now = Date.now(), readMs = 8500, 
     : Promise.resolve({value: null});
   const holderRead = holderCheck.then(check => check.value);
   const titleRead = readDeadline(readMs, () => deps.title(subject)).then(x => ({x}), e => ({e}));
-  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane, holder: await holderRead})).catch(() => null);
+  const boardRead = readDeadline(readMs, async () => deps.board({lane: a.lane},a.explorerKey)).catch(e => e.status === 403 ? {accessRequired:true,note:e.message} : null);
   const passRead = holderRead.then(h => h ? readDeadline(holderMs, () => deps.holderPass(h.address)).catch(() => null) : null);
   const [t, b, {value: h, timedOut}, pass] = await Promise.all([titleRead, boardRead, holderCheck, passRead]);
   const title = t.x ? titleView(t.x, now) : null;

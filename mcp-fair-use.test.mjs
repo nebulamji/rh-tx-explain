@@ -1,6 +1,6 @@
 // Fair use on the MCP (slime's review, P0-2f): with the MCP_LIMIT binding, every MCP answer carries RateLimit-Policy and a
 // caller over the limit gets a JSON-RPC error with HTTP 429 and Retry-After; a limiter fault never blocks; without the
-// binding nothing is limited or advertised; /njc.md says so.
+// binding nothing is limited or advertised; /llms.txt says so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {MCP_POLICY} from './worker.mjs';
@@ -22,7 +22,7 @@ test('a limiter fault never blocks; no binding, no limit and no header', async (
   const g = await worker.fetch(new Request('https://example.com/llms.txt'), {...base, MCP_LIMIT: {limit: async () => ({success: false})}}, ctx);
   assert.notEqual(g.status, 429, 'only the MCP is limited');
 });
-test('/njc.md has the fair-use note', async () => {
-  const t = await (await worker.fetch(new Request('https://example.com/njc.md'), base, ctx)).text();
+test('/llms.txt has the fair-use note', async () => {
+  const t = await (await worker.fetch(new Request('https://example.com/llms.txt'), base, ctx)).text();
   assert.match(t, /## Fair use\nThe MCP takes 120 calls a minute per caller\. Over that it answers HTTP 429 with Retry-After/);
 });

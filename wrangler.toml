@@ -25,13 +25,22 @@ binding = "QDB"
 database_name = "njc-quest"
 database_id = "ff31497b-b3aa-4922-ae89-470350bc5ab6"
 
+[[r2_buckets]]
+binding = "CAT_MUSIC_AUDIO"
+bucket_name = "njc-cat-music"
+
 [triggers]
-crons = ["*/10 * * * *", "52 * * * *"]   # the second is WARM_CRON in worker.mjs: top holders before the :00 seal
+crons = ["*/10 * * * *", "52 * * * *", "25 * * * *"]   # the second is WARM_CRON in worker.mjs: top holders before the :00 seal; the third FEES_CRON: the $JAZZ fee history
 
 # New Jazz City: its ERC-8004 identity and wallet (registered 2026-11-20 by KB from 2906, tx 0xa01b26b2…).
 [vars]
 NJC_AGENT_ID = "26221"
 CITY_WALLET = "0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906"
+# Compute Desk GPUs by the minute (compute-gpu.mjs, demand 12-10): plan and claim refuse unless this is "on". While GPU_ROUTE_ONLY
+# names one wallet, only that payer can book and nothing is shown as bookable (laptop 12-10 3:19 PM ET: the house wallet's one
+# real booking, read back on chain, before everyone). Removing GPU_ROUTE_ONLY opens it to all; GPU_ROUTE "off" closes it again.
+GPU_ROUTE = "on"
+GPU_ROUTE_ONLY = "0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB"
 # Official $JAZZ on Robinhood Chain (public CA). Kept here so a deploy from main never drops buy_jazz or the holder perk.
 JAZZ_TOKEN = "0x1f243c6638a6becd787f326b240227687a3835bc"
 # The $JAZZ flywheel (stakekit PR #9/#10, deployed 2026-11-26): the fee splitter and the liquidity lock, read by /jazz/flywheel.
@@ -40,3 +49,36 @@ LIQUIDITY_LOCK = "0x63F78d8609baB6B1D1584407684dD7Ac8554DDBB"
 # Montra builder code (registered 2026-11-27 by the City's Montra wallet 0x8761224f8Da75728810aE0BB386A9aA59A5D27bB, no KB signature):
 # montra_launch appends it as an ERC-8021 suffix; Montra credits New Jazz City under its builder terms (2026-11-01).
 MONTRA_BUILDER_CODE = "newjazzcity"
+# Cat markets (cat-market.mjs): house Cats that sell at the City's fee (bps over the live cost), without a signed holder fee.
+ROUTER_HOUSE_CATS = "1"
+ROUTER_HOUSE_FEE_BPS = "2000"
+# Burn to list (JWP yes 12-06): $JAZZ worth this many USDG at the live price lists a named market for one season.
+ROUTER_LIST_USDG = "25"
+ROUTER_SEASON_DAYS = "90"
+
+# City Live starts off. The sealed CITY_LIVE_CONTROL credential is needed to open its switch.
+[[durable_objects.bindings]]
+name = "CITY_LIVE"
+class_name = "CityLive"
+
+[[migrations]]
+tag = "city-live-v1"
+new_sqlite_classes = ["CityLive"]
+
+# Live charts (charts-live.mjs): one object reads every Robinhood Chain swap while anyone is watching. Read only.
+[[durable_objects.bindings]]
+name = "CHARTS_LIVE"
+class_name = "ChartsLive"
+
+[[migrations]]
+tag = "charts-live-v1"
+new_sqlite_classes = ["ChartsLive"]
+
+# Live Hyperliquid perps (perps-live.mjs): one upstream WebSocket, fanned out to viewers. Read only; dark until PERPS_LIVE = on.
+[[durable_objects.bindings]]
+name = "PERPS_HUB"
+class_name = "PerpsLive"
+
+[[migrations]]
+tag = "perps-live-v1"
+new_sqlite_classes = ["PerpsLive"]

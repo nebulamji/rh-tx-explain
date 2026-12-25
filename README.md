@@ -136,3 +136,13 @@ source-clock leads remain explicitly `ageMs:null`, `freshnessVerified:false` and
 `sourceClockAheadMs`, not a claimed fresh executable quote. Native source failures
 are service errors, not successful empty portfolios. Research/market coverage
 does not imply trading eligibility or any official partnership.
+
+### Relay funding-source rollout
+
+Ship the Worker with `RELAY_FUNDING_ALL_ASSETS` unset while the deployment owner binds
+`BLOCKSCOUT_API_KEY` as a Worker secret from the approved credential store. Once both
+are configured, run a read-only `relay_check` on a known ETH-first wallet and compare
+the earliest funding source and transaction against Blockscout. Also check that an
+unavailable history source yields check 2 failure and a retry. Roll back the flag
+on a failed rollout. With the flag enabled, a missing credential or incomplete
+history fails closed. Unknown earliest token transfers require manual verification.

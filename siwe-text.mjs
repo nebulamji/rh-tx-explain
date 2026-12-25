@@ -1,5 +1,6 @@
 // The texts a JazzCat's holder signs for its Orbio connection, as Sign-In with Ethereum messages (EIP-4361) from
-// newjazzcity.pages.dev (security audit 11-27, laptop: option c). The brief promises only three kinds of signature: a SIWE
+// jazz.bot, where holders use the app (review-2 + shell P2 12-09: a wallet flags a sign-in that names another site than the page
+// asking it; until 12-09 these named newjazzcity.pages.dev) (security audit 11-27, laptop: option c). The brief promises only three kinds of signature: a SIWE
 // that says "This signature cannot move funds", a plain New Jazz City text that names exactly what it allows and never
 // moves tokens, and a transaction the person sees in full. These are the second kind, in SIWE form:
 //   - the statement says in one line exactly what the signature allows, and that it never moves tokens;
@@ -9,7 +10,7 @@
 import {keccak_256} from '@noble/hashes/sha3';
 import {sha256} from '@noble/hashes/sha2';
 
-export const SIWE_DOMAIN = 'newjazzcity.pages.dev', SIWE_URI = 'https://newjazzcity.pages.dev', SIWE_CHAIN = 4663;
+export const SIWE_DOMAIN = 'jazz.bot', SIWE_URI = 'https://jazz.bot', SIWE_CHAIN = 4663;
 const enc = new TextEncoder(), hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
 const iso = s => new Date(Number(s) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 // EIP-4361's statement: reserved and unreserved URI characters and spaces only, one line.

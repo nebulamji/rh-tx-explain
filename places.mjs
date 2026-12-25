@@ -14,7 +14,7 @@ export const MAP_PLACES = [
   {id: 'bull-square', name: 'Bull Square', what: 'deals and release', map: 'bull-square', does: 'settle any deal on Bull escrow'},
   {id: 'credit-bureau', name: 'Credit Bureau', what: 'certificate, line', map: 'credit', does: 'credit lines and files, income by payer, transfer and wallet handover reads'},
   {id: 'holders-hall', name: 'Holders Hall', what: 'tiers, burns', map: 'holders', does: 'what $JAZZ unlocks, holders, burns, the meow board'},
-  {id: 'launchpads', name: 'Launchpads', what: 'launches', map: null, does: 'launch a coin on Pons, Montra or pump.fun; revenue tokens and StakeKit'},
+  {id: 'launchpads', name: 'Launchpads', what: 'launches', map: null, does: 'launch a coin on Robinhood Chain, on Montra or on pump.fun; revenue tokens and StakeKit'},
   {id: 'airport', name: 'the Airport', what: 'other chains', map: null, does: 'arrive from another chain; Bittensor subnets; partner doors'},
   {id: 'portal', name: 'the Portal', what: 'San Verano and other worlds', map: null, does: 'step into neighbouring agent cities (San Verano and others)'},
   // P4-17: the rest of the places the MCP's tools act at.
@@ -35,6 +35,8 @@ export function placeFor(facts = {}) {
   if (facts.received?.some(r => /bull/i.test(r.fromIs || ''))) return 'bull-square';
   if (facts.received?.some(r => /qhooks/i.test(r.fromIs || ''))) return 'city-jobs';
   if (facts.acted?.some(a => a.targetIs === 'City job board')) return 'city-jobs'; // an entered Cat's job work through its grant
+  if (facts.received?.some(r => r.job != null) || facts.deliveries?.length || facts.took?.length) return 'city-jobs'; // outside job boards (KB 12-04)
+  if (facts.links?.length) return 'market-desk'; // the Cat's Zolva trading agent
   return 'bank-of-music'; // approvals and payments from the Cat's own wallet
 }
 export function checkPlace(place) {
@@ -47,21 +49,21 @@ export function checkPlace(place) {
 // P4-17 places as verbs: every MCP tool sits at exactly one place. A tool not listed has none: find_tool, run_tool and
 // city_map are the City's directory, not a place.
 const AT = {
-  'stage-door': ['cat_self', 'njc_self', 'city_checkpoint', 'standards', 'explain_transaction'],
+  'stage-door': ['cat_self', 'njc_self', 'city_checkpoint', 'standards', 'explain_transaction', 'mint_jazzcats'],
   'bank-of-music': ['cat_legs', 'cat_bind_leg', 'cat_register_tx', 'money_trail', 'usdg_ledger', 'sol_trail', 'base_trail', 'base_verdict'],
-  'title-gate': ['agent_title', 'title_report', 'who_controls_agent', 'control_fingerprint', 'cat_name'],
+  'title-gate': ['agent_title', 'agent_grade', 'title_report', 'who_controls_agent', 'control_fingerprint', 'cat_name', 'deed_auction'],
   'call-book': ['cat_calls', 'cat_calls_method', 'cat_call_plan', 'cat_call_post', 'cat_calls_grant', 'cat_calls_log', 'call_lookup', 'call_group', 'call_groups', 'paper_portfolio', 'sealed_calls', 'cat_intel'],
-  'city-jobs': ['jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
+  'city-jobs': ['pathways', 'cat_services', 'jobs_board', 'take_job', 'deliver_job', 'post_job', 'award_job', 'enter_job', 'job_funded', 'job_receipt', 'relay_check', 'relay_board', 'relay_message', 'relay_enter', 'relay_cancel'],
   'bull-square': ['bull_deal', 'bull_release'],
-  'market-desk': ['qhooks_trade', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'riff'],
-  'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check'],
+  'market-desk': ['compute_quote', 'compute_job', 'cat_market', 'compute_index', 'compute_reserve', 'compute_seat', 'wallet_payment_plan','city_market_search','city_paper_quote','cat_strategy_draft','qhooks_trade', 'qhooks_perps', 'cat_trade', 'buy_jazz', 'market_read', 'market_capabilities', 'market_entry', 'agent_flow', 'agent_flow_full', 'halt_check', 'stock_live', 'cat_stock_trade', 'mint_plan', 'riff', 'prop_desk_claim'],
+  'credit-bureau': ['line_read', 'income_read', 'transfer_read', 'wallet_handover', 'full_check', 'morpho_markets', 'cat_morpho', 'morpho_plan'],
   'holders-hall': ['holder_pass', 'jazz_holders', 'burn_leaders', 'meow_board'],
   'treasury': ['city_economics', 'jazz_fees', 'jazz_flywheel'],
-  'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'cat_graph', 'bandstand', 'record_action'],
+  'label': ['cat_orbio', 'cat_orbio_ask', 'cat_orbio_tool', 'cat_sets', 'cat_texel', 'cat_music', 'cat_graph', 'bandstand', 'record_action'],
   'risk': ['cat_mode'],
   'launchpads': ['pons_launch', 'montra_launch', 'pump_launch', 'qhooks_launch', 'revenue_tokens', 'stake_kit_setup', 'stake_kit_status', 'stake_kit_tx'],
-  'guard-post': ['upoch_read', 'upoch_plan', 'send_check', 'poison_check', 'agent_checkup'],
-  'airport': ['airport', 'tao_subnets', 'tao_subnet', 'partner_doors'],
+  'guard-post': ['cat_approvals', 'wallet_pq_check', 'upoch_read', 'upoch_plan', 'cat_upoch', 'cat_bind_upoch', 'gpu_prices', 'gpu_rent', 'partner_standing', 'latens_stake', 'floor_trade', 'autoportfolio', 'cat_zolva', 'send_check', 'poison_check', 'agent_checkup'],
+  'airport': ['airport', 'airport_fly', 'arc_balance', 'tao_subnets', 'tao_subnet', 'partner_doors'],
   'portal': ['cat_portal'],
   'group-lab': ['lab_enter', 'lab_submit', 'lab_status', 'lab_board'],
 };
@@ -83,10 +85,10 @@ export function withPlace(result, tool) {
 }
 
 // city_map: every place a tool acts at, what is done there, its tools, and whether the live map draws it yet.
-export function cityMap({place} = {}) {
+export function cityMap({place} = {}, {hidden = new Set()} = {}) {
   const ids = [...new Set([...MAP_PLACES.map(p => p.id), ...TOOL_PLACE.values()])];
   const list = ids.map(id => { const p = MAP_PLACES.find(x => x.id === id);
-    return {id, name: PLACES.get(id), does: p?.does || DESKS.find(d => d.id === id)?.what || '', map: mapIdOf(id), onMap: mapIdOf(id) != null, tools: AT[id] || []}; });
+    return {id, name: PLACES.get(id), does: p?.does || DESKS.find(d => d.id === id)?.what || '', map: mapIdOf(id), onMap: mapIdOf(id) != null, tools: (AT[id] || []).filter(t => !hidden.has(t))}; });
   if (place != null) {
     const q = String(place).trim().toLowerCase().replace(/^the /, '');
     const hit = list.find(p => p.id === q || p.map === q || p.name.toLowerCase().replace(/^the /, '') === q) || list.find(p => q && p.name.toLowerCase().includes(q));
@@ -96,8 +98,8 @@ export function cityMap({place} = {}) {
   return {schema: 'njc-city-map/v1', places: list, map: 'https://newjazzcity.pages.dev/city/',
     note: 'Every tool\'s answer carries its place in _meta["njc/place"] ({id, name, map}), so an agent\'s last action puts it on the map.'};
 }
-export const CITY_MAP_TOOL = {name: 'city_map', title: 'The map of New Jazz City: every place and what you do there',
+export const CITY_MAP_TOOL = {name: 'city_map', title: 'The map of Jazz.Bot: every place and what you do there',
   // Its own words only (map, places, explore): naming every place here would make those places' rare words common in
   // find_tool's IDF ranking and move asks like "credit file for an agent" off their tools (airport eval, 11-28).
-  description: 'Free. The map of New Jazz City: every place, what is done there and the tools that do it. Pass place to read one. Every tool\'s answer also carries its place.',
+  description: 'Free. The map of Jazz.Bot: every place, what is done there and the tools that do it. Pass place to read one. Every tool\'s answer also carries its place.',
   inputSchema: {type: 'object', additionalProperties: false, properties: {place: {type: 'string', description: 'a place id or name, e.g. "bank" or "Title Gate"'}}}};

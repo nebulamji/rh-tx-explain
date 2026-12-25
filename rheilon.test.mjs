@@ -66,3 +66,16 @@ test('a node that leaves an answer out of a batch fails the read', async () => {
   const rpc = async calls => { const got = await full(calls); return calls.some(([, [{data}]]) => data.startsWith('0xa230c524')) ? got.slice(0, 1) : got; };
   await assert.rejects(rheilonCrewsOf(CAT, {rpc}), /Rheilon read failed \(isMember\)/);
 });
+
+// 12-14: one deadline for the whole read, since each rpc call has its own ~20 s budget in the worker and the read makes three
+// or more in a row; past it the read fails (never "no crews") and sends nothing more.
+test('one deadline for the whole read: a slow node fails it in time, never as no crews, and no batch goes out late', async () => {
+  const good = chain(), sent = []; let t0 = 0;
+  const slow = async calls => { sent.push([Date.now() - t0, calls[0][1][0].data.slice(0, 10)]); await new Promise(r => setTimeout(r, 40)); return good(calls); };
+  t0 = Date.now();
+  await assert.rejects(rheilonCrewsOf(CAT, {rpc: slow, budgetMs: 60}), /no answer in time/);
+  assert.ok(Date.now() - t0 < 500); await new Promise(r => setTimeout(r, 300));
+  assert.ok(sent.length <= 2 && sent.every(([at]) => at < 60), `batches sent: ${JSON.stringify(sent)}`);
+  assert.equal((await rheilonCrewsOf(CAT, {rpc: slow, now: 1795800000, budgetMs: 2000})).crews.length, 1, 'in time, the same answer');
+  assert.deepEqual(await rheilonCrewsOf(CAT, {rpc: good, now: 1795800000}), await rheilonCrewsOf(CAT, {rpc: good, now: 1795800000, budgetMs: 5000}));
+});

@@ -8,11 +8,15 @@ export const CA = '0x1f243c6638a6becd787f326b240227687a3835bc';
 // Our handles, live or not: a suspended or unclaimed one stays excluded so whoever registers it can't earn the pot as us.
 const OWN = /^(jazzworldpeace|jazzcatsart|new_jazz_city|jazzpiller|u_wear_nothing|agents4663|jazzdept)$/i;
 const DAY = 86_400_000, MIN_AGE_DAYS = 30, MIN_FOLLOWERS = 25, MAX_PER_DAY = 3, REPLY_WEIGHT = 0.25;
-// Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Headliner).
+// Meows that score per day, by the linked wallet's $JAZZ tier (level 0 none … 4 Prime).
 export const MEOWS_PER_DAY = [MAX_PER_DAY, 4, 5, 6, 8];
-export const linkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
+export const meowTier = balance => tierOf(BigInt(Math.floor(balance || 0)) * 10n ** 18n);
+export const linkMessage = (handle, day) => `Jazz.Bot meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
+// Back-compat: the signed text before the 12-20 rename. meowLink accepts a signature over either, so a holder who signed the
+// old text still links.
+export const oldLinkMessage = (handle, day) => `New Jazz City meow link @${String(handle).replace(/^@/, '').toLowerCase()} ${day}`;
 export const RULES = [
-  'A post counts when it carries the contract address ' + CA + ', names New Jazz City, JazzCats or @JAZZWORLDPEACE, or names $JAZZ with Robinhood Chain, agents or Pons ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
+  'Ways to qualify include carrying the contract address ' + CA + ', naming New Jazz City, JazzCats or @JAZZWORLDPEACE, or naming $JAZZ with Robinhood Chain or agents ($JAZZ alone is also Jazz Pharmaceuticals\' Nasdaq ticker).',
   'Points per post: 10, plus 2 × log2(1 + views), 2 per like (up to 50), 4 per repost (up to 20), 4 per quote (up to 10), and 5 when it carries the contract address.',
   'Replies under New Jazz City\'s own posts count at a quarter. Original posts and quotes count in full.',
   'Accounts under 30 days old or under 25 followers do not score; the same text from two accounts counts once. 3 meows a day score; an account linked to a $JAZZ holder wallet scores 4 (holds 100K $JAZZ), 5 (1M), 6 (10M) or 8 (30M).',
@@ -28,7 +32,7 @@ export function weekOf(now) {
 }
 // $JAZZ is also Jazz Pharmaceuticals' Nasdaq ticker: the cashtag alone is not enough. A post counts with our address, a
 // New Jazz City / JazzCat / our-account mention, or $JAZZ next to Robinhood Chain, agent or Pons context.
-const OURS = /newjazzcity|new jazz city|jazzcat|@jazzworldpeace|@new_jazz_city/i, CONTEXT = /robinhood|\bagents?\b|\bpons\b|\bnjc\b|onchain|on-chain/i;
+const OURS = /jazz\.bot|#jazzbot\b|newjazzcity|new jazz city|jazzcat|@jazzworldpeace|@new_jazz_city/i, CONTEXT = /robinhood|\bagents?\b|\bpons\b|\bnjc\b|onchain|on-chain/i;
 const counts = p => p.hasCA || OURS.test(p.text || '') || (p.hasCashtag && CONTEXT.test(p.text || ''));
 export function projectMeows(store, {now = Date.now(), pot = null, links = {}, holders = null} = {}) {
   const {start, end} = weekOf(now), s = Date.parse(start), e = Date.parse(end);
@@ -36,7 +40,7 @@ export function projectMeows(store, {now = Date.now(), pot = null, links = {}, h
   // holders: address -> whole-token balance (jazz_holders rows); a linked handle takes its wallet's tier.
   const bal = new Map((holders || []).map(h => [String(h.address).toLowerCase(), h.balance]));
   const tierFor = handle => { const l = links?.[String(handle).toLowerCase()], b = l ? bal.get(String(l.address).toLowerCase()) : 0;
-    return b ? tierOf(BigInt(Math.floor(b)) * 10n ** 18n) : {level: 0, name: 'none'}; };
+    return meowTier(b); };
   const posts = Object.values(store?.posts || {}).filter(p => p && Date.parse(p.at) >= s && Date.parse(p.at) < e && !OWN.test(p.handle || ''))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const scored = posts.map(p => {

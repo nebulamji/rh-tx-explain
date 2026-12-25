@@ -109,7 +109,10 @@ test('worker: /orbio/callback sets the browser cookie and shows whose Cat; /orbi
   assert.match(await post({}), /Not connected[\s\S]*browser that signed in/, 'no cookie: refused');
   assert.match(await post({cookie, origin: 'https://evil.example'}), /Not connected/, 'another origin: refused');
   assert.equal(db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='njc_orbio_grants'").get().n ? db.prepare('SELECT COUNT(*) n FROM njc_orbio_grants').get().n : 0, 0);
-  assert.match(await post({cookie, origin}), /runs on your Orbio balance/);
+  { const done = await post({cookie, origin}); assert.match(done, /runs on your Orbio balance/);
+    // design B (KB 12-09): the way back is the app, never an old page (qvault)
+    assert.match(done, /<a href="https:\/\/newjazzcity\.pages\.dev\/app\/">Back to JazzCat #7 in the app<\/a>/); assert.doesNotMatch(done, /\/orbio\/\?cat=/); }
+  assert.match(await post({cookie, origin: 'https://evil.example'}), /<a href="https:\/\/newjazzcity\.pages\.dev\/app\/">Back to the app<\/a>/, 'a refusal page with no Cat links to the app too');
   assert.equal(db.prepare('SELECT wallet FROM njc_orbio_grants WHERE cat=7').get().wallet, VICTIM.toLowerCase());
 });
 

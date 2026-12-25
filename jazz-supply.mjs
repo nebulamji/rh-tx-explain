@@ -51,7 +51,7 @@ export async function jazzSupply({rpc, lock: lockAddr = LIQUIDITY_LOCK, clock = 
   if (viaFeeFlow > burnedToZero) throw Error('The supply reads don\'t add up (JazzFeeFlow burns exceed all burns), so no supply was reported.');
   const burned = burnedToZero + dead;
   const excluded = [];
-  if (curve > 0n) excluded.push({address: PONS_CURVE, what: 'unsold supply held by the Pons launch curve', amount: units(curve)});
+  if (curve > 0n) excluded.push({address: PONS_CURVE, what: 'unsold supply held by the launch curve', amount: units(curve)});
   if (lock > 0n) excluded.push({address: LOCK, what: 'held by the JazzLiquidityLock', amount: units(lock)});
   const circulating = total - dead - curve - lock;
   return {
@@ -61,7 +61,7 @@ export async function jazzSupply({rpc, lock: lockAddr = LIQUIDITY_LOCK, clock = 
     method: {
       totalSupply: '$JAZZ totalSupply() at asOfBlock: burns to the zero address are already subtracted.',
       burned: 'Every $JAZZ burn: the 1,000,000,000 minted minus totalSupply (Transfers to the zero address; JazzFeeFlow\'s burns are counted in its totalBurned, shown in burnedDetail), plus the balance of the dead address 0x000000000000000000000000000000000000dEaD.',
-      circulatingSupply: 'totalSupply minus the dead address\'s balance minus balances provably out of circulation on chain. Checked live at asOfBlock: the Pons launch curve (unsold supply) and the JazzLiquidityLock.'
+      circulatingSupply: 'totalSupply minus the dead address\'s balance minus balances provably out of circulation on chain. Checked live at asOfBlock: the launch curve (unsold supply) and the JazzLiquidityLock.'
         + (excluded.length ? ' Subtracted: ' + excluded.map(x => `${x.amount} ${x.what}`).join('; ') + '.' : ' Both hold none, so nothing else is subtracted.')
         + ' No other address is treated as locked: only the addresses in `checked` are read. Staked $JAZZ is withdrawable at any time and wallet balances are spendable, so both count as circulating.',
       checked: {ponsCurve: PONS_CURVE, liquidityLock: LOCK},

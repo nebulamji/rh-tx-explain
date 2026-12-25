@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe Season 1 Cat profile pictures at 3 PM New York time
+
+[Timer]
+OnCalendar=*-*-* 15:00:00 America/New_York
+OnCalendar=*-*-* 15:30:00 America/New_York
+OnCalendar=*-*-* 16:00:00 America/New_York
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

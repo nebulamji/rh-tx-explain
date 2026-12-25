@@ -1,9 +1,12 @@
 // Relay protocol v2 order id: the EIP-712 hashStruct of the normalized order (no domain), as Relay's own settlement SDK
 // computes it (@relay-protocol/settlement-sdk 0.0.163, order/index.js getOrderId + utils encodeAddress, read 2026-11-28).
-// Addresses and currencies are bytes: an EVM address is its 20 bytes, a Solana address its 32 base58-decoded bytes.
+// Addresses and currencies are bytes: an EVM address is its 20 bytes, a Solana address its 32 base58-decoded bytes, a
+// Bitcoin address its witness version byte then its witness program (proven 12-02 against Relay's own order ids for
+// P2WPKH, P2WSH and taproot: research/airport-btc-20261202).
 // jazz-anywhere.mjs recomputes it, so the order id a deposit carries is proven to be the order the plan shows.
 import {keccak_256} from '@noble/hashes/sha3';
 import {getAddressEncoder} from '@solana/addresses';
+import {btcOrderBytes} from './btc-address.mjs';
 
 export const ORDER_TYPES = {
   Order: [['version', 'string'], ['solverChainId', 'string'], ['solver', 'address'], ['salt', 'uint256'], ['inputs', 'Input[]'], ['output', 'Output'], ['fees', 'Fee[]']],
@@ -14,13 +17,14 @@ export const ORDER_TYPES = {
   OutputPayment: [['recipient', 'bytes'], ['currency', 'bytes'], ['minimumAmount', 'uint256'], ['expectedAmount', 'uint256']],
   Fee: [['recipientChainId', 'string'], ['recipient', 'bytes'], ['currencyChainId', 'string'], ['currency', 'bytes'], ['amount', 'uint256']],
 };
-const VM = {base: 'evm', robinhood: 'evm', ethereum: 'evm', solana: 'svm'};
+const VM = {base: 'evm', robinhood: 'evm', ethereum: 'evm', arbitrum: 'evm', bnb: 'evm', elysium: 'evm', arc: 'evm', solana: 'svm', bitcoin: 'bvm'}; // Relay's protocol-v2 chain names
 const enc = new TextEncoder(), solEnc = getAddressEncoder();
 const hexBytes = h => { if (!/^0x([0-9a-fA-F]{2})*$/.test(h)) throw new Error('bad hex in order'); return Uint8Array.from(h.slice(2).match(/../g) || [], b => parseInt(b, 16)); };
 const hex = b => '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 export function orderAddress(chainId, a) {
   const vm = VM[chainId]; if (!vm) throw new Error(`unknown order chain ${chainId}`);
   if (vm === 'evm') { const b = hexBytes(String(a)); if (b.length !== 20) throw new Error('bad EVM address in order'); return b; }
+  if (vm === 'bvm') return btcOrderBytes(a);
   return new Uint8Array(solEnc.encode(String(a)));
 }
 const deps = (t, out = new Set()) => { for (const [, ty] of ORDER_TYPES[t]) { const b = ty.replace(/\[\]$/, ''); if (ORDER_TYPES[b] && !out.has(b)) { out.add(b); deps(b, out); } } return out; };
@@ -60,16 +64,18 @@ export function orderId(o) {
 // Returns the ids the steps must carry. Used by jazz-anywhere.mjs (one step) and base-buy.mjs (two steps).
 const low = a => String(a || '').toLowerCase();
 const refuse = m => { throw new Error(m + '; refused'); };
-export function checkOrder(q, {origin, currency, amount, trader, recipient, token, minimum, expected, slip, now}) {
+// dest: the output chain, Robinhood Chain ($JAZZ) unless asked (Bitcoin for buy_btc, 12-02); refunds may go to the recipient
+// there too. Addresses compare lowercased (EVM hex and bech32 are both case-insensitive; Solana is compared exactly).
+export function checkOrder(q, {origin, currency, amount, trader, recipient, token, minimum, expected, slip, now, dest = 'robinhood'}) {
   const v2 = q.protocol?.v2, od = v2?.orderData, id = low(v2?.orderId), requestId = low(q.requestId);
   if (!/^0x[0-9a-f]{64}$/.test(id) || !/^0x[0-9a-f]{64}$/.test(requestId) || !od) refuse('Relay returned no order id');
   if (!q.steps?.length || q.steps.some(st => low(st.requestId) !== requestId)) refuse('the step is for a different request than the one quoted');
   const same = (a, b) => origin === 'solana' ? a === b : low(a) === low(b);
   const inp = od.inputs || [], pmt = inp[0]?.payment || {};
   if (inp.length !== 1 || pmt.chainId !== origin || !same(pmt.currency, currency) || String(pmt.amount) !== String(amount)) refuse('the order\'s payment is not exactly this input');
-  for (const r of inp[0].refunds || []) if (!(r.chainId === origin && same(r.recipient, trader)) && !(r.chainId === 'robinhood' && low(r.recipient) === recipient)) refuse('the order refunds to someone else');
+  for (const r of inp[0].refunds || []) if (!(r.chainId === origin && same(r.recipient, trader)) && !(r.chainId === dest && low(r.recipient) === low(recipient))) refuse('the order refunds to someone else');
   const out = od.output || {}, op = out.payments || [];
-  if (out.chainId !== 'robinhood' || op.length !== 1 || low(op[0].recipient) !== recipient || low(op[0].currency) !== token || String(op[0].minimumAmount) !== String(minimum)) refuse('the order\'s output is not the $JAZZ shown');
+  if (out.chainId !== dest || op.length !== 1 || low(op[0].recipient) !== low(recipient) || low(op[0].currency) !== low(token) || String(op[0].minimumAmount) !== String(minimum)) refuse(dest === 'robinhood' ? 'the order\'s output is not the $JAZZ shown' : 'the order\'s output is not the payment shown');
   if ((out.calls || []).length || (od.fees || []).length) refuse('the order carries extra calls or fee legs');
   let committed = null; try { committed = orderId(od); } catch {}
   if (committed !== id) refuse('the order id does not commit to the order shown');

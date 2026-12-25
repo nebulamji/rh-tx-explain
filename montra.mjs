@@ -1,3 +1,4 @@
+import {gated, withKeyed, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 // montra_launch: an unsigned plan to launch a coin on Montra, the launchpad on Elysium (chain 99901), for the caller's own
 // wallet to sign. New Jazz City never signs, never holds funds and never sends the transaction. Everything that matters is
 // read live from Montra's registry on chain (factory, menu rows, launch fee), because Montra switches rows on and off.
@@ -5,6 +6,7 @@
 // is limited to a few parties). Docs: https://montramarkets.xyz/llms-full.txt
 import {keccak_256} from '@noble/hashes/sha3';
 import {listed} from './blocklist.mjs';
+import {copycatRefusal} from './ticker-guard.mjs';
 import {utf8ToBytes, bytesToHex} from '@noble/hashes/utils';
 
 export const MONTRA_RPC = 'https://rpc.montramarkets.xyz';
@@ -124,18 +126,23 @@ export async function montraMenu({fetcher = fetch, kv = null, now = Date.now()} 
 // that exists on Robinhood Chain but has no code on Elysium (every JazzCat's own ERC-6551 wallet today) could never claim, so
 // it is refused; so is an address on the City's poisoner blocklist. A contract on Elysium is allowed with a warning: it must
 // make the claim call itself. Delegated EOAs (EIP-7702 code 0xef0100…) count as wallets. Unanswered reads only warn.
-const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://njc-read-proxy.vercel.app/api/rpc', 'https://robinhood-rpc.publicnode.com'];
+const RH_READS = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood-rpc.publicnode.com', 'https://4663.rpc.thirdweb.com'];
 const isContract = c => typeof c === 'string' && c.length > 2 && !c.toLowerCase().startsWith('0xef0100');
+// The City's keyed relay first, as pons.mjs (12-09: the public nodes refuse Cloudflare's egress, so the JazzCat holder check never
+// answered and every launch was refused as busy). A relay that fails rests, and the public nodes are still asked.
 async function rhBatch(fetcher, calls) {
   const got = calls.map(() => null);
-  for (const u of RH_READS) {
+  for (const u of withKeyed(RH_READS)) {
     const want = calls.map((c, i) => i).filter(i => got[i] === null); if (!want.length) break;
+    const isKeyed = keyed().includes(u), before = want.length;
     try {
-      const r = await fetcher(u, {method: 'POST', signal: AbortSignal.timeout(8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
+      const r = await gated(fetcher)(u, {method: 'POST', signal: AbortSignal.timeout(isKeyed ? KEYED_LIMITS.attemptMs : 8000), headers: {'content-type': 'application/json', 'user-agent': 'newjazzcity-mcp/1.0'},
         body: JSON.stringify(want.map(i => ({jsonrpc: '2.0', id: i, method: calls[i][0], params: calls[i][1]})))});
-      const j = await r.json(); if (!Array.isArray(j)) continue;
+      if (isKeyed && (r.status === 429 || r.status >= 500)) throw Error('busy');
+      const j = await r.json(); if (!Array.isArray(j)) { if (isKeyed) throw Error('refused'); continue; }
       for (const x of j) if (Number.isSafeInteger(x?.id) && typeof x.result === 'string' && got[x.id] === null) got[x.id] = x.result;
-    } catch {}
+      if (isKeyed) { if (calls.filter((c, i) => got[i] === null).length === before) throw Error('answered nothing'); keyedOk(u); }
+    } catch { if (isKeyed) keyedFailed(u); }
   }
   return got;
 }
@@ -195,6 +202,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
   const name = clean(args.name, 40), symbol = clean(args.symbol, 12).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-40 characters).');
   if (!/^[A-Z0-9]{1,12}$/.test(symbol)) return refuse('symbol is 1-12 letters or digits.');
+  { const c = copycatRefusal({symbol, name: args.name, description: args.description}); if (c) return refuse(c, 'copycat'); }   // as pons_launch: never a copycat ticker, on any chain (12-09)
   const tier = Number(args.feeTierPct ?? 3); // 3%: the highest tier Montra's top fee pools trade at (11-26 measure)
   if (!TIERS.includes(tier)) return refuse(`feeTierPct is one of ${TIERS.join(', ')} (percent of every trade).`);
   const window = Number(args.antiSnipeSeconds ?? 30);
@@ -275,7 +283,7 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
 const refuse = (error, code = 'bad-input') => ({schema: 'njc-montra-launch/v1', status: 'refused', code, error, execution: false, custody: false});
 
 export const MONTRA_TOOL = {name: 'montra_launch', title: 'Launch a coin on Montra, Elysium (unsigned plan)',
-  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator. The creator share of every trade\'s fee goes to the creator, or to feeRecipient (one address, e.g. a Cat\'s holder when a launcher pays the gas), or to a fixed feeSplit. New Jazz City\'s share of the creator fee stream is 20% when the creator or fee recipient holds a JazzCat, 50% otherwise, through a Montra split fixed for good. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on Montra, the launchpad on Elysium (chain 99901, HYPE gas), for your own wallet to sign: one transaction makes the coin, its locked Uniswap v4 pool paired with HYPE, and makes your wallet the creator. The creator share of every trade\'s fee goes to the creator, or to feeRecipient (one address, e.g. a Cat\'s holder when a launcher pays the gas), or to a fixed feeSplit. Jazz.Bot\'s share of the creator fee stream is 20% when the creator or fee recipient holds a JazzCat, 50% otherwise, through a Montra split fixed for good. Read live from Montra\'s registry and simulated before it is returned. Without metadataURI it returns the two steps to store the picture and links first. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     creator: {type: 'string', description: 'the 0x wallet that will sign and send'}, name: {type: 'string'}, symbol: {type: 'string'},
     description: {type: 'string'}, metadataURI: {type: 'string', description: 'from POST /api/metadata on api.montramarkets.xyz'}, logo: {type: 'string', description: 'from POST /api/metadata/image'},

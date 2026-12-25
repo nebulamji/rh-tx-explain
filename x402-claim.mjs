@@ -18,7 +18,7 @@ export const X402_CLAIMS_SQL = 'CREATE TABLE IF NOT EXISTS x402_claims (id TEXT 
 export const STALE_MS = 10 * 60 * 1000;
 
 const family = net => { const n = String(net ?? '').toLowerCase();
-  return n === 'base' || n === 'eip155:8453' ? 'base' : n === 'solana' || n.startsWith('solana:') ? 'solana' : 'robinhood'; };
+  return n === 'base' || n === 'eip155:8453' ? 'base' : n === 'eip155:42161' ? 'arbitrum' : n === 'solana' || n.startsWith('solana:') ? 'solana' : 'robinhood'; };
 const hash = bytes => bytesToHex(sha256(bytes));
 function solanaMessage(b64) { // wire format: shortvec signature count, 64 bytes per signature, then the signed message
   const tx = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -64,29 +64,31 @@ export function paymentId(payload, header) {
 const made = new WeakSet();
 const table = async db => { if (!made.has(db)) { await db.prepare(X402_CLAIMS_SQL).run();
   try { await db.prepare('ALTER TABLE x402_claims ADD COLUMN valid_before INTEGER').run(); } catch {} // older ledgers; fails harmlessly once it exists
+  // the route's own terms for this payment (demand 12-10, the City settler checks a tool's payment against them: review-2 + shell P3)
+  for (const c of ['pay_to TEXT', 'value TEXT']) { try { await db.prepare(`ALTER TABLE x402_claims ADD COLUMN ${c}`).run(); } catch {} }
   made.add(db); } };
 const newToken = () => bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
 
 // Returns the claim's token, or null when another request holds (or already spent) this payment.
-export async function claimPayment(db, id, path, now = Date.now(), validBefore = null) {
+export async function claimPayment(db, id, path, now = Date.now(), validBefore = null, terms = null) {
   await table(db);
-  const token = newToken();
-  const r = await db.prepare('INSERT OR IGNORE INTO x402_claims (id, path, at, token, valid_before) VALUES (?,?,?,?,?)').bind(id, path, now, token, validBefore).run();
+  const token = newToken(), payTo = terms?.payTo ? String(terms.payTo).toLowerCase() : null, value = terms?.value != null ? String(terms.value) : null;
+  const r = await db.prepare('INSERT OR IGNORE INTO x402_claims (id, path, at, token, valid_before, pay_to, value) VALUES (?,?,?,?,?,?,?)').bind(id, path, now, token, validBefore, payTo, value).run();
   if (r?.meta?.changes) return token;
-  const t = await db.prepare('UPDATE x402_claims SET path=?, at=?, token=? WHERE id=? AND tx IS NULL AND ((valid_before IS NOT NULL AND valid_before * 1000 < ?) OR (valid_before IS NULL AND at < ?))')
-    .bind(path, now, token, id, now, now - STALE_MS).run();
+  const t = await db.prepare('UPDATE x402_claims SET path=?, at=?, token=?, pay_to=?, value=? WHERE id=? AND tx IS NULL AND ((valid_before IS NOT NULL AND valid_before * 1000 < ?) OR (valid_before IS NULL AND at < ?))')
+    .bind(path, now, token, payTo, value, id, now, now - STALE_MS).run();
   return t?.meta?.changes ? token : null;
 }
 export const releasePayment = (db, id, token) => db.prepare('DELETE FROM x402_claims WHERE id=? AND token=? AND tx IS NULL').bind(id, token).run().catch(() => null);
 export const settledPayment = (db, id, token, tx) => db.prepare('UPDATE x402_claims SET tx=? WHERE id=? AND token=?').bind(String(tx || 'settled'), id, token).run().catch(() => null);
 
 // The worker's one entry: {ok: true, release(), settled(tx)} or {ok: false, status, error} to answer with the route's offer.
-export async function claimFor(db, payload, header, path) {
+export async function claimFor(db, payload, header, path, terms = null) {
   if (!db?.prepare) return {ok: false, status: 503, error: 'Payments are unavailable here (no payment ledger). Nothing was charged.'};
   const shape = payloadShapeError(payload); if (shape) return {ok: false, status: 402, error: shape};
   const id = paymentId(payload, header);
-  let token; try { token = await claimPayment(db, id, path, Date.now(), validBeforeOf(payload)); }
+  let token; try { token = await claimPayment(db, id, path, Date.now(), validBeforeOf(payload), terms); }
   catch { return {ok: false, status: 503, error: 'The payment could not be recorded. Nothing was charged; try again.'}; }
   if (!token) return {ok: false, status: 409, error: 'This payment is already in use or was spent on another answer. One payment buys one answer; sign a new payment.'};
-  return {ok: true, id, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};
+  return {ok: true, id, token, release: () => releasePayment(db, id, token), settled: tx => settledPayment(db, id, token, tx)};
 }

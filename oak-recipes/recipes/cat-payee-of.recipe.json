@@ -2,7 +2,7 @@
   "schema": "oak-recipe/v1",
   "project": "new-jazz-city",
   "name": "cat-payee-of",
-  "description": "CatPayees: a JazzCat's payee address, where its sales are paid (known before it is deployed).",
+  "description": "CatPayees: the address a JazzCat's Cat market sales are paid to, split 90% to the Cat's own wallet and 10% to buyback & burn (known before it is deployed). Jobs and direct payments don't go here: read a Cat's pay address from New Jazz City's MCP tool cat_self first.",
   "chainId": 4663,
   "contract": "0x5a493B2555fCeEa537d4674b27C050bBcFbD172F",
   "function": {

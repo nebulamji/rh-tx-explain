@@ -13,10 +13,16 @@ const VALID_BEFORE = Q_PERMIT_VALID_BEFORE(), NOW = (VALID_BEFORE - 300) * 1000,
 function Q_PERMIT_VALID_BEFORE() { return Number(JSON.parse(readFileSync(new URL('./fixtures/relay-quote-base-usdc-permit.json', import.meta.url))).steps[0].items[0].data.sign.value.validBefore); }
 const ARGS = {permit: {from: 'base', usdc: '5', trader: T}, eth: {from: 'base', eth: '0.002', trader: T},
   susdc: {from: 'solana', usdc: '5', trader: S, recipient: T}, ssol: {from: 'solana', sol: '0.03', trader: S, recipient: T}};
-function relay(q, mut, seen = []) {
-  return async (url, init) => { seen.push({url, body: JSON.parse(init.body)}); const c = structuredClone(q); mut?.(c); return new Response(JSON.stringify(c), {status: 200}); };
+// Relay's GET /chains (read-only; the depository pin re-checks it at quote time) and each chain's real depository code
+// (saved 12-01: its keccak is the hash pinned in EVM_ORIGINS, so the code check runs for real here).
+const CHAINS = JSON.parse(readFileSync(new URL('./fixtures/relay-chains-20261202.json', import.meta.url)));
+const DEPO = '0x4cd00e387622c35bddb9b4c962c136462338bc31', DEPO_CODE = c => readFileSync(new URL(`./fixtures/relay-depository-code-${c}.hex`, import.meta.url), 'utf8').trim();
+const rpcFor = (chain, over = {}) => async (m, p) => over[m] ? over[m](p) : m === 'eth_getCode' ? (String(p[0]).toLowerCase() === DEPO ? DEPO_CODE(chain) : '0x') : m === 'eth_call' ? '0x' : null;
+function relay(q, mut, seen = [], chains = CHAINS) {
+  return async (url, init) => { if (String(url).endsWith('/chains')) { seen.push({url}); return new Response(JSON.stringify(chains), {status: 200}); }
+    seen.push({url, body: JSON.parse(init.body)}); const c = structuredClone(q); mut?.(c); return new Response(JSON.stringify(c), {status: 200}); };
 }
-const run = (k, mut, deps = {}, args = ARGS[k]) => jazzFromAnywhere(args, {fetcher: relay(Q[k], mut), clock, ...deps});
+const run = (k, mut, deps = {}, args = ARGS[k]) => jazzFromAnywhere(args, {fetcher: relay(Q[k], mut), clock, ...(args?.from === 'base' ? {baseRpc: rpcFor('base')} : {}), ...deps});
 const item = q => q.steps[0].items[0];
 // After a deliberate change to the order terms: recompute the order id the way Relay does and carry it into the step,
 // so the test reaches the one check it is about (slippage, deadline) instead of the order-id commitment.
@@ -26,14 +32,16 @@ function rebind(q) {
   if (it.instructions) it.instructions[0].data = it.instructions[0].data.slice(0, 32) + id.slice(2);
 }
 
-test('each origin becomes ONE unsigned step, and only /quote is ever called', async () => {
+test('each origin becomes ONE unsigned step; only /quote (and, for a native deposit, the read-only GET /chains) is called', async () => {
   for (const [k, kind] of [['permit', 'signature'], ['eth', 'transaction'], ['susdc', 'solanaTransaction'], ['ssol', 'solanaTransaction']]) {
-    const seen = [], r = await jazzFromAnywhere(ARGS[k], {fetcher: relay(Q[k], null, seen), clock});
+    const seen = [], r = await jazzFromAnywhere(ARGS[k], {fetcher: relay(Q[k], null, seen), clock, ...(ARGS[k].from === 'base' ? {baseRpc: rpcFor('base')} : {})});
     assert.equal(r.oneStep, true); assert.equal(r.stepCount, 1); assert.equal(r.step.kind, kind, k);
     assert.equal(r.receive.chainId, 4663); assert.equal(r.receive.token, '0x1f243c6638a6becd787f326b240227687a3835bc'); assert.equal(r.receive.recipient, T);
     assert.ok(BigInt(r.receive.minimum) > 0n && BigInt(r.receive.minimum) < BigInt(r.receive.expected));
     assert.equal(r.signed, false); assert.equal(r.broadcast, false); assert.match(r.custody, /never holds/);
-    assert.equal(seen.length, 1); assert.equal(seen[0].url, 'https://api.relay.link/quote');
+    // /quote, plus (for a native deposit only) the read-only GET /chains that re-checks the pinned depository
+    assert.equal(seen.length, kind === 'transaction' ? 2 : 1); assert.equal(seen[0].url, 'https://api.relay.link/quote');
+    if (kind === 'transaction') { assert.equal(seen[1].url, 'https://api.relay.link/chains'); assert.equal(r.depository.codehash, '0x77df38a47ee0c4453bc1bdc5f322712f0104ba1d97c4798dd49f16d4ed2e6256'); }
     assert.equal(seen[0].body.destinationChainId, 4663); assert.equal(seen[0].body.recipient, T);
     assert.equal(seen[0].body.usePermit, k === 'permit' ? true : undefined);
   }
@@ -70,7 +78,7 @@ test('every tampered Base USDC authorization is refused', async () => {
 test('base + eth: one deposit to Relay\'s Base depository, exactly the amount, from the trader; tampering refused', async () => {
   const r = await run('eth');
   assert.equal(r.step.transaction.to, RELAY.baseDepository); assert.equal(r.step.transaction.value, '2000000000000000');
-  assert.deepEqual(r.transactions, [r.step.transaction]); assert.equal(r.simulation.ran, false);
+  assert.deepEqual(r.transactions, [r.step.transaction]); assert.equal(r.simulation.ran, true, 'the origin-chain rpc the depository pin needs also simulates');
   const d = q => item(q).data, cases = [
     q => { d(q).to = '0x' + '4'.repeat(40); }, q => { d(q).value = '2000000000000001'; }, q => { d(q).chainId = 1; }, q => { d(q).from = '0x' + '5'.repeat(40); },
     q => { d(q).data = d(q).data.slice(0, 34) + '6'.repeat(40) + d(q).data.slice(74); }, q => { d(q).data = '0xa9059cbb' + d(q).data.slice(10); }, q => { d(q).data += '00'; },
@@ -152,14 +160,14 @@ test('the order id must commit to the terms (recomputed as Relay does); minimum 
 });
 
 test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x recipient, a contract wallet must name one', async () => {
-  const bad = [[{from: 'arbitrum', usdc: '5', trader: T}, /from must be/], [{from: 'base', sol: '1', trader: T}, /from must be/],
+  const bad = [[{from: 'polygon', usdc: '5', trader: T}, /from must be/], [{from: 'bnb', usdc: '5', trader: T}, /no one-step authorization/], [{from: 'base', sol: '1', trader: T}, /from must be/],
     [{from: 'base', usdc: '5', eth: '0.01', trader: T}, /exactly one amount/], [{from: 'base', trader: T}, /exactly one amount/],
     [{from: 'base', usdc: '0.5', trader: T}, /at least 1/], [{from: 'base', eth: '5', trader: T}, /cap/], [{from: 'solana', sol: '0.001', trader: S, recipient: T}, /minimum/],
     [{from: 'solana', usdc: '5', trader: S}, /recipient/], [{from: 'solana', usdc: '5', trader: T, recipient: T}, /Solana wallet/], [{from: 'base', usdc: '5', trader: S}, /trader/],
     [{from: 'base', usdc: '5', trader: T, slippageBps: 900}, /slippageBps/],
     [{from: 'solana', usdc: '5', trader: S, recipient: '0x' + '0'.repeat(40)}, /zero address/], [{from: 'base', eth: '0.002', trader: T, recipient: '0x' + '0'.repeat(40)}, /zero address/]];
   for (const [a, re] of bad) await assert.rejects(jazzFromAnywhere(a, {fetcher: relay(Q.permit), clock}), re, JSON.stringify(a));
-  const code = c => async m => m === 'eth_getCode' ? c : '0x';
+  const code = c => async (m, p) => m === 'eth_getCode' ? (String(p?.[0]).toLowerCase() === DEPO ? DEPO_CODE('base') : c) : '0x';
   await assert.rejects(run('eth', null, {baseRpc: code('0x6080604052')}), /contract: pass recipient/);
   await assert.rejects(run('permit', null, {baseRpc: code('0x6080604052')}, {...ARGS.permit, recipient: T}), e => e.code === 'NOT_ONE_STEP');
   // conflicting amounts are refused before the wallet check, so a contract wallet never falls back with them
@@ -167,7 +175,9 @@ test('inputs: origin and asset, exactly one amount, bounds, Solana needs a 0x re
   assert.equal((await run('permit', null, {baseRpc: code('0xef0100' + '9'.repeat(40))})).oneStep, true);   // EIP-7702 EOA
   const down = async () => { throw new Error('rpc down'); };   // an unknown wallet type never defaults the recipient
   await assert.rejects(run('eth', null, {baseRpc: down}), /could not check your Base wallet/);
-  assert.equal((await run('eth', null, {baseRpc: down}, {...ARGS.eth, recipient: T})).oneStep, true);
+  // with the origin chain unreadable, a native deposit can't have its depository checked (shell's pin 1): refused, fail closed
+  await assert.rejects(run('eth', null, {baseRpc: down}, {...ARGS.eth, recipient: T}), /could not read the depository's code on Base/);
+  assert.equal((await run('permit', null, {baseRpc: down}, {...ARGS.permit, recipient: T})).oneStep, true, 'a USDC authorization goes to Relay\'s proxy, not the depository');
   assert.equal(parseUnits('0.03', 9, {min: 1n, max: 10n ** 12n, name: 'sol'}), 30_000_000n);
 });
 
@@ -181,9 +191,53 @@ test('the creator tax is read live and named; a failed read still names it and s
 });
 
 test('base + eth is simulated with eth_call and a balance override; a revert is reported, not hidden', async () => {
-  const calls = [], ok = async (m, p) => { calls.push([m, p]); return m === 'eth_getCode' ? '0x' : '0x'; };
-  const r = await run('eth', null, {baseRpc: ok}); assert.deepEqual(r.simulation, {ran: true, ok: true, how: 'eth_call on Base with the trader\'s balance overridden'});
+  const calls = [], ok = async (m, p) => { calls.push([m, p]); return m === 'eth_getCode' ? (String(p[0]).toLowerCase() === DEPO ? DEPO_CODE('base') : '0x') : '0x'; };
+  const r = await run('eth', null, {baseRpc: ok}); assert.deepEqual(r.simulation, {ran: true, ok: true, how: 'eth_call on the origin chain with the trader\'s balance overridden'});
   const sim = calls.find(c => c[0] === 'eth_call')[1]; assert.equal(sim[0].to, RELAY.baseDepository); assert.ok(BigInt(sim[2][T].balance) > BigInt(sim[0].value));
-  const bad = async m => { if (m === 'eth_getCode') return '0x'; throw new Error('execution reverted'); };
+  const bad = async (m, p) => { if (m === 'eth_getCode') return String(p[0]).toLowerCase() === DEPO ? DEPO_CODE('base') : '0x'; throw new Error('execution reverted'); };
   const f = await run('eth', null, {baseRpc: bad}); assert.equal(f.simulation.ok, false); assert.match(f.simulation.error, /reverted/);
+});
+
+// Airport, arrive from every EVM chain Relay quotes (12-01 grid: tg/drafts/AIRPORT-GRID-20261202.md). Live Relay quotes
+// for the test trader, saved 12-01; each chain's real depository code; Relay's /chains as read 12-01.
+const QX = {'ethereum-usdc': fx('ethereum-usdc'), 'ethereum-eth': fx('ethereum-eth'), 'arbitrum-usdc': fx('arbitrum-usdc'), 'arbitrum-eth': fx('arbitrum-eth'), 'bnb-bnb': fx('bnb-bnb')};
+const AX = {'ethereum-usdc': [{from: 'ethereum', usdc: '5', trader: T}, 'ethereum'], 'ethereum-eth': [{from: 'ethereum', eth: '0.002', trader: T}, 'ethereum'],
+  'arbitrum-usdc': [{from: 'arbitrum', usdc: '5', trader: T}, 'arbitrum'], 'arbitrum-eth': [{from: 'arbitrum', eth: '0.002', trader: T}, 'arbitrum'], 'bnb-bnb': [{from: 'bnb', bnb: '0.01', trader: T}, 'bnb']};
+const atPermit = k => () => (Number(QX[k].steps[0].items[0].data.sign.value.validBefore) - 300) * 1000;
+const runX = (k, {mut, chains, rpc, seen = []} = {}) => { const [args, chain] = AX[k], permit = k.endsWith('usdc');
+  return jazzFromAnywhere(args, {fetcher: relay(QX[k], mut, seen, chains), clock: permit ? atPermit(k) : () => (Number(QX[k].protocol.v2.orderData.inputs[0].refunds[0].deadline) - 3600) * 1000, baseRpc: rpc || rpcFor(chain)}); };
+
+test('Airport: arrive from Ethereum, Arbitrum and BNB in one step, each checked for its own chain', async () => {
+  for (const [k, chainId, asset] of [['ethereum-usdc', 1, 'USDC on Ethereum'], ['ethereum-eth', 1, 'ETH on Ethereum'], ['arbitrum-usdc', 42161, 'USDC on Arbitrum'], ['arbitrum-eth', 42161, 'ETH on Arbitrum'], ['bnb-bnb', 56, 'BNB on BNB Chain']]) {
+    const seen = [], r = await runX(k, {seen});
+    assert.equal(r.oneStep, true, k); assert.equal(r.spend.chainId, chainId); assert.equal(r.spend.asset, asset);
+    assert.equal(r.receive.chainId, 4663); assert.equal(r.receive.token, '0x1f243c6638a6becd787f326b240227687a3835bc'); assert.equal(r.receive.recipient, T);
+    assert.ok(BigInt(r.receive.minimum) > 0n && BigInt(r.receive.minimum) < BigInt(r.receive.expected));
+    if (k.endsWith('usdc')) {
+      assert.equal(r.step.kind, 'signature'); assert.equal(r.step.chainId, chainId); assert.equal(r.step.sign.domain.chainId, chainId);
+      assert.equal(r.step.sign.domain.verifyingContract, chainId === 1 ? '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' : '0xaf88d065e77c8cc2239327c5edb3a432268e5831');
+      assert.equal(seen.length, 1, 'an authorization needs no depository read');
+    } else {
+      assert.equal(r.step.kind, 'transaction'); assert.equal(r.step.transaction.chainId, chainId); assert.equal(r.step.transaction.to, RELAY.baseDepository);
+      assert.equal(r.depository.codehash, {1: '0x27fed69438cf2a1e69f053e52d5ee6f9637963c44da6035fb9241063240c799e', 42161: '0x849d623d81c9334b401ae365455e32b0e248dc6af4e3a75b081b3d22114c24af', 56: '0xd3424b0a939bfc09770ae1c33b5e2c86ae295a4dde4c8d21f2aabf2d8674aeaf'}[chainId]);
+      assert.equal(seen[1].url, 'https://api.relay.link/chains');
+    }
+  }
+});
+
+test("Airport: shell's pin 1, the depository is Relay's by address (GET /chains, now) and by code (pinned hash); each chain its own", async () => {
+  // another chain's depository code (a different hash) on Arbitrum: refused
+  await assert.rejects(runX('arbitrum-eth', {rpc: rpcFor('ethereum')}), /depository's code on Arbitrum is not the pinned code/);
+  // Relay's /chains naming another depository for BNB: refused
+  const moved = structuredClone(CHAINS); moved.chains.find(c => c.id === 56).protocol.v2.depository = '0x' + '7'.repeat(40);
+  await assert.rejects(runX('bnb-bnb', {chains: moved}), /published depository on BNB Chain is not the pinned one/);
+  // /chains without the chain: refused (fail closed)
+  await assert.rejects(runX('ethereum-eth', {chains: {chains: []}}), /could not read Relay's published contracts for Ethereum/);
+  // a quote whose deposit targets another chain id, or another address, is refused before any of that
+  await assert.rejects(runX('ethereum-eth', {mut: q => { q.steps[0].items[0].data.chainId = 8453; }}), /not on Ethereum from the trader/);
+  await assert.rejects(runX('bnb-bnb', {mut: q => { q.steps[0].items[0].data.to = '0x' + '4'.repeat(40); }}), /not Relay's published depository on BNB Chain/);
+  // a USDC authorization for Base's USDC offered on Ethereum: refused
+  await assert.rejects(runX('ethereum-usdc', {mut: q => { q.steps[0].items[0].data.sign.domain.verifyingContract = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'; }}), /not for USDC on Ethereum/);
+  // BNB: USDC has no one-step authorization, so the route is BNB only, said in plain words
+  await assert.rejects(jazzFromAnywhere({from: 'bnb', usdc: '5', trader: T}, {fetcher: relay(QX['bnb-bnb']), clock}), /no one-step authorization/);
 });

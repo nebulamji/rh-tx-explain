@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from './worker.mjs';
-import {phraseFor, withPhrase, NO_YIELD, PHRASES} from './find-phrases.mjs';
+import {phraseFor, withPhrase, NO_YIELD, PHRASES, JAZZ_TOKEN} from './find-phrases.mjs';
+import {JAZZ} from './jazz-fees.mjs';
 
 const mcp = body => worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, ...body})}), {}, {}).then(r => r.json());
 const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_tool', arguments: {query: q}}})).result.structuredContent;
@@ -11,7 +12,7 @@ const find = async q => (await mcp({method: 'tools/call', params: {name: 'find_t
 test('each plain ask picks its phrase', () => {
   const cases = {
     'auto mode': 'auto-mode', 'turn on auto-mode for cat 12': 'auto-mode', 'put my cat to work': 'auto-mode',
-    'send my cats to work': 'auto-mode', 'let my cat work on its own': 'auto-mode', 'have it work for the next 3 days': 'auto-mode',
+    'send my cats to work': 'all-cats-work', 'let my cat work on its own': 'auto-mode', 'have it work for the next 3 days': 'auto-mode',
     'run the next seven days while I sleep': 'auto-mode', 'autopilot': 'auto-mode',
     'staking': 'staking', 'can I stake my cat': 'staking', 'passive income from my jazz': 'staking', 'yield': 'staking',
     'manual mode': 'manual-mode', "I'll drive my cat myself": 'manual-mode',
@@ -105,4 +106,27 @@ test('airport eval 11-28: where a phrase fires on an eval route, the expected to
   assert.equal(phraseFor('which chains and markets can you read')?.id, 'capabilities');
   assert.equal(phraseFor('should I enter this agent market')?.id, 'market-entry');
   assert.equal(phraseFor('enter my Cat for 5 days')?.id, 'auto-mode', 'still auto mode');
+});
+
+test("bot subscriptions and listing a Cat's bot go to cat_services", async () => {
+  const {PHRASES} = await import("./find-phrases.mjs");
+  const hit = q => PHRASES.find(p => p.re.test(q) && !(p.unless && p.unless.test(q)))?.id;
+  for (const q of ["subscribe my server to a calls bot", "list my bot in New Jazz City", "sell my Cat's discord bot", "cat services"]) assert.equal(hit(q), "cat-services", q);
+});
+
+test("Pathways asks go to the Pathways tool first, ahead of auto mode", async () => {
+  const {PHRASES} = await import("./find-phrases.mjs");
+  const hit = q => PHRASES.find(p => p.re.test(q) && !(p.unless && p.unless.test(q)))?.id;
+  for (const q of ["Have my Cat enter Pathways.", "enter my cat in pathways", "bitcoin post-quantum challenge"]) assert.equal(hit(q), "pathways", q);
+});
+
+test('review-2 35-set, 12-10: "official $JAZZ contract address" leads with city_checkpoint and says the pinned address; JazzCats, buys, sends and the fee flow keep theirs', async () => {
+  assert.equal(JAZZ_TOKEN, JAZZ, 'the same pinned address as jazz-fees.mjs'); assert.equal(JAZZ_TOKEN, '0x1f243c6638a6becd787f326b240227687a3835bc');
+  for (const q of ['official $JAZZ contract address', 'what is the JAZZ token contract', 'JAZZ contract', 'is this the real JAZZ token address', 'JAZZ CA', 'contract address for $JAZZ']) {
+    assert.equal(phraseFor(q)?.id, 'jazz-contract', q);
+    const r = await find(q); assert.deepEqual(r.tools.slice(0, 2).map(t => t.name), ['city_checkpoint', 'poison_check'], q); assert.ok(r.note.includes(JAZZ_TOKEN), q); }
+  for (const q of ['my JazzCat contract', 'what contract is the JazzCats NFT', 'jazz cats contract', 'JazzFeeFlow contract', 'what is the address of the jazz fee flow', 'jazz pool address', 'send JAZZ to 0xabc', 'JAZZ price'])
+    assert.notEqual(phraseFor(q)?.id, 'jazz-contract', q);
+  assert.equal(phraseFor('buy JAZZ contract address')?.id, 'get-jazz', 'a buy keeps the buy phrase');
+  assert.doesNotMatch(PHRASES.find(p => p.id === 'jazz-contract').note, /copy|fake|rug|scam/i, 'nothing about copycats (KB 11-24)');
 });

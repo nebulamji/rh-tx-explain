@@ -60,7 +60,7 @@ export function standards() {
 }
 
 export const CHECKPOINT_TOOLS = [
-  {name: 'city_checkpoint', title: 'New Jazz City checkpoint: everything the city runs',
+  {name: 'city_checkpoint', title: 'Jazz.Bot checkpoint: everything the city runs',
     description: 'Free. The city\'s manifest: every contract on Robinhood Chain (and which are source-verified), both MCP servers\' tools, public endpoints, Department of Jazz Standard No. 1, agents and repos, with its sha256 over canonical JSON and where it is anchored. Pass section for one part.',
     inputSchema: {type: 'object', properties: {section: {type: 'string', enum: SECTIONS, description: 'Return only this part of the manifest'}}, additionalProperties: false}},
   {name: 'control_fingerprint', title: 'Who controls a token-held agent (DoJ Standard No. 1)',

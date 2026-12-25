@@ -1,0 +1,56 @@
+{
+ "chains": [
+  {
+   "id": 5042,
+   "name": "arc",
+   "protocol": {
+    "v2": {
+     "chainId": "arc",
+     "depository": "0x4cD00E387622C35bDDB9b4c962C136462338BC31"
+    }
+   },
+   "contracts": {
+    "multicall3": "",
+    "multicaller": "",
+    "onlyOwnerMulticaller": "",
+    "relayReceiver": "",
+    "erc20Router": "0x0729e2a4716d9f7dd17858d5d504426d228697f7",
+    "approvalProxy": "0x5567954cd026cebfe486062cb75848e0f1c12e58",
+    "v3": {
+     "erc20Router": "0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f",
+     "approvalProxy": "0xccc88a9d1b4ed6b0eaba998850414b24f1c315be"
+    },
+    "v3.2": {
+     "erc20Router": "0x0729e2a4716d9f7dd17858d5d504426d228697f7",
+     "approvalProxy": "0x5567954cd026cebfe486062cb75848e0f1c12e58"
+    }
+   }
+  },
+  {
+   "id": 99901,
+   "name": "elysium",
+   "protocol": {
+    "v2": {
+     "chainId": "elysium",
+     "depository": "0x4cd00e387622c35bddb9b4c962c136462338bc31"
+    }
+   },
+   "contracts": {
+    "multicall3": "",
+    "multicaller": "",
+    "onlyOwnerMulticaller": "",
+    "relayReceiver": "",
+    "erc20Router": "0x0729e2a4716d9f7dd17858d5d504426d228697f7",
+    "approvalProxy": "0x5567954cd026cebfe486062cb75848e0f1c12e58",
+    "v3": {
+     "erc20Router": "0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f",
+     "approvalProxy": "0xccc88a9d1b4ed6b0eaba998850414b24f1c315be"
+    },
+    "v3.2": {
+     "erc20Router": "0x0729e2a4716d9f7dd17858d5d504426d228697f7",
+     "approvalProxy": "0x5567954cd026cebfe486062cb75848e0f1c12e58"
+    }
+   }
+  }
+ ]
+}

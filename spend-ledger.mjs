@@ -8,7 +8,8 @@
 // parallel spends of any kind can never pass the cap together. Amounts are integer micro-USD (1 USDG = 1,000,000).
 // Days are UTC, like the Orbio budget's.
 
-export const KINDS = ['job', 'trade', 'gas', 'read'];
+// compute: a Cat's thinking on a pool the City reserves for itself (brain.mjs: the holder's Moth key), beside Orbio's own table.
+export const KINDS = ['job', 'trade', 'gas', 'read', 'compute'];
 export const LEDGER_SQL = `CREATE TABLE IF NOT EXISTS njc_cat_spend(seq INTEGER PRIMARY KEY, cat INTEGER NOT NULL, holder TEXT NOT NULL,
  fingerprint TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, micro INTEGER NOT NULL, ok INTEGER)`;
 export const LEDGER_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS njc_cat_spend_cat ON njc_cat_spend(cat, holder, at)';
@@ -38,9 +39,9 @@ async function ensure(db) {
 export async function capFor(db, cat, ctl) {
   let row = null;
   try { row = await db.prepare('SELECT holder, epoch, params FROM cat_modes WHERE cat=?').bind(Number(cat)).first(); }
-  catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw Object.assign(Error('The Cat\'s daily cap could not be read just now, so nothing is spent. Try again.'), {status: 503}); }
+  catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw Object.assign(Error('The Cat\'s daily cap could not be read just now, so nothing is spent. Try again.'), {status: 503, plain: true}); }
   if (!row || lower(row.holder) !== lower(ctl.holder) || lower(row.epoch) !== lower(ctl.fingerprint)) return null;
-  let p = null; try { p = JSON.parse(row.params); } catch { throw Object.assign(Error('The Cat\'s signed modes could not be read, so nothing is spent.'), {status: 503}); }
+  let p = null; try { p = JSON.parse(row.params); } catch { throw Object.assign(Error('The Cat\'s signed modes could not be read, so nothing is spent.'), {status: 503, plain: true}); }
   const n = Number(p?.maxSpendUsdgPerDay);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * MICRO) : null;
 }
@@ -54,7 +55,7 @@ export async function spendToday(db, cat, ctl, now) {
 }
 export const spendView = t => ({day: t.day, cap: usd(t.cap), spent: {orbio: usd(t.orbio), other: usd(t.other), total: usd(t.total)}, left: usd(t.left),
   rule: t.cap == null ? 'No daily cap is signed for this Cat: only its Orbio budget applies, and nothing else may spend for it.'
-    : 'The holder\'s signed daily cap covers every spend the City makes for this Cat (Orbio, jobs, trades, gas, reads), enforced before each one.'});
+    : 'The holder\'s signed daily cap covers every spend the City makes for this Cat (Orbio, compute on Moth, jobs, trades, gas, reads), enforced before each one.'});
 
 // Reserve a spend. Holds only if a signed cap exists and today's total (both tables) plus micro stays within it, in one
 // statement. Returns {seq} or {refused: why}.

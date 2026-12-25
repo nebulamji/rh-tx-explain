@@ -23,8 +23,23 @@ const need = (r, what) => { if (typeof r !== 'string' || !r.startsWith('0x')) th
 const answers = async (rpc, calls, what) => { const got = await rpc(calls); return calls.map((_, i) => need(got?.[i], what)); };
 const MAX_PITCHES = 50; // the newest ones: older pitches have run, been cancelled or expired (a pitch lives 3 days)
 
+// One deadline over the whole read (budgetMs, 12-14): each rpc call has its own ~20 s budget in the worker and this read makes
+// three or more in a row (about 1.6 s each from the worker, ~6 s in all), so under a rate limit it had no ceiling and could
+// hold the Cat's record past the app's fetch limit. Past the deadline the read fails (the record says it wasn't read), never
+// "no crews", and no further batch is sent (Codex abcf8ae P2: a timed-out read must not keep using the node). 10 s fits a
+// member of one crew (5 batches; Codex 46b48b9 P2) and, after the 1.6 s wallet lookup, a budgeted record's 12 s.
+export const RHEILON_BUDGET_MS = 10_000;
+const TOO_LATE = 'Rheilon read failed (no answer in time)';
+
 // rpc(calls) answers [[method, params], ...] with one result per call, as the worker's rpcBatch does.
-export async function rheilonCrewsOf(wallet, {rpc, now = Math.floor(Date.now() / 1000)} = {}) {
+export async function rheilonCrewsOf(wallet, {rpc, now = Math.floor(Date.now() / 1000), budgetMs = 0} = {}) {
+  if (!budgetMs) return crewsRead(wallet, {rpc, now});
+  const end = Date.now() + budgetMs, inTime = calls => { if (Date.now() >= end) throw new Error(TOO_LATE); return rpc(calls); };
+  const read = crewsRead(wallet, {rpc: inTime, now}); read.catch(() => {}); // answered by the race below; never left unhandled
+  let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(TOO_LATE)), budgetMs); });
+  try { return await Promise.race([read, late]); } finally { clearTimeout(t); }
+}
+async function crewsRead(wallet, {rpc, now}) {
   const facs = Object.entries(RHEILON.factories);
   const counts = await answers(rpc, facs.map(([, f]) => call(f, SEL.accountCount)), 'accountCount');
   const idx = facs.flatMap(([v, f], i) => { const n = Math.min(Number(BigInt(counts[i])), MAX_CREWS); return Array.from({length: n}, (_, k) => ({v, f, k})); });

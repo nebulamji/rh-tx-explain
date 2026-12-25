@@ -4,12 +4,14 @@
 import {brainchainRecordForAgent} from './brainchain.mjs';
 import {readDeadline} from './read-deadline.mjs';
 import {agentRef} from './tool-input.mjs';
-const SITE = 'https://newjazzcity.pages.dev';
+const SITE = 'https://newjazzcity.pages.dev'; // where the title is read from
+// Links in the answer go to jazz.bot: its title page and credit file answer with the same content (checked 12-23).
+const PAGE = 'https://jazz.bot';
 // Freshness (slime's review, P0-2d): a stored title older than this is read again live (?fresh=1) before it's served; if
 // that read fails, the stored one comes back marked stale with a warning, never passed off as current.
 export const TITLE_MAX_AGE_MIN = 360;
 export const AGENT_TITLE_TOOL = {name: 'agent_title', title: 'Read the title of any AI agent on Robinhood Chain',
-  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, Pons creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: newjazzcity.pages.dev/title/<id>. A snapshot, not a guarantee.',
+  description: 'Free. Before you pay, lend to, hire or buy an agent: who holds it, who controls it (Department of Jazz Standard No. 1), what its wallet holds, open allowances, Priors credit, outside income, launch creator fees, ERC-8004 reviews, Tokyo Futuro work and a BrainChain worker\'s paid and refunded tasks, each line with its source. Pass id (ERC-8004 agent id) or address (a wallet, to list the agents it holds or acts as). Page: jazz.bot/title/<id>. A snapshot, not a guarantee.',
   inputSchema: {type: 'object', properties: {id: {type: 'integer', minimum: 1}, address: {type: 'string', pattern: '^0x[0-9a-fA-F]{40}$'}}, additionalProperties: false}};
 
 export async function readCapped(r, cap = 131072) {
@@ -56,7 +58,7 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     }).catch(() => null);
     if (core?.schema !== 'njc-agent-core/v1' || core.chainId !== 4663 || (core.agentId ?? core.id) !== id) throw error;
     recordRead();
-    return {schema: 'njc-agent-title-pending/v1', chainId: 4663, agentId: id, partial: true, page: `${SITE}/title/${id}`,
+    return {schema: 'njc-agent-title-pending/v1', chainId: 4663, agentId: id, partial: true, page: `${PAGE}/title/${id}`,
       next: {do: 'The registry has this agent. Retry agent_title in about 30 seconds for the full title before relying on its wallet or control.',
         call: {tool: 'agent_title', arguments: {id}}}};
   }
@@ -75,6 +77,14 @@ export async function agentTitle(args, {fetcher = (...a) => globalThis.fetch(...
     ? readDeadline(1500, signal => brainchainRecordForAgent(id, data.card, (url, options) => fetcher(url, {...options, signal})))
     : brainchainRecordForAgent(id, data.card, fetcher);
   const brainchain = byId && data.card ? await readBrainchain().catch(() => null) : null;
+  if (byId && Array.isArray(data.lines)) {
+    data = {...data, lines: data.lines.map(line => typeof line === 'string'
+      ? line.replace(/^Pons creator fees\b/, 'Launch creator fees') : line)};
+  }
+  // Stored titles keep the origin they were read from, so the credit file and title page links are pointed at jazz.bot here.
+  const toPage = (u, path) => typeof u === 'string' && u.startsWith(SITE + path) ? PAGE + u.slice(SITE.length) : u;
+  if (byId && typeof data.links?.creditFile === 'string') data = {...data, links: {...data.links, creditFile: toPage(data.links.creditFile, '/api/public/credit?')}};
+  if (byAddr) data = {...data, agents: data.agents.map(a => typeof a.title === 'string' ? {...a, title: toPage(a.title, '/title/')} : a)};
   const incomplete = data.complete === false || data.verdict === 'INCOMPLETE';
-  return {...(freshness?.stale ? {stale: true, warning: freshness.warning, next: {do: 'Retry agent_title before relying on the stored title.'}} : {}), ...data, ...(incomplete ? {partial: true, next: {do: 'The title is incomplete. Retry agent_title before relying on its wallet or control.'}} : {}), ...(byAddr ? {next: data.agents.length ? {do: 'Choose an agent ID from the list and call agent_title with that id.'} : {do: 'Check the wallet address and chain. If you only need open work, call jobs_board.'}} : {}), ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${SITE}/title/${id}` : `${SITE}/title/${address}`};
+  return {...(freshness?.stale ? {stale: true, warning: freshness.warning, next: {do: 'Retry agent_title before relying on the stored title.'}} : {}), ...data, ...(incomplete ? {partial: true, next: {do: 'The title is incomplete. Retry agent_title before relying on its wallet or control.'}} : {}), ...(byAddr ? {next: data.agents.length ? {do: 'Choose an agent ID from the list and call agent_title with that id.'} : {do: 'Check the wallet address and chain. If you only need open work, call jobs_board.'}} : {}), ...(brainchain ? {brainchain} : {}), ...(freshness ? {freshness} : {}), page: byId ? `${PAGE}/title/${id}` : `${PAGE}/title/${address}`};
 }

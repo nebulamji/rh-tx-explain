@@ -81,6 +81,10 @@ test('Texel terms: anything but x402 v2 exact USDG to Texel Credits on Robinhood
   assert.throws(() => terms(bad({...good, accepts: [{...good.accepts[0], network: 'eip155:8453'}]})), /payee/);
   assert.throws(() => terms(bad({...good, accepts: [{...good.accepts[0], maxTimeoutSeconds: 3600}]})), /amount or domain/);
   assert.throws(() => terms(null), /no PAYMENT-REQUIRED/);
+  // 12-04: Texel lists USDC on Base next to USDG on Robinhood Chain; the City takes the Robinhood Chain one either way round.
+  const base = {...good.accepts[0], network: 'eip155:8453', asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', payTo: '0x7FA91F28519b17AeD437e1cf1ee46f5ADf359EdD'};
+  assert.equal(terms(bad({...good, accepts: [base, good.accepts[0]]})).accepted.network, 'eip155:4663');
+  assert.equal(terms(bad({...good, accepts: [good.accepts[0], base]})).amount, BigInt(good.accepts[0].amount));
 });
 
 test('quote: one plan for the holder to sign, nothing paid; the plan says why the holder pays', async () => {

@@ -90,8 +90,10 @@ export function terms(header) {
   const bad = why => { throw fail(`Texel's payment terms were not what New Jazz City pays (${why}), so nothing was offered to sign.`, 502); };
   if (!header || header.length > 16384) bad('no PAYMENT-REQUIRED header');
   let o; try { o = JSON.parse(atob(header)); } catch { bad('unreadable'); }
-  if (o.x402Version !== 2 || o.resource?.url !== OUTPUTS || !Array.isArray(o.accepts) || o.accepts.length !== 1) bad('shape');
-  const a = o.accepts[0];
+  if (o.x402Version !== 2 || o.resource?.url !== OUTPUTS || !Array.isArray(o.accepts) || o.accepts.length < 1 || o.accepts.length > 4) bad('shape');
+  // Texel offers more than one way to pay (12-04: USDG on Robinhood Chain and USDC on Base); the City only ever pays the
+  // Robinhood Chain one, so pick it and check it in full.
+  const a = o.accepts.find(x => x?.network === 'eip155:4663') || o.accepts[0];
   if (a.scheme !== 'exact' || a.network !== 'eip155:4663' || lower(a.asset) !== USDG || lower(a.payTo) !== CREDITS) bad('network, asset or payee');
   if (a.maxTimeoutSeconds !== PLAN_S || a.extra?.name !== DOMAIN.name || a.extra?.version !== DOMAIN.version || !/^[1-9][0-9]{0,18}$/.test(String(a.amount))) bad('amount or domain');
   return {required: o, accepted: a, amount: BigInt(a.amount)};
@@ -264,11 +266,29 @@ export async function payment(tx, payer, amount, rpc) {
 }
 /** The transaction that used this authorization (EIP-3009 AuthorizationUsed(authorizer, nonce) on USDG), when Texel's
  *  answer named none. */
-export async function payTxByNonce(payer, nonce, rpc) {
-  const [head] = await rpc([['eth_blockNumber', []]]); if (!head) return null;
-  const from = Math.max(0, Number(BigInt(head)) - LOG_WINDOW);
-  const [logs] = await rpc([['eth_getLogs', [{address: USDG, fromBlock: '0x' + from.toString(16), toBlock: 'latest', topics: [T_AUTH_USED, '0x' + word(payer), String(nonce).toLowerCase()]}]]]);
-  return Array.isArray(logs) && logs.length === 1 && TX.test(String(logs[0].transactionHash)) ? lower(logs[0].transactionHash) : null;
+export async function payTxByNonce(payer, nonce, rpc, range) {
+  const strict = !!range;
+  if (!range) {
+    const [head] = await rpc([['eth_blockNumber', []]]); if (!head) return null;
+    const from = Math.max(0, Number(BigInt(head)) - LOG_WINDOW);
+    range = {fromBlock: '0x' + from.toString(16), toBlock: 'latest'};
+  }
+  const [logs] = await rpc([['eth_getLogs', [{address: USDG, ...range, topics: [T_AUTH_USED, '0x' + word(payer), String(nonce).toLowerCase()]}]]]);
+  const exact = Array.isArray(logs) && logs.length === 1 && !logs[0]?.removed && TX.test(String(logs[0]?.transactionHash));
+  if (strict && !exact && !(Array.isArray(logs) && logs.length === 0)) throw Error('USDG authorization logs could not be verified.');
+  return exact ? lower(logs[0].transactionHash) : null;
+}
+// The nonce event and its corresponding transfer must be adjacent in the USDG log sequence.
+// A second authorization in the same transaction must not borrow this authorization's transfer.
+export async function exactAuthorizationPayment(tx, {payer, to, amount, nonce}, rpc) {
+  const [rc] = await rpc([['eth_getTransactionReceipt', [tx]]]);
+  if (rc?.status !== '0x1' || !Array.isArray(rc.logs)) return false;
+  const logs = rc.logs.filter(l => lower(l.address) === USDG);
+  const index = logs.findIndex(l => l.topics?.[0] === T_AUTH_USED &&
+    addrOf(l.topics[1]) === lower(payer) && lower(l.topics[2]) === lower(nonce));
+  const transfer = logs[index + 1];
+  return index >= 0 && transfer?.topics?.[0] === T_TRANSFER && addrOf(transfer.topics[1]) === lower(payer) &&
+    addrOf(transfer.topics[2]) === lower(to) && /^0x[0-9a-f]{64}$/i.test(transfer.data || '') && BigInt(transfer.data) === BigInt(amount);
 }
 // When every hour a payment could belong to has been sealed (Texel seals each a few minutes after it ends), jazzcat
 // proof's tie can run; before that it would only answer "pending".

@@ -1,14 +1,15 @@
+import {cityCheck} from './city-check-payment.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const f=readFileSync(new URL('./worker.mjs',import.meta.url),'utf8');
-const a=f.indexOf('async function paidTerms('),b=f.indexOf('async function paid(req',a);
+const a=f.indexOf('const legacyBaseReceiver'),b=f.indexOf('async function paid(req',a);
 const source=f.slice(a,b);
 const CITY='0xCity', CAT='0xCat1', NONHOUSE='0xCat2', HOLDER='0xHolder2';
 const reqOf=resource=>({scheme:'exact',network:'robinhood',resource,payTo:CAT,maxAmountRequired:'900000',extra:{name:'USDG',version:'2'}});
 let holderReads=0;
-const cfg=(city)=>({CITY_WALLET:city,houseHolder:h=>h==='0xHolder1',CHAIN_ID:4663,BASE_USDC:'base-usdc',SOL_PAYTO:'solana-wallet',
+const cfg=(city)=>({cityCheck,CITY_WALLET:city,houseHolder:h=>h==='0xHolder1',CHAIN_ID:4663,BASE_USDC:'base-usdc',SOL_PAYTO:'solana-wallet',
  SOL_USDC:'sol-usdc',SOL_FEEPAYER:'existing-facilitator',SOL_V2:'solana:fixture',NJC_8004:()=>({id:26063}),
  houseCat:async id=>id==='1',boundLeg:async()=>null,catWallet:async id=>id==='2'?NONHOUSE:null,catHolderEOA:async id=>(holderReads++,id==='2'?HOLDER:id==='1'?'0xHolder1':null),
  v2Of:r=>({scheme:r.scheme,payTo:r.payTo,asset:r.asset,network:'eip155:4663',amount:r.maxAmountRequired})});
@@ -26,8 +27,8 @@ test('house default uses same known treasury for HTTP and exported challenge',as
   assert.equal(r.baseReq.payTo,CITY);
   assert.equal(r.solReq.payTo,'solana-wallet');
   assert.equal(r.requirement.maxAmountRequired,'900000');
-  assert.match(f,/await paidTerms\(url, reqOf\)/);
-  assert.match(f,/await paidTerms\(resource, run\[1\]\)/);
+  assert.match(f,/checkRead\(\(\) => paidTerms\(url, reqOf, HOLDER_ENV, selected\)/);
+  assert.match(f,/await paidTerms\(resource, run\[1\], env, boundRail/);
   assert.match(f,/const \{accepts[^}]*\} = terms/); // the MCP challenge quotes the same terms (demand lane: plus their v2 entries)
 });
 test('nonhouse routes its existing Cat and holder, unknown refuses, absent city preserves legacy',async()=>{

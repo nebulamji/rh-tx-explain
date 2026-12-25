@@ -1,0 +1,34 @@
+{
+ "run_id": "njc-charts-live-desk-20261130",
+ "objective": "Charts are LIVE in /cat (KB 1:37/1:41/1:44 PM ET) and the Calls feed is live (KB 2:24 PM ET): candles for $JAZZ and any Robinhood Chain coin, built live from the chain's own swaps at 1m/5m/15m/30m/1h/6h/12h/1d; a live trade stream; trending coins; each JazzCat wallet's value, positions and P&L priced live; a live stream of sealed Cat Calls, reveals and settlements with each Cat's Verified Alpha record and rank. Read only, as JSON and a WebSocket the /cat charts read.",
+ "target_product": "New Jazz City · live charts + Calls feed (ChartsLive Durable Object in the City worker)",
+ "runtime": "rh-tx-explain Worker (charts-live.mjs), Durable Object CHARTS_LIVE, routes /charts/*",
+ "source_prefix": {
+  "through_stage": "F4",
+  "last_terminal_turn": "laptop relay of KB 2:24 PM ET (Calls feed), Mon Nov 30",
+  "sources": [
+   {
+    "ordinal": 1,
+    "stage": "F0",
+    "session_id": "kb-ideas-ledger-20261130",
+    "content_hash": "99ecb653917655341b2bcb2c6018ea27db18a7b66a2f649368b1fb856b0fe974",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 2,
+    "stage": "F3",
+    "session_id": "njc-cat-plan-20261130",
+    "content_hash": "349233212a7cb147e9cb2bdae6f36a0999c08cd51953828e40e275a917e9ab6b",
+    "closure_state": "complete"
+   },
+   {
+    "ordinal": 3,
+    "stage": "F5",
+    "session_id": "njc-verified-alpha-desk-20261130",
+    "content_hash": "3f3f92c6fa399d8cff9353918d4a808c62b7ef06efe274a7f6ba48ac1ee8dab9",
+    "closure_state": "complete"
+   }
+  ]
+ },
+ "last_terminal_turn": "laptop relay of KB 2:24 PM ET (Calls feed), Mon Nov 30"
+}

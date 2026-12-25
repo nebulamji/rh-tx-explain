@@ -112,6 +112,10 @@ test('airport: outpost rows come from chain reads; nothing claims identity or Ca
   const tao = a.arrivals.find(x => x.id === 'bittensor'), ely = a.arrivals.find(x => x.id === 'elysium');
   assert.equal(tao.chainId, 964); assert.equal(tao.live.up, true); assert.equal(tao.live.identityRegistry8004, false); assert.equal(tao.live.accountRegistry6551, true);
   assert.ok(tao.notYet.some(s => /ERC-8004/.test(s))); assert.ok(tao.notYet.some(s => /JazzCat wallets/.test(s)));
+  const swaps=a.arrivals.filter(r=>r.youCan.some(y=>y.tool.includes('qhooks_trade'))).map(r=>r.id);
+  assert.deepEqual(swaps.sort(),['arb','base','bnb','eth','rh','solana']);
+  assert(ely.youCan.some(y=>y.tool==='montra_launch'));
+  assert(a.arrivals.find(r=>r.id==='solana').youCan.some(y=>y.tool==='pump_launch'));
   assert.equal(ely.chainId, 99901); assert.ok(ely.notYet.some(s => /HYPE/.test(s)));
   for (const row of a.arrivals) assert.equal(row.cityCoins, undefined, `${row.id}: the airport lists no City coin (KB 11-27)`);
   assert.doesNotMatch(JSON.stringify(a), /JAZZCAT/);

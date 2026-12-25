@@ -2,6 +2,7 @@
 // builds the create transaction (https://pumpportal.fun/creation); New Jazz City checks it before returning it: a v0
 // transaction that needs exactly two signatures, the creator's (fee payer) and the new mint's, and calls the pump program.
 // The caller generates the mint keypair, hosts the metadata, signs with both keys and sends. Nothing is signed or held here.
+import {copycatRefusal} from './ticker-guard.mjs';
 export const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 export const PUMPPORTAL = 'https://pumpportal.fun/api/trade-local';
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -49,6 +50,7 @@ export async function pumpLaunch(args = {}, {fetcher = fetch} = {}) {
   const name = clean(args.name, 32), symbol = clean(args.symbol, 10).toUpperCase().replace(/^\$/, '');
   if (!name) return refuse('name is the coin\'s name (1-32 characters).');
   if (!/^[A-Z0-9]{1,10}$/.test(symbol)) return refuse('symbol is 1-10 letters or digits.');
+  { const c = copycatRefusal({symbol, name: args.name, description: args.description}); if (c) return refuse(c, 'copycat'); }   // as pons_launch: never a copycat ticker, on any chain (12-09)
   const uri = clean(args.metadataUri, 200);
   if (!uri) {
     return {schema: 'njc-pump-launch/v1', status: 'needs-metadata', chain: 'solana', venue: 'pump.fun',
@@ -70,18 +72,18 @@ export async function pumpLaunch(args = {}, {fetcher = fetch} = {}) {
   let tx; try { tx = parseTx(bytes); } catch { return refuse('PumpPortal returned something that is not a transaction.', 'upstream'); }
   const checks = {twoSigners: tx.signatures === 2 && tx.header.required === 2, creatorPays: tx.keys[0] === creator, mintSigns: tx.keys[1] === mint,
     callsPump: tx.programs.includes(PUMP_PROGRAM), v0: tx.version === 0};
-  if (Object.values(checks).some(v => !v)) return refuse('The transaction PumpPortal built did not pass New Jazz City\'s checks: ' + JSON.stringify(checks), 'check-failed');
+  if (Object.values(checks).some(v => !v)) return refuse('The transaction PumpPortal built did not pass Jazz.Bot\'s checks: ' + JSON.stringify(checks), 'check-failed');
   return {schema: 'njc-pump-launch/v1', status: 'ready', chain: 'solana', venue: 'pump.fun',
     transaction: {encoding: 'base64', serialized: b64(bytes), signers: [creator, mint], builtBy: 'PumpPortal local transaction (pumpportal.fun/api/trade-local)'},
     coin: {name, symbol, mint, metadataUri: uri, devBuySol}, checks,
     youGet: 'Your wallet is the coin\'s creator on pump.fun: creator fees on every trade accrue to it (claim them with PumpPortal\'s collectCreatorFee).',
     notes: ['Sign with both keypairs (the mint keypair and your wallet), then send to any Solana RPC. A blockhash expires in about a minute: build, sign and send together.',
-      'pump.fun launches on its bonding curve; the coin moves to its AMM when the curve fills.', 'New Jazz City never signs or holds funds.'],
+      'pump.fun launches on its bonding curve; the coin moves to its AMM when the curve fills.', 'Jazz.Bot never signs or holds funds.'],
     execution: false, custody: false};
 }
 
 export const PUMP_TOOL = {name: 'pump_launch', title: 'Launch a coin on pump.fun, Solana (unsigned plan)',
-  description: 'Free. Prepares a coin launch on pump.fun (Solana) for your own wallet: PumpPortal builds the create transaction and New Jazz City checks it (two signers: your wallet and the new mint; it calls the pump program) before returning it unsigned. You generate the mint keypair, host the metadata document, sign with both and send. Without metadataUri it returns the document to host first. No dev buy unless you ask for one. New Jazz City never signs or holds funds.',
+  description: 'Free. Prepares a coin launch on pump.fun (Solana) for your own wallet: PumpPortal builds the create transaction and Jazz.Bot checks it (two signers: your wallet and the new mint; it calls the pump program) before returning it unsigned. You generate the mint keypair, host the metadata document, sign with both and send. Without metadataUri it returns the document to host first. No dev buy unless you ask for one. Jazz.Bot never signs or holds funds.',
   inputSchema: {type: 'object', properties: {
     creator: {type: 'string', description: 'your Solana wallet (base58): signs, pays and becomes the creator'},
     mint: {type: 'string', description: 'public key of a new keypair you generated for this coin'},

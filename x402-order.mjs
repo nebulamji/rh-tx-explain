@@ -20,12 +20,12 @@ export const LEGACY_V1_NETWORKS = new Set(['abstract', 'abstract-testnet', 'base
 // (and, where the read takes tokens, the X-PAY-TOKEN path). tokenPay: true only for paid() reads, which serve X-PAY-TOKEN.
 export const ROBINHOOD_USDG = 'USDG on Robinhood Chain is still accepted: sign an entry from acceptsRobinhood (x402 v1) or the eip155:4663 entry in the PAYMENT-REQUIRED header (x402 v2). accepts lists Base and Solana first because standard x402 clients reject network names they do not know.';
 export const ROBINHOOD_ANY_COIN = 'Or pay in a coin on Robinhood Chain or Base whose pool is deep enough: call this URL again with the header X-PAY-TOKEN: <chain>:<token address> for a pinned quote.';
-export function bodyAccepts(list, {tokenPay = false} = {}) {
+export function bodyAccepts(list, {tokenPay = false, baseTokens = true} = {}) {
   const all = (list || []).filter(Boolean);
   const std = all.filter(a => LEGACY_V1_NETWORKS.has(a.network)), rest = all.filter(a => !LEGACY_V1_NETWORKS.has(a.network));
   if (!std.length || !rest.length) return {accepts: all};
   return {accepts: std.sort((a, b) => rank(a.network) - rank(b.network)), acceptsRobinhood: rest,
-    robinhoodChain: {usdg: ROBINHOOD_USDG, ...(tokenPay ? {anyCoin: ROBINHOOD_ANY_COIN} : {})}};
+    robinhoodChain: {usdg: ROBINHOOD_USDG, ...(tokenPay ? {anyCoin: baseTokens ? ROBINHOOD_ANY_COIN : ROBINHOOD_ANY_COIN.replace(' or Base', '')} : {})}};
 }
 
 const RANK = {'eip155:8453': 0, base: 0, 'eip155:4663': 1, robinhood: 1};

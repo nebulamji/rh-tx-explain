@@ -205,7 +205,7 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
     async ask(system, user, maxTokens) {
       for (let tries = 0, room_ = maxTokens + REASONING_ROOM; tries < 2; tries++, room_ *= 2) {
         const r = await orbioAsk(cat, {model: input?.model || SET_MODEL, max_tokens: room_, max_cost: room(), ...auth,
-          messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime: as});
+          messages: [{role: 'system', content: system}, {role: 'user', content: user}]}, deps, {runtime: as, restore: false});
         note(r.spend);
         if (String(r.answer ?? '').trim()) return r.answer;
       }
