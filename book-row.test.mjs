@@ -65,16 +65,21 @@ test('a plain transfer into a City payee is not an x402 sale; into a Cat wallet 
   assert.deepEqual(paymentsIn(ADDRESS_CHECK, {receivers: CITY_PAYEES, token: JAZZ}), []);
 });
 
-test('an escrow release is anchored without a payer; the old row naming the escrow (V2 seq 141) reads as a release', () => {
+test('an escrow release is booked with the escrow as the transfer\'s from and reads as a release, naming no outside payer (as V2 seq 141)', () => {
   const release = swap(swap({...ADDRESS_CHECK, logs: ADDRESS_CHECK.logs.slice(1)}, OUTSIDE, BULL_ESCROW), CITY, CAT2);
-  const [p] = paymentsIn(release, {receivers: [CAT2]});
-  assert.equal(p.book, undefined); assert.ok(p.anchor);
-  assert.deepEqual(p.anchor.slice(0, 5), [ZERO, 0n, USDG, 4663n, release.transactionHash]);
-  assert.equal(readRow(asRow(p.anchor)).kind, 'anchor');
-  assert.throws(() => settlementRecord({payer: BULL_ESCROW, payee: CAT2, token: USDG, amount: 1n, chainId: 4663, payTx: release.transactionHash}), /escrow or desk/);
+  const [p] = paymentsIn(release, {receivers: [CAT2], label: () => 'Cat #2 · job release'});
+  assert.equal(p.release, true); assert.equal(p.x402, false); assert.equal(p.hold, undefined);
+  assert.deepEqual(p.book.slice(0, 5), [BULL_ESCROW, 900000n, USDG, 4663n, release.transactionHash]);
+  assert.equal(p.book[6], `Cat #2 · job release · from ${BULL_ESCROW} to ${CAT2}`);
+  const k = readRow(asRow(p.book));
+  assert.equal(k.kind, 'release'); assert.equal(k.payer, null); assert.equal(k.outside, null); assert.equal(k.payee, CAT2);
+  assert.equal(outsidePay(asRow(p.book)), true, 'still a Cat being paid: the release stays paid work, as the old rows do');
+  // an authorized-only receiver (a City payee) never books a release as a sale
+  const [held] = paymentsIn(swap(release, CAT2, CITY), {receivers: CITY_PAYEES, x402Only: true});
+  assert.match(held.hold, /not an x402 settlement/);
+  // the old row naming the escrow reads the same way
   const seq141 = {buyer: BULL_ESCROW, amount: 1, token: USDG, chainId: 4663, payTx: '0x2aea7de3beb3e7289009ab89f6355808c66d74d74476498f3559d2cc5968f28d', label: `Cat #2 · payment (unlabeled ${BULL_ESCROW}) · job to label`};
-  const k = readRow(seq141);
-  assert.equal(k.kind, 'release'); assert.equal(k.payer, null); assert.equal(k.outside, null);
+  assert.deepEqual([readRow(seq141).kind, readRow(seq141).payer, readRow(seq141).outside], ['release', null, null]);
   for (const e of Object.keys(ESCROWS)) assert.ok(PASS_THROUGH.has(e));
 });
 

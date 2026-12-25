@@ -10,12 +10,13 @@
 //               sender (a facilitator or the City settler relays it). token = the asset moved, amount = its raw units,
 //               payTx = that transfer's transaction on chainId, and the label ends " · from 0x<payer> to 0x<payee>" (the
 //               receiver: the contract has no field for it).
-//   anchor      amount = 0 and buyer = 0x0: a published root, sweep, grade, escrow release or system row. Nothing settled in
-//               it. token, when set, is its subject (the graded coin, the released asset), never a payment.
+//   anchor      amount = 0 and buyer = 0x0: a published root, sweep, grade, City Job record or system row. Nothing settled
+//               in it. token, when set, is its subject (the graded coin, the job's asset), never a payment.
 //
 // Reading judges the fields a row carries. A row that fits neither shape was written before this rule (a City Job row naming
 // its taker or poster, an amount with token 0x0): legacy, never a settlement. A settlement whose buyer is an escrow or desk
-// contract is a release: the funder is not on the row, so it names no payer. Our own wallets are never an outside payer.
+// contract (the transfer's from, as the rule says) is a release: its funder is not on the row, so it names no outside payer.
+// Our own wallets are never an outside payer.
 import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
 import {CITY_RELATED} from './relay-check.mjs';
 import {CITY_PAYEES} from './settle-queue.mjs';
@@ -48,7 +49,6 @@ const hash32 = (v, what) => { const h = low(v); if (!HASH.test(h)) throw Error(`
 export function settlementRecord({payer, payee, token, amount, chainId, payTx, workHash = ZERO32, what = 'payment'}) {
   const p = low(payer), to = low(payee), t = low(token);
   if (!ADDR.test(p) || p === ZERO) throw Error('settlement: payer must be the wallet whose funds moved');
-  if (PASS_THROUGH.has(p)) throw Error('settlement: an escrow or desk contract is not a payer (write its release as an anchor)');
   if (!ADDR.test(to) || to === ZERO) throw Error('settlement: payee must be the receiver');
   if (!ADDR.test(t) || t === ZERO) throw Error('settlement: token must be the asset moved');
   const raw = BigInt(amount);
@@ -74,9 +74,10 @@ export function anchorRecord({chainId, id, workHash = ZERO32, label, subject = Z
 
 /** The payments one transaction made to our receivers, as its receipt shows them: each Transfer of `token` to a receiver,
  *  with its payer (the Transfer's from, never the transaction's sender) and whether an EIP-3009 authorization by that payer
- *  in the same transaction settled it (x402). Each comes back with one of: book (settlement args), anchor (an escrow or desk
- *  release, recorded without a payer) or hold (why it is not booked). x402Only: only authorized transfers are payments (a
- *  City payee such as 2906 also takes fees, sweeps and refunds). label(p) gives the row's text before the parties tag. */
+ *  in the same transaction settled it (x402). Each comes back with book (settlement args; release: true when an escrow or desk
+ *  contract paid it out, which a reader takes as naming no outside payer) or hold (why it is not booked). x402Only: only
+ *  authorized transfers are payments (a City payee such as 2906 also takes fees, sweeps and refunds). label(p) gives the
+ *  row's text before the parties tag. */
 export function paymentsIn(receipt, {receivers, token = USDG, chainId = 4663, x402Only = false, label = () => 'payment'} = {}) {
   if (receipt?.status !== '0x1' || !HASH.test(low(receipt.transactionHash))) return [];
   const to = new Set([...(receivers || [])].map(low)), tok = low(token), logs = receipt.logs || [], tx = low(receipt.transactionHash);
@@ -89,9 +90,8 @@ export function paymentsIn(receipt, {receivers, token = USDG, chainId = 4663, x4
     if (!to.has(payee) || value <= 0n) continue;
     const x402 = (auth.get(payer) || 0) > 0;
     if (x402) auth.set(payer, auth.get(payer) - 1);
-    const p = {payer, payee, value, token: tok, chainId, payTx: tx, logIndex: Number(BigInt(l.logIndex ?? '0x0')), x402};
+    const p = {payer, payee, value, token: tok, chainId, payTx: tx, logIndex: Number(BigInt(l.logIndex ?? '0x0')), x402, release: PASS_THROUGH.has(payer)};
     if (isOurs(payer)) out.push({...p, hold: 'our own wallet'});
-    else if (PASS_THROUGH.has(payer)) out.push({...p, anchor: anchorRecord({chainId, id: tx, subject: tok, label: `escrow release: ${value} raw units of ${tok} from ${payer} to ${payee} (the funder is not on this row)`})});
     else if (x402Only && !x402) out.push({...p, hold: 'not an x402 settlement: no authorization by the payer in this transaction'});
     else out.push({...p, book: settlementRecord({payer, payee, token: tok, amount: value, chainId, payTx: tx, what: label(p)})});
   }
