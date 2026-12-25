@@ -159,6 +159,7 @@ import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile,
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
 import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
+import {bookSummary, readRow} from './book-row.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
 import {getAddressEncoder, getProgramDerivedAddress} from '@solana/addresses';
 import {EVM,solRpc} from './chains.mjs';
@@ -1506,12 +1507,18 @@ async function cityLedger() {
 async function bookPage(url) {
   const rows = await bookRows();
   if (rows.partial) return json({error: `The receipt book did not come back whole (${rows.partial.join(', ')}); no head is published from part of it. Try again in a moment.`}, 503);
-  const total = rows.reduce((a, r) => a + r.amount, 0), buyers = new Set(rows.map(r => r.buyer)).size, head = await chained(rows);
+  // rb-outside-payer 12-25 (book-row.mjs, the row rule): payers are settlement payers only, never an anchor's 0x0 or a legacy
+  // row's payee, and the total is USDG settled (a legacy City Job row carried 180,200 $JAZZ as if it were USDG). The head is
+  // over the rows as written, unchanged.
+  const sum = bookSummary(rows), total = sum.usdgSettled, buyers = sum.payers, head = await chained(rows);
   const chains = Object.fromEntries([...new Set(rows.map(r => r.chainId))].map(c => [c, rows.filter(r => r.chainId === c).length]));
   if (url.pathname.endsWith('.json')) return json({name: 'Jazz receipt chain', contract: BOOK, book: BOOK, chainId: CHAIN_ID, receipts: rows.length, head, chains, total, buyers,
     books: [{version: 1, address: BOOK_V1, rows: `1-${BOOK_V1_LAST}`, status: `closed at row ${BOOK_V1_LAST} (11-24: its fixed writer key was retired); later rows there are not ours`, ignoredRows: rows.ignoredV1Rows},
       {version: 2, address: BOOK, rows: `${BOOK_V1_LAST + 1}-`, status: 'open; ReceiptBookV2, writer rotatable by the City wallet 0x0c0b48beba6c89ce591b0092b1f5ea83481d2906'}],
-    hashing: 'hash_n = sha256(hash_{n-1}|n|chainId|payTx|workHash|amount|label), hash_0 = 0x00…00; n = row number across both books; head = the last hash', rows});
+    hashing: 'hash_n = sha256(hash_{n-1}|n|chainId|payTx|workHash|amount|label), hash_0 = 0x00…00; n = row number across both books; head = the last hash',
+    payers: buyers, outsidePayers: sum.outsidePayers, kinds: sum.kinds,
+    rowRule: 'settlement: amount > 0, buyer = the payer (the from of the transfer in payTx), the label ends "· from <payer> to <payee>"; anchor: amount 0 and buyer 0x0, nothing settled; release: paid out by an escrow or desk contract, its funder not on the row; legacy: written before the rule, never a settlement. Jazz.Bot\'s own wallets are never outside payers.',
+    rows: rows.map(r => ({...r, ...readRow(r)}))});
   const tr = rows.map(r => `<tr><td>${r.seq}</td><td>${esc(r.label)}</td><td>${esc(r.amount)} USDG</td><td><a href="${EXPLORER}/address/${r.buyer}">${short(r.buyer)}</a></td><td><a href="${EXPLORER}/tx/${r.payTx}">payment</a></td><td><a href="${EXPLORER}/tx/${r.recordTx}">receipt</a></td></tr>`).join('');
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Book · Jazz.Bot</title>
 <style>:root{--bg:#0b0b10;--fg:#e9e6ff;--mute:#9a95b8;--line:#2a2840;--acc:#6ee7ff}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,system-ui,sans-serif}main{max-width:900px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}p{color:var(--mute);margin:4px 0 16px}table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--mute);font-weight:500}a{color:var(--acc)}.wrap{overflow-x:auto}</style></head>

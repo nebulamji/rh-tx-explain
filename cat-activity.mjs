@@ -13,6 +13,7 @@
 //       Cat's wallet paid (burned). This is what the Enter-your-Cat pilot ceiling (25 USDG a day) governs.
 //     spentByHolder: Orbio compute and Texel works, paid on the holder's balance, never from the Cat's wallet.
 import {MAP_PLACES, PLACES} from './places.mjs';
+import {outsidePay} from './book-row.mjs';
 const DESK_MAP = {'city-jobs': 'gig-board', 'sale-desk': 'sale-desk'};
 export const placeInfo = id => id && PLACES.has(id) ? {id, name: PLACES.get(id), map: MAP_PLACES.find(p => p.id === id)?.map ?? DESK_MAP[id] ?? null} : null;
 const iso = t => { if (t == null || t === '') return null; const ms = typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.parse(t); return Number.isFinite(ms) ? new Date(ms).toISOString() : null; };
@@ -50,7 +51,7 @@ export function dailyOf({rows = [], walletActions = [], compute = null, works = 
   const book = new Map(), w = String(wallet || '').toLowerCase();
   const day = t => { const s = iso(t); if (!s || Date.parse(s) < start || Date.parse(s) > now) return null; return s.slice(0, 10); };
   const of = d => { if (!book.has(d)) book.set(d, {dayUtc: d, earned: {usdg: 0, jazz: 0, from: {book: 0, cityJobs: 0}}, spentFromCatWallet: {usdg: 0, jazz: 0, other: []}, spentByHolder: {computeUsd: 0, worksUsdg: 0}}); return book.get(d); };
-  for (const r of rows || []) { const d = day(r.at); if (!d || !(Number(r.amount) > 0) || /^City Job |^burn: /.test(String(r.label || ''))) continue;
+  for (const r of rows || []) { const d = day(r.at); if (!d || !outsidePay(r)) continue;   // outside pay only (book-row.mjs): never our own wallets, a job or a burn
     const e = of(d).earned; e.usdg += Number(r.amount); e.from.book++; }
   for (const j of cityJobs || []) { if (!j || j.customerZero === true) continue; const d = day(j.at); if (!d) continue;
     const e = of(d).earned, pay = Number(j.pay || 0); if ((j.asset || 'USDG') === 'JAZZ') e.jazz += pay; else e.usdg += pay; e.from.cityJobs++; }
