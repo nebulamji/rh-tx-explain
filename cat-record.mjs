@@ -20,6 +20,7 @@
 import {rheilonSection} from './rheilon.mjs';
 import {lastPlaceOf, dailyOf, dailyGaps} from './cat-activity.mjs';
 import {SPEND_RULE} from './orbio-budget.mjs';
+import {readRow, outsidePay} from './book-row.mjs';
 export const RCPT = '0x7cd41944327692a5e3f96f70e4f0066b7d018cf2';
 const CITY = '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906';
 export const IN_KIND = {
@@ -88,10 +89,15 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
   // row named Bucks as the 'buyer' of 180,200 $JAZZ paid TO Bucks, and the record booked it as 180,200 USDG to Cat #1. Jobs are
   // read from the City Jobs receipts (cityJobs below), with the right asset and direction; here they are only counted.
   const jobRow = r => /^City Job /.test(String(r.label || '')), burnRow = r => /^burn: /.test(String(r.label || ''));
-  const paid = rows.filter(r => Number(r.amount) > 0 && !jobRow(r) && !burnRow(r)), jobRows = rows.filter(jobRow).length, burnRows = rows.filter(burnRow).length;
-  const anchors = rows.length - paid.length - jobRows - burnRows;
+  // rb-outside-payer 12-25 (book-row.mjs, the Book's row rule): paid work is outside pay only. A row one of our own wallets paid
+  // is the City paying itself, and a row with an amount but no payer or asset was written before the rule; both are counted
+  // apart. An escrow or desk release stays paid work, marked: its funder is not on the row.
+  const paid = rows.filter(outsidePay), jobRows = rows.filter(jobRow).length, burnRows = rows.filter(burnRow).length;
+  const unpaid = rows.filter(r => !jobRow(r) && !burnRow(r) && Number(r.amount) > 0 && !outsidePay(r));
+  const ownRows = unpaid.filter(r => readRow(r).kind === 'settlement').length, legacyRows = unpaid.length - ownRows;
+  const anchors = rows.length - paid.length - jobRows - burnRows - unpaid.length;
   const byBuyer = new Map();
-  for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
+  for (const r of paid) { const k = String(r.buyer).toLowerCase(), b = byBuyer.get(k) || {payer: k, usdg: 0, rows: 0, ...(readRow(r).kind === 'release' ? {via: 'escrow or desk release: the funder is not on the row'} : {})}; b.usdg += Number(r.amount); b.rows++; byBuyer.set(k, b); }
   const chainPayers = income?.error ? null : (income?.payers || []).filter(p => p.kind === 'outside');
   // where the Book and the chain disagree, list it rather than pick one: a Book row can repeat a payment, and the chain
   // only sees what reached the Cat's own wallet (not sales settled to the City wallet or a holder's bound account)
@@ -120,7 +126,7 @@ export function catRecord({cat, wallet, rows, income, title, tokenPaid = [], inK
     paidWork: {source: 'the Book (ReceiptBook v1 rows 1-242, v2 after), rows for this Cat with an amount', rows: paid.length, usdgReported: sum(paid),
       byPayer: [...byBuyer.values()].map(b => ({...b, usdg: Math.round(b.usdg * 1e6) / 1e6})).sort((a, b) => b.usdg - a.usdg),
       note: 'House-recorded rows: each names its payment transaction; a row is not by itself proof the payment was outside income.',
-      leftOut: {jobRows, burnRows, why: 'City Job release rows and $JAZZ burn rows in the Book are not this Cat being paid: jobs are in cityJobs, from the receipts, with their own asset and payee.'}},
+      leftOut: {jobRows, burnRows, ownRows, legacyRows, why: 'City Job release rows and $JAZZ burn rows in the Book are not this Cat being paid: jobs are in cityJobs, from the receipts, with their own asset and payee. Rows paid by Jazz.Bot\'s own wallets are the City paying itself, and rows with an amount but no payer or asset predate the Book\'s row rule; neither is outside pay.'}},
     anchors: {rows: anchors, note: 'Zero-amount Book rows: hourly verdict roots and checkup anchors. Work the Cat published, not paid jobs.'},
     chain: chainPayers ? {source: 'USDG into this Cat\'s own Robinhood Chain wallet, 30 days, outside payers only', usdg: Math.round(chainPayers.reduce((t, p) => t + p.usdg, 0) * 1e6) / 1e6, payers: chainPayers.length,
       differsFromBook: differ, ...(income?.customerZeroChecked === false ? {customerZeroChecked: false, note: CZ_UNREAD} : {})} : {error: income?.error || 'not read'},
