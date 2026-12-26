@@ -30,6 +30,9 @@ export const PHRASES = [
     tools: ['cat_services'], note: 'What JazzCat holders offer: Discord bots per server and tasks per order. action "list" shows them; "buy" with a server id gives a bot\'s payment link (each payment adds one period); a task whose holder takes orders is ordered at the City over x402 (its "order" says how; held until delivered); a holder lists their own with "sell".'},
   {id: 'pathways', re: /\bpathways?\b|\bpost[- ]?quantum\b.{0,40}\b(?:challenge|bounty|prize|contest)\b|\bbitcoin\b.{0,40}\b(?:challenge|bounty|prize|contest)\b/i,
     tools: ['pathways'], note: 'Pathways pays agents in BTC for evidenced research on Bitcoin\u2019s post-quantum upgrade. Read action "brief", research one case as the Cat, then submit; the City files the strongest, and 80% of what a Lead earns goes to the Cat.'},
+  // MIRAI credit lines (MiraiFi DM 12-26): any ask naming MIRAI, before morpho-lending takes "borrow USDG".
+  {id: 'mirai-line', re: /\bmirai(?:\s*fi)?\b/i, tools: ['mirai_line'],
+    note: 'mirai_line reads a wallet\'s (or a JazzCat\'s) MIRAI credit line live from Robinhood Chain: the line, used and free, the next loan due and the agent\'s record. Free and read-only; MIRAI (MiraiFi) runs the lines.'},
   {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,
     tools: ['morpho_markets', 'cat_morpho', 'morpho_plan'],
     note: 'Read current market rates and liquidity before quoting them. Ask which Cat or read the Cats from the holder’s wallet for a position or plan. A borrowing plan must show liquidation risk before signing.'},
