@@ -201,7 +201,8 @@ async function read(row, rpc, now) {
   return {schema: 'jazzbot-stonk-route/v1', source: 'StonkBrokers\' StonkBroker AI Lens, read live from Robinhood Chain',
     token: {symbol, name: row.name, address: token}, block: Number(block), readAt: new Date(now).toISOString(), readAtEt: et(now),
     tradableNow: !isPaused && open.length > 0, paused: isPaused, pausedQuotes: pausedQuotes.map(q => ({symbol: q.symbol, address: q.address})),
-    routes: open.map(strip), noLiquidityAtPrice: idle.map(strip),
+    // thin is a route's mark only: a pool with no liquidity at the current price is never called thin or not thin.
+    routes: open.map(strip), noLiquidityAtPrice: idle.map(x => { const {thin: _t, ...y} = strip(x); return y; }),
     limits: {protocolFeeBps: Number(feeBps), protocolFee: `${feePct} of the amount in, added on top by their Router`,
       thin: `A USDG route is marked thin when its pool holds under ${exact(THIN_UNDER.USDG, QUOTES[1].decimals)} USDG. WETH routes are not marked: that would need a WETH price, and none is read.`},
     contracts: {lens: STONK.lens, router: STONK.router, venues: [{id: 0, name: VENUES[0].name, factory: factory0}, {id: 1, name: VENUES[1].name, factory: factory1}]},

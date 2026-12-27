@@ -239,6 +239,10 @@ test('stonk_route: routes are listed by what the pool holds of the quote token, 
   assert.match(r.answer, /AAPL\/USDG 0\.05% on canonical Uniswap v3, pool 0xaae0d815ee56e4092a5e5c2911e676fea50b2d6d \(it holds 94\.3372 AAPL and 0\.17 USDG: thin, under 10 USDG\)\./);
   assert.match(r.answer, /AAPL\/USDG 1% on canonical Uniswap v3, pool 0x3714aa8105de1f384481b425788af413748c1837 \(it holds 0\.5398 AAPL and 10 USDG\);/);
   assert.equal((r.answer.match(/thin/g) || []).length, 1, 'only the pool under the floor is called thin');
+  // a pool with no liquidity at the current price is not a route, so it carries no thin mark either way (AAPL/USDG 0.01% holds
+  // 10 USDG or more but no liquidity at the current price)
+  assert.ok(r.noLiquidityAtPrice.some(x => x.quoteToken.symbol === 'USDG'));
+  for (const x of [...r.noLiquidityAtPrice, ...(await run('RDDT')[0]).noLiquidityAtPrice]) assert.equal('thin' in x, false, `${x.pair} ${x.feeTier}`);
   // one unit under the floor is thin
   const t = await run('AAPL', {tamper: editSub(r => { setQuoteHeld(r, AAPL, 'USDG', poolIndex(1, 'USDG', 10000), 9_999_999); })})[0];
   assert.equal(t.routes.find(x => x.fee === 10000 && x.quoteToken.symbol === 'USDG').thin, true);
