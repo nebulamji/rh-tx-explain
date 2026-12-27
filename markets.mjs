@@ -141,7 +141,10 @@ const APPROVED_PAIR='0x9831705e';   // approvedPairTokens(address) -> bool
 const BOND_MAX=2_000_000;           // /api/tokens was 108,244 bytes for 81 launches on 12-26: room to grow before the read refuses
 const et=ms=>new Date(ms).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' ET';
 const usd=n=>'$'+Math.round(n).toLocaleString('en-US');
-const plain=(s,max)=>s.replace(/[<>]/g,'').slice(0,max);   // creator-written text: no markup, capped, then scrubbed by marked()
+// Creator-written text: no markup, and no address-like run, so a name can't plant an address (or a piece of one) in the
+// answer beside the real mint or token; capped, then scrubbed by marked(). Addresses in an answer come only from checked fields.
+const ADDRESSISH=/0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{32,44}/g;
+const plain=(s,max)=>s.replace(/[<>]/g,'').replace(ADDRESSISH,'[address removed]').slice(0,max);
 const bool=h=>h==='0x'+'0'.repeat(64)?false:h==='0x'+'0'.repeat(63)+'1'?true:null;   // exactly one ABI word, 0 or 1
 const check=(ok,why)=>{if(!ok)throw sourceFailure('invalid-data',{why});};
 const failed=(message,e)=>Object.assign(Error(message),{status:503,sourceFailure:e?.sourceFailure??{kind:'invalid-data'}});
