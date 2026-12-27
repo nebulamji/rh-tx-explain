@@ -20,7 +20,9 @@ test('each plain ask picks its phrase', () => {
     'how does my cat get paid': 'get-paid', 'get paid': 'get-paid',
     'settle a deal': 'settle-deal', 'sign in with my cat': 'sign-in', 'buy JAZZ': 'get-jazz', 'how do I get JAZZ': 'get-jazz', 'buy a JazzCat': 'buy-cat',
     'what is my MIRAI credit line': 'mirai-line', 'borrow USDG on MiraiFi': 'mirai-line',
-    'new launches on bond.rip': 'bond-rip', 'what launched on bond rip today': 'bond-rip', 'which coins does Pons accept as a pair': 'pons-pairs', 'pons pair tokens': 'pons-pairs'};
+    'new launches on bond.rip': 'bond-rip', 'what launched on bond rip today': 'bond-rip', 'which coins does Pons accept as a pair': 'pons-pairs', 'pons pair tokens': 'pons-pairs',
+    'can I trade AAPL on StonkBrokers': 'stonk-route', 'stonkbroker route for TSLA': 'stonk-route', 'Clutch Markets routes for NVDA': 'stonk-route',
+    'buy AAPL from my Cat': 'cat-stock-trade', 'sell TSLA shares': 'cat-stock-trade'};
   for (const [q, id] of Object.entries(cases)) assert.equal(phraseFor(q)?.id, id, q);
   // StakeKit keeps its own asks, and unrelated asks get no phrase.
   for (const q of ['staking status for a coin', 'stake kit setup', 'harvest staking fees', 'trade from my Cat', 'read a JazzCat'])
