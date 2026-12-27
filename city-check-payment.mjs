@@ -40,10 +40,12 @@ export function cityCheck(route, terms) {
     lower(terms.asset) === lower(USDG_DOMAIN.verifyingContract);
 }
 
-export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date.now() / 1000)) {
-  const {authorization: a, signature} = payload.payload;
-  const accepted = payload.accepted;
-  const matches = payload.x402Version === 2
+// The checks verifyCityCheck makes without the chain: the offer, the authorization's fields, its window and its signature.
+// null when they all pass. The worker uses it to start a signed check's read before the chain half of verify (MiraiFi 12-27).
+export function localCityCheck(payload, terms, now = Math.floor(Date.now() / 1000)) {
+  const {authorization: a, signature} = payload?.payload || {};
+  const accepted = payload?.accepted;
+  const matches = payload?.x402Version === 2
     ? accepted?.scheme === 'exact' && accepted.network === 'eip155:4663' &&
       lower(accepted.payTo) === lower(terms.payTo) && lower(accepted.asset) === lower(terms.asset) &&
       accepted.amount === terms.maxAmountRequired
@@ -58,6 +60,13 @@ export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date
     return {isValid: false, invalidReason: 'authorization_outside_valid_window'};
   if (authorizationSigner(a, signature) !== lower(a.from))
     return {isValid: false, invalidReason: 'invalid_signature'};
+  return null;
+}
+
+export async function verifyCityCheck(payload, terms, rpc, now = Math.floor(Date.now() / 1000)) {
+  const refused = localCityCheck(payload, terms, now);
+  if (refused) return refused;
+  const a = payload.payload.authorization;
   const payer = lower(a.from).slice(2).padStart(64, '0');
   const read = data => ['eth_call', [{to: terms.asset, data}, 'latest']];
   try {

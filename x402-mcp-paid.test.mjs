@@ -14,6 +14,9 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith('/verify')) return Response.json({isValid: verify, invalidReason: 'synthetic denial'});
   if (url.endsWith('/settle')) { settled++; return Response.json({success: true, transaction: TX, payer: A}); }
   assert(Array.isArray(body));
+  // changeDuringWork: the holder changes while the read is out, 200 ms into its log search. The read starts beside paid()'s terms
+  // (MiraiFi 12-27), so a flip at the search's start would land before paid() reads its terms.
+  if (changeDuringWork && body.some(x => x.method === 'eth_getLogs')) { await new Promise(r => setTimeout(r, 200)); ownerChanged = true; }
   // The holder flips after the first chain read when a test asks for it: the MCP lookup sees house v2, paid() sees an outside holder.
   const owner = ownerChanged ? '3'.repeat(40) : 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
   if (body.some(x => x.method === 'eth_call' && x.params[0].data.startsWith('0x6352211e')) && flipAfterCalls && ++ethCalls >= flipAfterCalls) ownerChanged = true;
@@ -23,7 +26,7 @@ globalThis.fetch = async (input, init) => {
     x.method === 'eth_getBlockByNumber' ? {number: '0x100', hash: '0x' + 'a'.repeat(64), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16)} :
     x.method === 'eth_call' && x.params[0].data.startsWith('0xe94a0102') ? '0x'+'0'.repeat(64) :
     x.method === 'eth_call' ? '0x' + '0'.repeat(24) + owner : x.method === 'eth_getCode' ? '0x' :
-    x.method === 'eth_blockNumber' ? '0x10' : x.method === 'eth_getLogs' ? (changeDuringWork && (ownerChanged = true), []) : null})));
+    x.method === 'eth_blockNumber' ? '0x10' : x.method === 'eth_getLogs' ? [] : null})));
 };
 const sqlite = new DatabaseSync(':memory:');
 sqlite.function('count_settle', () => ++settled);

@@ -247,10 +247,37 @@ export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null
   let mine = null;   // no owner: nothing to join, a read of its own
   if (owner) { mine = sendInflight.get(owner); if (!mine) sendInflight.set(owner, mine = new Map()); }
   let p = mine?.get(k);
-  if (!p) { p = check(from, to).then(v => keep(k, v, cache)).finally(() => mine?.delete(k)); mine?.set(k, p); }
+  if (!p) { const id = {}; sendStarted.set(k, {at: now, id});
+    p = check(from, to).then(v => keep(k, v, cache)).finally(() => { mine?.delete(k); if (sendStarted.get(k)?.id === id) sendStarted.delete(k); }); mine?.set(k, p); }
   waitUntil?.(p.catch(() => {}));
-  const v = await Promise.race([p, new Promise(r => setTimeout(() => r(null), budgetMs))]);
+  // Another request's read of this pair (the unpaid 402's prewarm, say) can land in sendMemo first: it can't be awaited from
+  // here (see above), so this request looks at sendMemo every MEMO_POLL_MS and answers with it as soon as it lands.
+  // The budget timer runs out on its own, as before (some suites' hung-read fakes rely on it to keep node's loop alive).
+  let poll;
+  const landed = new Promise(r => { poll = setInterval(() => { const m = fresh(k); if (m) r({...m.value, cached: true}); }, MEMO_POLL_MS); });
+  const v = await Promise.race([p, landed, new Promise(r => setTimeout(() => r(null), budgetMs))]).finally(() => clearInterval(poll));
   if (v) return v;
   const late = fresh(k); if (late) return {...late.value, cached: true};   // another request's read landed meanwhile (Codex P2 on 7eaad50)
   throw Object.assign(new Error('PENDING: still reading this wallet\'s payment history (a first read takes longer). Do not send yet; ask again in about 30 seconds. Nothing was charged.'), {status: 503, retryAfter: 30});
+}
+
+// Prewarm (MiraiFi 12-27: two signed send checks answered 503 "Read timed out"; a cold read of their pair takes 3.7-5.3 s and the
+// paid read gets about 5 s). The unpaid 402 for a send check starts the same read in the background (waitUntil), so the signed
+// retry a few seconds later finds it in sendMemo (this isolate) or the Cache API (this colo). Anyone can ask for a 402, so this
+// is capped: full 0x addresses only, not a blocklisted payee (answered without a read), nothing already kept, one read per pair
+// and at most PREWARM_CAP reads in flight in this isolate (every send-check read counts, paid ones too). A read older than
+// STARTED_STALE_MS no longer counts (a read cut off with its request never runs its finally).
+const sendStarted = new Map();   // from-to -> {at, id} for every send-check read in flight in this isolate
+export const PREWARM_CAP = 4, PREWARM_BUDGET_MS = 25000, MEMO_POLL_MS = 200, STARTED_STALE_MS = 60e3;
+function startedNow(k) {
+  for (const [key, s] of sendStarted) if (Date.now() - s.at > STARTED_STALE_MS) sendStarted.delete(key);
+  return k ? sendStarted.has(k) : sendStarted.size;
+}
+/** Start a background send-check read for this pair, if the cap allows. True when a read (or a cache lookup) was started. */
+export function prewarmSendCheck(from, to, {waitUntil = null, owner = null, cache = globalThis.caches?.default, check = sendCheck} = {}) {
+  if (typeof waitUntil !== 'function' || !isAddr(from) || !isAddr(to) || blockedSendVerdict(from, to)) return false;
+  const k = from.toLowerCase() + '-' + to.toLowerCase();
+  if (fresh(k) || startedNow(k) || startedNow() >= PREWARM_CAP) return false;
+  waitUntil(sendCheckFast(from, to, {budgetMs: PREWARM_BUDGET_MS, waitUntil, owner, cache, check}).catch(() => {}));
+  return true;
 }
