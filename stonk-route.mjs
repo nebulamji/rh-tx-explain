@@ -7,8 +7,11 @@
 // up in Zolva's partial list), so a token is matched against Robinhood's own stock token list (api.robinhood.com/rhj/assets).
 // The list is a lookup, never the proof: on chain the token must use Robinhood's token beacon and answer the same symbol.
 // What the Lens reports, per venue, quote token and fee tier: poolDepth (reason, pool, in-range liquidity, what the pool
-// holds) and isPaused (the issuer's pause). A route is open when the Lens says OK, which its source defines as "action can
-// run now". A read that fails, or does not check out, answers with no route and no numbers, never a guess. Reads, not advice.
+// holds) and isPaused (the issuer's pause) for the stock token and for both quote tokens, as the Lens's own _checkPools
+// checks every token on a route. A route is a pool poolDepth reads OK (liquidity at the current price) whose quote token is
+// not paused. Each quote token's routes are listed by what the pool holds of the quote token, largest first, and a USDG
+// route is marked thin under 10 USDG (the Lens's routeHealth test at that minimum; no price is read, so WETH routes are not
+// marked). A read that fails, or does not check out, answers with no route and no numbers, never a guess. Reads, not advice.
 import {encodeAggregate3, decodeAggregate3} from './title-refresh.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 import {ROBINHOOD_BEACON} from './stock-live/sources.mjs';
@@ -40,15 +43,23 @@ export const SEL = Object.freeze({isPaused: '5b14f183', poolDepth: '86e013ec', r
   uniswapV3Factory: 'f73e5aab', protocolFeeBps: 'be378228', bps: '249d39e9', symbol: '95d89b41', decimals: '313ce567', arbBlockNumber: 'a3b1b31d'});
 // Lens reason codes (src/agents/libs/ReasonCodes.sol): the ones poolDepth and isPaused can answer here.
 const OK = 0, NO_POOL = 1, THIN_POOL = 3, TOKEN_PAUSED = 8;
+// A USDG route is thin when its pool holds under this much USDG: the Lens's own routeHealth(..., minQuote) test (THIN_POOL when
+// the pool's quote-token balance is under minQuote), here at 10 USDG, from the same balance poolDepth reads. WETH routes get no
+// floor: setting one would need a WETH price, and this tool reads none.
+export const THIN_UNDER = Object.freeze({USDG: 10_000_000n});   // 10 USDG (6 decimals)
 
 export const STONK_ROUTE_TOOL = {name: 'stonk_route', title: 'Can a stock token trade through StonkBrokers right now, and on which routes',
-  description: 'Free, read-only. For a Robinhood stock token on Robinhood Chain (a symbol such as AAPL or TSLA, or its full address): whether it can be traded right now through StonkBrokers (stonkbrokers.io), read live from their StonkBroker AI Lens. It says whether the token is paused and lists each route the Lens reports open (venue, pair, fee tier and pool address in full, with what the pool holds), the pools that have no liquidity at the current price, and the protocol fee their Router adds. With the read time and block. Fails closed: a failed read, or a token that is not on Robinhood\'s list of stock tokens, shows no route. A read of their contracts, not advice; nothing moves.',
+  description: 'Free, read-only. For a Robinhood stock token on Robinhood Chain (a symbol such as AAPL or TSLA, or its full address): whether it can be traded right now through StonkBrokers (stonkbrokers.io), read live from their StonkBroker AI Lens. It says whether the token, WETH or USDG is paused and lists each route the Lens reads with liquidity at the current price (venue, pair, fee tier and pool address in full, with what the pool holds; deepest first for each quote token, and a USDG route holding under 10 USDG marked thin), the pools that have no liquidity at the current price, and the protocol fee their Router adds. With the read time and block. Fails closed: a failed read, or a token that is not on Robinhood\'s list of stock tokens, shows no route. A read of their contracts, not advice; nothing moves.',
   inputSchema: {type: 'object', additionalProperties: false, required: ['token'], properties: {
     token: {type: 'string', maxLength: 42, description: 'a Robinhood stock token: its symbol (AAPL) or its full 0x address on Robinhood Chain'}}}};
 
 export const READ_FAILED = 'Could not read StonkBrokers\' routes on Robinhood Chain right now, so no route is shown. Try again in a minute.';
+// A failed or malformed read of Robinhood's token list is Robinhood's list, not StonkBrokers: its own message, same fail-closed.
+export const LIST_FAILED = 'Could not read Robinhood\'s list of stock tokens right now, so no route is shown. Try again in a minute.';
 const fail = why => Object.assign(new Error(READ_FAILED), {code: 502, why});
+const listFail = why => Object.assign(new Error(LIST_FAILED), {code: 502, why});
 const need = (ok, why) => { if (!ok) throw fail(why); };
+const listNeed = (ok, why) => { if (!ok) throw listFail(why); };
 const bad = m => Object.assign(Error(m), {code: 400});
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/, SYM = /^[A-Za-z][A-Za-z0-9.]{0,9}$/;
@@ -68,7 +79,7 @@ const brief = (n, d) => { if (n === 0n) return '0'; const s = exact(n, d), [i, f
 // Robinhood's stock token list -> {bySymbol, byAddress}. Only active rows with one Robinhood Chain deployment and a plain
 // symbol count; a symbol or address named twice is ambiguous and never matched. Names are Robinhood's, but still scrubbed.
 export function parseList(body) {
-  need(body && typeof body === 'object' && Array.isArray(body.assets) && body.assets.length > 0, 'Robinhood\'s list did not read');
+  listNeed(body && typeof body === 'object' && Array.isArray(body.assets) && body.assets.length > 0, 'Robinhood\'s list did not read');
   const rows = [];
   for (const r of body.assets) {
     if (!r || typeof r !== 'object' || r.status !== 'ASSET_STATUS_ACTIVE' || typeof r.tokenSymbol !== 'string' || !SYM.test(r.tokenSymbol)) continue;
@@ -88,7 +99,7 @@ export function parseList(body) {
     if (n.get('s' + x.symbol) > 1 || n.get('a' + x.address) > 1) { ambiguous.add(x.symbol); ambiguous.add(x.address); continue; }
     bySymbol.set(x.symbol, x); byAddress.set(x.address, x);
   }
-  need(bySymbol.size > 0, 'Robinhood\'s list had no usable row');
+  listNeed(bySymbol.size > 0, 'Robinhood\'s list had no usable row');
   return {bySymbol, byAddress, ambiguous};
 }
 // A list reader that keeps the last good list for ttlMs (a bad read is never kept).
@@ -112,7 +123,8 @@ export async function stonkRoute(a = {}, {rpc, list, now = Date.now()} = {}) {
   const byAddress = ADDR.test(input);
   if (!byAddress && !SYM.test(input)) throw bad('token is a stock symbol (AAPL) or its full 0x address on Robinhood Chain');
   let known;
-  try { known = await list(); } catch (e) { throw e?.code === 502 ? e : fail('Robinhood\'s list did not read: ' + String(e?.message || e).slice(0, 80)); }
+  try { known = await list(); listNeed(known && known.bySymbol instanceof Map && known.byAddress instanceof Map, 'the list reader gave no list'); }
+  catch (e) { throw e?.message === LIST_FAILED ? e : listFail('Robinhood\'s list did not read: ' + String(e?.why || e?.message || e).slice(0, 80)); }
   const key = byAddress ? low(input) : input.toUpperCase();
   const row = (byAddress ? known.byAddress : known.bySymbol).get(key);
   if (!row) throw Object.assign(Error(known.ambiguous?.has(key) ? `${key} is ambiguous on Robinhood's list of stock tokens (its symbol or address is named more than once), so no route is shown.`
@@ -122,9 +134,12 @@ export async function stonkRoute(a = {}, {rpc, list, now = Date.now()} = {}) {
 
 async function read(row, rpc, now) {
   const token = row.address, P = pools(token);
+  // The Lens's _checkPools checks isPaused on every token of a route, so the quote tokens' pause is read too (head 10 = WETH,
+  // 11 = USDG, in QUOTES order).
   const head = [[STONK.arbSys, '0x' + SEL.arbBlockNumber], [STONK.lens, '0x' + SEL.router], [STONK.router, '0x' + SEL.weth],
     [STONK.router, '0x' + SEL.aiFactory], [STONK.router, '0x' + SEL.uniswapV3Factory], [STONK.router, '0x' + SEL.protocolFeeBps], [STONK.router, '0x' + SEL.bps],
-    [token, '0x' + SEL.symbol], [token, '0x' + SEL.decimals], [STONK.lens, '0x' + SEL.isPaused + aw(token)]];
+    [token, '0x' + SEL.symbol], [token, '0x' + SEL.decimals], [STONK.lens, '0x' + SEL.isPaused + aw(token)],
+    ...QUOTES.map(q => [STONK.lens, '0x' + SEL.isPaused + aw(q.address)])];
   const calls = [...head, ...P.map(p => [STONK.lens, p.data])];
   const [slot, agg] = await rpc([['eth_getStorageAt', [token, BEACON_SLOT, 'latest']], ['eth_call', [{to: STONK.multicall, data: encodeAggregate3(calls)}, 'latest']]]);
   need(typeof slot === 'string' && /^0x[0-9a-f]{64}$/i.test(slot), 'the token\'s beacon slot did not read');
@@ -136,13 +151,15 @@ async function read(row, rpc, now) {
   const one = k => { const w = words(r[k].data); need(w.length === 1, 'a Lens read did not decode'); return w[0]; };
   const block = one(0), lensRouter = asAddr(one(1)), weth = asAddr(one(2)), factory0 = asAddr(one(3)), factory1 = asAddr(one(4)), feeBps = one(5), bps = one(6);
   need(block > 0n && lensRouter === STONK.router && weth === QUOTES[0].address && factory0 !== ZERO && factory1 !== ZERO && bps > 0n && feeBps <= bps, 'the Router\'s settings did not check out');
-  const symbol = decodeString(r[7].data), decimals = one(8), paused = one(9);
+  const symbol = decodeString(r[7].data), decimals = one(8);
   need(symbol === row.symbol, 'the token\'s symbol on chain is not the one Robinhood lists');
   need(decimals > 0n && decimals <= 36n && (row.decimals == null || BigInt(row.decimals) === decimals), 'the token\'s decimals did not check out');
-  need(paused === BigInt(OK) || paused === BigInt(TOKEN_PAUSED), 'the pause check did not decode');
+  const pausedAt = k => { const v = one(k); need(v === BigInt(OK) || v === BigInt(TOKEN_PAUSED), 'the pause check did not decode'); return v === BigInt(TOKEN_PAUSED); };
+  const isPaused = pausedAt(9), pausedQuotes = QUOTES.filter((q, i) => pausedAt(10 + i));
   const d = Number(decimals);
 
-  // Each pool the Lens reads: its reason must agree with the pool it found (no pool -> zero address and nothing else).
+  // Each pool the Lens reads: its reason must agree with the pool it found (no pool -> zero address and nothing else). Every
+  // pool is checked, even one whose quote token is paused, so an odd answer anywhere still fails closed.
   const seen = P.map((p, k) => {
     const w = words(r[head.length + k].data); need(w.length === 7, 'a pool read did not decode');
     const [reason, poolW, liquidity, , , b0, b1] = w, pool = asAddr(poolW);
@@ -151,33 +168,43 @@ async function read(row, rpc, now) {
     need(pool !== ZERO && (reason === BigInt(OK)) === (liquidity > 0n), 'a pool read did not check out');
     // poolDepth gives balance0/balance1 in the pool's token order (the lower address is token0).
     const [held, quoteHeld] = token < p.quote.address ? [b0, b1] : [b1, b0];
-    return {open: reason === BigInt(OK), venue: p.venue.name, venueId: p.venue.id, pair: `${symbol}/${p.quote.symbol}`,
+    const floor = THIN_UNDER[p.quote.symbol], thin = floor == null ? undefined : quoteHeld < floor;
+    return {open: reason === BigInt(OK), q: p.quote, quoteHeld, venue: p.venue.name, venueId: p.venue.id, pair: `${symbol}/${p.quote.symbol}`,
       quoteToken: {symbol: p.quote.symbol, address: p.quote.address}, fee: p.fee, feeTier: pct(p.fee), pool,
-      poolHolds: {[symbol]: exact(held, d), [p.quote.symbol]: exact(quoteHeld, p.quote.decimals)},
+      poolHolds: {[symbol]: exact(held, d), [p.quote.symbol]: exact(quoteHeld, p.quote.decimals)}, ...(thin === undefined ? {} : {thin}),
       says: `${symbol}/${p.quote.symbol} ${pct(p.fee)} on ${p.venue.on}, pool ${pool}`,
-      holds: `it holds ${brief(held, d)} ${symbol} and ${brief(quoteHeld, p.quote.decimals)} ${p.quote.symbol}`};
+      holds: `it holds ${brief(held, d)} ${symbol} and ${brief(quoteHeld, p.quote.decimals)} ${p.quote.symbol}${thin ? `: thin, under ${exact(floor, p.quote.decimals)} ${p.quote.symbol}` : ''}`};
   }).filter(Boolean);
-  const isPaused = paused === BigInt(TOKEN_PAUSED);
-  const open = isPaused ? [] : seen.filter(x => x.open), idle = seen.filter(x => !x.open);
-  const strip = ({open: _o, says: _s, holds: _h, ...x}) => x;
-  const venuesWithout = VENUES.filter(v => !seen.some(x => x.venueId === v.id)).map(v => v.on);
+  // A paused quote token's pools are dropped: the Lens would refuse a route through it.
+  const inPlay = QUOTES.filter(q => !pausedQuotes.includes(q)), live = seen.filter(x => inPlay.includes(x.q));
+  // Each quote token's routes (WETH, then USDG), the pool holding the most of the quote token first; venue, then fee tier on a tie.
+  const qi = x => QUOTES.indexOf(x.q);
+  const open = isPaused ? [] : live.filter(x => x.open).sort((a, b) => qi(a) - qi(b) || (a.quoteHeld === b.quoteHeld ? 0 : a.quoteHeld > b.quoteHeld ? -1 : 1) || a.venueId - b.venueId || a.fee - b.fee);
+  const idle = isPaused ? [] : live.filter(x => !x.open);
+  const strip = ({open: _o, q: _q, quoteHeld: _h, says: _s, holds: _w, ...x}) => x;
+  const against = inPlay.map(q => q.symbol).join(' or ');
+  const venuesWithout = VENUES.filter(v => !live.some(x => x.venueId === v.id)).map(v => `${v.on} at the fee tiers read (${v.fees.map(pct).join(', ')})`);
   const feePct = `${Number(feeBps) * 100 / Number(bps)}%`;
+  const named = qs => qs.map(q => `${q.symbol} (${q.address})`).join(' and ');
 
   const who = `${symbol}${row.name ? ` (${row.name}, ${token})` : ` (${token})`}`;
   const lead = `Read at ${et(now)}, Robinhood Chain block ${block}. ${who}: `;
   const lensSays = `StonkBrokers' Lens ${STONK.lens}`;
-  const verdict = isPaused ? `${lensSays} reports the token is paused by its issuer, so it can't be traded through StonkBrokers right now and no route is shown.`
-    : open.length ? `${lensSays} reports it can be traded now through their Router ${STONK.router}: the token is not paused and ${open.length === 1 ? '1 route is' : `${open.length} routes are`} open. ${open.map(x => `${x.says} (${x.holds})`).join('; ')}.`
-    : `${lensSays} reports no open route right now: the token is not paused, but no pool against WETH or USDG has liquidity at the current price.`;
+  const verdict = isPaused ? `${lensSays} reads the token as paused by its issuer, so no route is shown.`
+    : !inPlay.length ? `${lensSays} reads the token as not paused, but reads both ${named(pausedQuotes)} as paused by their issuers, so no route is shown.`
+    : open.length ? `${lensSays} reads the token as not paused, with liquidity at the current price in ${open.length === 1 ? '1 direct pool' : `${open.length} direct pools`} against ${against} among the fee tiers read (each a one-hop route through their Router ${STONK.router}): ${open.map(x => `${x.says} (${x.holds})`).join('; ')}.`
+    : `${lensSays} reads the token as not paused, but no direct pool with it against ${against} has liquidity at the current price among the fee tiers read.`;
+  const pausedWords = !isPaused && inPlay.length && pausedQuotes.length ? ` The Lens reads ${named(pausedQuotes)} as paused by its issuer, so no route through ${pausedQuotes.map(q => q.symbol).join(' or ')} is shown.` : '';
   const idleWords = !isPaused && idle.length ? ` ${idle.length === 1 ? 'This pool exists' : 'These pools exist'} but ${idle.length === 1 ? 'has' : 'have'} no liquidity at the current price, so the Lens does not count ${idle.length === 1 ? 'it' : 'them'}: ${idle.map(x => x.says).join('; ')}.` : '';
-  const noneWords = !isPaused && venuesWithout.length ? ` No ${symbol} pool against WETH or USDG on ${venuesWithout.join(' or ')}.` : '';
+  const noneWords = !isPaused && inPlay.length && venuesWithout.length ? ` No direct ${symbol} pool against ${against} on ${venuesWithout.join(', or on ')}.` : '';
   const feeWords = !isPaused && open.length ? ` Their Router adds a ${feePct} protocol fee on top of the amount in.` : '';
   return {schema: 'jazzbot-stonk-route/v1', source: 'StonkBrokers\' StonkBroker AI Lens, read live from Robinhood Chain',
     token: {symbol, name: row.name, address: token}, block: Number(block), readAt: new Date(now).toISOString(), readAtEt: et(now),
-    tradableNow: !isPaused && open.length > 0, paused: isPaused,
-    routes: open.map(strip), noLiquidityAtPrice: isPaused ? [] : idle.map(strip),
-    limits: {protocolFeeBps: Number(feeBps), protocolFee: `${feePct} of the amount in, added on top by their Router`},
+    tradableNow: !isPaused && open.length > 0, paused: isPaused, pausedQuotes: pausedQuotes.map(q => ({symbol: q.symbol, address: q.address})),
+    routes: open.map(strip), noLiquidityAtPrice: idle.map(strip),
+    limits: {protocolFeeBps: Number(feeBps), protocolFee: `${feePct} of the amount in, added on top by their Router`,
+      thin: `A USDG route is marked thin when its pool holds under ${exact(THIN_UNDER.USDG, QUOTES[1].decimals)} USDG. WETH routes are not marked: that would need a WETH price, and none is read.`},
     contracts: {lens: STONK.lens, router: STONK.router, venues: [{id: 0, name: VENUES[0].name, factory: factory0}, {id: 1, name: VENUES[1].name, factory: factory1}]},
-    answer: lead + verdict + idleWords + noneWords + feeWords,
+    answer: lead + verdict + pausedWords + idleWords + noneWords + feeWords,
     note: `A read of StonkBrokers' contracts, not advice: Jazz.Bot moves nothing. Whether the stock's price is live right now is stock_live. StonkBrokers runs the routes (${STONK.site}).`};
 }
