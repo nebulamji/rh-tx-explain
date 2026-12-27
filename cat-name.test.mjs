@@ -116,7 +116,7 @@ test('the Cat card shows the name beside the number, escaped; anything else is i
   assert.match(plain, /<h1>JazzCat #7<\/h1>/);
   const n = renderPublicCat({...base, officialName: "Bird & Diz's"});
   assert.match(n, /<h1>Bird &amp; Diz's <small>JazzCat #7<\/small><\/h1>/);
-  assert.match(n, /<title>Bird &amp; Diz's \(JazzCat #7\) · New Jazz City<\/title>/);
+  assert.match(n, /<title>Bird &amp; Diz's \(JazzCat #7\) · Jazz\.Bot<\/title>/);
   for (const bad of ['<script>alert(1)</script>', '0xdeadbeef1', '@x', 'Blue‮Train', 42]) assert.match(renderPublicCat({...base, officialName: bad}), /<h1>JazzCat #7<\/h1>/, String(bad));
 });
 test('MCP: cat_name is found for the naming ask and runs as a plan', async t => {

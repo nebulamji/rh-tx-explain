@@ -180,7 +180,7 @@ export async function cityTermsFor(fetcher, {creator, recipients, shares}) {
 
 export async function checkFeeRecipients(fetcher, addrs) {
   const warnings = [];
-  for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on New Jazz City's poisoner blocklist (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
+  for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on Jazz.Bot's poisoner blocklist (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
   let ely = null; try { ely = (await rpc(fetcher, addrs.map(a => ['eth_getCode', [a, 'latest']]))).map(x => typeof x.result === 'string' ? x.result : null); } catch {}
   const rh = await rhCodes(fetcher, addrs);
   for (const [i, a] of addrs.entries()) {
@@ -232,12 +232,12 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
     if (!t.own) {
       feeRecipients = t.to; feeShares = t.bps; feeTo = 'split';
       terms = {city: CITY_ELYSIUM, cityPct: t.cityBps / 100, why: t.holder ? 'the creator or fee recipient holds a JazzCat: the City takes 20%' : 'no JazzCat with the creator or fee recipient: the City takes 50% (20% for JazzCat holders)',
-        how: 'Coins launched through New Jazz City send this share of the creator fee stream to the City; it funds the City\'s jobs, buyback and burn. The split is fixed for good.'};
+        how: 'Coins launched through Jazz.Bot send this share of the creator fee stream to the City; it funds the City\'s jobs, buyback and burn. The split is fixed for good.'};
     }
   }
   if (!metadataURI && !args.noImage) {
     return {schema: 'njc-montra-launch/v1', status: 'needs-metadata', chainId: ELYSIUM_CHAIN_ID, network: 'Elysium', venue: 'Montra',
-      why: 'A Montra coin\'s name, picture and links are fixed at launch. Store them first (from your own client; New Jazz City does not upload for you), then call again with metadataURI and logo. Or pass noImage: true to launch without a picture.',
+      why: 'A Montra coin\'s name, picture and links are fixed at launch. Store them first (from your own client; Jazz.Bot does not upload for you), then call again with metadataURI and logo. Or pass noImage: true to launch without a picture.',
       steps: [
         {step: 1, what: 'store the picture', request: `POST ${MONTRA_API}/api/metadata/image`, headers: {'content-type': 'image/png'}, body: 'the image bytes', returns: '{uri}: use it as logo'},
         {step: 2, what: 'store the document', request: `POST ${MONTRA_API}/api/metadata`, headers: {'content-type': 'application/json'},
@@ -272,10 +272,10 @@ export async function montraLaunch(args = {}, {fetcher = fetch, kv = null, build
       : feeTo === 'address' ? {to: feeRecipients[0], how: 'this address, not the signer; it can lower the fee or hand the stream on'}
       : {split: feeRecipients.map((a, i) => ({to: a, bps: feeShares[i]})), how: 'a Montra splitter on fixed shares; the fee is fixed for good'},
     youGet: (feeTo === 'creator' ? 'The signing wallet is the coin\'s creator and receives the creator share of the fee on every trade, paid in HYPE.' : 'The signing wallet is the coin\'s creator; the creator share of the fee on every trade, paid in HYPE, goes where fees says.') + ' The whole supply goes into a locked Uniswap v4 pool; there is no owner, no minting and no tax.',
-    attribution: suffix ? `Montra builder code "${builderCode}" is on the transaction: it credits New Jazz City under Montra's builder terms, from Montra's own fee. Your fees are unchanged.` : 'none',
+    attribution: suffix ? `Montra builder code "${builderCode}" is on the transaction: it credits Jazz.Bot under Montra's builder terms, from Montra's own fee. Your fees are unchanged.` : 'none',
     notes: ['Add Elysium to your wallet with RPC ' + MONTRA_RPC + ' (chain 99901, HYPE) and send there: it forwards Montra transactions into Elysium within about 30 seconds.',
       'You pay Elysium gas in HYPE. No first buy is included; buy after launch if you want to.',
-      'New Jazz City never signs, holds funds or sends this transaction. Not advice.'],
+      'Jazz.Bot never signs, holds funds or sends this transaction. Not advice.'],
     ...(recipientWarnings.length ? {warnings: recipientWarnings} : {}),
     ...(terms ? {terms} : {}),
     docs: 'https://montramarkets.xyz/docs/launching', execution: false, custody: false};

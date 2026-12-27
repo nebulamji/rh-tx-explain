@@ -115,7 +115,7 @@ function page(s, origin, RAW_PUBLIC = false) {
     <td>${unit(p.received, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)} <small>(min ${unit(p.minOut, p.receivedCurrency === 'ETH' ? 'ETH' : p.token)})</small>${p.belowMin ? ' <span class="bad">under its minimum</span>' : ''}</td>
     <td>${p.txs.map(h => `<code>${esc(h)}</code>`).join('<br>')}</td><td>${p.onRecord ? '<span class="ok">✓</span>' : '<span class="bad">not yet</span>'}</td><td><small>${esc(p.why)}</small></td></tr>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JazzCat #1 shadow book and live desk account · New Jazz City</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d0b14;color:#eee}main{max-width:1100px;margin:auto;padding:20px}
+<title>JazzCat #1 shadow book and live desk account · Jazz.Bot</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d0b14;color:#eee}main{max-width:1100px;margin:auto;padding:20px}
 .banner{background:#3a2a00;border:1px solid #d9a400;color:#ffd75e;padding:10px 14px;border-radius:8px;font-weight:600}table{width:100%;border-collapse:collapse;margin:8px 0 22px;font-size:13px}
 th,td{border-bottom:1px solid #2a2638;padding:6px;text-align:left;vertical-align:top}code{font-size:12px;word-break:break-all}pre{background:#16131f;padding:10px;overflow:auto;font-size:12px}a{color:#9fd0ff}
 .ok{color:#7be39b}.bad{color:#ff8a8a}</style></head><body><main>

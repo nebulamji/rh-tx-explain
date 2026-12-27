@@ -98,7 +98,7 @@ export const parsePayToken = header => {
 };
 export async function anyCoin({chain, address}, usd, {rpc, listed = () => null, fetcher = fetch} = {}) {
   if (!DEX_CHAIN[chain] || !/^0x[0-9a-f]{40}$/.test(address)) throw Error('X-PAY-TOKEN must be robinhood:<token address> or base:<token address>.');
-  if (listed(address)) throw Error('That token is on New Jazz City\'s poisoner blocklist.');
+  if (listed(address)) throw Error('That token is on Jazz.Bot\'s poisoner blocklist.');
   const [dec, sym] = await Promise.all([rpc(chain, 'eth_call', [{to: address, data: '0x313ce567'}, 'latest']), rpc(chain, 'eth_call', [{to: address, data: '0x95d89b41'}, 'latest'])]);
   const decimals = Number(BigInt(dec && dec !== '0x' ? dec : '0x0'));
   if (!(decimals > 0 && decimals <= 36)) throw Error('Not an ERC-20 with decimals on ' + chain + '.');

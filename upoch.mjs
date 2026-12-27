@@ -115,7 +115,7 @@ export async function upochPlan(args, rpc) {
       }
       const roles = [args.from, ...executors, ...guardians].map(address => address.toLowerCase());
       if (new Set(roles).size !== roles.length || roles.some(address => listed(address))) {
-        return refused('Use a different trusted address for each role. An address on the New Jazz City blocklist cannot be used.');
+        return refused('Use a different trusted address for each role. An address on the Jazz.Bot blocklist cannot be used.');
       }
       if (typeof name !== 'string' || !name.trim() || new TextEncoder().encode(name).length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
         return refused('Give the public workflow name, up to 80 bytes.');

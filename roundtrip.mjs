@@ -65,7 +65,7 @@ export function roundTripVerdict(r, buyValue) {
 // there for this one eth_call), so a token that treats addresses differently sees the real buyer: a Cat wallet is a contract,
 // so even a code-size check can't tell; for a plain wallet the code size is the one tell left. No trader: a fresh address.
 export async function roundTrip({chainId, token, buyTx, expectedOut, origin, trader}, {sellPlan, donors = [], call, codeAt = async () => '0x', gasPrice = async () => '0x5f5e100', probe = freshProbe}) {
-  const source = 'New Jazz City round-trip simulation (one eth_call on the live pool; nothing sent)';
+  const source = 'Jazz.Bot round-trip simulation (one eth_call on the live pool; nothing sent)';
   if (Number(chainId) !== 4663 || !buyTx || BigInt(buyTx.value || 0) === 0n || low(buyTx.to) !== ROUTER) return {gate: 'pass', roundTrip: {source, note: 'not simulated (only ETH buys on Robinhood Chain through QHooks\' router are)', warning: 'not checked for sell traps: only GoPlus checked this token'}};
   const half = BigInt(expectedOut || 0) / 2n;
   if (half <= 0n) return {gate: 'refuse', roundTrip: {source, why: 'the plan gives no expected amount to test a sell with'}};

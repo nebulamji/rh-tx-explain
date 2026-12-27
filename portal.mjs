@@ -41,7 +41,7 @@ export async function portalStatus({facts, world = 'sanverano', fetcher}) {
     catWallet: facts.rhWallet, agentId: facts.agentId ?? null, holder: facts.owner, resident: at.resident,
     worldAnswered: at.known, ...(at.known ? {} : {worldNote: at.reason}),
     next: walked ? null : {step: 'walk', how: 'cat_portal with walk: true returns the exact text for the Cat\'s holder to sign (personal_sign). Send it back with the signature within 60 seconds and the Cat moves in, keyed to its own wallet.'},
-    note: 'One Cat, one identity: the resident is the Cat\'s home in that world, keyed to the Cat\'s ERC-6551 wallet, not a second agent. It follows the Cat when it sells. New Jazz City holds no key or token.'};
+    note: 'One Cat, one identity: the resident is the Cat\'s home in that world, keyed to the Cat\'s ERC-6551 wallet, not a second agent. It follows the Cat when it sells. Jazz.Bot holds no key or token.'};
 }
 
 // Fetches a fresh challenge for the Cat's wallet and returns the exact registration text the holder signs.

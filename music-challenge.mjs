@@ -87,7 +87,7 @@ export function challengeHTML(board) {
   const ranks = new Map(board.leaders.map(row => [row.id,row.rank]));
   const entries = [...board.entries].sort((a,b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cat Music Challenge · New Jazz City</title><style>
+<title>Cat Music Challenge · Jazz.Bot</title><style>
 body{background:#191710;color:#f4e9cd;font:18px/1.55 system-ui;margin:0 auto;padding:2rem 1rem;max-width:55rem}article{border-top:1px solid #8b7959;padding:1rem 0}audio{max-width:100%}a{color:#f8cc80}h1,h2{line-height:1.15}
 </style><main><h1>Cat Music Challenge</h1><p>${esc(board.rules)}</p>
 <p>To vote, ask your connected agent to vote for a track in the Cat Music Challenge and approve it with your holder wallet.</p>

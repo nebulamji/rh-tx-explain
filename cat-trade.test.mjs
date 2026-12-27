@@ -114,7 +114,7 @@ test('a first referred trade must name the City in its calldata; an existing bin
   const bad = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: '0x' + '0'.repeat(40)}, other));
   assert.ok(bad.isError); assert.match(bad.content[0].text, /first referred trade.*names 0x7777/);
   const first = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: '0x' + '0'.repeat(40)}, CITY));
-  assert.ok(!first.isError); assert.equal(first.structuredContent.referrerBinding, 'this trade binds New Jazz City');
+  assert.ok(!first.isError); assert.equal(first.structuredContent.referrerBinding, 'this trade binds Jazz.Bot');
   const kept = await catTrade({cat: 1, token: JAZZ, side: 'buy', amountIn: '1000'}, mk({bindingAtRead: CITY}, other));
   assert.ok(!kept.isError, 'an existing binding is kept by the router whatever the calldata names'); assert.equal(kept.structuredContent.referrerBinding, CITY);
 });

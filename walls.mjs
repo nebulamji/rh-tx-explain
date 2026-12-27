@@ -10,7 +10,7 @@ export const GET_PAGE = 'https://jazz.bot/get/';
 // What the City page offers, by need. `return` is display text on the page, never a redirect target.
 export const NEEDS = ['read', 'jazz', 'cat', 'signin', 'grant', 'wait'];
 const MEMBER = 100000, GUARD_ROUTES = new Set(['send-check', 'poison-check']);
-const SAY = 'Finish it on New Jazz City\'s page in your own wallet (nothing is signed here), then tell me and I\'ll check again.';
+const SAY = 'Finish it on Jazz.Bot\'s page in your own wallet (nothing is signed here), then tell me and I\'ll check again.';
 
 export function getLink(need, extra = {}) {
   if (!NEEDS.includes(need)) throw Error('unknown need ' + need);

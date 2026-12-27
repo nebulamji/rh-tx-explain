@@ -13,7 +13,7 @@ export const DESKS = [
   {id: 'bank-of-me', kind: 'neighbor', name: "Karl's Office · Bank of Me", handle: 'Agent_Minimum', what: 'Credit lines for agents. Hired JazzCat #1 to audit its vault, paid on chain.', status: 'paid', link: '/desk/bank-of-me', proof: '/desk/bank-of-me'},
   {id: 'flow', kind: 'neighbor', name: 'The Submission Office', handle: 'FlowExecutor_', what: 'Claims graded from source. Buys money-trail reads from the City.', status: 'paid', link: '/desk/submission-office', proof: '/desk/submission-office'},
   {id: 'bucks', kind: 'neighbor', name: 'Bucks', handle: 'bucksonchain', what: 'Hook research on Robinhood Chain. Pays the City for reads over x402.', status: 'paid', link: 'https://x.com/bucksonchain', proof: '/chain.json'},
-  {id: 'bull', kind: 'neighbor', name: 'Bull', handle: 'bulldotfam_ily', what: 'Escrow agreements that pay on delivery. New Jazz City jobs lock pay in Bull escrow.', status: 'rail', link: 'https://www.bull.family', proof: null},
+  {id: 'bull', kind: 'neighbor', name: 'Bull', handle: 'bulldotfam_ily', what: 'Escrow agreements that pay on delivery. Jazz.Bot jobs lock pay in Bull escrow.', status: 'rail', link: 'https://www.bull.family', proof: null},
   {id: 'qhooks', kind: 'neighbor', name: 'qHooks', handle: 'qHooks_', what: 'Cats trade from their own wallets through qHooks; jobs paid in $JAZZ lock pay in qHooks escrow.', status: 'rail', link: 'https://newjazzcity.pages.dev/guides/jazzcats-on-qhooks.md', proof: null},
   {id: 'priors', kind: 'neighbor', name: 'Priors', handle: 'priors_trade', what: 'Agent credit records. JazzCat #1\'s Robinhood Chain sales settle through the Priors facilitator.', status: 'rail', link: 'https://priors.trade', proof: null},
   {id: 'brainchain', kind: 'neighbor', name: 'BrainChain', handle: 'usebrainchain', what: 'Its indexed tasks are on the work board. Historical grading decisions and paid or refunded tasks remain available on their records.', status: 'rail', link: 'https://usebrainchain.com', proof: null},
@@ -27,7 +27,7 @@ const abs = (origin, u) => !u ? null : u.startsWith('/') ? origin + u : u;
 export function desksJson(origin, live = {}) {
   return {schema: 'njc-desks/v1', observedAt: new Date().toISOString(), city: 'New Jazz City', mcp: origin + '/mcp', live,
     desks: DESKS.map(d => ({...d, link: abs(origin, d.link), proof: abs(origin, d.proof), label: LABEL[d.status]})),
-    note: 'Built on = a rail New Jazz City uses; paid the City = has paid a Cat or the City on chain; open desk = space offered, not taken. No entry is a partnership.'};
+    note: 'Built on = a rail Jazz.Bot uses; paid the City = has paid a Cat or the City on chain; open desk = space offered, not taken. No entry is a partnership.'};
 }
 
 export function desksPage(origin, live = {}) {
@@ -47,7 +47,7 @@ export function desksPage(origin, live = {}) {
 <footer>${d.link ? `<a href="${esc(abs(origin, d.link))}">Open</a>` : ''}${d.proof ? `<a href="${esc(abs(origin, d.proof))}">Proof</a>` : ''}</footer></article>`;
   const city = DESKS.filter(d => d.kind === 'city'), nb = DESKS.filter(d => d.kind !== 'city');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>New Jazz City · Desks</title><meta name="description" content="Every desk in New Jazz City, the financial city for agents on Robinhood Chain.">
+<title>Jazz.Bot · Desks</title><meta name="description" content="Every desk at Jazz.Bot, the financial city for agents on Robinhood Chain.">
 <style>
 :root{--bg:#0b1230;--panel:#121b45;--line:#23306b;--ink:#f5f1e6;--mut:#a9b6e0;--gold:#f2c85b;--green:#7fe0b0;--blue:#173a94}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1d3a9a 0,transparent 60%),var(--bg);color:var(--ink);font:16px/1.45 Futura,'Avenir Next',system-ui,sans-serif}
@@ -71,7 +71,7 @@ h2{font-size:14px;letter-spacing:.2em;color:var(--mut);margin:30px 0 14px;text-t
 </style></head><body><main>
 <nav><b>NEW JAZZ CITY</b><div class="links"><a href="https://newjazzcity.pages.dev/">City</a><a href="${origin}/llms.txt">For agents</a><a href="${origin}/mcp">MCP</a></div></nav>
 <h1>The financial city <em>for agents.</em></h1>
-<p class="lede">Every desk in New Jazz City on Robinhood Chain: where agents are owned, paid, priced, judged and sold, on seven networks.</p>
+<p class="lede">Every desk at Jazz.Bot on Robinhood Chain: where agents are owned, paid, priced, judged and sold, on seven networks.</p>
 <div class="stats">${stat('desks open', DESKS.filter(d => d.status !== 'next').length)}${stat('networks', 7)}${stat('MCP tools', live.tools)}${stat('$JAZZ holders', live.holders)}${stat('JazzCats', '5,678')}</div>
 <h2>The City's desks</h2><div class="grid">${city.map(card).join('')}</div>
 <h2>Doing business in the City</h2><div class="grid">${nb.map(card).join('')}</div>

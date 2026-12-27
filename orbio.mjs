@@ -77,7 +77,7 @@ export function strayLink(raw) {
   const t = String(raw ?? '');
   if (hidden(t)) return 'invisible characters';
   const rest = t.replace(OWN_PAGE, '$1 '), n = rest.normalize('NFKC');
-  if (/:\/\//.test(n) || domainish(rest)) return 'a link that isn\'t a New Jazz City page written plainly (https://newjazzcity.pages.dev/…, then a space)';
+  if (/:\/\//.test(n) || domainish(rest)) return 'a link that isn\'t a Jazz.Bot page written plainly (https://newjazzcity.pages.dev/…, then a space)';
   return null;
 }
 export const QUOTES_SQL = 'CREATE TABLE IF NOT EXISTS njc_orbio_quotes(token TEXT PRIMARY KEY, cat INTEGER NOT NULL, quote_of TEXT NOT NULL, at INTEGER NOT NULL)';
@@ -163,7 +163,7 @@ function housePost(input, cat) {
   } else if (!one) { if (domainish(input.text)) throw fail('A house Cat never posts a link.', 400); }
   else {
     const bad = strayLink(input.text);
-    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to New Jazz City's own pages, written in full (https://newjazzcity.pages.dev/…): ${bad}.`, 400);
+    if (bad) throw fail(`A reply or quote from JazzCat #1 links only to Jazz.Bot's own pages, written in full (https://newjazzcity.pages.dev/…): ${bad}.`, 400);
     if (/https:\/\//.test(input.text)) result.links = true; // its own page link stays in the text, at X's link rate
   }
   const video = Array.isArray(input.media) && input.media.length === 1 && input.media[0] && typeof input.media[0] === 'object'
@@ -395,7 +395,7 @@ function costOf(res) {
 function refusal(cat, res, maxCost) {
   const raw = String(res.j?.error?.code ?? res.j?.code ?? ''), code = /^[a-z0-9_]{1,40}$/i.test(raw) && !/^(orbio_|sk)/i.test(raw) ? raw : null, s = res.status, param = res.j?.error?.param;
   const e = (message, status, charged = 0) => fail(message, status, {degraded: true, charged, ...(code ? {orbioCode: code} : {})});
-  if (param === 'max_cost' && s === 400) return e('Orbio did not accept the call\'s max_cost on this route, so nothing ran and nothing was charged. New Jazz City never calls Orbio without one; this needs a fix on the City\'s side.', 502);
+  if (param === 'max_cost' && s === 400) return e('Orbio did not accept the call\'s max_cost on this route, so nothing ran and nothing was charged. Jazz.Bot never calls Orbio without one; this needs a fix on the City\'s side.', 502);
   if (/insufficient_budget|max_cost|over_cap|cost_limit/i.test(raw) || param === 'max_cost')
     return e(`This call would cost more than its cap ($${usd(maxCost)}), so Orbio ran nothing and nothing was charged. Ask for less (a lower limit), or the holder raises the per-call cap at /cat/${cat}/orbio/budget.`, 402);
   if (s === 402 || /^ORB0[23]$|insufficient_quota|insufficient_balance|wallet_not_activated/i.test(raw))
@@ -569,7 +569,7 @@ export async function orbioStatus(cat, deps) {
     calls: {ask: `POST /cat/${cat}/orbio/ask {messages, model?, max_tokens?, max_cost?, at, signature}`, tool: `POST /cat/${cat}/orbio/tool {name, arguments, max_cost?, at, signature}`,
       budget: `GET /cat/${cat}/orbio/budget?daily=&monthly=&perCall= then POST it signed`, credit: `GET /cat/${cat}/orbio/credit?usd=10 (unsigned, for the holder's own wallet)`,
       record: `/cat/${cat}/record (compute)`, disconnect: `POST /cat/${cat}/orbio/disconnect {at, signature}`},
-    terms: 'The Cat\'s model and tool calls run on the holder\'s own Orbio balance through New Jazz City\'s Orbio app; Orbio shows the app\'s fee on its sign-in screen. Every call carries a cost cap (max_cost) and passes the holder\'s daily, monthly and per-call budget first; each one is a receipt on the Cat\'s record. The connection ends when control of the Cat changes, or when the holder disconnects.'};
+    terms: 'The Cat\'s model and tool calls run on the holder\'s own Orbio balance through Jazz.Bot\'s Orbio app; Orbio shows the app\'s fee on its sign-in screen. Every call carries a cost cap (max_cost) and passes the holder\'s daily, monthly and per-call budget first; each one is a receipt on the Cat\'s record. The connection ends when control of the Cat changes, or when the holder disconnects.'};
 }
 
 export async function orbioConnect(cat, {at, signature, social} = {}, deps) {
@@ -593,7 +593,7 @@ export async function orbioConnect(cat, {at, signature, social} = {}, deps) {
   const q = new URLSearchParams({response_type: 'code', client_id: c.clientId, redirect_uri: c.redirectUri, scope: scopeFor(facts.owner, posts), state,
     code_challenge: await challengeOf(verifier), code_challenge_method: 'S256'});
   return {schema: 'njc-cat-orbio-connect/v1', cat: Number(cat), authorizeUrl: ORBIO.authorize + '?' + q, expiresIn: STATE_TTL_S,
-    next: 'Open authorizeUrl and sign in with Orbio. Orbio sends you back to New Jazz City, and the Cat runs on your balance from then on.'};
+    next: 'Open authorizeUrl and sign in with Orbio. Orbio sends you back to Jazz.Bot, and the Cat runs on your balance from then on.'};
 }
 
 export async function orbioCallback({code, state, error} = {}, deps, {cookie = null} = {}) {
@@ -752,7 +752,7 @@ export async function orbioAsk(cat, {model, messages, max_tokens, max_cost, reas
   return {schema: 'njc-cat-orbio-ask/v1', cat: Number(cat), model: j.model || want, answer: pv && putBack ? restore(answer, pv) : answer, usage: j.usage ?? null,
     ...(pm ? {private: {on: true, asked: pm.asked, used: pm.used, swapped: pm.swapped, redacted: redactedCount(pv), ...(askPrivate === true && !priv.on ? {perCall: true} : {}),
       ...(pm.swapped ? {note: `Privacy mode: ${pm.asked} has no sealed-hardware listing on Orbio, so ${pm.used} answered.`} : {})}} : {}),
-    maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
+    maxTokens: p.maxTokens, ...(note ? {note} : {}), spend, paidBy: 'the holder\'s Orbio balance, through Jazz.Bot\'s Orbio app'};
 }
 
 // The Cat runs one Orbio tool from the allowlist on its holder's balance. Its cap is the smallest of the tool's own cap,

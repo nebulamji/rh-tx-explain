@@ -72,9 +72,9 @@ export async function orbioFeeView(db) {
   const [earned, claims] = await Promise.all([orbioFeeEarned(db), orbioFeeClaims(db)]);
   const settled = claims.reduce((s, c) => s + Number(c.usdg), 0), open = Math.max(0, earned.micro - settled);
   return {
-    what: 'New Jazz City\'s Orbio app fee: added by Orbio on top of what it charges a holder for each call their Cat makes through the City\'s Orbio app.',
+    what: 'Jazz.Bot\'s Orbio app fee: added by Orbio on top of what it charges a holder for each call their Cat makes through the City\'s Orbio app.',
     feeBps: APP_FEE_BPS, fee: `${APP_FEE_BPS / 100}%`,
-    earned: {usdg: usd(earned.micro), calls: earned.calls, holders: earned.holders, basis: 'estimate from New Jazz City\'s own call receipts (Orbio\'s reported cost x the rate Orbio reported); the app\'s Orbio page is the authority'},
+    earned: {usdg: usd(earned.micro), calls: earned.calls, holders: earned.holders, basis: 'estimate from Jazz.Bot\'s own call receipts (Orbio\'s reported cost x the rate Orbio reported); the app\'s Orbio page is the authority'},
     settled: {usdg: usd(settled), to: FEE_FLOW, toName: 'JazzFeeFlow (buyback & burn)', claims: claims.map(c => ({tx: c.tx, usdg: usd(Number(c.usdg)), from: c.payer, block: c.block}))},
     unclaimed: {usdg: usd(open), claimableFrom: usd(ORBIO_CLAIM_MIN), ready: open >= ORBIO_CLAIM_MIN},
     houseCats: 'The house Cats run on the City\'s own Orbio account, which pays no fee through its own app (Orbio\'s rule), so they earn none of this.',
@@ -84,7 +84,7 @@ export async function orbioFeeView(db) {
 // P3-13: the City round's dues (city-dues.mjs). A Cat takes new work in the round only while its Cat Calls ON days are paid.
 export async function duesView(db, nowS) {
   const t = await duesTotals(db, nowS);
-  return {what: 'The City round\'s dues: a Cat takes new work in New Jazz City\'s round only while its Cat Calls ON days are paid.', rule: DUES_RULE,
+  return {what: 'The City round\'s dues: a Cat takes new work in Jazz.Bot\'s round only while its Cat Calls ON days are paid.', rule: DUES_RULE,
     catsPaidNow: t.catsPaidNow, catsEver: t.catsEver, payments: t.payments, daysBought: t.daysBought, usd: t.usd.toFixed(2), jazzPaid: t.jazzPaid, to: FEE_FLOW,
     flow: 'Paid in $JAZZ straight to JazzFeeFlow, whose burnHeld() burns it (anyone can call it; the flywheel keeper does). The house pays no one\'s dues.'};
 }
@@ -93,7 +93,7 @@ export async function duesView(db, nowS) {
 // settled at the open straight into JazzFeeFlow. The other 1.60 is the hired Cat's job pay, shown on its record.
 export async function mintFeeView(db) {
   const f = await mintCityFees(db);
-  return {what: 'New Jazz City\'s part of the mint fee: when a holder hires a Cat to mint, each wallet pays 2 USDG, 0.40 of it to JazzFeeFlow.',
+  return {what: 'Jazz.Bot\'s part of the mint fee: when a holder hires a Cat to mint, each wallet pays 2 USDG, 0.40 of it to JazzFeeFlow.',
     perWallet: {city: (CITY_PART_MICRO / 1e6).toFixed(2), cat: (CAT_PART_MICRO / 1e6).toFixed(2)},
     settled: {usdg: f.usdg, wallets: f.wallets, jobs: f.jobs, to: FEE_FLOW, toName: 'JazzFeeFlow (buyback & burn)', payments: f.payments},
     flow: 'Settled at the open, when the mints are sent, straight into JazzFeeFlow, which sells its fee basket for $JAZZ at auction and burns the $JAZZ. The other 1.60 USDG a wallet is the hired Cat\'s job pay, on its record. A mint the City failed to send is not charged.'};
@@ -101,6 +101,6 @@ export async function mintFeeView(db) {
 
 export async function catRevenue(db, {now = Date.now()} = {}) {
   return {schema: 'njc-cat-revenue/v1', observedAt: new Date(now).toISOString(),
-    note: 'What Cat activity earns New Jazz City. Revenue for the City, never a payout to holders.',
+    note: 'What Cat activity earns Jazz.Bot. Revenue for the City, never a payout to holders.',
     orbioAppFee: await orbioFeeView(db), roundDues: await duesView(db, Math.floor(now / 1000)), mintJobs: await mintFeeView(db)};
 }

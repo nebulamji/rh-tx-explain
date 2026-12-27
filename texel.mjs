@@ -87,7 +87,7 @@ export function authSigner(a, signature) {
 
 // ---- Texel's terms, checked the way the house's own texel-pay does (x402 v2, exact, Robinhood Chain, USDG, Credits) ----
 export function terms(header) {
-  const bad = why => { throw fail(`Texel's payment terms were not what New Jazz City pays (${why}), so nothing was offered to sign.`, 502); };
+  const bad = why => { throw fail(`Texel's payment terms were not what Jazz.Bot pays (${why}), so nothing was offered to sign.`, 502); };
   if (!header || header.length > 16384) bad('no PAYMENT-REQUIRED header');
   let o; try { o = JSON.parse(atob(header)); } catch { bad('unreadable'); }
   if (o.x402Version !== 2 || o.resource?.url !== OUTPUTS || !Array.isArray(o.accepts) || o.accepts.length < 1 || o.accepts.length > 4) bad('shape');
@@ -184,7 +184,7 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
     if (Number(mine?.n || 0) >= CALLER_QUOTES) throw fail(`You already have ${CALLER_QUOTES} unpaid quotes open from the last 10 minutes. Sign one of them or wait.`, 429);
   }
   const city = await deps.db.prepare("SELECT COUNT(*) n FROM njc_texel_works WHERE status='quoted' AND at>?").bind(now - 600).first();
-  if (Number(city?.n || 0) >= CITY_QUOTES) throw fail('New Jazz City has too many unpaid Texel quotes open right now. Try again in a few minutes.', 429);
+  if (Number(city?.n || 0) >= CITY_QUOTES) throw fail('Jazz.Bot has too many unpaid Texel quotes open right now. Try again in a few minutes.', 429);
   const res = await deps.fetcher(OUTPUTS, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(20000)}).catch(() => null);
   if (!res) throw fail('Texel did not answer; nothing was quoted. Try again.', 503);
   if (res.status !== 402) throw fail(`Texel answered ${res.status} instead of a price; nothing was quoted.`, 502);
@@ -205,7 +205,7 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
       typedData: {domain: DOMAIN, types: {EIP712Domain: [{name: 'name', type: 'string'}, {name: 'version', type: 'string'}, {name: 'chainId', type: 'uint256'}, {name: 'verifyingContract', type: 'address'}], ...TYPES},
         primaryType: 'TransferWithAuthorization', message: authorization}},
     expiresAt: new Date(validBefore * 1000).toISOString(),
-    next: `Sign it with the holder's wallet and call cat_texel({cat: ${Number(cat)}, job: "${id}", signature}) within ${PLAN_S - RELAY_MARGIN_S} seconds. New Jazz City passes the signature to Texel; it never holds a key or pays. If it expires, ask again: quoting is free.`};
+    next: `Sign it with the holder's wallet and call cat_texel({cat: ${Number(cat)}, job: "${id}", signature}) within ${PLAN_S - RELAY_MARGIN_S} seconds. Jazz.Bot passes the signature to Texel; it never holds a key or pays. If it expires, ask again: quoting is free.`};
 }
 
 // ---- 2. pay: relay the holder's signature to Texel -----------------------------------------------------------------------
@@ -342,7 +342,7 @@ export async function finish(job, deps, {waitMs = 0} = {}) {
 }
 
 // ---- reads ---------------------------------------------------------------------------------------------------------------
-const NOTE = {quoted: 'Waiting for the holder\'s signature.', paying: 'Sending the signature to Texel.', rendering: 'Paid; Texel is making it. New Jazz City checks every 10 minutes and puts it on the Cat\'s record when it is ready.',
+const NOTE = {quoted: 'Waiting for the holder\'s signature.', paying: 'Sending the signature to Texel.', rendering: 'Paid; Texel is making it. Jazz.Bot checks every 10 minutes and puts it on the Cat\'s record when it is ready.',
   made: 'On the Cat\'s record: the file\'s sha256 and the payment, checked on Robinhood Chain. The full proof (jazzcat proof) follows once Texel seals the hour of receipts.',
   proven: 'On the Cat\'s record with its proof: the same check and proof id as npx jazzcat proof.', expired: 'Never paid.', failed: 'Not made.'};
 export function view(r) {

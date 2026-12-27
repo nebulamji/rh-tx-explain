@@ -44,7 +44,7 @@ export function parseRelayArgs(a = {}) {
 /** Is this address New Jazz City's (or BrainChain house's)? */
 export function relatedParty(addr, extra = []) {
   const a = String(addr || '').toLowerCase();
-  if (PROJECT_WALLETS.has(a) || INFRA_WALLETS.has(a) || CITY_RELATED.has(a)) return 'New Jazz City wallet';
+  if (PROJECT_WALLETS.has(a) || INFRA_WALLETS.has(a) || CITY_RELATED.has(a)) return 'Jazz.Bot wallet';
   if (a === BRAINCHAIN_HOUSE.owner) return 'BrainChain house';
   if (extra.map(x => String(x).toLowerCase()).includes(a)) return 'related party';
   return null;
@@ -92,7 +92,7 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
   // Payout wallet safety without a history scan: not on the poisoner blocklist and not a look-alike of any of our wallets.
   const ours = [...PROJECT_WALLETS, ...INFRA_WALLETS, ...CITY_RELATED];
   const alike = ours.find(o => o !== wallet && lookalike(wallet, o));
-  const send = alike ? {verdict: 'BLOCKED', why: `Look-alike of New Jazz City's ${alike}: same ends, different middle.`} : {verdict: 'OK', why: 'Not on the blocklist and not a look-alike of a New Jazz City wallet.'};
+  const send = alike ? {verdict: 'BLOCKED', why: `Look-alike of Jazz.Bot's ${alike}: same ends, different middle.`} : {verdict: 'OK', why: 'Not on the blocklist and not a look-alike of a Jazz.Bot wallet.'};
 
   // 1. Identity
   const identity = {check: 1, name: 'identity'};
@@ -109,7 +109,7 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
   }
   const onList = deps.listed(wallet);
   const payee = {check: 1, name: 'payout wallet', pass: !onList && !send?.error && send?.verdict !== 'BLOCKED', verdict: send?.verdict || null,
-    why: onList ? 'On New Jazz City\'s poisoner blocklist.' : send?.error ? `Payee check unavailable: ${send.error}` : send?.why || null};
+    why: onList ? 'On Jazz.Bot\'s poisoner blocklist.' : send?.error ? `Payee check unavailable: ${send.error}` : send?.why || null};
 
   // 2. Not us, not one farmer
   const ownerAddrs = title && !title.error ? [title.owner, title.wallet, title.control?.root].filter(Boolean) : [];
@@ -135,10 +135,10 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
   const holderCheck = {check: 0, name: 'holder eligibility', pass: holder.allowed === true,
     why: holder.allowed === true ? 'The entering wallet passes the holder gate.' : entryLine(holder).why};
   const checks = [identity, payee, notUs, ...(builder ? [builder] : []), holderCheck];
-  return {schema: 'doj-relay-check/v1', standard: 'New Jazz City bounty safety checks', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
+  return {schema: 'doj-relay-check/v1', standard: 'Jazz.Bot bounty safety checks', observedAt: new Date(now).toISOString(), agentId, wallet, leg,
     eligible: checks.every(c => c.pass), retry: fundingUnavailable || holder.retry === true || (!!title?.error && title.status !== 404) || !!hey?.error, checks, ...(holder ? {holder, entry: entryLine(holder)} : {}),
     payout: {escrow: 'Bull agreement on Robinhood Chain', payer: JOBS_POOL, payee: wallet, conditions: [{type: 'attest', by: JUDGE}, {type: 'time_after', afterHours: 48}],
-      rule: 'Released only after New Jazz City\'s judge attests at the end of a 48-hour check window (wash and self-deal checks, account-age and follower floors on reach, fingerprint unchanged since entry).'},
+      rule: 'Released only after Jazz.Bot\'s judge attests at the end of a 48-hour check window (wash and self-deal checks, account-age and follower floors on reach, fingerprint unchanged since entry).'},
     later: ['security findings: triaged with x402fi × HEY, paid after the fix is public', 'grade fee (0.25) at grading', 'ties and raffles drawn from a future block hash named in advance', 'the payout executor is red-teamed before the pool grows'],
     execution: false};
 }

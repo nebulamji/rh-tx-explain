@@ -102,7 +102,7 @@ export async function btcFromRobinhood(args = {}, {fetcher = globalThis.fetch, c
       minimum: fmtSats(sats), expected: fmtSats(expected)},
     slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, requestId, orderId, orderDeadline: new Date(deadline * 1000).toISOString(),
     depository, fees: {relayerUsd: fee.relayer ?? null, gasUsd: fee.gas ?? null, appUsd: fee.app ?? '0'}, ...imp,
-    custody: 'None: New Jazz City never holds your funds or keys and sends nothing.', signed: false, broadcast: false, stepCount: txs.length,
+    custody: 'None: Jazz.Bot never holds your funds or keys and sends nothing.', signed: false, broadcast: false, stepCount: txs.length,
     transactions: txs.map(t => ({name: t.step, chainId: 4663, to: low(t.to), data: t.data, value: String(t.value || '0')})),
     checks: ['the Bitcoin address is a valid mainnet bc1 address, shown in full', 'native BTC out to exactly that address, with a sats minimum inside your slippage',
       'the order id commits to the order shown; refunds only to you on Robinhood Chain or that Bitcoin address', 'the deposit goes to Relay\'s published depository on Robinhood Chain (address and code checked)',

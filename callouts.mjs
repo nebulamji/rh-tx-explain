@@ -372,7 +372,7 @@ export async function scoreCallout(args, {rpc: rawRpc, clock = () => Date.now()}
       ...(ethUsd ? {ethUsd: Math.round(ethUsd * 100) / 100, ethUsdSource: 'Uniswap v3 WETH/USDG ' + ETH_USD_POOL} : {}),
       volumeByQuote: Object.fromEntries(Object.entries(series.volumes || {}).map(([q, v]) => [q, Math.round(v * 100) / 100])), volumeUnit: series.volumeUnit},
     callerFlags: flags, flagged: flags.some(f => f.flagged),
-    disclosure: cityHolds ? "New Jazz City's own wallets hold this coin." : null,
+    disclosure: cityHolds ? "Jazz.Bot's own wallets hold this coin." : null,
     method: 'Prices come from Robinhood Chain logs only. Uniswap v4 pools: the price after every swap (sqrtPriceX96 in the pool\'s Swap event). Before graduation, curve trades are covered only for launches registered by the factory at ' + PONS_FACTORY + '. The curve’s own Buy and Sell events give the quote paid or received per token. The quote with the most volume in dollars is used (USDG, or ETH counting WETH and native ETH, converted at the deepest WETH/USDG pool\'s price at the call), and only venues with at least 5% of its volume. The call price is the last trade at or before the call (else the first after). Each horizon\'s score is its close (the median of the trades in its last hour, at least the last 5 trades) over the call price; a close or last trade at ≤ 0.1× is a rug and scores 0; the peak and low inside it are shown too. Caller flags come from the caller wallets\' own Transfer logs: held at the call, bought between the call and its reveal or within 24 h, sent or sold within 24 h. A public record, not advice.',
   };
 }

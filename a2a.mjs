@@ -22,7 +22,7 @@ export async function a2aAnswer(body, deps) {
   const historyQuery = {'poison-check': '?address={address}', 'send-check': '?from={from}&to={to}'};
   const menu = tools.map(t => ({read: t.title, priceUsd: t.price, x402: `${origin}/x402/${t.route}${historyQuery[t.route] || ''}`}));
   const pay = 'Pay per read over x402: USDG on Robinhood Chain, USDC on Base or USDC on Solana. Fill any wallet address placeholders, call the x402 URL, take the 402 offer, pay, call again with the payment header. City v2 USDG wallet-history checks charge for an unavailable-history verdict only when you sign the authorization nonce supplied in the offer.';
-  const who = 'JazzCat #1, New Jazz City (ERC-8004 agent #26026 on Robinhood Chain).';
+  const who = 'JazzCat #1, Jazz.Bot (ERC-8004 agent #26026 on Robinhood Chain).';
   if (token) {
     let v = null, err = null;
     try { v = await baseVerdict(token); } catch (e) { err = String(e?.message || e).slice(0, 160); }

@@ -48,7 +48,7 @@ export async function catTrade(a = {}, deps) {
   // qHooks keeps the first referrer a wallet names, for good: a first trade must name the City in its calldata.
   const city = String(deps.referrer || '').toLowerCase(), bound = String(plan.referral?.bindingAtRead || '').toLowerCase(), named = String(plan.cityCheck.referrer || '').toLowerCase();
   if (city && !/^0x[0-9a-f]{40}$/.test(bound.replace(/^0x0{40}$/, '')) && named && named !== city)
-    return fail(`This would be JazzCat #${cat}'s wallet's first referred trade, and its calldata names ${named}, not New Jazz City (${city}), as the referrer. qHooks keeps the first referrer for good, so nothing to sign.`);
+    return fail(`This would be JazzCat #${cat}'s wallet's first referred trade, and its calldata names ${named}, not Jazz.Bot (${city}), as the referrer. qHooks keeps the first referrer for good, so nothing to sign.`);
   // The wallet pays: native value on a buy, WETH on a buy of a WETH-quoted coin (cityCheck.pays), the token on a sell.
   const pc = String(plan.cityCheck.pays?.currency || ZERO).toLowerCase(), weth = a.side === 'buy' && pc !== ZERO ? pc : null;
   const need = a.side === 'sell' || weth ? BigInt(a.amountIn) : plan.transactions.reduce((s, t) => s + BigInt(t.value || 0), 0n);
@@ -67,8 +67,8 @@ export async function catTrade(a = {}, deps) {
   const out = {cat: Number(cat), wallet, holder, side: a.side, token: a.token, amountIn: String(a.amountIn), referrer: deps.referrer ?? plan.referrer ?? null,
     transactions, batch: {method: 'wallet_sendCalls', params: {version: '2.0', from: holder, chainId: '0x1237', atomicRequired: true, calls: transactions.map(({to, value, data}) => ({to, value: '0x0', data}))}},
     cityCheck: plan.cityCheck, ...(plan.qproof ? {qproof: plan.qproof} : {}), quote: plan.quote ?? null,
-    walletCreatedHere: createWallet, ...(wrap ? {wrapsEth: String(wrap)} : {}), referrerBinding: /^0x[0-9a-f]{40}$/.test(bound) && !/^0x0{40}$/.test(bound) ? bound : named === city ? 'this trade binds New Jazz City' : null,
-    note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'sell' ? 'tokens' : weth ? 'WETH' + (wrap ? ` (wrapping ${wrap} wei of its ETH first)` : '') : 'ETH'} and keeps what it buys. New Jazz City is named as the referrer. Simulate before you sign.` +
+    walletCreatedHere: createWallet, ...(wrap ? {wrapsEth: String(wrap)} : {}), referrerBinding: /^0x[0-9a-f]{40}$/.test(bound) && !/^0x0{40}$/.test(bound) ? bound : named === city ? 'this trade binds Jazz.Bot' : null,
+    note: (createWallet ? `JazzCat #${cat}'s wallet has never been used, so the first step creates it at ${wallet} (anyone may; it belongs to whoever holds the Cat). ` : '') + `Send these from JazzCat #${cat}'s holder ${holder}: each step runs through the Cat's own wallet (execute), which spends its own ${a.side === 'sell' ? 'tokens' : weth ? 'WETH' + (wrap ? ` (wrapping ${wrap} wei of its ETH first)` : '') : 'ETH'} and keeps what it buys. Jazz.Bot is named as the referrer. Simulate before you sign.` +
       (holderIsContract ? ' The holder is a contract (a Safe, or another Cat\'s wallet): send them from it.' : '')};
   if (deps.compareQuotes) {
     const expiresAt = plan.cityCheck.deadline * 1000;

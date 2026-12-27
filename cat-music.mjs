@@ -77,8 +77,8 @@ const track = (row, origin) => ({
     sending: 'Your payment was recorded. Check this request again before paying anything else.',
     rendering: 'Your Cat is making the track. Check this request again in a minute.',
     complete: 'Play the track from your Cat’s record or find it in the Cat Music Challenge.',
-    failed: 'The track could not be finished. Keep this request ID and ask New Jazz City for help with your payment.',
-    unknown: 'The request needs a payment or generation check. Keep this request ID and ask New Jazz City for help before paying again.',
+    failed: 'The track could not be finished. Keep this request ID and ask Jazz.Bot for help with your payment.',
+    unknown: 'The request needs a payment or generation check. Keep this request ID and ask Jazz.Bot for help before paying again.',
   }[row.state],
 });
 async function api(deps, path, body) {

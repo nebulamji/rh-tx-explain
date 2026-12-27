@@ -878,7 +878,7 @@ export const lanesOf = (kinds, {cat, city} = {}) => [...(kinds.includes('chat') 
   {kinds: kinds.filter(k => MEDIA[k]), ...SPLIT.direct, ...(cat ? {payTo: payeeOf(cat)} : {})}, ...(kinds.includes('gpu') ? [{kinds: ['gpu'], ...SPLIT.gpu}] : [])];
 export {tierFor};
 // Model text isn't sold yet (the follow-up needs a funded seller): asked for, it answers this, never a payment.
-export const NO_TEXT = () => fail('No live source sells model text through New Jazz City yet. Nothing was charged.', 503, {code: 'no_live_source'});
+export const NO_TEXT = () => fail('No live source sells model text through Jazz.Bot yet. Nothing was charged.', 503, {code: 'no_live_source'});
 export async function catQuote(cat, a = {}, deps) {
   cat = catOf(cat);
   const kind = String(a.kind || 'image');
