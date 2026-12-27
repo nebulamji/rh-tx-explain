@@ -21,8 +21,8 @@ const freshPayee = () => '0x' + (payees++).toString(16).padStart(40, '0');   // 
 
 // A fake Robinhood Chain. ownerMs delays each seller-ownership read (the batch with eth_chainId: the offer's, the paid terms', the
 // fresh seller check's). logsPlan says what the n-th eth_getLogs batch does: a delay in ms, or 'hang' (never answers); batches
-// past the plan answer at once, or hang with rest: 'hang'.
-function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0} = {}) {
+// past the plan answer at once, or hang with rest: 'hang'. balance is every USDG balance read, in base units.
+function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0, balance = 10_000_000} = {}) {
   const seen = {logs: 0, urls: []};
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = String(input?.url || input); seen.urls.push(url);
@@ -45,7 +45,7 @@ function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0} = {}) {
       else if (method === 'eth_call') {
         const {to, data} = params[0], sel = data.slice(0, 10);
         if (sel === '0xe94a0102') result = word(0);
-        else if (sel === '0x70a08231') result = word(10_000_000);
+        else if (sel === '0x70a08231') result = word(balance);
         else if (sel === '0x6352211e' && String(to).toLowerCase() === GENESIS) result = '0x' + '0'.repeat(24) + house;
         else result = '0x';
       }
@@ -152,8 +152,19 @@ test('a payment signed by someone other than the payer starts no read and settle
   const buy = await purchase(env, {signer: stranger}), got = await buy.send();
   assert.equal(got.res.status, 402, JSON.stringify(got.body));
   assert.equal(got.body.error, 'invalid_signature');
-  assert.equal(seen.logs, 0, 'no history read for a payload that fails verify\'s local half');
+  assert.equal(seen.logs, 0, 'no history read for a payload that fails verify');
   assert.deepEqual(s.queued(buy.nonce), []);
+});
+
+test('a correctly signed authorization from an empty wallet starts no read and settles nothing', async t => {
+  // Signing costs nothing; the early read waits for verify's chain half (balance and nonce), so this drives no history read.
+  const seen = fakeChain(t, {balance: 0}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const buy = await purchase(env), got = await buy.send();
+  assert.equal(got.res.status, 402, JSON.stringify(got.body));
+  assert.equal(got.body.error, 'insufficient_funds');
+  assert.equal(seen.logs, 0, 'no history read for an unfunded payer');
+  assert.deepEqual(s.queued(buy.nonce), []);
+  assert.equal(s.openClaims(), 0);
 });
 
 test('a signed read that never completes answers 503 inside the deadline, releases its claim and settles nothing', async t => {

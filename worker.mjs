@@ -159,7 +159,7 @@ import {stakeKitSetup, stakeKitStatus, stakeKitTx, STAKEKIT_V3} from './stakekit
 import {desksJson, desksPage} from './desks.mjs';
 import {CERT_PRICE_MICRO, CERT_DOMAIN, CERT_TYPES, certSubject, fetchCreditFile, certify, saveCert, listCerts, listVoided, getCert, signerOf} from './credit-cert.mjs';
 import {claimFor, payloadShapeError, STALE_MS} from './x402-claim.mjs';
-import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, localCityCheck, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
+import {historyNonceTerms, historyConsent, hasHistoryNonce, cityCheck, isCheckRoute, verifyCityCheck, settleCityCheck, recoverCityCheck} from './city-check-payment.mjs';
 import {selfSettle, facilitatorDown, CITY_PAYEES, paymentOnChain} from './settle-queue.mjs';
 import {bookSummary, readRow} from './book-row.mjs';
 import {tryOf, noteTry, paidAgain} from './paid-again.mjs';
@@ -1991,18 +1991,6 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     const recovery = await recoverCityCheck(db, path, payload, cityRpc).catch(() => ({checking: true}));
     if (recovery) return cityCheckResponse(recovery);
   }
-  // MiraiFi 12-27 (tg/drafts/build-tickets/send-check-paid-timeout-20261227.md): two signed send checks answered 503 "Read
-  // timed out". The read started only after the seller terms, verify and the claim, so a 4-5 s cold history read missed the
-  // deadline. A signed City check now starts its read here, beside those, so the read has until the deadline less
-  // CHECK_RECHECK_RESERVE_MS from the request's arrival. Only for a payload that passes verify's local half (the offer it names,
-  // its fields, its window, a signature by the payer), and only the read: the claim, the fresh seller check and the settlement
-  // still wait for it, a read that doesn't complete still answers 503 and charges nothing, and a refused payment settles nothing.
-  if (timedCheck && !settleFirst && payload.accepted && typeof payload.accepted === 'object' && !payloadShapeError(payload)) {
-    const o = payload.accepted;
-    let signed = false;
-    try { signed = !localCityCheck(payload, {payTo: o.payTo, asset: o.asset, maxAmountRequired: o.amount}); } catch {}
-    if (signed) run().catch(() => {});   // awaited below; an early answer (402, 409, 503) leaves it to finish and keep its verdict
-  }
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(req, url.pathname.replace('/x402/', ''), url.searchParams) : null;
   // tg-4d deep review §9.11: a free read that throws or comes back incomplete is given back, as a paid read isn't charged.
@@ -2027,6 +2015,13 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const offered = timedCheck && !settleFirst && payload.accepted && typeof payload.accepted === 'object' && !payloadShapeError(payload) ? payload.accepted : null;
   const earlyVerify = offered ? verifyCityCheck(payload, {payTo: offered.payTo, asset: offered.asset, maxAmountRequired: offered.amount}, cityRpc) : null;
   earlyVerify?.catch(() => {});   // awaited below only when it applies; an early answer (503, 402) leaves it unread
+  // MiraiFi 12-27 (tg/drafts/build-tickets/send-check-paid-timeout-20261227.md): two signed send checks answered 503 "Read timed
+  // out". The read started only after the seller terms, verify and the claim, so a 4-5 s cold history read missed the deadline.
+  // It now starts as soon as the early verify passes (a signature by a payer whose USDG covers it and whose nonce is unused: one
+  // eth_call batch, so a made-up authorization from an empty key drives no read), beside the seller terms and the claim. Only the
+  // read: the claim, the fresh seller check and the settlement still wait for it, a read that doesn't complete still answers 503
+  // and charges nothing, and a payment refused later settles nothing (its read finishes in the background and is kept).
+  earlyVerify?.then(v => { if (v?.isValid) run().catch(() => {}); }).catch(() => {});
   let terms;
   try { terms = await (offerOnly ? readDeadline(OFFER_TERMS_MS, () => paidTerms(url, reqOf, HOLDER_ENV, selected)) : checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected))); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
