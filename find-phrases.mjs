@@ -33,6 +33,11 @@ export const PHRASES = [
   // MIRAI credit lines (MiraiFi DM 12-26): any ask naming MIRAI, before morpho-lending takes "borrow USDG".
   {id: 'mirai-line', re: /\bmirai(?:\s*fi)?\b/i, tools: ['mirai_line'],
     note: 'mirai_line reads a wallet\'s (or a JazzCat\'s) MIRAI credit line live from Robinhood Chain: the line, used and free, the next loan due and the agent\'s record. Free and read-only; MIRAI (MiraiFi) runs the lines.'},
+  // Launch reads (12-26): bond.rip's newest launches and the coins the Robinhood Chain launch factory accepts as a pair (market_read views).
+  {id: 'bond-rip', re: /\bbond[. ]?rip\b/i, tools: ['market_read'],
+    note: 'market_read with network "solana" and view "launches" reads bond.rip\'s newest launches (name, symbol, mint and creator in full, market cap, fee tier) and its totals, as bond.rip reports them. A read, not advice.'},
+  {id: 'pons-pairs', re: /\bpons\b.{0,40}\b(?:accepts?|pair tokens?|quote assets?)\b|\bwhich (?:coins|tokens)\b.{0,40}\bpons\b/i, tools: ['market_read', 'pons_launch'],
+    note: 'market_read with network "rh" and view "pairs" reads which coins the Robinhood Chain launch factory accepts as a launch pair, from the factory on chain and its launch API; pons_launch prepares a launch. A read, not advice.'},
   {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,
     tools: ['morpho_markets', 'cat_morpho', 'morpho_plan'],
     note: 'Read current market rates and liquidity before quoting them. Ask which Cat or read the Cats from the holder’s wallet for a position or plan. A borrowing plan must show liquidation risk before signing.'},

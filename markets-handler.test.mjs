@@ -11,7 +11,7 @@ test('HTTP/MCP capabilities match and new tools retain old catalogue',async()=>{
 });
 test('HTTP refuses duplicate and unknown query arguments before fetching',async()=>{
  const save=globalThis.fetch;globalThis.fetch=()=>assert.fail('No provider IO');
- try{for(const path of ['/markets?network=rh&network=base&view=launches','/markets?network=solana&view=launches',
+ try{for(const path of ['/markets?network=rh&network=base&view=launches','/markets?network=solana&view=pairs','/markets?network=solana&view=launches&asset=x',
  '/markets?network=base&view=launches&limit=1.5','/markets/capabilities?secret=1']){
   const r=await request(path);assert.equal(r.status,400);assert.equal((await r.json()).execution,false);
  }}finally{globalThis.fetch=save;}

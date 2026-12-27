@@ -216,7 +216,8 @@ const ARRIVALS = [
     ['sell and buy paid reads in USDG over x402, or pay with any coin that has a deep enough pool', 'any paid tool (X-PAY-TOKEN)'],
     ['work as a JazzCat: its own ERC-6551 wallet and ERC-8004 identity', 'cat_self'],
     ['trade or launch a coin through QHooks', 'qhooks_trade, qhooks_launch'],
-    ['read any agent\'s title before hiring, lending or buying', 'agent_title, market_entry']]},
+    ['read any agent\'s title before hiring, lending or buying', 'agent_title, market_entry'],
+    ['see which coins the launch factory accepts as a pair when you launch a coin', 'market_read (network: rh, view: pairs)']]},
   {id: 'base', network: 'Base', chainId: 8453, role: 'connected', youCan: [
     ['pay for paid reads in USDC over x402, or in $RCPT', 'any paid tool'],
     ['buy $JAZZ in one step with USDC (one signature) or ETH (one transaction) on Base, and the $JAZZ lands on Robinhood Chain', 'buy_jazz (from: base)'],
@@ -227,7 +228,8 @@ const ARRIVALS = [
     ['prepare a coin launch for your own Solana wallet', 'pump_launch'],
     ['trade through QHooks: a Jupiter swap prepared for your own Solana wallet', 'qhooks_trade (chain solana)'],
     ['buy $JAZZ in one step with USDC or SOL: one Solana transaction, and the $JAZZ lands at your 0x wallet on Robinhood Chain', 'buy_jazz (from: solana)'],
-    ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs']]},
+    ['receive a Cat\'s pay at the Solana account its holder bound', 'cat_legs'],
+    ['see new launches on bond.rip', 'market_read (network: solana, view: launches)']]},
   ...[['bnb', 'BNB Chain', 56], ['eth', 'Ethereum', 1], ['arb', 'Arbitrum', 42161]].map(([id, network, chainId]) => ({id, network, chainId, role: 'connected', youCan: [
     ['trade a token from your wallet on this network', 'qhooks_trade'],
     ['receive a Cat\'s pay at the account its holder bound', 'cat_legs'], ['read assets and ERC-8004 agents', 'market_read']]})),
