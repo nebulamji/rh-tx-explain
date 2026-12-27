@@ -137,7 +137,7 @@ export const SETS = Object.freeze({
       const posts = (talk?.tweets || []).slice(0, 10).map(t => ({author: t.user?.screen_name ?? null, text: clip(t.full_text, 240), followers: t.user?.followers_count ?? null}));
       // The City's own coins: most posts naming them are the City's own accounts, so "coordinated" would only measure us.
       const own = a.network === 'robinhood' ? CITY_TOKENS[a.token] : undefined;
-      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.${fake ? `\nIt is a FAKE: ${fake.why} Say so first.` : ''}${own ? `\nThis is ${own}, New Jazz City's own token: most posts naming it come from the City's own accounts.` : ''}\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
+      const state = `Token ${a.token} on ${a.network}: ${JSON.stringify(metadata)}.${fake ? `\nIt is a FAKE: ${fake.why} Say so first.` : ''}${own ? `\nThis is ${own}, Jazz.Bot's own token: most posts naming it come from the City's own accounts.` : ''}\nPosts that name it this week:\n${posts.map(p => `@${p.author} (${p.followers ?? '?'} followers): ${p.text}`).join('\n') || '(none)'}`;
       const odds = await run.tool('text.decide', {state, questions: {
         ...(own ? {} : {coordinated: {type: 'noul', instructions: 'Do these posts look like a coordinated push or paid promotion rather than independent people?'}}),
         building: {type: 'noul', instructions: 'Is there evidence in the posts of a team shipping a working product?'}}}, {soft: true});
@@ -220,7 +220,7 @@ async function perform(cat, name, input, auth, deps, {runtime, via}) {
       keep ? await seal(deliverable, deps.config.tokenKey) : '').run();
   return {schema: 'njc-cat-set/v1', cat: Number(cat), set: name, id, at, deliverable, digest,
     spend: {charged: usd(charged), cap: usd(set.cap), receipts, note: 'Every step is a receipt on the Cat\'s record (compute). Charged includes the app fee.'},
-    paidBy: 'the holder\'s Orbio balance, through New Jazz City\'s Orbio app'};
+    paidBy: 'the holder\'s Orbio balance, through Jazz.Bot\'s Orbio app'};
 }
 
 // serve: the City runtime playing a set for a $JAZZ holder (the Mini App's "Ask JazzCat #1"). Only the runtime can mark it;

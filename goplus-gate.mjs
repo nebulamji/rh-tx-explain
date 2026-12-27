@@ -93,4 +93,4 @@ export async function rugcheckGate({mint, side}, {fetcher = globalThis.fetch} = 
   return {gate: danger.length ? 'refuse' : 'pass', rugcheck: {source, score: Number.isFinite(Number(j.score_normalised ?? j.score)) ? Number(j.score_normalised ?? j.score) : null, hard: danger, warnings}};
 }
 
-export const goplusRefusalText = g => `GoPlus: ${g.hard?.length ? g.hard.join('; ') : g.why}. New Jazz City won't prepare a buy of it; selling still works.`;
+export const goplusRefusalText = g => `GoPlus: ${g.hard?.length ? g.hard.join('; ') : g.why}. Jazz.Bot won't prepare a buy of it; selling still works.`;

@@ -34,4 +34,4 @@ export async function qproofGate(a, qhooks) {
   return {gate: 'pass', qproof};
 }
 
-export const refusalText = q => `QProof marks this token Danger${q.headline ? ': ' + q.headline : ''}. New Jazz City won't prepare a buy of it; selling still works.${q.report ? ' Report: ' + q.report : ''}`;
+export const refusalText = q => `QProof marks this token Danger${q.headline ? ': ' + q.headline : ''}. Jazz.Bot won't prepare a buy of it; selling still works.${q.report ? ' Report: ' + q.report : ''}`;

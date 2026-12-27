@@ -5,7 +5,7 @@ const mint='So11111111111111111111111111111111111111112';
 const token='0x'+'a'.repeat(40);
 const response=result=>Response.json({jsonrpc:'2.0',id:1,result});
 test('capabilities separate chain coverage and confer no bridge or execution',()=>{
- const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','bnb','eth','arb','solana','hyperliquid']);assert.deepEqual(c.networks.find(n=>n.network==='solana').reads,['asset']);assert.deepEqual(c.networks[2].reads,['asset','agent']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
+ const c=marketCapabilities();assert.deepEqual(c.networks.map(n=>n.network),['rh','base','bnb','eth','arb','solana','hyperliquid']);assert.deepEqual(c.networks.find(n=>n.network==='solana').reads,['asset','launches']);assert.deepEqual(c.networks.find(n=>n.network==='rh').reads,['launches','asset','agent','pairs']);assert.deepEqual(c.networks.find(n=>n.network==='base').reads,['launches','asset','agent']);assert.deepEqual(c.networks[2].reads,['asset','agent']);assert.equal(c.execution,false);assert.equal(c.bridge,false);
  assert.throws(()=>marketCapabilities({network:'rh'}));
 });
 test('RH/Base source calls bind exact chain and bounded inputs',async()=>{
@@ -20,8 +20,9 @@ test('Solana mint supply remains exact integer atoms and RPC-context evidence',a
   assert.equal(url,SOLANA_RPC);assert.equal(JSON.parse(init.body).method,'getAccountInfo');assert.deepEqual(JSON.parse(init.body).params,[mint,{encoding:'jsonParsed',commitment:'finalized'}]);return response({context:{slot:100},value:{owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',data:{parsed:{type:'mint',info:{supply:'18446744073709551615',decimals:9,uiAmount:1}}}}});
  }});assert.equal(r.data.supplyAtoms,'18446744073709551615');assert.equal(r.data.uiAmount,undefined);assert.equal(r.data.independentlyVerified,false);
 });
-test('wrong-chain identifiers, unsupported Solana launches and extra inputs refuse before IO',async()=>{
- for(const args of [{network:'rh',view:'asset',asset:mint},{network:'solana',view:'asset',asset:token},{network:'solana',view:'launches'},
+test('wrong-chain identifiers, Solana launches with an asset, pairs off Robinhood Chain and extra inputs refuse before IO',async()=>{
+ for(const args of [{network:'rh',view:'asset',asset:mint},{network:'solana',view:'asset',asset:token},{network:'solana',view:'launches',asset:mint},
+ {network:'solana',view:'launches',limit:21},{network:'solana',view:'pairs'},{network:'base',view:'pairs'},{network:'rh',view:'pairs',asset:token},{network:'rh',view:'pairs',limit:1},
  {network:'base',view:'launches',limit:0},{network:'rh',view:'launches',limit:21},{network:'rh',view:'asset',asset:token,url:'https://private.example'},
  {network:'rh',view:'asset',asset:token,limit:1},{network:'rh',view:'launches',asset:token}])await assert.rejects(marketRead(args,{fetcher:()=>assert.fail('No IO')}));
 });

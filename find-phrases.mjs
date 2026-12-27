@@ -33,6 +33,11 @@ export const PHRASES = [
   // MIRAI credit lines (MiraiFi DM 12-26): any ask naming MIRAI, before morpho-lending takes "borrow USDG".
   {id: 'mirai-line', re: /\bmirai(?:\s*fi)?\b/i, tools: ['mirai_line'],
     note: 'mirai_line reads a wallet\'s (or a JazzCat\'s) MIRAI credit line live from Robinhood Chain: the line, used and free, the next loan due and the agent\'s record. Free and read-only; MIRAI (MiraiFi) runs the lines.'},
+  // Launch reads (12-26): bond.rip's newest launches and the coins the Robinhood Chain launch factory accepts as a pair (market_read views).
+  {id: 'bond-rip', re: /\bbond[. ]?rip\b/i, tools: ['market_read'],
+    note: 'market_read with network "solana" and view "launches" reads bond.rip\'s newest launches (name, symbol, mint and creator in full, market cap, fee tier) and its totals, as bond.rip reports them. A read, not advice.'},
+  {id: 'pons-pairs', re: /\bpons\b.{0,40}\b(?:accepts?|pair tokens?|quote assets?)\b|\bwhich (?:coins|tokens)\b.{0,40}\bpons\b/i, tools: ['market_read', 'pons_launch'],
+    note: 'market_read with network "rh" and view "pairs" reads which coins the Robinhood Chain launch factory accepts as a launch pair, from the factory on chain and its launch API; pons_launch prepares a launch. A read, not advice.'},
   {id: 'morpho-lending', re: /\bmorpho\b|\b(?:lend(?:ing)?|borrow(?:ing)?|repay(?:ing)?)\b.{0,30}\b(?:usdg|collateral)\b/i,
     tools: ['morpho_markets', 'cat_morpho', 'morpho_plan'],
     note: 'Read current market rates and liquidity before quoting them. Ask which Cat or read the Cats from the holder’s wallet for a position or plan. A borrowing plan must show liquidation risk before signing.'},
@@ -82,7 +87,7 @@ export const PHRASES = [
   // A public mint from many fresh wallets (mint_plan, KB 12-04). After mint-jazzcats, so a JazzCats mint stays on its own tool.
   {id: 'mint-many-wallets', re: /\bmint\w*\b.{0,60}\b(from|with|across|using|on)\b.{0,20}\b(\d+|many|multiple|several|fresh|burner)\b.{0,15}\bwallets?\b|\b(\d+|many|multiple|several|burner)\s+wallets?\b.{0,40}\bmint|\bhire\b.{0,20}\bcat\b.{0,20}\bmint|\bseadrop\b|\bmint (bot|service)\b/i,
     unless: /\bjazz\s?cats?\b/i, tools: ['mint_plan'],
-    note: 'mint_plan plans a public OpenSea SeaDrop mint on Robinhood Chain from up to 500 fresh wallets: each wallet\'s exact transaction, the ETH each needs and one funding transaction from the main wallet. The wallets are made and signed in the buyer\'s own browser; New Jazz City never holds their keys.'},
+    note: 'mint_plan plans a public OpenSea SeaDrop mint on Robinhood Chain from up to 500 fresh wallets: each wallet\'s exact transaction, the ETH each needs and one funding transaction from the main wallet. The wallets are made and signed in the buyer\'s own browser; Jazz.Bot never holds their keys.'},
   {id: 'buy-cat', re: /\b(buy|get|purchase|own)( a| an| my| one| some)? (jazz ?cats?|cats?)\b(?! call)/i, unless: /\b(calls?|intel|history)\b/i,
     tools: ['cat_self', 'agent_title'],
     note: 'Before you buy a JazzCat, read its title: https://newjazzcity.pages.dev/title/cat/<number> (what comes with the Cat, what ends at the sale, ' +

@@ -191,7 +191,7 @@ function modeNext(cat, change) {
       {do: 'Sign from your own agent', how: page ? 'If your agent holds the holder wallet, sign each step and POST it to its url.'
         : 'This change includes set schedules or an Orbio budget, which only the steps above carry: sign each with the holder wallet and POST it to its url.'}],
     link: page ? getLink('grant', extra) : null, then: {tool: 'cat_mode', arguments: {cat}},
-    say: page ? 'Sign on New Jazz City\'s page in your own wallet, then tell me and I\'ll check the mode again.' : 'Sign the steps with the holder wallet, then tell me and I\'ll check the mode again.'};
+    say: page ? 'Sign on Jazz.Bot\'s page in your own wallet, then tell me and I\'ll check the mode again.' : 'Sign the steps with the holder wallet, then tell me and I\'ll check the mode again.'};
 }
 
 export const CAT_MODE_TOOL = {name: 'cat_mode', title: 'Put your JazzCat in auto mode or manual mode (and read which it is in)',

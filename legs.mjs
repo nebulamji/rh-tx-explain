@@ -93,7 +93,7 @@ export async function catLegs(facts, {rows = [], cityWallet, solPayTo, fetcher, 
   if (facts.agentId) registrations.push({agentId: Number(facts.agentId), agentRegistry: registryCaip('rh')});
   legs.push({network: 'rh', chain: caip2('rh'), account: facts.rhWallet, kind: 'erc6551-cat-wallet', source: 'cat-wallet',
     payee: facts.projectOwned && cityWallet ? lower(cityWallet) : lower(facts.rhWallet),
-    note: facts.projectOwned ? 'House-held Cat: Robinhood Chain sales settle to the City wallet, which carries the income for New Jazz City.' : 'Paid straight to the Cat\'s own wallet, which follows the NFT.'});
+    note: facts.projectOwned ? 'House-held Cat: Robinhood Chain sales settle to the City wallet, which carries the income for Jazz.Bot.' : 'Paid straight to the Cat\'s own wallet, which follows the NFT.'});
   await Promise.all(Object.keys(EVM).filter(c => c !== 'rh').map(async chain => {
     const row = byChain[chain], bound = rowValid(row, facts);
     if (row && !bound) stale.push({network: chain, account: row.account, epoch: String(row.epoch), holder: row.holder});

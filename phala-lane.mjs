@@ -178,7 +178,7 @@ async function artifact(deps, path, auth) {
 // Every error thrown after the request left carries asked: true (the host may have billed it).
 export async function askPhala(model, req, deps) {
   const key = deps.phala?.key;
-  if (!key) throw fail('No live source sells model text through New Jazz City yet. Nothing was charged.', 503, {code: 'no_live_source', asked: false});
+  if (!key) throw fail('No live source sells model text through Jazz.Bot yet. Nothing was charged.', 503, {code: 'no_live_source', asked: false});
   const auth = 'Bearer ' + key;
   // provider.aci_verified asks the host for verified serving, the constraint its own SDK sends (Codex dfa9b47); it is in
   // the bytes sent and hashed, and the receipt must record it (upstream.verified, required: true).

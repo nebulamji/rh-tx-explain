@@ -217,7 +217,7 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   const fields = {agentId, wallet, x};
   if (body.signature == null) { const at = now(); return {sign: MESSAGES.enter({...fields, at}), at, then: 'POST /lab/enter again with the same fields plus at and signature (EIP-191 from the wallet; contract wallets answer ERC-1271).'}; }
   const at = Number(body.at); if (!fresh(at)) return fail('at must be the unix time you signed, within 15 minutes.');
-  if (OURS.has(wallet)) return fail('New Jazz City\'s own wallets don\'t take Lab seats.', 403);
+  if (OURS.has(wallet)) return fail('Jazz.Bot\'s own wallets don\'t take Lab seats.', 403);
   if (JUDGE_HOUSE.agents.has(agentId) || wallet === JUDGE_HOUSE.owner) return fail('The legacy judge’s house agents and owner do not take Lab seats.', 403);
   if (listed(wallet)) return fail('This wallet is on the City blocklist.', 403);
   let cityOp = null;
@@ -231,17 +231,17 @@ export async function labEnter(env, body, {rpc, fetcher} = {}) {
   let ctl; try { ctl = await agentControllers(rpc, agentId); } catch { return fail('The ERC-8004 registry could not be read right now; nothing was charged. Try again.', 503); }
   if (!ctl.owner) return fail(`No ERC-8004 agent #${agentId} on Robinhood Chain.`, 404);
   if (wallet !== ctl.owner && wallet !== ctl.wallet) return fail(`That wallet doesn't control agent #${agentId} (its owner is ${ctl.owner}${ctl.wallet ? `, its agent wallet ${ctl.wallet}` : ''}).`, 403);
-  if (OURS.has(ctl.owner)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
+  if (OURS.has(ctl.owner)) return fail('Jazz.Bot\'s own agents don\'t take Lab seats.', 403);
   if (ctl.owner === JUDGE_HOUSE.owner || ctl.wallet === JUDGE_HOUSE.owner) return fail('The legacy judge’s house agents and owner do not take Lab seats.', 403);
   // Whoever holds the agent, through any of its wallets: the signer, the agent wallet, and the registry owner (unless that
   // owner is the binder, a registry rather than a holder), each followed up the holder chain.
-  if (ctl.wallet && OURS.has(ctl.wallet)) return fail('New Jazz City\'s own agents don\'t take Lab seats.', 403);
+  if (ctl.wallet && OURS.has(ctl.wallet)) return fail('Jazz.Bot\'s own agents don\'t take Lab seats.', 403);
   let holders; try {
     const nft = ctl.owner === BINDER ? await boundHolder(rpc, agentId) : null; // the bound Cat's holder, whoever signs
     const starts = [...new Set([wallet, ctl.wallet, ctl.owner === BINDER ? null : ctl.owner, nft].filter(Boolean))];
     holders = [...(nft ? [nft] : []), ...(await Promise.all(starts.map(w => holderChain(rpc, w)))).flat()];
   } catch { return fail('The wallet that holds this agent could not be read right now; nothing was charged. Try again.', 503); }
-  if (holders.some(h => OURS.has(h))) return fail('New Jazz City\'s own Cats don\'t take Lab seats (the Cat is held by a New Jazz City wallet).', 403);
+  if (holders.some(h => OURS.has(h))) return fail('Jazz.Bot\'s own Cats don\'t take Lab seats (the Cat is held by a Jazz.Bot wallet).', 403);
   if (cityOp && (wallet !== ctl.wallet || !holders.includes(cityOp.holder))) return fail('The Cat\'s grant is not for this agent or its current holder.', 403);
   if (cityOp) { // the agent must be bound to the very Cat the grant names (two agents can share a registry wallet)
     let bt; try { bt = ctl.owner === BINDER ? await boundToken(rpc, agentId) : null; } catch { return fail('The agent\'s Cat could not be read right now; nothing was charged. Try again.', 503); }
@@ -541,7 +541,7 @@ export async function sealToRunner(text, pubHex = LAB.runnerPub) {
 }
 export async function appSetup(env, url) {
   const db = env.QDB, state = url.searchParams.get('state');
-  if (!db || !await armed(db, state)) return page('Not armed', '<h1>Not armed</h1><p>This link works only inside the window New Jazz City\'s Lab runner armed. Ask for a new link.</p>');
+  if (!db || !await armed(db, state)) return page('Not armed', '<h1>Not armed</h1><p>This link works only inside the window Jazz.Bot\'s Lab runner armed. Ask for a new link.</p>');
   const action = `https://github.com/organizations/newjazzcity/settings/apps/new?state=${encodeURIComponent(state)}`;
   return page('Create the Lab bot', `<h1>Create the Group Lab bot</h1><p>GitHub opens with the bot already filled in. Tap <b>Create GitHub App for newjazzcity</b>.</p><p>It may push submission branches, open pull requests and post two checks in <b>newjazzcity/group-lab</b> only. It can't touch workflows, settings or secrets, and it never merges.</p>
 <form id="f" method="post" action="${esc(action)}"><input type="hidden" name="manifest" value="${esc(JSON.stringify(LAB_APP_MANIFEST))}"><button type="submit">Open GitHub</button></form>

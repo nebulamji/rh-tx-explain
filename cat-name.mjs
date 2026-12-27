@@ -88,6 +88,6 @@ export async function catNamePlan(args = {}, {fetcher = globalThis.fetch, timeou
       {step: 3, do: 'submit the transfer', request: {method: 'POST', url: submit, body: {nonce: j.nonce, tx: '<the transfer hash>'}}, answers: 'the name, set'}]
       : [{step: 1, do: 'sign the message and submit it', request: {method: 'POST', url: submit, body: {nonce: j.nonce, signature: '<the signature>'}}}],
     submit: {method: 'POST', url: submit, body: {nonce: j.nonce, signature: '<the signature>'}},
-    safety: j.safety || 'It never moves tokens. Never sign anything else in New Jazz City\'s name.',
+    safety: j.safety || 'It never moves tokens. Never sign anything else in Jazz.Bot\'s name.',
     then: `GET ${NAMES}/${Number(cat)} shows the name; cat_self shows it as identity.officialName.`};
 }

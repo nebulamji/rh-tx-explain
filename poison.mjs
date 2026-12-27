@@ -169,7 +169,7 @@ async function read(address) {
   // on New Jazz City's public blocklist: a counterparty or a token seen poisoning the City's wallets
   const blocklisted = [...new Set([...seen, ...tokens])].map(listed).filter(Boolean);
   const flags = [];
-  if (blocklisted.length) flags.push(`${blocklisted.length} address(es) from New Jazz City's poisoner blocklist in this history`);
+  if (blocklisted.length) flags.push(`${blocklisted.length} address(es) from Jazz.Bot's poisoner blocklist in this history`);
   if (lookalikes.length) flags.push(`${lookalikes.length} lookalike address(es) in this history: pay only the full address`);
   if (poisoned.length) flags.push(`${poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`);
   const result = {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
@@ -194,7 +194,7 @@ export async function sendCheck(from, to) {
   const full = a => ({address: a, ...(known.payees.get(a) ? {lastPaid: known.payees.get(a)} : {})});
   const onList = listed(dest);
   let verdict, why;
-  if (onList) { verdict = 'BLOCKED'; why = `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`; }
+  if (onList) { verdict = 'BLOCKED'; why = `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`; }
   else if (dest === me) { verdict = 'REVIEW'; why = 'This is the paying wallet itself.'; }
   else if (alikeKnown.length && !paid) { verdict = 'BLOCKED'; why = `Looks like ${alikeKnown[0]}, an address this wallet has paid, but it is a different address. Do not send.`; }
   else if (planted && !paid) { verdict = 'BLOCKED'; why = 'This address shows up in this wallet\'s history only through fake tokens or transfers this wallet never sent. Do not send.'; }
@@ -233,7 +233,7 @@ async function keep(k, v, cache) {
 }
 export function blockedSendVerdict(from, to) {
   const onList = listed(to.toLowerCase());
-  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On New Jazz City's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
   return null;
 }
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {

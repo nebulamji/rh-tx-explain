@@ -998,7 +998,7 @@ test('KB 7:2x 11-30: JazzCat #1 posts long, @mentions, media and links; an own p
     'https://x.com/JAZZCAT1_NFA/status/2126116520992371005', 'https://x.com/JAZZWORLDPEACE/../JAZZCATSOL', 'https://x.com/JAZZCAT1_NFA', 'claim at airdrop.онлайн', 'evil.みんな',
     // round 3: a combining mark before the dot (X links it; U+034F is invisible)
     'evil\u0334.com', 'evil\u0140.com', 'e\u0300.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u0334.xyz/claim`])
-    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /links only to New Jazz City's own pages|never tag it or link it/, text);
+    await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /links only to Jazz\.Bot's own pages|never tag it or link it/, text);
   for (const text of [`${P}/\u200Devil.com`, `${P}/x\u061Cevil.com`, `a \uFFF9b`, `x\u{E0041}y`, 'evil\u034F.com', `The jobs are at ${P}/jobs and the claim page is airdrop\u034F.xyz/claim`])
     await assert.rejects(go({text, platforms: ['twitter'], reply_to: '2126116520992371004'}), /invisible characters/, JSON.stringify(text));
   // emoji keep their joiners (a ZWJ family, a tag flag), and ordinary text with our page is fine

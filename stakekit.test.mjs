@@ -211,7 +211,7 @@ test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true o
   // review-2's P3-1 on ac99a71: the note follows the vault's bringer, read live; a stake fails closed if it can't be read
   const BR = '0x' + '7e'.repeat(20);
   const other = await stakeKitTx({rpc: live({bringer: BR}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true});
-  assert.ok(!other.fee.includes('9 of those 10') && other.fee.includes('7 of those 10 points go to New Jazz City, 2 to the wallet that brought the vault (' + BR + ')'), other.fee);
+  assert.ok(!other.fee.includes('9 of those 10') && other.fee.includes('7 of those 10 points go to Jazz.Bot, 2 to the wallet that brought the vault (' + BR + ')'), other.fee);
   assert.ok(other.transactions[1].purpose.includes(other.fee));
   await assert.rejects(stakeKitTx({rpc: live({bringer: 'fail'}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /fee split could not be read/);
   // a claim or withdraw carries the same live note, and never waits on it
@@ -219,7 +219,7 @@ test('$JAZZ stakes, dark path (journey 12-02, KB-held): only jazzOpen === true o
   assert.equal(clm.fee, JAZZ_FEE_NOTE);
   const ex2 = await stakeKitTx({rpc: live({bringer: 'fail'}), action: 'exit', from: OTHER, vault: JAZZ_DIRECT_VAULT});
   assert.equal(ex2.fee, undefined); assert.equal(ex2.transactions.length, 1, 'the exit is still prepared');
-  assert.match(JAZZ_FEE_NOTE, /10%/); assert.match(JAZZ_FEE_NOTE, /9 of those 10 points go to New Jazz City/);
+  assert.match(JAZZ_FEE_NOTE, /10%/); assert.match(JAZZ_FEE_NOTE, /9 of those 10 points go to Jazz\.Bot/);
   // refusals: not enough $JAZZ, a vault that doesn't answer $JAZZ, a zero amount
   await assert.rejects(stakeKitTx({rpc: live({balance: 1n}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /does not hold that much \$JAZZ/);
   await assert.rejects(stakeKitTx({rpc: live({token: COIN}), action: 'stake', from: OTHER, vault: JAZZ_DIRECT_VAULT, amount: String(AMT), jazzOpen: true}), /did not answer with \$JAZZ/);

@@ -416,7 +416,7 @@ test('one open holds at most 500 wallets across all jobs: beyond that OPEN_FULL 
   assert.equal(a.status, 201);
   const b = await mintJobsRoute(post('/mint/jobs', jobOf(Bk, raws(30))), env, deps(Bk));
   assert.equal(b.status, 409); const bj = await b.json(); assert.equal(bj.code, 'OPEN_FULL');
-  assert.match(bj.error, /room for 20 more wallets with New Jazz City \(480 of 500 are waiting\); this job has 30\. Send 20 or fewer/);
+  assert.match(bj.error, /room for 20 more wallets with Jazz\.Bot \(480 of 500 are waiting\); this job has 30\. Send 20 or fewer/);
   const b2 = await mintJobsRoute(post('/mint/jobs', jobOf(Bk, raws(20)), pay(20, 'b', Bk)), env, deps(Bk));
   assert.equal(b2.status, 201, 'exactly 500');
   const c = await mintJobsRoute(post('/mint/jobs', jobOf(C, raws(1))), env, deps(C));

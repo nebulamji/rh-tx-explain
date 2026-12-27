@@ -13,8 +13,8 @@ export const REAL_TOKENS = Object.freeze({robinhood: Object.freeze({USDG: BLOCKL
 export function fakeToken(token, network, meta) {
   if (network !== 'robinhood') return null;
   const t = lower(token), hit = listed(t), real = REAL_TOKENS.robinhood;
-  if (hit && hit.kind === 'fake-token') return {fake: true, why: `Not ${hit.symbolShown?.split(' ')[0] || 'a real token'}: New Jazz City's blocklist names this contract as a fake sent to wallets. The real USDG is ${real.USDG}.`};
-  if (hit) return {fake: true, why: `New Jazz City's blocklist names this address (${hit.kind}).`};
+  if (hit && hit.kind === 'fake-token') return {fake: true, why: `Not ${hit.symbolShown?.split(' ')[0] || 'a real token'}: Jazz.Bot's blocklist names this contract as a fake sent to wallets. The real USDG is ${real.USDG}.`};
+  if (hit) return {fake: true, why: `Jazz.Bot's blocklist names this address (${hit.kind}).`};
   for (const [symbol, contract] of Object.entries(real)) {
     const shows = [meta?.symbol, meta?.name].some(v => v != null && skeleton(v) === symbol);
     if (shows && t !== contract) return {fake: true, why: `Calls itself ${symbol} but is not the ${symbol} contract (${contract}): a look-alike token, likely sent to make a fake payment show up in the wallet's history.`};

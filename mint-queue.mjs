@@ -415,8 +415,8 @@ export async function mintJobsRoute(req, env, {rpc, catWallet, now = Date.now} =
       AND t.status IN ('queued','resign_needed') AND j.id<>?`).bind(job.nft, job.startTime, old?.id || '').first();
     const already = Number(waiting?.n || 0);
     if (already + txs.length > OPEN_CAP) return json({code: 'OPEN_FULL', error: already >= OPEN_CAP
-      ? `This drop's open is full: ${already} wallets are already waiting to mint it with New Jazz City (at most ${OPEN_CAP}).`
-      : `This drop's open has room for ${OPEN_CAP - already} more wallets with New Jazz City (${already} of ${OPEN_CAP} are waiting); this job has ${txs.length}. Send ${OPEN_CAP - already} or fewer.`}, 409);
+      ? `This drop's open is full: ${already} wallets are already waiting to mint it with Jazz.Bot (at most ${OPEN_CAP}).`
+      : `This drop's open has room for ${OPEN_CAP - already} more wallets with Jazz.Bot (${already} of ${OPEN_CAP} are waiting); this job has ${txs.length}. Send ${OPEN_CAP - already} or fewer.`}, 409);
     const all = feeParts(chunks, {catWallet: payTo, carried: new Map([...carry].map(([k, rows]) => [k, rows.reduce((s, p) => s + Number(p.value_micro), 0)]))});
     const carriedMicro = all.reduce((s, x) => s + x.carriedMicro, 0), owed = all.filter(x => x.owe > 0);
     let paid = [];
@@ -591,7 +591,7 @@ export async function mintJobPay(db, {cat, wallet, house = []}) {
     wallets: Math.round(Number(r.value_micro) / CAT_PART_MICRO), tx: r.tx || null, at: r.updated_at ? new Date(Number(r.updated_at)).toISOString() : null}));
   return {kind: 'job pay', rule: `Hire a Cat to mint: ${usdgText(CAT_PART_MICRO)} USDG a wallet minted, paid into this Cat's own wallet when the mints are sent (the other ${usdgText(CITY_PART_MICRO)} goes to JazzFeeFlow)`,
     jobs: new Set(outside.map(r => r.job)).size, wallets: Math.round(sum(outside) / CAT_PART_MICRO), usdg: usdgText(sum(outside)), payments: view(outside),
-    ...(cz.length ? {customerZero: {jobs: new Set(cz.map(r => r.job)).size, usdg: usdgText(sum(cz)), payments: view(cz), note: 'Jobs New Jazz City paid for itself: never counted as pay.'}} : {})};
+    ...(cz.length ? {customerZero: {jobs: new Set(cz.map(r => r.job)).size, usdg: usdgText(sum(cz)), payments: view(cz), note: 'Jobs Jazz.Bot paid for itself: never counted as pay.'}} : {})};
 }
 
 /// The City's part of the mint fee, for the City's revenue read: every settled authorization to JazzFeeFlow. db: D1.

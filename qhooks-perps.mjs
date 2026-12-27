@@ -8,9 +8,9 @@ import {hlInfo, perpsRows} from './perps-markets.mjs';
 
 export const VENUE = 'Hyperliquid, through QHooks';
 export const TERMS = 'These markets are on Hyperliquid, through QHooks. Not available to people in the US, Ontario or sanctioned places.';
-export const NO_ORDERS = 'Read only: New Jazz City prepares no perps orders.';
+export const NO_ORDERS = 'Read only: Jazz.Bot prepares no perps orders.';
 export const CAT_WALLET = 'A Cat\'s own wallet can\'t trade these perps: Hyperliquid orders are signed with a plain wallet\'s own key, and a Cat\'s wallet is a contract.';
-export const NOT_OPEN = 'Perps aren\'t open in New Jazz City yet.';
+export const NOT_OPEN = 'Perps aren\'t open at Jazz.Bot yet.';
 
 export const QHOOKS_PERPS_TOOL = {name: 'qhooks_perps', title: 'Perps on QHooks: markets and open positions (read only)',
   description: 'Free, read-only. The perps QHooks offers, which trade on Hyperliquid. action "markets": mark price, hourly funding, open interest and the most leverage allowed, busiest first, or one coin. action "positions": a wallet\'s open perps positions there. No orders, plans or signatures. Not available to people in the US, Ontario or sanctioned places. A Cat\'s own wallet can\'t hold a position there.',

@@ -6,7 +6,7 @@ export const REF = 'newjazzcity';
 export const PARTNERS = [
   {id: 'bucks', name: 'Bucks', handle: '@bucksonchain', agentId: 8811, base: 'https://bucks-check.vercel.app',
     payTo: '0xf5858d7ea59b4fb176925df77d332a43e786bb65', networks: ['eip155:4663', 'eip155:8453'],
-    discovery: 'https://bucks-check.vercel.app/.well-known/x402', referral: '20% of referred calls, weekly to New Jazz City (trial 24 Nov–24 Dec 2026)',
+    discovery: 'https://bucks-check.vercel.app/.well-known/x402', referral: '20% of referred calls, weekly to Jazz.Bot (trial 24 Nov–24 Dec 2026)',
     doors: [
       {path: '/stocks/pools', args: {ticker: 'NVDA'}, price: '0.02 USDG or USDC', what: 'One stock token on Robinhood Chain: its busiest pools, 24h volume, and the on-chain price against the real stock'},
       {path: '/stocks/batch', args: {tickers: 'NVDA,TSLA,AAPL'}, price: '1 USDG or USDC', what: 'Up to 50 stock tokens on Robinhood Chain in one call'},

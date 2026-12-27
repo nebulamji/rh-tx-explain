@@ -76,7 +76,7 @@ export async function jazzBuyTwoStep(args = {}, {fetcher = globalThis.fetch, clo
     receive: {asset: '$JAZZ', chainId: 4663, token: JAZZ, recipient, expected: cout.amount, expectedFormatted: cout.amountFormatted, minimum: cout.minimumAmount},
     slippageBps: slip, timeEstimateSeconds: d.timeEstimate ?? null, feesUsd: fee, requestId, orderId, orderDeadline: new Date(deadline * 1000).toISOString(),
     fees: {relayerUsd: fee.relayer ?? null, gasUsd: fee.gas ?? null, appUsd: fee.app ?? '0'}, ...imp,
-    custody: 'None: New Jazz City never holds your funds or keys and sends nothing.', signed: false, broadcast: false,
+    custody: 'None: Jazz.Bot never holds your funds or keys and sends nothing.', signed: false, broadcast: false,
     oneStep: txs.length === 1, stepCount: txs.length,
     transactions: txs.map(t => ({name: t.step, chainId: CHAIN, to: t.to, data: t.data, value: String(t.value || '0')})),
     note: (txs.length === 1 ? `Unsigned. Sign the deposit on ${NAME} with the trader wallet (your USDC allowance already covers it).` : `Unsigned. Sign each transaction on ${NAME} with the trader wallet, in order (approve, then deposit).`) + ` Relay fills the order and $JAZZ arrives at the recipient on Robinhood Chain (chain 4663), usually within seconds. If it cannot fill, Relay refunds on ${NAME}.` + (o.note ? ' ' + o.note : '') + ' Check every step in your wallet before signing.'};

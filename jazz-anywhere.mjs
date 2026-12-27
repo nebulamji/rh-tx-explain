@@ -212,7 +212,7 @@ function checkPermit(step, {trader, amount, now, requestId, o = EVM_ORIGINS.base
     sign: {domain: {name: dom.name, version: String(dom.version), chainId: o.chainId, verifyingContract: o.usdc},
       types: {EIP712Domain: DOMAIN_TYPE, ReceiveWithAuthorization: sign.types.ReceiveWithAuthorization}, primaryType: sign.primaryType, message: v},
     submit: {method: 'POST', url: `${RELAY_API}${post.endpoint}?signature=<your 0x signature>`, body: post.body,
-      how: 'Sign the typed data with the trader wallet (eth_signTypedData_v4), then POST the body to this URL with your signature as the signature query parameter. Your own agent sends it; New Jazz City does not.'},
+      how: 'Sign the typed data with the trader wallet (eth_signTypedData_v4), then POST the body to this URL with your signature as the signature query parameter. Your own agent sends it; Jazz.Bot does not.'},
     status, expiresAt: new Date(before * 1000).toISOString(),
     checks: [`typed data is USDC on ${o.name} (USD Coin v2, chain ${o.chainId})`, 'ReceiveWithAuthorization (only the named recipient contract can use it)', 'from the trader',
       `pays ${low(v.to)}, one of Relay's published approval proxies`, 'exactly the amount', `valid until ${new Date(before * 1000).toISOString()}`, 'submit endpoint is Relay\'s /execute/permits, for the quoted request']};
@@ -353,7 +353,7 @@ export async function jazzFromAnywhere(args = {}, {fetcher = globalThis.fetch, b
     step: one, ...(one.kind === 'transaction' ? {transactions: [one.transaction]} : {}), simulation,
     notChecked: ['the fill on Robinhood Chain (Relay\'s solver delivers it; the minimum is the floor you are owed)',
       ...(one.kind === 'signature' ? ['which order Relay funds with your authorization: it moves exactly this USDC to Relay\'s proxy (only that proxy can use it), and Relay ties it to the quoted request; the order shown is checked, but the link from request to order is Relay\'s. For an order bound on chain to your own transaction, pay eth or ask for steps 2'] : [])],
-    custody: 'None: New Jazz City never holds your funds or keys and sends nothing. Your wallet signs one step; Relay fills it and $JAZZ arrives at the recipient on Robinhood Chain.',
+    custody: 'None: Jazz.Bot never holds your funds or keys and sends nothing. Your wallet signs one step; Relay fills it and $JAZZ arrives at the recipient on Robinhood Chain.',
     execution: false, signed: false, broadcast: false,
     warning: 'Unsigned plan. Check the amount, the recipient and the minimum in your wallet before you sign; prices move, so ask again if it expired.'};
 }

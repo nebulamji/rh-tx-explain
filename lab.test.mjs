@@ -290,7 +290,7 @@ test("a Cat held by a New Jazz City wallet never takes a seat, whichever of its 
     return labEnter(e, {...fields, at, signature: sign(k.priv, MESSAGES.enter({...fields, at}))}, {rpc: extraRpc || registry({[id]: {owner: '0x000000009d62675362a58911e3f32fecf46f5e18', wallet: k.address}}, holders), fetcher: noCode}); };
   const catWallet = key();
   const house = await enter(91, catWallet, {[catWallet.address.toLowerCase()]: HOUSE});
-  assert.equal(house.status, 403); assert.match(house.error, /New Jazz City's own Cats/);
+  assert.equal(house.status, 403); assert.match(house.error, /Jazz\.Bot's own Cats/);
   const outside = await enter(92, key(), {});
   assert.equal(outside.seat?.status, 'gated', 'an outside holder gets a seat: ' + JSON.stringify(outside).slice(0, 120));
   const w3 = key(); const out3 = await enter(93, w3, {[w3.address.toLowerCase()]: OUTSIDE});

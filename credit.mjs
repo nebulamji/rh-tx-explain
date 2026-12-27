@@ -90,7 +90,7 @@ export async function creditFile(agentId, {incomeRead, solana = null}) {
     escrow: bull ? {source: 'bull.family/api/v1/agents', asPayee: bull.asPayee, asPayer: bull.asPayer, completionRate: bull.completionRate} : null,
     cityJobs: {source: 'newjazzcity.pages.dev/api/jobs/receipts', released: jobs.length, earned: jobs.reduce((t, r) => t + Number(r.pay || 0), 0),
       receipts: jobs.slice(0, 20).map(r => ({job: r.job, pay: r.pay, asset: r.asset, releaseTx: r.releaseTx})),
-      ...(czJobs.length ? {customerZero: {released: czJobs.length, note: 'Jobs New Jazz City posted itself: not counted as work or income.'}} : {}),
+      ...(czJobs.length ? {customerZero: {released: czJobs.length, note: 'Jobs Jazz.Bot posted itself: not counted as work or income.'}} : {}),
       ...(receiptsOk ? {} : {error: 'The City Jobs receipts did not answer: jobs are not counted, and ' + heldBack + ' USDG released by escrow is held out of the limit until they do (it may be the City paying its own Cat).'})},
   };
 }

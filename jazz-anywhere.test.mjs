@@ -51,7 +51,7 @@ test('base + usdc: the one signature is a USDC ReceiveWithAuthorization to Relay
   const r = await run('permit');
   assert.equal(r.step.sign.primaryType, 'ReceiveWithAuthorization'); assert.equal(r.step.sign.domain.verifyingContract, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
   assert.ok(RELAY.baseApprovalProxies.has(r.step.sign.message.to)); assert.equal(r.step.sign.message.value, '5000000');
-  assert.match(r.step.submit.url, /^https:\/\/api\.relay\.link\/execute\/permits\?signature=/); assert.match(r.step.submit.how, /New Jazz City does not/);
+  assert.match(r.step.submit.url, /^https:\/\/api\.relay\.link\/execute\/permits\?signature=/); assert.match(r.step.submit.how, /Jazz\.Bot does not/);
   assert.equal(r.step.expiresAt, new Date(VALID_BEFORE * 1000).toISOString()); assert.equal(r.expiresAt, r.step.expiresAt); assert.equal(r.transactions, undefined);
   assert.ok(r.notChecked.some(x => /link from request to order is Relay's/.test(x)));
   // a complete eth_signTypedData_v4 payload: the standard domain type is included even though Relay leaves it out

@@ -92,7 +92,7 @@ export async function deedAuction(a = {}, deps) {
     if (!big(p)) return fail(`Nothing to take back for ${wallet}.`);
     return done({...s, next: 'withdraw', wallet, refund: jazzOf(big(p)), steps: [wrap(deeds, SEL.withdraw, `take back ${jazzOf(big(p))} $JAZZ`)], sendFrom: cat ? holder : wallet});
   }
-  if (OURS.has(wallet) || (holder && OURS.has(holder))) return fail("New Jazz City's own wallets don't bid in its auctions.");
+  if (OURS.has(wallet) || (holder && OURS.has(holder))) return fail("Jazz.Bot's own wallets don't bid in its auctions.");
   if (!s.open) return fail(s.readyToSettle ? 'The auction has ended; it can be settled now.' : 'No place is up for auction right now.');
   const amt = units(a.amount); if (!amt) return fail('amount is the $JAZZ to bid, e.g. "25000".');
   const min = units(s.minBid); if (amt < min) return fail(`The next bid is at least ${s.minBid} $JAZZ.`);

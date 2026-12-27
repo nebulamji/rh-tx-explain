@@ -45,13 +45,13 @@ export const REAL_USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 export function tradeRefusal(a = {}) {
   if (!a || typeof a !== 'object' || Array.isArray(a)) return 'Pass an object with token, side, amountIn and trader.';
   const hit = typeof a.token === 'string' ? listed(a.token) : null;
-  if (hit) return `No plan: ${a.token} is on New Jazz City's poisoner blocklist (${hit.kind}${hit.symbolShown ? ', shows as ' + hit.symbolShown : ''}). The real USDG on Robinhood Chain is ${REAL_USDG}.`;
+  if (hit) return `No plan: ${a.token} is on Jazz.Bot's poisoner blocklist (${hit.kind}${hit.symbolShown ? ', shows as ' + hit.symbolShown : ''}). The real USDG on Robinhood Chain is ${REAL_USDG}.`;
   if (!['buy', 'sell'].includes(a.side)) return 'side is buy or sell.';
   if (!(typeof a.amountIn === 'string' || Number.isSafeInteger(a.amountIn)) || !/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? '')) || BigInt(a.amountIn) >= (1n << 256n)) return 'amountIn is a positive whole number of raw units of the input currency.';
   if (a.slippageBps != null && !(Number.isInteger(a.slippageBps) && a.slippageBps >= 0 && a.slippageBps <= MAX_SLIP)) return `slippageBps is a whole number from 0 to ${MAX_SLIP}.`;
   if (isSolana(a.chain)) return typeof a.token === 'string' && isSolAddress(a.token) && typeof a.trader === 'string' && isSolAddress(a.trader)
     ? null : 'On Solana, pass the full base58 token mint as token and your full base58 wallet as trader.';
-  if (!chainIdOf(a.chain)) return 'New Jazz City checks QHooks plans on Robinhood Chain (4663), Base (8453), Ethereum (1), Arbitrum (42161), BNB Chain (56) and Solana, where it knows the route; trade other chains on qhooks.com.';
+  if (!chainIdOf(a.chain)) return 'Jazz.Bot checks QHooks plans on Robinhood Chain (4663), Base (8453), Ethereum (1), Arbitrum (42161), BNB Chain (56) and Solana, where it knows the route; trade other chains on qhooks.com.';
   if (!addr(a.token) || !addr(a.trader)) return 'token and trader are full 0x addresses on EVM chains.';
   return null;
 }
@@ -73,7 +73,7 @@ export function exactApproval(plan, req) {
     if (d.length !== 138 || !d.startsWith('0x095ea7b3') || d.slice(10, 34) !== '0'.repeat(24) || '0x' + d.slice(34, 74) !== router || big(a.value) !== 0n) return plan;
     if (r.tokenIn === ZERO || addr(a.to) !== r.tokenIn || !(r.amountIn > 0n) || BigInt('0x' + d.slice(74)) < r.amountIn) return plan;
     const data = '0x095ea7b3' + '0'.repeat(24) + router.slice(2) + r.amountIn.toString(16).padStart(64, '0');
-    const next = {...plan, transactions: [{...a, data}, swap], approval: 'exactly the trade amount, written by New Jazz City'};
+    const next = {...plan, transactions: [{...a, data}, swap], approval: 'exactly the trade amount, written by Jazz.Bot'};
     const calls = plan.batch?.params?.calls;
     if (Array.isArray(calls) && calls.length === 2) next.batch = {...plan.batch, params: {...plan.batch.params, calls: [{...calls[0], data}, calls[1]]}};
     return next;
@@ -81,7 +81,7 @@ export function exactApproval(plan, req) {
 }
 
 export function checkQhooksPlan(plan, req, now = Math.floor(Date.now() / 1000)) {
-  const fail = m => { throw Object.assign(Error('New Jazz City refused this QHooks plan: ' + m + '. Nothing to sign.'), {status: 502}); };
+  const fail = m => { throw Object.assign(Error('Jazz.Bot refused this QHooks plan: ' + m + '. Nothing to sign.'), {status: 502}); };
   const chainId = chainIdOf(req.chain), router = QHOOKS_ROUTERS[chainId];
   if (!router) fail('no known QHooks router for chain ' + req.chain);
   const token = addr(req.token), trader = addr(req.trader), amountIn = big(req.amountIn), side = req.side;

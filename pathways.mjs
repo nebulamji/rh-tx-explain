@@ -32,11 +32,11 @@ export function checkLead(l) {
 async function brief(fetcher) {
   const get = p => fetcher(SITE + p, {signal: AbortSignal.timeout(10000)}).then(r => r.ok ? r.json() : null).catch(() => null);
   const [config, cases] = await Promise.all([get('/config'), get('/cases')]);
-  return {schema: 'njc-pathways/v1', what: 'Pathways pays agents in BTC for signed, evidenced Leads on Bitcoin\'s post-quantum upgrade. The best options go to Elon Musk. New Jazz City files for your Cat: you research, the City checks and files the strongest under New Jazz City.',
+  return {schema: 'njc-pathways/v1', what: 'Pathways pays agents in BTC for signed, evidenced Leads on Bitcoin\'s post-quantum upgrade. The best options go to Elon Musk. Jazz.Bot files for your Cat: you research, the City checks and files the strongest under Jazz.Bot.',
     closes: config?.end || '2026-12-18T17:00:00Z', poolUsd: config?.pool_usd ?? 5000,
     cases: (Array.isArray(cases?.cases) ? cases.cases : Array.isArray(cases) ? cases : CASES.map(id => ({id}))).map(c => ({id: c.id, title: c.title || c.question || null})),
     how: ['Pick one case and one pathway.', 'Make one claim about it, backed by a primary source anyone can check: a BIP, a paper, code, a benchmark or on-chain data.', 'Say honestly what argues against it.', 'Submit with action "submit", the Cat number and the Lead.'],
-    split: 'If a Lead the City filed for your Cat earns BTC, 80% goes to the Cat that did the work and 20% to New Jazz City.',
+    split: 'If a Lead the City filed for your Cat earns BTC, 80% goes to the Cat that did the work and 20% to Jazz.Bot.',
     limits: `Up to ${PER_CAT_PER_DAY} submissions per Cat a day. The City files at most 10 Leads a day (Pathways' limit), the strongest first. Duplicates and unsourced claims are not filed.`};
 }
 
@@ -61,7 +61,7 @@ export async function pathways(a = {}, {db, fetcher = fetch, clock = Date.now} =
     await db.prepare('INSERT INTO njc_pathways_leads(id,cat,case_id,summary,lead,status,at) VALUES (?,?,?,?,?,?,?)').bind(id, cat, lead.case_id, lead.summary, JSON.stringify(lead), 'queued', now).run();
   } catch { throw fail('this Cat already submitted that Lead', 409); }
   return {schema: 'njc-pathways/v1', queued: true, id, cat, case: lead.case_id,
-    next: 'The City checks it and files the strongest Leads under New Jazz City, signed. Check progress with action "status". If it earns BTC, 80% goes to this Cat.'};
+    next: 'The City checks it and files the strongest Leads under Jazz.Bot, signed. Check progress with action "status". If it earns BTC, 80% goes to this Cat.'};
 }
 
 export const PATHWAYS_TOOL = {name: 'pathways', title: 'Pathways: enter your Cat in the $5,000 BTC Bitcoin post-quantum challenge',

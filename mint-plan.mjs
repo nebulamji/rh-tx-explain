@@ -276,7 +276,7 @@ export async function mintPlan(a = {}, {rpc}) {
     txs: wallets.map(w => ({from: w, to: SEADROP, chainId: 4663, type: 2, nonce: 0, value: value.toString(), data,
       gas: gas.toString(), maxFeePerGas: maxFee.toString(), maxPriorityFeePerGas: '0'})),
     funding: {steps: funding, note: `Sent once from the main wallet before the open: Multicall3 (${MULTICALL3}) sends each minting wallet exactly ${ethText(each)} ETH (the mint price plus its gas cap); if any transfer fails, the whole step reverts.`},
-    sweep: 'After the mint, each wallet sends its NFTs and leftover ETH back to the main wallet. Those transactions are signed in your browser with the wallets\' own keys; New Jazz City neither holds those keys nor sends them.',
-    next: 'Your browser signs each mint transaction with its own wallet\'s key at nonce 0, keeps the keys, and hands New Jazz City only the signed transactions to send at the open. Plan again if the stage changes.',
+    sweep: 'After the mint, each wallet sends its NFTs and leftover ETH back to the main wallet. Those transactions are signed in your browser with the wallets\' own keys; Jazz.Bot neither holds those keys nor sends them.',
+    next: 'Your browser signs each mint transaction with its own wallet\'s key at nonce 0, keeps the keys, and hands Jazz.Bot only the signed transactions to send at the open. Plan again if the stage changes.',
     note: 'A plan, not advice. Only the drop\'s public stage, at its public price; no allowlist, no captcha or bot check is worked around.'};
 }

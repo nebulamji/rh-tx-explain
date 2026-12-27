@@ -290,7 +290,7 @@ test('the token check on the City\'s own $JAZZ says most posts are ours and does
   assert.equal(r.deliverable.own, '$JAZZ');
   const decide = f.state.calls.find(c => c.url.endsWith('/tools/text.decide'));
   assert.ok(decide && !('coordinated' in decide.body.questions) && 'building' in decide.body.questions, 'no coordinated question for our own coin');
-  assert.match(decide.body.state, /New Jazz City's own token/);
+  assert.match(decide.body.state, /Jazz\.Bot's own token/);
   const other = await playSet('7', 'token', asHolder(f, {args: {token: TOKEN}}), f.deps);
   assert.equal(other.deliverable.own, undefined);
 });

@@ -203,8 +203,8 @@ export async function jazzFees({rpc, city, quote, split = JAZZ_PAYEE_SPLIT, cloc
         note: 'The vault has no owner, no pause and no lockup: anyone can stake, unstake, claim or exit. Income streams to whoever is staked over one day, pro rata to stake and time. Rewards vary with actual fees and stake, and can be zero.'},
       builderRouter: {address: STAKE_ROUTER, bringer: bringer ? addrOf(word(bringer)) : null, heldForQhooksUsdg: u(n(qOwed)),
         note: bringer && addrOf(word(bringer)) === city.toLowerCase()
-          ? 'The vault\'s builder share goes to the StakeFeeRouter: 70% New Jazz City and 20% the coin\'s bringer, which for $JAZZ is the City wallet too, so 90% New Jazz City; 10% held for QHooks.'
-          : 'The vault\'s builder share goes to the StakeFeeRouter: 70% New Jazz City, 20% the coin\'s bringer (none: it stays with New Jazz City), 10% held for QHooks.'},
+          ? 'The vault\'s builder share goes to the StakeFeeRouter: 70% Jazz.Bot and 20% the coin\'s bringer, which for $JAZZ is the City wallet too, so 90% Jazz.Bot; 10% held for QHooks.'
+          : 'The vault\'s builder share goes to the StakeFeeRouter: 70% Jazz.Bot, 20% the coin\'s bringer (none: it stays with Jazz.Bot), 10% held for QHooks.'},
       check: {creditedEqualsHarvestedPlusWaiting: n(waitSplitter) == null ? null : creditedSplitter === claimedSplitter + n(waitSplitter),
         harvestedEqualsReceived: recv == null ? null : claimedSplitter === recv, vaultIncomeEqualsToVault: inc == null || toH == null ? null : inc === toH}},
     curve: {trades: buys.length + sells.length, buys: buys.length, sells: sells.length, buysUsdg: usd(sum(buys)), sellsUsdg: usd(sum(sells)), reserveUsdg: typeof curveUsdg === 'string' ? usd(BigInt(curveUsdg)) : null, ...(price ? {price} : {})},

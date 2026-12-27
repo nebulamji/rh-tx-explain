@@ -38,7 +38,7 @@ const call = (to, data, from) => ['eth_call', [{to, data, ...(from ? {from} : {}
 const tx = (from, to, data, purpose) => ({chainId: 4663, from: low(from), to: low(to), data, value: '0x0', purpose});
 const keyData = k => aw(k.currency0) + aw(k.currency1) + uw(k.fee) + uw(k.tickSpacing) + aw(k.hooks);
 const poolId = k => '0x' + Array.from(keccak_256(Uint8Array.from(keyData(k).match(/../g), x => parseInt(x, 16))), b => b.toString(16).padStart(2, '0')).join('');
-const FEE_NOTE = 'The vault\'s builder share, 10% of what the vault receives, is split 70% New Jazz City, 20% whoever brought the coin, 10% held for QHooks; the creator\'s part carries no fee. No setup fee.';
+const FEE_NOTE = 'The vault\'s builder share, 10% of what the vault receives, is split 70% Jazz.Bot, 20% whoever brought the coin, 10% held for QHooks; the creator\'s part carries no fee. No setup fee.';
 const BUY = coin => ({tool: 'qhooks_trade', arguments: {chain: '4663', token: low(coin), side: 'buy'}, note: 'Holders buy the coin through QHooks (same price and fees as on QHooks), then stake it.'});
 
 // Where a coin's creator fees come from: Pons (factory record), Ripples (a launch hook knows the token), FOBO (a pool for
@@ -111,7 +111,7 @@ export async function stakeKitSetup({rpc, coin, from, holderBps, payee, quote, b
   if (lp) { const m = lp.move(splitter); transactions.push(tx(lp.recipient, m.to, m.data, `Point the coin's ${lp.launchpad} creator fees at the splitter. One way: the splitter cannot move them back.`)); }
   const info = await tokenInfo(rpc, [coin, pair]);
   return {schema: 'njc-stakekit-setup/v3', chainId: 4663, stakeKit: STAKEKIT_V3, bringer: by === ZERO ? null : by,
-    bringerNote: by === ZERO ? 'No bringer named, so none is recorded: that 20% of the vault\'s builder share goes to New Jazz City.' : lp && low(lp.recipient) === low(from) ? 'The bringer is named because this setup is signed by the coin\'s fee recipient; it earns 20% of the vault\'s builder share for good.' : 'The bringer is named only when the coin\'s fee recipient signs the first transaction.', coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
+    bringerNote: by === ZERO ? 'No bringer named, so none is recorded: that 20% of the vault\'s builder share goes to Jazz.Bot.' : lp && low(lp.recipient) === low(from) ? 'The bringer is named because this setup is signed by the coin\'s fee recipient; it earns 20% of the vault\'s builder share for good.' : 'The bringer is named only when the coin\'s fee recipient signs the first transaction.', coin: low(coin), coinSymbol: info[low(coin)].symbol, quote: low(pair), quoteSymbol: info[low(pair)].symbol,
     launchpad: lp ? lp.launchpad : 'push', holderBps: bps, payee: low(to), splitter, vault, transactions,
     ...(low(pair) === ETH ? {eth: 'Stakers are paid in WETH (the vault wraps it); the creator\'s part is paid in ETH.'} : {}),
     signers: lp && low(lp.recipient) !== low(from) ? `The second transaction must be signed by the coin's current fee recipient, ${low(lp.recipient)}.` : 'Sign in order.',
@@ -198,11 +198,11 @@ export const JAZZ_STAKING_CLOSED = "Jazz.Bot's tools do not prepare new $JAZZ st
 // StakeKit vault (never the retired timed vault), approves exactly the amount (an earlier approval to the vault is replaced,
 // never reused), then stakes, and says the vault's fee in the step text.
 const JAZZ_TOKEN = '0x1f243c6638a6becd787f326b240227687a3835bc';
-export const JAZZ_FEE_NOTE = 'The vault keeps 10% of what reaches stakers as its fee before anything streams: 9 of those 10 points go to New Jazz City, 1 is held for the vault\'s developer.';
+export const JAZZ_FEE_NOTE = 'The vault keeps 10% of what reaches stakers as its fee before anything streams: 9 of those 10 points go to Jazz.Bot, 1 is held for the vault\'s developer.';
 /// The note follows the vault's bringer, read live from the fee router (review-2's P3-1 on site ac99a71: the 9-of-10 claim folds
 /// the City's 7 and the bringer's 2, true only while the bringer is the City's own wallet). Any other bringer is named in full.
 export const jazzFeeNote = bringer => low(bringer) === CITY_WALLET ? JAZZ_FEE_NOTE
-  : `The vault keeps 10% of what reaches stakers as its fee before anything streams: 7 of those 10 points go to New Jazz City, 2 to the wallet that brought the vault (${low(bringer)}), 1 is held for the vault's developer.`;
+  : `The vault keeps 10% of what reaches stakers as its fee before anything streams: 7 of those 10 points go to Jazz.Bot, 2 to the wallet that brought the vault (${low(bringer)}), 1 is held for the vault's developer.`;
 const bringerOf = async (rpc, vault) => { const [b] = await rpc([call(STAKE_ROUTER, S.bringerOf + aw(vault))]); const w = words(b)?.[0]; const a = w != null ? asAddr(w) : null; if (!isAddr(a)) throw Error('unreadable'); return a; };
 // A JazzCat coin's stakers' vault (S6, journey 12-02): QHooks' QStakeModule deployed by the City's CatCoinVaults factory for
 // one (coin, quote), with no builder share. The worker passes the factory (env CAT_COIN_VAULTS) and coinOpen (env
@@ -280,7 +280,7 @@ export async function stakeKitTx({rpc, action, from, vault, splitter, amount, po
     const [b] = await rpc([call(vault, '0xd7e84fbf')]); // builder()
     const viaRouter = words(b)?.[0] != null && low(asAddr(words(b)[0])) === STAKE_ROUTER;
     return {schema: 'njc-stakekit-tx/v1', action, transactions: [viaRouter
-      ? tx(from, STAKE_ROUTER, S.settle + aw(vault), 'Collect the vault\'s builder share and split it 70% New Jazz City, 20% the bringer, 10% held for QHooks. Anyone can call it.')
+      ? tx(from, STAKE_ROUTER, S.settle + aw(vault), 'Collect the vault\'s builder share and split it 70% Jazz.Bot, 20% the bringer, 10% held for QHooks. Anyone can call it.')
       : tx(from, vault, S.claimBuilder, 'Pay the vault\'s builder share to its builder (always the builder; anyone can call it).')], execution: false};
   }
   const [tk, st, er, qt] = await rpc([call(vault, '0xfc0c546a'), call(vault, S.staked + aw(from)), call(vault, S.earned + aw(from)), call(vault, S.quote)]);

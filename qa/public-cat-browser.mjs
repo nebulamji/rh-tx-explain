@@ -45,7 +45,7 @@ try{
  const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  for(const [name,width,height] of [['desktop',1440,1100],['mobile',390,844]]){
   await page.setViewportSize({width,height});await page.goto(origin+'/known',{waitUntil:'networkidle'});
-  assert.equal(await page.title(),'JazzCat #1 · New Jazz City');
+  assert.equal(await page.title(),'JazzCat #1 · Jazz.Bot');
   assert((await page.locator('body').innerText()).includes('1.500000 USDG'));
   assert((await page.locator('body').innerText()).includes('SYNTHETIC QA RECORD <script>'));
   assert.equal(await page.evaluate(()=>window.__unexpected),undefined);
