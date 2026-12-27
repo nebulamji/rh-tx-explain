@@ -33,6 +33,9 @@ export const PHRASES = [
   // MIRAI credit lines (MiraiFi DM 12-26): any ask naming MIRAI, before morpho-lending takes "borrow USDG".
   {id: 'mirai-line', re: /\bmirai(?:\s*fi)?\b/i, tools: ['mirai_line'],
     note: 'mirai_line reads a wallet\'s (or a JazzCat\'s) MIRAI credit line live from Robinhood Chain: the line, used and free, the next loan due and the agent\'s record. Free and read-only; MIRAI (MiraiFi) runs the lines.'},
+  // StonkBrokers (12-27): any ask naming StonkBrokers (or Clutch Markets), before cat-stock-trade takes "trade AAPL".
+  {id: 'stonk-route', re: /\bstonk\s*brokers?\b|\bstonk[_ ]route\b|\bclutch\s*markets\b/i, tools: ['stonk_route', 'stock_live'],
+    note: 'stonk_route reads live from StonkBrokers\' StonkBroker AI Lens whether a Robinhood stock token can be traded through StonkBrokers right now, and on which routes (venue, pair, fee tier, pool address in full). stock_live says whether the stock\'s price is live. Free and read-only; a read, not advice.'},
   // Launch reads (12-26): bond.rip's newest launches and the coins the Robinhood Chain launch factory accepts as a pair (market_read views).
   {id: 'bond-rip', re: /\bbond[. ]?rip\b/i, tools: ['market_read'],
     note: 'market_read with network "solana" and view "launches" reads bond.rip\'s newest launches (name, symbol, mint and creator in full, market cap, fee tier) and its totals, as bond.rip reports them. A read, not advice.'},
