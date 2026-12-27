@@ -131,8 +131,10 @@ test('a complete paid check answers 200 and queues exactly one settlement; a rep
 });
 
 test('the fresh seller check runs after the read; a Cat that changed hands during the read settles nothing (409)', async t => {
-  // ownerOf reads: offer 2, paid terms 2, then the fresh check 2. The Cat changes hands while the history read is out.
-  const c = fakeChain(t, {owner: () => c.events.includes('logs-start') ? outsider : house, logsMs: 200});
+  // ownerOf reads: offer 2, paid terms 2, then the fresh check 2. The Cat changes hands while the history read is out: its log
+  // search answers after 200 ms and the holder is new from then on. (The read starts beside the paid terms since MiraiFi 12-27,
+  // so "from the first log search" would now flip the holder before the paid terms are read: a refusal, not this case.)
+  const c = fakeChain(t, {owner: () => c.events.includes('logs-end') ? outsider : house, logsMs: 200});
   const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase('poison-check', env, {nonce: 'offer'}), got = await buy.send();
   assert.equal(got.res.status, 409, JSON.stringify(got.body));

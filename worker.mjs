@@ -188,7 +188,7 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast} from './poison.mjs';
+import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -1875,8 +1875,10 @@ export const OFFER_TERMS_MS = 4500, OFFER_QUOTES_MS = 1000;
 // for its official-node budget; seller ownership alone is three sequential round trips, read before verify and again after
 // the read, so whole reads became 503s (5 of 5 full checks of an ordinary wallet on main). The read ends
 // CHECK_RECHECK_RESERVE_MS before the deadline, so the fresh seller check after it (Codex 11-28) still has its time. With the
-// bounded offer, offer plus paid answer stays near 12 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
-export const CHECK_DEADLINE_MS = 6500, CHECK_RECHECK_RESERVE_MS = 1500;
+// bounded offer, offer plus paid answer stays near 13.5 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
+// MiraiFi 12-27: 6.5 s became 8 s. Without a prewarmed read (it can land in another isolate) a send check's cold read got about
+// 4.9 s, and the payer's pair measured up to 5.3 s.
+export const CHECK_DEADLINE_MS = 8000, CHECK_RECHECK_RESERVE_MS = 1500;
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
 // Octio relist (12-18): a read that does not complete answers 503 and is never charged, whichever nonce was signed. The
@@ -1960,6 +1962,9 @@ function cityCheckResponse(outcome) {
 }
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const route = url.pathname.replace('/x402/', '');
+  // One read per request: a signed City check may start it early (below); every later use gets that same read.
+  let started = null;
+  const run = () => started ??= Promise.resolve().then(() => work());
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const inputError = historyInputError(route, url.searchParams);
   if (inputError) {
@@ -1991,17 +1996,17 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const cat = url.searchParams.get('cat') || '1';
   const perk = perks ? await guardFor(req, url.pathname.replace('/x402/', ''), url.searchParams) : null;
   // tg-4d deep review §9.11: a free read that throws or comes back incomplete is given back, as a paid read isn't charged.
-  if (perk) { let result; try { result = await work(); } catch (e) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: e.message, freeReadReturned: true}, 400); }
+  if (perk) { let result; try { result = await run(); } catch (e) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundGuardRead(HOLDER_ENV, perk.wallet, perk.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: guardPaid(perk)}), {headers: H402}); }
   const pass = perks ? await holderPass(req).catch(() => null) : null;
   // agent_flow_full (laptop 11-28): free for JazzCat holders too, on the same signed holder key (agent-flow.mjs).
   const catHolder = !pass && perks && url.pathname === '/x402/agent-flow' ? await catPass(req).catch(() => null) : null;
-  if (catHolder) { let result; try { result = await work(); } catch (e) { await refundCatFlow(HOLDER_ENV, catHolder.address, catHolder.day); return json({error: e.message, freeReadReturned: true}, 400); }
+  if (catHolder) { let result; try { result = await run(); } catch (e) { await refundCatFlow(HOLDER_ENV, catHolder.address, catHolder.day); return json({error: e.message, freeReadReturned: true}, 400); }
     // Codex #272: the same incomplete-result rule as the holder-key branch and MCP's freeRead.
     if (incompleteRead(result)) { await refundCatFlow(HOLDER_ENV, catHolder.address, catHolder.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: catPaid(catHolder)}), {headers: H402}); }
-  if (pass) { let result; try { result = await work(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
+  if (pass) { let result; try { result = await run(); } catch (e) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: e.message, freeReadReturned: true}, 400); }
     if (incompleteRead(result)) { await refundHolderRead(HOLDER_ENV, pass.address, pass.day); return json({error: incompleteText(result), missing: missingParts(result), freeReadReturned: true, note: 'Not counted: call again.'}, 503); }
     return new Response(JSON.stringify({...result, payment: {paidWith: 'holder', holder: pass.address, tier: pass.tier, freeCallsLeftToday: pass.left}}), {headers: H402}); }
   const onBase = selected === 'base', onSol = selected === 'solana', onArb = selected === 'arb';
@@ -2012,6 +2017,24 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const offered = timedCheck && !settleFirst && payload.accepted && typeof payload.accepted === 'object' && !payloadShapeError(payload) ? payload.accepted : null;
   const earlyVerify = offered ? verifyCityCheck(payload, {payTo: offered.payTo, asset: offered.asset, maxAmountRequired: offered.amount}, cityRpc) : null;
   earlyVerify?.catch(() => {});   // awaited below only when it applies; an early answer (503, 402) leaves it unread
+  // MiraiFi 12-27 (tg/drafts/build-tickets/send-check-paid-timeout-20261227.md): two signed send checks answered 503 "Read timed
+  // out". The read started only after the seller terms, verify and the claim, so a 4-5 s cold history read missed the deadline.
+  // It now starts beside the seller terms and the claim, once the early verify passes (signed by a payer whose USDG covers it,
+  // nonce unused: one eth_call batch), and only for an offer at this route's own terms: its price from reqOf, USDG, Robinhood
+  // Chain, the City wallet (review on 7f757f2c: an empty key signing amount 0 passed "0 covers 0"). It takes one of the
+  // isolate's background-read slots (poison.mjs reserveReadSlot), so these reads are capped with the 402 prewarms; without a slot
+  // it starts after the claim, as before. Only the read: the claim, the fresh seller check and the settlement still wait for it,
+  // a read that doesn't complete still answers 503 and charges nothing, and a payment refused later settles nothing.
+  const own = offered && reqOf(url.origin + url.pathname + url.search);
+  const atOwnTerms = !!own && !!CITY_WALLET && offered.scheme === 'exact' && offered.network === 'eip155:' + CHAIN_ID &&
+    offered.amount === own.maxAmountRequired && String(offered.asset).toLowerCase() === String(own.asset).toLowerCase() &&
+    String(offered.payTo).toLowerCase() === CITY_WALLET.toLowerCase();
+  if (atOwnTerms) earlyVerify.then(v => {
+    if (!v?.isValid) return;
+    const q = url.searchParams, release = reserveReadSlot(route === 'send-check' && validHistoryAddress(q.get('from')) && validHistoryAddress(q.get('to'))
+      ? sendPairKey(q.get('from'), q.get('to')) : route + ':' + [...q].map(([k, x]) => k + '=' + x).sort().join('&').toLowerCase());
+    if (release) run().catch(() => {}).finally(release);
+  }).catch(() => {});
   let terms;
   try { terms = await (offerOnly ? readDeadline(OFFER_TERMS_MS, () => paidTerms(url, reqOf, HOLDER_ENV, selected)) : checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected))); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
@@ -2020,7 +2043,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = tokens ? parsePaymentTx(req.headers.get('x-payment-tx')) : null;
   const payToken = tokens ? parsePayToken(req.headers.get('x-pay-token')) : null;
   // Redeem Base transfers against the pre-existing direct-transfer terms. Bound rails are x402 authorizations only.
-  if (payTx) return tokenPaid(url, work, {cat, usd, payTx, payToken, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? (terms.boundOnly ? await terms.legacyBasePayTo() : baseReq?.payTo) : requirement.payTo});
+  if (payTx) return tokenPaid(url, run, {cat, usd, payTx, payToken, sig: req.headers.get('x-payment-sig'), quote: req.headers.get('x-payment-quote'), payTo: payTx.chain === 'base' ? (terms.boundOnly ? await terms.legacyBasePayTo() : baseReq?.payTo) : requirement.payTo});
   if (payToken && !req.headers.get('x-payment')) return anyCoinOffer(url, {usd, payToken, payTo: payToken.chain === 'base' ? (terms.boundOnly ? null : baseReq?.payTo) : requirement.payTo});
   const baseTokenPayTo = terms.boundOnly ? null : baseReq?.payTo;
   const buyAt = marketLink(url.pathname.replace('/x402/', ''), url.search);
@@ -2124,7 +2147,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     await claim.settled(st.transaction);
     const payment = {tx: st.transaction, payer: st.payer, paidTo: chosen.payTo, network, cat: Number(cat || 1)};
     const after = {headers: {...H402, 'x-payment-response': b64(st), 'payment-response': b64(st)}};
-    let result; try { result = await work(); } catch (e) { return paidButFailed ? paidButFailed(payment, e.message) : json({error: e.message, paid: true, payment}, 502); }
+    let result; try { result = await run(); } catch (e) { return paidButFailed ? paidButFailed(payment, e.message) : json({error: e.message, paid: true, payment}, 502); }
     if (incompleteRead(result)) return paidButFailed ? paidButFailed(payment, incompleteText(result)) : json({error: incompleteText(result), paid: true, payment}, 502);
     return new Response(JSON.stringify({...result, payment}), after);
   }
@@ -2133,7 +2156,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // A City check's read ends CHECK_RECHECK_RESERVE_MS before its deadline: the fresh seller check runs after it, so a seller
   // that changed during the read settles nothing (Codex 11-28).
   let result, failed = null;
-  try { result = timedCheck ? await readDeadline(Math.max(0, deadline - CHECK_RECHECK_RESERVE_MS - Date.now()), work) : await work(); }
+  try { result = timedCheck ? await readDeadline(Math.max(0, deadline - CHECK_RECHECK_RESERVE_MS - Date.now()), run) : await run(); }
   catch (e) { failed = e; }
   if (failed) {
     const q = url.searchParams;
@@ -4480,6 +4503,11 @@ async function routeRequest(req, env, ctx) {
       if(deploymentCheck(url.searchParams)){
         return paid(req, url, () => readDeployment(url.searchParams), sendReq);
       }
+      // MiraiFi 12-27: the unpaid 402 starts this pair's read in the background, so the signed call that follows finds it kept
+      // (sendMemo in this isolate, the Cache API in this colo). Capped in poison.mjs prewarmSendCheck; never on a request that
+      // pays, presents a holder key or redeems a transfer (those run the read themselves).
+      if (!['x-payment', 'payment-signature', 'x-jazz-holder', 'x-payment-tx', 'x-pay-token'].some(h => req.headers.get(h)))
+        prewarmSendCheck(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx), owner: ctx});
       return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}),sendReq);
     }
     if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
