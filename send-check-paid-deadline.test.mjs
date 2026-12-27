@@ -102,6 +102,23 @@ test('a cold 4.5 s history read on the signed path completes and settles, with s
   assert.deepEqual(facilitatorCalls(seen), [], 'a City check never calls a facilitator');
 });
 
+test('a 5.8 s cold history read with no prewarm completes and settles inside the 8 s deadline (was 503 at 6.5 s)', async t => {
+  // No waitUntil on the offer, so no prewarm: the read is cold and has only the deadline less the recheck reserve.
+  const seen = fakeChain(t, {logsPlan: [5800, 0]});
+  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  assert.ok(CHECK_DEADLINE_MS >= 8000, 'the deadline this case needs');
+  const buy = await purchase(env);
+  assert.equal(seen.logs, 0, 'the offer read no history: this read is cold');
+  const got = await buy.send();
+  assert.equal(got.res.status, 200, JSON.stringify(got.body));
+  assert.equal(got.body.verdict, 'UNKNOWN');
+  assert.equal(got.body.cached, undefined, 'a cold read, not a kept one');
+  assert.equal(got.body.payment.settlement, 'pending');
+  assert.deepEqual(s.queued(buy.nonce), ['queued'], 'exactly one settlement queued, after the read');
+  assert.ok(got.ms > 5800 && got.ms < CHECK_DEADLINE_MS + 500, `answered in ${Math.round(got.ms)} ms`);
+  assert.deepEqual(facilitatorCalls(seen), []);
+});
+
 test('the unpaid 402 prewarms the pair: the signed call is answered from the kept read, with no history read of its own', async t => {
   const seen = fakeChain(t), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
   const buy = await purchase(env, {ctx});

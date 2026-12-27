@@ -1875,8 +1875,10 @@ export const OFFER_TERMS_MS = 4500, OFFER_QUOTES_MS = 1000;
 // for its official-node budget; seller ownership alone is three sequential round trips, read before verify and again after
 // the read, so whole reads became 503s (5 of 5 full checks of an ordinary wallet on main). The read ends
 // CHECK_RECHECK_RESERVE_MS before the deadline, so the fresh seller check after it (Codex 11-28) still has its time. With the
-// bounded offer, offer plus paid answer stays near 12 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
-export const CHECK_DEADLINE_MS = 6500, CHECK_RECHECK_RESERVE_MS = 1500;
+// bounded offer, offer plus paid answer stays near 13.5 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
+// MiraiFi 12-27: 6.5 s became 8 s. Without a prewarmed read (it can land in another isolate) a send check's cold read got about
+// 4.9 s, and the payer's pair measured up to 5.3 s.
+export const CHECK_DEADLINE_MS = 8000, CHECK_RECHECK_RESERVE_MS = 1500;
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
 // Octio relist (12-18): a read that does not complete answers 503 and is never charged, whichever nonce was signed. The

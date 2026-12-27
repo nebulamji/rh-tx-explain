@@ -145,7 +145,7 @@ test('worker returns verified v2 data while settlement is pending and recovers a
   const before = performance.now();
   const unavailable = await buy(payment(15, Math.floor(Date.now()/1000)));
   assert.equal(unavailable.status,503);
-  assert.ok(performance.now() - before < CHECK_DEADLINE_MS + 500);   // Octio relist 12-18: the check's deadline is 6.5 s (was 4.4 s)
+  assert.ok(performance.now() - before < CHECK_DEADLINE_MS + 500);   // the check's deadline: 6.5 s at the Octio relist 12-18 (was 4.4 s), 8 s since MiraiFi 12-27
   assert.equal(db.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(word(15)).n, 0);
 });
 
