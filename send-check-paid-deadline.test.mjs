@@ -9,6 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import worker, {CHECK_DEADLINE_MS} from './worker.mjs';
+import {reserveReadSlot, readSlotsInUse, PREWARM_CAP} from './poison.mjs';
 
 const city = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const house = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
@@ -23,7 +24,7 @@ const freshPayee = () => '0x' + (payees++).toString(16).padStart(40, '0');   // 
 // fresh seller check's). logsPlan says what the n-th eth_getLogs batch does: a delay in ms, or 'hang' (never answers); batches
 // past the plan answer at once, or hang with rest: 'hang'. balance is every USDG balance read, in base units.
 function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0, balance = 10_000_000} = {}) {
-  const seen = {logs: 0, urls: []};
+  const seen = {logs: 0, urls: [], logsAt: []};
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = String(input?.url || input); seen.urls.push(url);
     const hang = () => new Promise((_, no) => init.signal?.addEventListener('abort', () => no(init.signal.reason)));
@@ -31,7 +32,7 @@ function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0, balance = 10_000_00
     const calls = JSON.parse(init.body), list = Array.isArray(calls) ? calls : [calls];
     if (list.some(c => c.method === 'eth_chainId') && ownerMs) await new Promise(r => setTimeout(r, ownerMs));
     if (list.some(c => c.method === 'eth_getLogs')) {
-      const step = seen.logs < logsPlan.length ? logsPlan[seen.logs] : rest; seen.logs++;
+      const step = seen.logs < logsPlan.length ? logsPlan[seen.logs] : rest; seen.logs++; seen.logsAt.push(performance.now());
       if (step === 'hang') return hang();
       if (step) await new Promise(r => setTimeout(r, step));
     }
@@ -68,12 +69,14 @@ function store() {
 const context = () => { const waits = []; return {waits, waitUntil: p => { waits.push(p); }, done: () => Promise.allSettled(waits)}; };
 
 // The unpaid offer (with ctx, so a prewarm can run), then a signed v2 USDG authorization for it.
-async function purchase(env, {to = freshPayee(), nonce = 'client', ctx = {}, signer = account} = {}) {
+// amount: sign a different amount than the offer's, and declare it in accepted (the caller's own terms).
+async function purchase(env, {to = freshPayee(), nonce = 'client', ctx = {}, signer = account, amount = null} = {}) {
   const url = 'https://test.invalid/x402/send-check?from=' + wallet + '&to=' + to;
   const challenge = await worker.fetch(new Request(url), env, ctx);
   assert.equal(challenge.status, 402);
   const offered = JSON.parse(atob(challenge.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
-  const authorization = {from: payer, to: city, value: '900000', validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 240),
+  if (amount !== null) offered.amount = amount;
+  const authorization = {from: payer, to: city, value: amount ?? '900000', validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 240),
     nonce: nonce === 'offer' ? offered.extra.authorizationNonce : word(++nonces)};
   const proof = {x402Version: 2, accepted: offered, payload: {authorization, signature: signAuth(signer, authorization)}};
   return {nonce: authorization.nonce, url,
@@ -182,6 +185,44 @@ test('a correctly signed authorization from an empty wallet starts no read and s
   assert.equal(seen.logs, 0, 'no history read for an unfunded payer');
   assert.deepEqual(s.queued(buy.nonce), []);
   assert.equal(s.openClaims(), 0);
+});
+
+test('a signed call at the route\'s own price from a funded payer starts its read before the seller terms are read', async t => {
+  // Seller reads take 1.5 s each; the early read's first log search starts right after the early verify, not after the terms.
+  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const buy = await purchase(env), t0 = performance.now(), got = await buy.send();
+  assert.equal(got.res.status, 200, JSON.stringify(got.body));
+  assert.ok(seen.logsAt.length > 0 && seen.logsAt[0] - t0 < 750, `first log search ${Math.round(seen.logsAt[0] - t0)} ms in`);
+  assert.deepEqual(s.queued(buy.nonce), ['queued']);
+  assert.equal(readSlotsInUse(), 0, 'the early read gave its slot back');
+});
+
+for (const [label, amount, balance] of [['a zero-value authorization from an empty key', '0', 0], ['a dust authorization declaring its dust', '1', 1]]) {
+  test(label + ' starts no read and settles nothing (review on 7f757f2c)', async t => {
+    // The early verify checks the payment against the terms the caller declared; at 0 (or 1) the balance covers it. The read
+    // still waits for the route's own price.
+    const seen = fakeChain(t, {balance}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+    const buy = await purchase(env, {amount}), got = await buy.send();
+    await new Promise(r => setTimeout(r, 300));   // anything started in the background would have searched logs by now
+    assert.equal(got.res.status, 402, JSON.stringify(got.body));
+    assert.equal(got.body.error, 'payment_requirements_mismatch');
+    assert.equal(seen.logs, 0, 'no history read');
+    assert.deepEqual(s.queued(buy.nonce), []);
+    assert.equal(s.openClaims(), 0);
+  });
+}
+
+test('the paid early read takes a background-read slot: with every slot held it waits for the claim, and still completes', async t => {
+  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const held = Array.from({length: PREWARM_CAP}, () => reserveReadSlot(null));
+  try {
+    assert.ok(held.every(Boolean));
+    const buy = await purchase(env), t0 = performance.now(), got = await buy.send();
+    assert.equal(got.res.status, 200, JSON.stringify(got.body));
+    assert.ok(seen.logsAt[0] - t0 >= 1400, `no early read: first log search ${Math.round(seen.logsAt[0] - t0)} ms in, after the terms`);
+    assert.deepEqual(s.queued(buy.nonce), ['queued']);
+  } finally { held.forEach(release => release?.()); }
+  assert.equal(readSlotsInUse(), 0);
 });
 
 test('a signed read that never completes answers 503 inside the deadline, releases its claim and settles nothing', async t => {

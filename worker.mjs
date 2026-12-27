@@ -188,7 +188,7 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck} from './poison.mjs';
+import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -2019,11 +2019,22 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   earlyVerify?.catch(() => {});   // awaited below only when it applies; an early answer (503, 402) leaves it unread
   // MiraiFi 12-27 (tg/drafts/build-tickets/send-check-paid-timeout-20261227.md): two signed send checks answered 503 "Read timed
   // out". The read started only after the seller terms, verify and the claim, so a 4-5 s cold history read missed the deadline.
-  // It now starts as soon as the early verify passes (a signature by a payer whose USDG covers it and whose nonce is unused: one
-  // eth_call batch, so a made-up authorization from an empty key drives no read), beside the seller terms and the claim. Only the
-  // read: the claim, the fresh seller check and the settlement still wait for it, a read that doesn't complete still answers 503
-  // and charges nothing, and a payment refused later settles nothing (its read finishes in the background and is kept).
-  earlyVerify?.then(v => { if (v?.isValid) run().catch(() => {}); }).catch(() => {});
+  // It now starts beside the seller terms and the claim, once the early verify passes (signed by a payer whose USDG covers it,
+  // nonce unused: one eth_call batch), and only for an offer at this route's own terms: its price from reqOf, USDG, Robinhood
+  // Chain, the City wallet (review on 7f757f2c: an empty key signing amount 0 passed "0 covers 0"). It takes one of the
+  // isolate's background-read slots (poison.mjs reserveReadSlot), so these reads are capped with the 402 prewarms; without a slot
+  // it starts after the claim, as before. Only the read: the claim, the fresh seller check and the settlement still wait for it,
+  // a read that doesn't complete still answers 503 and charges nothing, and a payment refused later settles nothing.
+  const own = offered && reqOf(url.origin + url.pathname + url.search);
+  const atOwnTerms = !!own && !!CITY_WALLET && offered.scheme === 'exact' && offered.network === 'eip155:' + CHAIN_ID &&
+    offered.amount === own.maxAmountRequired && String(offered.asset).toLowerCase() === String(own.asset).toLowerCase() &&
+    String(offered.payTo).toLowerCase() === CITY_WALLET.toLowerCase();
+  if (atOwnTerms) earlyVerify.then(v => {
+    if (!v?.isValid) return;
+    const q = url.searchParams, release = reserveReadSlot(route === 'send-check' && validHistoryAddress(q.get('from')) && validHistoryAddress(q.get('to'))
+      ? sendPairKey(q.get('from'), q.get('to')) : route + ':' + [...q].map(([k, x]) => k + '=' + x).sort().join('&').toLowerCase());
+    if (release) run().catch(() => {}).finally(release);
+  }).catch(() => {});
   let terms;
   try { terms = await (offerOnly ? readDeadline(OFFER_TERMS_MS, () => paidTerms(url, reqOf, HOLDER_ENV, selected)) : checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected))); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
