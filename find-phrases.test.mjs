@@ -66,6 +66,9 @@ test('through the MCP: research and trade, settle a deal, get paid', async () =>
   const rt = await find('research and trade');
   assert.deepEqual(rt.tools.slice(0, 2).map(t => t.name), ['cat_sets', 'cat_trade']); assert.match(rt.note, /nothing trades on its own/);
   assert.equal((await find('settle a deal')).tools[0].name, 'bull_deal');
+  assert.equal((await find('make a deal on Timotheia')).tools[0].name, 'bull_deal'); // Bull's new name (12-27)
+  // review 12-28 P2c: a release ask goes to bull_release under either name, never to bull_deal
+  for (const q of ['release my Bull agreement', 'release my Timotheia agreement']) assert.equal((await find(q)).tools[0].name, 'bull_release', q);
   assert.equal((await find('how does my cat get paid')).tools[0].name, 'cat_self');
   const plain = await find('trade from my Cat');
   assert.equal(plain.match, undefined); assert.equal(plain.tools[0].name, 'cat_trade'); assert.equal(plain.note, undefined);

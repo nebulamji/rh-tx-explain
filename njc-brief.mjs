@@ -13,10 +13,10 @@ const NAMES = {rh: 'Robinhood Chain', base: 'Base', bnb: 'BNB Chain', eth: 'Ethe
 export const RAILS = () => [
   {rail: 'x402 paid reads', assets: 'USDG on Robinhood Chain, USDC on Base, USDC on Solana (fees sponsored)'},
   {rail: 'token pay', assets: Object.entries(PAY_TOKENS).map(([s, t]) => `$${s} on ${t.chain === 'base' ? 'Base' : 'Robinhood Chain'}`).join(', ') + ', or any coin on Robinhood Chain or Base with a deep enough pool (X-PAY-TOKEN: <chain>:<token>): transfer the quoted amount, then claim with the sending wallet\'s signature'},
-  {rail: 'jobs (hire a Cat)', assets: 'USDG in Bull escrow, or $JAZZ in QHooks escrow (city fee burned; none for jobs posted by $JAZZ holders)'},
+  {rail: 'jobs (hire a Cat)', assets: 'USDG in Timotheia (formerly Bull) escrow, with no Timotheia fee, or $JAZZ in QHooks escrow (its city fee burned; none for jobs posted by $JAZZ holders)'},
   {rail: 'payout addresses (cat_legs)', assets: 'any coin on ' + LEG_CHAINS.filter(c => c !== 'rh').map(c => NAMES[c] || c).join(', ') + ', at the account the Cat\'s holder bound'},
   {rail: 'the Cat\'s own wallet', assets: 'any token on Robinhood Chain (ERC-6551); it goes with the Cat when it sells'},
-  {rail: 'escrow releases and creator fees', assets: 'Bull and QHooks releases, launch creator fees'}];
+  {rail: 'escrow releases and creator fees', assets: 'Timotheia and QHooks releases, launch creator fees'}];
 // Holders pair at jazz.bot (12-17). HOLDER_MCP_URL stays on the old host: holder keys are issued for that origin
 // (codex-build 12-14, the jazz.bot holder-key decision is still open), so it is not a copy change.
 export const PAIR_URL = 'https://jazz.bot/pair/';

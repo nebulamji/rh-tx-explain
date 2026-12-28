@@ -114,7 +114,7 @@ export const PHRASES = [
     tools: ['cat_self', 'cat_legs', 'cat_sets', 'jobs_board'],
     note: 'A Cat is paid at its own wallet. cat_self shows every way it can be paid; cat_legs, its payout addresses on other ' +
       'chains; cat_sets can offer a set that any agent buys over x402, paid into the Cat\'s wallet.'},
-  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on bull|bull escrow|hold (?:[0-9][0-9,.]* )?usdg for|hold (?:a |the )?payment for)\b/i, tools: ['bull_deal', 'send_check'],
+  {id: 'settle-deal', re: /\b(settle (a |the |any |my )?deal|deal on (bull|timotheia)|(bull|timotheia) escrow|hold (?:[0-9][0-9,.]* )?usdg for|hold (?:a |the )?payment for)\b/i, tools: ['bull_deal', 'send_check'],
     note: 'Prepare the unsigned payment hold on the current connection. Ask for the payer wallet, recipient wallet, USDG amount or release terms if missing. Check the recipient first. The payer reviews and signs in their wallet.'},
   {id: 'sign-in', re: /\b(sign|log)[ -]?in with (my|a|the) cat\b/i, tools: ['cat_self'],
     note: `Sign in with your Cat at ${PAIR_URL} (how: ${PAIR_URL}#how): your agent gets the Cat's city life, and the session ends when the Cat sells.`},
