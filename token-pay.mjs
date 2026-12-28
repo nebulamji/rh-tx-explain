@@ -2,6 +2,7 @@
 // These tokens have no EIP-3009 authorization, so x402 "exact" cannot carry them. The buyer sends a plain ERC-20 transfer
 // to the quoted payee, then retries the request with X-PAYMENT-TX: <chain>:<hash>. The worker checks the receipt: success,
 // a Transfer log from the token contract to the payee, value at or above the quote, recent enough, and never used before.
+import {listName} from './blocklist.mjs';
 export const PAY_TOKENS = {
   FLOW: {chain: 'robinhood', chainId: 4663, address: '0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe', decimals: 18,
     price: 'https://claus.si/__network/v1/public/native-tokens/4663/0x47c1fd0c5c1947136c7aee3ce9046f697fc91ebe'},
@@ -98,7 +99,7 @@ export const parsePayToken = header => {
 };
 export async function anyCoin({chain, address}, usd, {rpc, listed = () => null, fetcher = fetch} = {}) {
   if (!DEX_CHAIN[chain] || !/^0x[0-9a-f]{40}$/.test(address)) throw Error('X-PAY-TOKEN must be robinhood:<token address> or base:<token address>.');
-  if (listed(address)) throw Error('That token is on Jazz.Bot\'s poisoner blocklist.');
+  { const l = listed(address); if (l) throw Error(`That token is on ${listName(l)}.`); }
   const [dec, sym] = await Promise.all([rpc(chain, 'eth_call', [{to: address, data: '0x313ce567'}, 'latest']), rpc(chain, 'eth_call', [{to: address, data: '0x95d89b41'}, 'latest'])]);
   const decimals = Number(BigInt(dec && dec !== '0x' ? dec : '0x0'));
   if (!(decimals > 0 && decimals <= 36)) throw Error('Not an ERC-20 with decimals on ' + chain + '.');

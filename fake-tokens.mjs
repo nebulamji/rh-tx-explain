@@ -3,7 +3,7 @@
 // blocklist names it, or when its symbol or name reads as a real token's (once invisible and look-alike characters are
 // dropped, lookalike.mjs skeleton) and it is not that token's contract. Used by the wallet and token sets
 // (orbio-sets.mjs) and the portfolio watch (worker.mjs).
-import {listed, BLOCKLIST} from './blocklist.mjs';
+import {listed, BLOCKLIST, teamFake, teamFakeWhy} from './blocklist.mjs';
 import {skeleton} from './lookalike.mjs';
 
 const lower = a => String(a || '').toLowerCase();
@@ -13,6 +13,8 @@ export const REAL_TOKENS = Object.freeze({robinhood: Object.freeze({USDG: BLOCKL
 export function fakeToken(token, network, meta) {
   if (network !== 'robinhood') return null;
   const t = lower(token), hit = listed(t), real = REAL_TOKENS.robinhood;
+  // A fake listed on its team's word (Nylum 12-28) was never seen sent to wallets and copies no real token here.
+  if (teamFake(hit)) return {fake: true, why: `On ${teamFakeWhy(hit)}.`};
   if (hit && hit.kind === 'fake-token') return {fake: true, why: `Not ${hit.symbolShown?.split(' ')[0] || 'a real token'}: Jazz.Bot's blocklist names this contract as a fake sent to wallets. The real USDG is ${real.USDG}.`};
   if (hit) return {fake: true, why: `Jazz.Bot's blocklist names this address (${hit.kind}).`};
   for (const [symbol, contract] of Object.entries(real)) {

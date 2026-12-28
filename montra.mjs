@@ -5,7 +5,7 @@ import {gated, withKeyed, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './rea
 // Sends go through Montra's RPC, which forwards Montra's own transactions into Elysium's inbox (direct sequencer access
 // is limited to a few parties). Docs: https://montramarkets.xyz/llms-full.txt
 import {keccak_256} from '@noble/hashes/sha3';
-import {listed} from './blocklist.mjs';
+import {listed, listName} from './blocklist.mjs';
 import {copycatRefusal} from './ticker-guard.mjs';
 import {utf8ToBytes, bytesToHex} from '@noble/hashes/utils';
 
@@ -180,7 +180,7 @@ export async function cityTermsFor(fetcher, {creator, recipients, shares}) {
 
 export async function checkFeeRecipients(fetcher, addrs) {
   const warnings = [];
-  for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on Jazz.Bot's poisoner blocklist (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
+  for (const a of addrs) { const l = listed(a); if (l) return {refusal: refuse(`${a} is on ${listName(l)} (${l.kind}). Pick another fee recipient.`, 'blocklisted')}; }
   let ely = null; try { ely = (await rpc(fetcher, addrs.map(a => ['eth_getCode', [a, 'latest']]))).map(x => typeof x.result === 'string' ? x.result : null); } catch {}
   const rh = await rhCodes(fetcher, addrs);
   for (const [i, a] of addrs.entries()) {
