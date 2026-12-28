@@ -5,6 +5,7 @@ import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import worker from './worker.mjs';
 import {bullDealPlan, bullRef, checkDealArgs, encodeCreateAgreement, feeFacts, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
+import {setHoldEnv, RELEASE_ALL} from './check-hold.mjs';
 
 const PAYER = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', PAYEE = '0x505ab3fc875aae304da9468349ffcc8e066c6a30', ARBITER = '0x2222222222222222222222222222222222222222';
 const AGREEMENTS = '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed', V4 = '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6', USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
@@ -35,7 +36,11 @@ test('a two-party payer_release deal goes to Bull\'s agreements with our ref (qu
   assert.deepEqual({line: r.burn.line, how: r.burn.how, feePaidIn: r.feePaidIn}, {line: words.line, how: words.how, feePaidIn: words.feePaidIn});
   assert.equal(r.burn.line, 'Timotheia\'s quote adds a fee of about 0.05 USD, paid in ETH by the payer on top of the amount.');
   assert.doesNotMatch(r.burn.line + r.burn.how, /burns? \$JAZZ|partner share|feeUsd/);
-  assert.ok(r.guard.sendCheck.endsWith(`from=${PAYER}&to=${PAYEE}`));
+  // P0 12-27 (check-hold.mjs): held by default, the guard names no send-check link and no price; released, the link is back
+  assert.match(r.guard.sendCheck, /temporarily unavailable/); assert.doesNotMatch(JSON.stringify(r.guard), /x402\/send-check|0\.9 USDG/);
+  setHoldEnv(RELEASE_ALL);
+  try { const back = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2.5', terms: 'Audit my vault', kind: 'payer_release'}, {fetch: bull().f});
+    assert.ok(back.guard.sendCheck.endsWith(`from=${PAYER}&to=${PAYEE}`)); } finally { setHoldEnv(null); }
 });
 
 test('12-27: Timotheia\'s live quotes carry no fee: the answer says no fee and nothing burned, never a $JAZZ burn', async () => {

@@ -10,6 +10,7 @@ import {d1} from './test-d1.mjs';
 import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import worker, {CHECK_DEADLINE_MS} from './worker.mjs';
 import {reserveReadSlot, readSlotsInUse, PREWARM_CAP} from './poison.mjs';
+import {RELEASE_ALL} from './check-hold.mjs'; // these test a released check's paid path (held by default since P0 12-27)
 
 const city = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const house = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
@@ -89,7 +90,7 @@ const facilitatorCalls = seen => seen.urls.filter(u => /\/(verify|settle)$/.test
 test('a cold 4.5 s history read on the signed path completes and settles, with slow seller reads (was 503 Read timed out)', async t => {
   // Each seller read takes 1.2 s. Started after the terms, verify and the claim, the read ran past the deadline less the reserve.
   const seen = fakeChain(t, {ownerMs: 1200, logsPlan: [4500, 0]});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   for (const nonce of ['offer', 'client']) {
     seen.logs = 0;
     const buy = await purchase(env, {nonce});
@@ -108,7 +109,7 @@ test('a cold 4.5 s history read on the signed path completes and settles, with s
 test('a 5.8 s cold history read with no prewarm completes and settles inside the 8 s deadline (was 503 at 6.5 s)', async t => {
   // No waitUntil on the offer, so no prewarm: the read is cold and has only the deadline less the recheck reserve.
   const seen = fakeChain(t, {logsPlan: [5800, 0]});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   assert.ok(CHECK_DEADLINE_MS >= 8000, 'the deadline this case needs');
   const buy = await purchase(env);
   assert.equal(seen.logs, 0, 'the offer read no history: this read is cold');
@@ -123,7 +124,7 @@ test('a 5.8 s cold history read with no prewarm completes and settles inside the
 });
 
 test('the unpaid 402 prewarms the pair: the signed call is answered from the kept read, with no history read of its own', async t => {
-  const seen = fakeChain(t), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
+  const seen = fakeChain(t), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB}, ctx = context();
   const buy = await purchase(env, {ctx});
   await ctx.done();
   const prewarmed = seen.logs;
@@ -136,7 +137,7 @@ test('the unpaid 402 prewarms the pair: the signed call is answered from the kep
 });
 
 test('repeated 402s for one pair start one prewarm read', async t => {
-  const seen = fakeChain(t, {rest: 300}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
+  const seen = fakeChain(t, {rest: 300}), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB}, ctx = context();
   const offerFor = to => worker.fetch(new Request('https://test.invalid/x402/send-check?from=' + wallet + '&to=' + to), env, ctx);
   assert.equal((await offerFor(freshPayee())).status, 402);
   await ctx.done();
@@ -158,7 +159,7 @@ test('a signed call that arrives while the prewarm is still reading answers with
   // Log batch 1 is the prewarm's read (2.5 s); every later batch (the signed call's own read) never answers. Without the
   // prewarm, or without looking at the kept reads, the signed call can only time out.
   const seen = fakeChain(t, {logsPlan: [2500], rest: 'hang'});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB}, ctx = context();
   const buy = await purchase(env, {ctx}), got = await buy.send();
   assert.equal(got.res.status, 200, JSON.stringify(got.body));
   assert.equal(got.body.cached, true);
@@ -168,7 +169,7 @@ test('a signed call that arrives while the prewarm is still reading answers with
 });
 
 test('a payment signed by someone other than the payer starts no read and settles nothing', async t => {
-  const seen = fakeChain(t), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const seen = fakeChain(t), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase(env, {signer: stranger}), got = await buy.send();
   assert.equal(got.res.status, 402, JSON.stringify(got.body));
   assert.equal(got.body.error, 'invalid_signature');
@@ -178,7 +179,7 @@ test('a payment signed by someone other than the payer starts no read and settle
 
 test('a correctly signed authorization from an empty wallet starts no read and settles nothing', async t => {
   // Signing costs nothing; the early read waits for verify's chain half (balance and nonce), so this drives no history read.
-  const seen = fakeChain(t, {balance: 0}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const seen = fakeChain(t, {balance: 0}), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase(env), got = await buy.send();
   assert.equal(got.res.status, 402, JSON.stringify(got.body));
   assert.equal(got.body.error, 'insufficient_funds');
@@ -189,7 +190,7 @@ test('a correctly signed authorization from an empty wallet starts no read and s
 
 test('a signed call at the route\'s own price from a funded payer starts its read before the seller terms are read', async t => {
   // Seller reads take 1.5 s each; the early read's first log search starts right after the early verify, not after the terms.
-  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase(env), t0 = performance.now(), got = await buy.send();
   assert.equal(got.res.status, 200, JSON.stringify(got.body));
   assert.ok(seen.logsAt.length > 0 && seen.logsAt[0] - t0 < 750, `first log search ${Math.round(seen.logsAt[0] - t0)} ms in`);
@@ -201,7 +202,7 @@ for (const [label, amount, balance] of [['a zero-value authorization from an emp
   test(label + ' starts no read and settles nothing (review on 7f757f2c)', async t => {
     // The early verify checks the payment against the terms the caller declared; at 0 (or 1) the balance covers it. The read
     // still waits for the route's own price.
-    const seen = fakeChain(t, {balance}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+    const seen = fakeChain(t, {balance}), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
     const buy = await purchase(env, {amount}), got = await buy.send();
     await new Promise(r => setTimeout(r, 300));   // anything started in the background would have searched logs by now
     assert.equal(got.res.status, 402, JSON.stringify(got.body));
@@ -213,7 +214,7 @@ for (const [label, amount, balance] of [['a zero-value authorization from an emp
 }
 
 test('the paid early read takes a background-read slot: with every slot held it waits for the claim, and still completes', async t => {
-  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const seen = fakeChain(t, {ownerMs: 1500}), s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const held = Array.from({length: PREWARM_CAP}, () => reserveReadSlot(null));
   try {
     assert.ok(held.every(Boolean));
@@ -227,7 +228,7 @@ test('the paid early read takes a background-read slot: with every slot held it 
 
 test('a signed read that never completes answers 503 inside the deadline, releases its claim and settles nothing', async t => {
   const seen = fakeChain(t, {ownerMs: 300, rest: 'hang'});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   for (const nonce of ['offer', 'client']) {
     const buy = await purchase(env, {nonce}), got = await buy.send();
     assert.equal(got.res.status, 503, nonce + ': ' + JSON.stringify(got.body));

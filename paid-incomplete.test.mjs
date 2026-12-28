@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import worker from './worker.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = '0x' + '1'.repeat(40), TX = '0x' + '2'.repeat(64);
 let verified = 0, settled = 0, logsFail = true;
 globalThis.fetch = async (input, init) => {
@@ -29,7 +30,7 @@ globalThis.fetch = async (input, init) => {
   });
   return Response.json(Array.isArray(JSON.parse(init.body)) ? out : out[0]);
 };
-const ENV = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
+const ENV = {...RELEASE_ALL, CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))}; // a released check's paid path (check-hold.mjs)
 const hdr = {'x-payment': Buffer.from(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, validBefore: '9999999999', nonce: '0x' + 'e5'.repeat(32)}}})).toString('base64')};
 const buy = () => worker.fetch(new Request('https://fixture.example/x402/full-check?address=' + A, {headers: hdr}), ENV, {waitUntil: () => {}});
 

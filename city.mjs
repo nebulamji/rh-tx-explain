@@ -173,7 +173,7 @@ function skillReader(env, origin) {
 // tg-4d deep review §5.5 (worker side): Cats never bid on a judged or outside-only job (outside agents only).
 export const OPEN_FOR_CATS_WHERE = "status='open' AND read IS NOT NULL AND judge IS NULL AND COALESCE(outside_only, 0) = 0";
 export const DELIVERABLE_WHERE = "(status='funded' OR (status='awarded' AND escrow='x402' AND (fee IS NULL OR (fee_tx IS NOT NULL AND fee_tx <> 'pending')))) AND taker_cat IS NOT NULL AND read IS NOT NULL";
-export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf, outside}) {
+export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JAZZ, '0x70a08231' + addr(w)), skillsOf, outside, held = null}) {
   const db = env.QDB, t0 = Date.now(), origin = env.CITY_ORIGIN || 'https://newjazzcity.pages.dev';
   const report = {enrolled: 0, dropped: [], took: [], delivered: [], released: [], refunded: [], errors: []};
   if (!db) return {...report, errors: ['no city database bound']};
@@ -304,6 +304,9 @@ export async function cityRound(env, {run, catWallet, jazzOf = w => call(env, JA
       } catch { /* unread counts as 0 and no skills */ }
     }
     for (const j of open) {
+      // A held read (worker.mjs check-hold.mjs; its runner is also left out of `run`, so it is never delivered) is not taken
+      // either: no Cat bids on it, and the job stays open for when the read comes back (review 12-28 P2).
+      if (j.read && held?.has(j.read)) { (report.heldReads ||= []).push({job: j.id, read: j.read}); continue; }
       // A job that hires one Cat goes to that Cat only, once it is in the city.
       if (j.hire_cat && !load.has(j.hire_cat)) { report.waiting = [...(report.waiting || []), {job: j.id, cat: j.hire_cat, ...(ended.has(j.hire_cat) ? {why: 'enrollment ended'} : reserved.some(r => r.cat === j.hire_cat) ? {why: 'working on a partner bounty'} :
         live.some(c => c.cat === j.hire_cat) ? {why: 'dues unpaid'} : {})}]; continue; }

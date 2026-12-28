@@ -7,6 +7,7 @@ import {d1} from './test-d1.mjs';
 import worker, {transferRead} from './worker.mjs';
 import {readChain} from './poison.mjs';
 import {incompleteRead} from './paid-complete.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
 
 const A = '0x' + '1'.repeat(40), TX = '0x' + '2'.repeat(64);
 let mode = 'error', verified = 0, settled = 0;
@@ -38,7 +39,7 @@ test('F-3: a node error on a call fails the read; an execution revert is still t
   assert.deepEqual(await readChain([['eth_call', [{to: A, data: '0x8da5cb5b'}, 'latest']]]), [null]);
 });
 
-const ENV = {CITY_WALLET: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', QDB: d1(new DatabaseSync(':memory:'))};
+const ENV = {...RELEASE_ALL, CITY_WALLET: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', QDB: d1(new DatabaseSync(':memory:'))}; // released checks (check-hold.mjs)
 const b64 = s => Buffer.from(s).toString('base64');
 const paidGet = (path, header) => worker.fetch(new Request('https://f.example/x402/' + path, {headers: {'x-payment': header}}), ENV, {waitUntil: () => {}});
 

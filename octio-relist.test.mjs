@@ -10,6 +10,7 @@ import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import worker, {CHECK_DEADLINE_MS, OFFER_TERMS_MS, OFFER_QUOTES_MS, fullCheck} from './worker.mjs';
 import {readChain} from './poison.mjs';
 import {setKeyed, KEYED_LIMITS} from './read-proxy.mjs';
+import {RELEASE_ALL} from './check-hold.mjs'; // these test a released check's paid path (held by default since P0 12-27)
 
 const city = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const house = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb', outsider = '2222222222222222222222222222222222222222';
@@ -94,7 +95,7 @@ function assertNothingCharged(s, buy, {res, body}, label) {
 
 test('an incomplete paid check answers 503, releases its claim and queues nothing, whichever nonce was signed', async t => {
   fakeChain(t, {history: 'error'});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   for (const [name, nonce] of [['poison-check', 'offer'], ['poison-check', 'client'], ['send-check', 'offer'], ['send-check', 'client'], ['full-check', 'client']]) {
     const buy = await purchase(name, env, {nonce});
     if (name !== 'full-check') assert.match(buy.offered.extra.checkFailure, /503 and is never charged/);
@@ -107,7 +108,7 @@ test('an incomplete paid check answers 503, releases its claim and queues nothin
 
 test('a full check whose reads never answer answers 503 inside its deadline and settles nothing', async t => {
   fakeChain(t, {history: 'hang'});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase('full-check', env, {nonce: 'client'}), got = await buy.send();
   assertNothingCharged(s, buy, got, 'full-check (history hangs)');
   assert.ok(got.ms < CHECK_DEADLINE_MS + 500, `answered in ${Math.round(got.ms)} ms`);
@@ -115,7 +116,7 @@ test('a full check whose reads never answer answers 503 inside its deadline and 
 
 test('a complete paid check answers 200 and queues exactly one settlement; a replay gets the same answer and still one', async t => {
   fakeChain(t);
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   for (const [name, nonce] of [['poison-check', 'offer'], ['send-check', 'client'], ['full-check', 'client']]) {
     const buy = await purchase(name, env, {nonce}), first = await buy.send();
     assert.equal(first.res.status, 200, name + ': ' + JSON.stringify(first.body));
@@ -135,7 +136,7 @@ test('the fresh seller check runs after the read; a Cat that changed hands durin
   // search answers after 200 ms and the holder is new from then on. (The read starts beside the paid terms since MiraiFi 12-27,
   // so "from the first log search" would now flip the holder before the paid terms are read: a refusal, not this case.)
   const c = fakeChain(t, {owner: () => c.events.includes('logs-end') ? outsider : house, logsMs: 200});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase('poison-check', env, {nonce: 'offer'}), got = await buy.send();
   assert.equal(got.res.status, 409, JSON.stringify(got.body));
   assert.match(got.body.error, /receiver changed/);
@@ -148,7 +149,7 @@ test('the fresh seller check runs after the read; a Cat that changed hands durin
 
 test('paid City checks ask the City keyed node first, and the key never reaches the answer', async t => {
   const c = fakeChain(t), s = store(), keyedUrl = 'https://rh.keyed.test/v2/SECRETKEY0123456789abcdef';
-  const env = {CITY_WALLET: city, QDB: s.QDB, RPC_KEYED: keyedUrl};
+  const env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB, RPC_KEYED: keyedUrl};
   try {
     for (const [name, nonce] of [['poison-check', 'offer'], ['send-check', 'client'], ['full-check', 'client']]) {
       const before = c.urls.length, buy = await purchase(name, env, {nonce}), got = await buy.send();
@@ -180,7 +181,7 @@ test('a hung keyed node hands a poison read on after the keyed cap, not after 6 
 });
 
 test('the unpaid offer is bounded: a hung seller read is a fast 503 with no payment attempted; hung price feeds leave quotes out', async t => {
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, url = 'https://test.invalid/x402/poison-check?address=' + wallet;
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB}, url = 'https://test.invalid/x402/poison-check?address=' + wallet;
   fakeChain(t, {ownerHang: true});
   let t0 = performance.now(), res = await worker.fetch(new Request(url), env, {}), ms = performance.now() - t0;
   assert.equal(res.status, 503);
@@ -240,7 +241,7 @@ const PLANTER = '0x' + '7c'.repeat(20);
 test('a poison history row whose transaction lookup comes back empty: poison and send checks answer 503, nothing queued', async t => {
   const payee = '0x' + '6b'.repeat(20);
   historyChain(t, {logs: plantedTo(payee), txFrom: () => null});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   for (const [name, query, nonce] of [['poison-check', ['address=' + wallet, '900000'], 'offer'], ['send-check', ['from=' + wallet + '&to=' + payee, '900000'], 'client']]) {
     const buy = await purchase(name, env, {nonce, query}), got = await buy.send();
     assertNothingCharged(s, buy, got, name + ' (sender lookup empty)');
@@ -251,7 +252,7 @@ test('a poison history row whose transaction lookup comes back empty: poison and
 test('with the lookup answered, the same history is poisoned and BLOCKED, and billable as before', async t => {
   const payee = '0x' + '6c'.repeat(20);
   historyChain(t, {logs: plantedTo(payee), txFrom: () => PLANTER});
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const poison = await purchase('poison-check', env, {nonce: 'offer', query: ['address=' + wallet, '900000']}), p = await poison.send();
   assert.equal(p.res.status, 200, JSON.stringify(p.body));
   assert.match(p.body.verdict, /^poisoned/);
@@ -271,7 +272,7 @@ test('a full check whose income leg comes back partial answers 503, nothing queu
   const leg = await fullCheck(wallet);
   assert.equal(leg.complete, false);
   assert.ok(leg.failedReads.includes('incomeRead'), JSON.stringify(leg.failedReads));
-  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  const s = store(), env = {...RELEASE_ALL, CITY_WALLET: city, QDB: s.QDB};
   const buy = await purchase('full-check', env, {nonce: 'client'}), got = await buy.send();
   assertNothingCharged(s, buy, got, 'full-check (income leg partial)');
   assert.ok(got.body.missing.includes('incomeRead'), JSON.stringify(got.body));

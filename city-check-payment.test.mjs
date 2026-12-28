@@ -6,6 +6,7 @@ import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import {QUEUE_SQL, queueSettle} from './settle-queue.mjs';
 import {cityCheck, verifyCityCheck, settleCityCheck} from './city-check-payment.mjs';
 import worker, {CHECK_DEADLINE_MS} from './worker.mjs';
+import {RELEASE_ALL} from './check-hold.mjs'; // these test a released check's paid path (held by default since P0 12-27)
 
 const city = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906';
 const house = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
@@ -51,7 +52,7 @@ test('City verification binds terms, authorization, signature, time, nonce and b
 test('worker returns verified v2 data while settlement is pending and recovers a confirmed receipt', async t => {
   const db = new DatabaseSync(':memory:'), store = d1(db);
   let losePoll = false;
-  const env = {CITY_WALLET: city, QDB: {prepare(sql) {
+  const env = {...RELEASE_ALL, CITY_WALLET: city, QDB: {prepare(sql) {
     if (losePoll && sql.startsWith('SELECT status, tx, why FROM njc_settle_queue')) {
       return {bind: () => ({first: async () => { throw Error('simulated disconnect while the box waits for its receipt'); }})};
     }
@@ -182,7 +183,7 @@ test('verified poison and send checks answer 503 and queue nothing when history 
   });
   const invalid = await worker.fetch(new Request('https://test.invalid/x402/send-check?from='+dead,
     {headers: {'payment-signature': btoa(JSON.stringify(payment(100, Math.floor(Date.now()/1000))))}}),
-    {CITY_WALLET: city, QDB: db}, {});
+    {...RELEASE_ALL, CITY_WALLET: city, QDB: db}, {});
   assert.equal(invalid.status, 400);
   assert.equal(invalid.headers.has('payment-required'), false);
   assert.match((await invalid.json()).error, /to/);
@@ -191,7 +192,7 @@ test('verified poison and send checks answer 503 and queue nothing when history 
     ['poison-check', 'address='+dead, 101], ['send-check', 'from='+dead+'&to='+to, 102]
   ]) {
     const url = 'https://test.invalid/x402/'+route+'?'+query;
-    const challenge = await worker.fetch(new Request(url), {CITY_WALLET: city, QDB: db}, {});
+    const challenge = await worker.fetch(new Request(url), {...RELEASE_ALL, CITY_WALLET: city, QDB: db}, {});
     assert.equal(challenge.status, 402);
     const offer = JSON.parse(atob(challenge.headers.get('payment-required')));
     const offered = offer.accepts.find(entry => entry.network === accepted.network);
@@ -199,7 +200,7 @@ test('verified poison and send checks answer 503 and queue nothing when history 
     proof.accepted = offered;
     assert.match(proof.accepted.extra.checkFailure, /503 and is never charged/);
     const buy = () => worker.fetch(new Request('https://test.invalid/x402/'+route+'?'+query,
-      {headers: {'payment-signature': btoa(JSON.stringify(proof))}}), {CITY_WALLET: city, QDB: db}, {});
+      {headers: {'payment-signature': btoa(JSON.stringify(proof))}}), {...RELEASE_ALL, CITY_WALLET: city, QDB: db}, {});
     const queued = n => sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name='njc_settle_queue'").get()
       ? sqlite.prepare('SELECT count(*) AS n FROM njc_settle_queue WHERE nonce=?').get(n).n : 0;
     const open = () => sqlite.prepare('SELECT count(*) AS n FROM x402_claims WHERE tx IS NULL').get().n;
@@ -219,7 +220,7 @@ test('verified poison and send checks answer 503 and queue nothing when history 
     const legacy = payment(nonce+100, Math.floor(Date.now()/1000));
     legacy.accepted = offered; // A refreshed envelope cannot change what this payer signed.
     const old = await worker.fetch(new Request(url, {headers: {'payment-signature': btoa(JSON.stringify(legacy))}}),
-      {CITY_WALLET: city, QDB: db}, {});
+      {...RELEASE_ALL, CITY_WALLET: city, QDB: db}, {});
     assert.equal(old.status, 503);
     assert.equal((await old.json()).paid, false);
     assert.equal(queued(word(nonce+100)), 0);

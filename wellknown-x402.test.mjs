@@ -6,13 +6,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {PAID_TOOLS, wellKnownX402, WK_OWNER_MS} from './worker.mjs';
+import {setHoldEnv, RELEASE_ALL} from './check-hold.mjs';
 
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', O = 'https://njc.example';
 const EVM = /^0x[0-9a-fA-F]{40}$/, SOL = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const b64json = h => JSON.parse(Buffer.from(h, 'base64').toString());
+const HELD = ['poison-check', 'send-check', 'full-check'];
+// The tests below list every read as on sale (each check released); the P0 hold (check-hold.mjs, default) has its own tests.
+const released = f => { setHoldEnv(RELEASE_ALL); try { return f(); } finally { setHoldEnv(null); } };
+
+test('P0 12-27: held checks (the default) are not resources for sale; they are named under held with no price or accepts', () => {
+  setHoldEnv(null);
+  const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house'});
+  assert.equal(w.resources.length, PAID_TOOLS.length - HELD.length);
+  for (const route of HELD) assert.ok(!w.resources.some(r => r.resource.split('?')[0] === `${O}/x402/${route}`), route + ' not for sale');
+  assert.deepEqual(w.held.map(h => h.route).sort(), [...HELD].sort());
+  for (const h of w.held) { assert.equal(h.status, 'temporarily unavailable'); assert.equal(h.accepts, undefined); assert.equal(h.priceUsd, undefined); }
+  assert.ok(w.resources.some(r => r.resource.split('?')[0] === `${O}/x402/halt-check`), 'halt-check stays on sale');
+  assert.deepEqual(released(() => wellKnownX402(O, {cityWallet: CITY, owner: 'house'})).held, []);
+});
 
 test('every paid read is listed, riff and agent-flow included, at its llms.txt price', () => {
-  const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house'});
+  const w = released(() => wellKnownX402(O, {cityWallet: CITY, owner: 'house'}));
   assert.equal(w.resources.length, PAID_TOOLS.length);
   for (const t of PAID_TOOLS) {
     const r = w.resources.find(x => x.resource.split('?')[0] === `${O}/x402/${t.route}`);
@@ -29,7 +44,7 @@ test('every paid read is listed, riff and agent-flow included, at its llms.txt p
 });
 
 test('every accept names a real receiver and asset on Robinhood Chain, Base and Solana; nothing like "Cat holder"', () => {
-  const w = wellKnownX402(O, {cityWallet: CITY, owner: 'house', certificate: true});
+  const w = released(() => wellKnownX402(O, {cityWallet: CITY, owner: 'house', certificate: true}));
   assert.equal(w.cityResources.length, 1, 'the certificate is listed when it can be bought');
   for (const r of [...w.resources, ...w.cityResources]) {
     const by = Object.fromEntries(r.accepts.map(a => [a.network, a]));
@@ -90,7 +105,7 @@ for (const [who, holder, contract, kind] of [['the City', CITY, false, /^house/]
   test(`the served file matches every real 402 from the worker, read by read, network by network (Cat #1 held by ${who})`, async () => {
     const realFetch = globalThis.fetch; globalThis.fetch = chainStub(holder, contract);
     try {
-      const env = {CITY_WALLET: CITY, CERT_KEY: '0x' + '11'.repeat(32)}, ctx = {waitUntil() {}};
+      const env = {...RELEASE_ALL, CITY_WALLET: CITY, CERT_KEY: '0x' + '11'.repeat(32)}, ctx = {waitUntil() {}};
       const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
       assert.equal(wk.resources.length, PAID_TOOLS.length); assert.equal(wk.cityResources.length, 1, 'CERT_KEY set: the certificate is listed');
       assert.match(wk.receivers, kind);
@@ -114,6 +129,24 @@ for (const [who, holder, contract, kind] of [['the City', CITY, false, /^house/]
     } finally { globalThis.fetch = realFetch; }
   });
 }
+
+test('P0 12-27: served with no release vars, the file names the held checks, and each answers 503 with no offer', async () => {
+  const realFetch = globalThis.fetch; let calls = 0; globalThis.fetch = async (u, init) => { calls++; return chainStub(CITY)(u, init); };
+  try {
+    const env = {CITY_WALLET: CITY}, ctx = {waitUntil() {}};
+    const wk = await (await worker.fetch(new Request(O + '/.well-known/x402'), env, ctx)).json();
+    assert.deepEqual(wk.held.map(h => h.route).sort(), [...HELD].sort()); assert.equal(wk.resources.length, PAID_TOOLS.length - HELD.length);
+    calls = 0;
+    for (const h of wk.held) {
+      const res = await worker.fetch(new Request(urlOf(PAID_TOOLS.find(t => t.route === h.route) && `${O}/x402/${h.route}?address={address}&from={from}&to={to}`)), env, ctx);
+      assert.equal(res.status, 503, h.route); assert.equal(res.headers.get('payment-required'), null); assert.equal(res.headers.get('retry-after'), '3600');
+      const j = await res.json(); assert.equal(j.held, true); assert.equal(j.accepts, undefined); assert.equal(j.paid, false);
+    }
+    assert.equal(calls, 0, 'a held check reads nothing: no seller terms, no history, no quotes');
+    const halt = await worker.fetch(new Request(O + '/x402/halt-check?symbol=AAPL'), env, ctx);
+    assert.equal(halt.status, 402); assert.ok(halt.headers.get('payment-required'));
+  } finally { globalThis.fetch = realFetch; }
+});
 
 test('a stalled RPC never stalls discovery: the unknown-owner catalog comes back within the deadline (Codex review round 2)', async () => {
   const realFetch = globalThis.fetch; globalThis.fetch = (u, init = {}) => typeof init.body === 'string' && init.body.includes('jsonrpc') ? new Promise(() => {}) : realFetch(u, init);

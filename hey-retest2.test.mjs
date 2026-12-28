@@ -13,6 +13,7 @@ import {d1} from './test-d1.mjs';
 import worker, {transferRead} from './worker.mjs';
 import {incompleteRead} from './paid-complete.mjs';
 import {claimPayment, payloadShapeError, STALE_MS} from './x402-claim.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
 
 globalThis.NJC_RPC_BACKOFF_MS = 1; // income.mjs retries fast in tests
 const A = '0x' + '1'.repeat(40), OWNER = '0x' + '0a'.repeat(20), WALLET = '0x' + '0b'.repeat(20), PAYER = '0x' + '0c'.repeat(20);
@@ -67,7 +68,7 @@ test('(3) a split log query with a part that has no answer fails the read instea
   splitNull = false;
 });
 
-const ENV = {CITY_WALLET: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', QDB: d1(new DatabaseSync(':memory:'))};
+const ENV = {...RELEASE_ALL, CITY_WALLET: '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', QDB: d1(new DatabaseSync(':memory:'))}; // released checks (check-hold.mjs)
 const b64 = s => Buffer.from(s).toString('base64');
 const pay = auth => b64(JSON.stringify({x402Version: 1, network: 'robinhood', payload: {signature: '0x' + 'ab'.repeat(65), authorization: {from: A, validBefore: '9999999999', nonce: '0x' + '4'.repeat(64), ...auth}}}));
 

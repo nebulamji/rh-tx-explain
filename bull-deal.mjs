@@ -9,6 +9,7 @@ import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import {listed} from './blocklist.mjs';
 import {checksum} from './vendor/jazzcat/keccak.js';
+import {isHeld} from './check-hold.mjs';
 
 export const BULL_API = 'https://www.bull.family/api/v1';
 export const JAZZ_FEE_FLOW = '0x338363c90595b8a35539c5f232108cb4090f0d8e';
@@ -112,7 +113,7 @@ export const BULL_DEAL_TOOL = {name: 'bull_deal', title: 'Settle any deal on Tim
     expiryHours: {type: 'integer', minimum: LIMITS.minHours, maximum: LIMITS.maxHours, description: `default ${LIMITS.defaultHours}`}}}};
 
 // One line for llms.txt and the City brief, next to the other tools.
-export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?, payerChain?}) or ${BULL_LANE}: settle any USDG deal on ${TIMOTHEIA} through Jazz.Bot. Returns Timotheia's unsigned steps, built with Jazz.Bot's ref, for the payer to sign; plans only, no account. ${BURN_LINE} Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`;
+export const bullLaneLine = origin => `- bull_deal({payer, payee, amountUsdg, terms, arbiter?, kind?, payerChain?}) or ${BULL_LANE}: settle any USDG deal on ${TIMOTHEIA} through Jazz.Bot. Returns Timotheia's unsigned steps, built with Jazz.Bot's ref, for the payer to sign; plans only, no account. ${BURN_LINE} ${isHeld('send-check') ? 'The send check is temporarily unavailable: compare all 42 characters of the payee yourself.' : `Run send_check first (${origin}/x402/send-check?from=0x…&to=0x…).`}`;
 
 export function checkDealArgs(a = {}) {
   const payer = String(a.payer || '').trim(), payee = String(a.payee || '').trim(), arbiter = a.arbiter == null || a.arbiter === '' ? null : String(a.arbiter).trim();
@@ -222,7 +223,8 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
       : d.arbiter ? `The arbiter ${low(d.arbiter)} attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`
       : `The payer attests delivery (attest(id, 0) on ${low(deal.agreement)}); then anyone can release to the payee.`,
     refund: 'After expiresAt, anyone can send refund and the payer gets the money back.',
-    guard: {blocklist: 'clear: no party is on Jazz.Bot\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
+    guard: isHeld('send-check') ? {blocklist: 'clear: no party is on Jazz.Bot\'s poisoner blocklist', sendCheck: 'temporarily unavailable (not on sale, no payment asked)', note: 'Always compare all 42 characters.'}
+      : {blocklist: 'clear: no party is on Jazz.Bot\'s poisoner blocklist', sendCheck: `${origin}/x402/send-check?from=${low(d.payer)}&to=${low(d.payee)}`,
       note: 'send_check is free when the paying wallet holds a JazzCat or $JAZZ (or is a Cat\'s own wallet), otherwise 0.9 USDG. Always compare all 42 characters.'},
     cats: 'A JazzCat\'s own wallet (ERC-6551) can be payer, payee or arbiter. As payer or arbiter, its holder sends each transaction through the Cat\'s wallet: execute(to, value, data, 0), with the same value.',
     record: `A Cat's /cat/{N}/record shows ${TIMOTHEIA} escrow from Jazz.Bot jobs. Other Timotheia deals are on Timotheia's own record: GET https://www.bull.family/api/v1/agents/{wallet}.`,
