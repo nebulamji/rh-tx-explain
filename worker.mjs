@@ -188,7 +188,8 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey} from './poison.mjs';
+import {labOn, labStart, labFinish, labMark, labCold, labFunded} from './paid-lab.mjs';
+import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey, setSendBypass} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -473,6 +474,8 @@ const PRIORS_FACILITATOR = 'https://facilitator.priors.trade'; let PRIORS_KEY = 
 // treasury holds) pay the city, so the city's ERC-8004 identity carries the income. Holder Cats keep their own pay.
 const PROP_DESK_CACHE = 'https://prop-desk.cache/v1'; let PROP_DESK_MEMO = null; // GET /city/prop-desk: {at, v}, 10 s per isolate
 let FLOOR_LISTED = false; const FLOOR_NAMES = new Set(FLOOR_TOOLS.map(t => t.name));   // group-lab 12-09: callable by name, listed only when FLOOR_TOOLS=listed
+let LAB_PAID_ON = false; // paid-lab.mjs, set per request: true only on the lab Worker's hostname with LAB_PAID=on
+setSendBypass(() => LAB_PAID_ON && labCold());
 let CITY_WALLET = null, CERT_KEY = null, QHOOKS_PERPS_ON = false, PROP_DESK_ON = false, DEEDS_ON = false, CAT_COIN_ON = false, COIN_PANE_ON = false; // DEEDS_ON: the real-estate auction tool is listed once CITY_DEEDS names the contract
 let DEEDS_MEMO = null; // GET /city/auction: {at, v}, 10 s per isolate // PROP_DESK_ON: the prop desk tool is listed only once the desk is on
 const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
@@ -1966,7 +1969,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const route = url.pathname.replace('/x402/', '');
   // One read per request: a signed City check may start it early (below); every later use gets that same read.
   let started = null;
-  const run = () => started ??= Promise.resolve().then(() => work());
+  const run = () => started ??= (labMark('read-start'), Promise.resolve().then(() => work()).finally(() => labMark('read-end')));
   const header = req.headers.get('x-payment') || req.headers.get('payment-signature');
   const inputError = historyInputError(route, url.searchParams);
   if (inputError) {
@@ -1986,7 +1989,8 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   // cannot later claim or enqueue a payment after the client receives an error.
   const deadline = Date.now() + CHECK_DEADLINE_MS;
   const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
-  const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL));
+  const labPaid = LAB_PAID_ON;   // paid-lab.mjs: only on the lab Worker's own hostname with LAB_PAID=on
+  const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL)).then(r => labPaid ? labFunded(calls, r, payload?.payload?.authorization?.from) : r);
   const consent = historyConsent(url.origin + path, payload);
   if (consent === false || (consent === true && (!timedCheck || !historyRoute(route, url.searchParams)))) {
     return json({error: 'This wallet-history authorization requires its original URL and offer.'}, 409);
@@ -2019,6 +2023,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const offered = timedCheck && !settleFirst && payload.accepted && typeof payload.accepted === 'object' && !payloadShapeError(payload) ? payload.accepted : null;
   const earlyVerify = offered ? verifyCityCheck(payload, {payTo: offered.payTo, asset: offered.asset, maxAmountRequired: offered.amount}, cityRpc) : null;
   earlyVerify?.catch(() => {});   // awaited below only when it applies; an early answer (503, 402) leaves it unread
+  earlyVerify?.then(v => labMark('early-verify:' + !!v?.isValid)).catch(() => {});
   // MiraiFi 12-27 (tg/drafts/build-tickets/send-check-paid-timeout-20261227.md): two signed send checks answered 503 "Read timed
   // out". The read started only after the seller terms, verify and the claim, so a 4-5 s cold history read missed the deadline.
   // It now starts beside the seller terms and the claim, once the early verify passes (signed by a payer whose USDG covers it,
@@ -2040,6 +2045,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   let terms;
   try { terms = await (offerOnly ? readDeadline(OFFER_TERMS_MS, () => paidTerms(url, reqOf, HOLDER_ENV, selected)) : checkRead(() => paidTerms(url, reqOf, HOLDER_ENV, selected))); }
   catch { return json({error:'Current seller ownership unavailable; no payment was attempted.'},503); }
+  labMark('terms');
   if (!terms) return json({error: 'No JazzCat #' + url.searchParams.get('cat') + ' on Robinhood Chain.'}, 404);
   const {requirement, baseReq, base2, solReq, sol2, arbReq, arb2, req2, accepts} = terms;
   const usd = Number(requirement.maxAmountRequired) / 1e6, payTx = tokens ? parsePaymentTx(req.headers.get('x-payment-tx')) : null;
@@ -2108,6 +2114,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   const sameTerms = earlyVerify && String(offered.payTo).toLowerCase() === String(chosen.payTo).toLowerCase() &&
     String(offered.asset).toLowerCase() === String(chosen.asset).toLowerCase() && offered.amount === chosen.maxAmountRequired;
   if (local) pick = {v: await (sameTerms ? earlyVerify : verifyCityCheck(payload, chosen, cityRpc))};
+  labMark('verify');
   if (pick.v.unavailable) return offer(pick.v.invalidReason, 503);
   if (local && pick.v.invalidReason === 'authorization_already_used') return json({error: pick.v.invalidReason}, 409);
   // payment-shortfall.mjs: a short payer (refused at verify, or at settle after the balance moved during the read) gets the
@@ -2124,6 +2131,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   if (!pick.v.isValid) return refuse(pick.v.invalidReason || 'Payment not valid');
   // One payment, one answer (x402-claim.mjs): claimed before the work and the settlement, released if either fails.
   const claim = await claimFor(db, payload, header, url.pathname + url.search, local ? {payTo: chosen.payTo, value: chosen.maxAmountRequired} : null);
+  labMark('claim');
   if (!claim.ok) return offer(claim.error, claim.status);
   async function recheckReceiver() {
     let current;
@@ -2177,7 +2185,12 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
   }
   if (incompleteRead(result)) { await claim.release(); return json({error: incompleteText(result), missing: missingParts(result), paid: false}, 503); }
   const changed = await recheckReceiver();
+  labMark('recheck');
   if (changed) return changed;
+  if (local && labPaid) {   // paid-lab.mjs: the settlement stubbed (no queue row, no chain), the answer as a settled one would be
+    labMark('settle-stub');
+    return new Response(JSON.stringify({...result, payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1), settlement: 'lab-stub'}}), {headers: H402});
+  }
   if (local) {
     const outcome = await settleCityCheck(db, path, payload, cityRpc, {claimId: claim.id, claimToken: claim.token, result,
       payment: {payer: payload.payload.authorization.from, paidTo: chosen.payTo, network, cat: Number(cat || 1)}}, pick.v.balance, paidHistory).catch(() => ({checking: true}));
@@ -5548,6 +5561,9 @@ async function marketRoute(req, url, env, ctx) {
 
 export default {
   async fetch(req, env, ctx) {
+    const labUrl = new URL(req.url);
+    LAB_PAID_ON = labOn(env, labUrl);
+    if (LAB_PAID_ON) { labStart(req, labUrl); return labFinish(await routeRequest(req, env, ctx)); }
     const fair = await mcpFairUse(req, env);
     if (fair && !fair.ok) return new Response(JSON.stringify({jsonrpc: '2.0', id: null, error: {code: -32029, message: `Too many calls: Jazz.Bot's MCP takes ${MCP_POLICY.limit} calls a minute per caller. Wait a minute and retry.`}}),
       {status: 429, headers: {'content-type': 'application/json', 'retry-after': String(MCP_POLICY.windowSeconds), 'RateLimit-Policy': fair.policy, 'access-control-allow-origin': '*'}});

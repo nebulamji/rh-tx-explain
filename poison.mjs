@@ -236,14 +236,17 @@ export function blockedSendVerdict(from, to) {
   if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
   return null;
 }
+let sendBypass = () => false;
+export const setSendBypass = f => { sendBypass = typeof f === 'function' ? f : () => false; };
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
   if (!isAddr(from)) throw new Error('from (the wallet that will pay, 0x…) is required.');
   if (!isAddr(to)) throw new Error('to (the address you are about to pay, 0x…) is required.');
   const blocked = blockedSendVerdict(from, to);
   if (blocked) return blocked;
   const k = from.toLowerCase() + '-' + to.toLowerCase(), now = Date.now();
-  const m = fresh(k); if (m) return {...m.value, cached: true};
-  const hit = cache ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
+  const cold = sendBypass();   // paid-lab.mjs: a lab cold run reads the chain, never a kept answer
+  const m = !cold && fresh(k); if (m) return {...m.value, cached: true};
+  const hit = cache && !cold ? await cache.match(cacheKey(k)).catch(() => null) : null; if (hit) { const v = await hit.json().catch(() => null); if (v) return {...v, cached: true}; }
   let mine = null;   // no owner: nothing to join, a read of its own
   if (owner) { mine = sendInflight.get(owner); if (!mine) sendInflight.set(owner, mine = new Map()); }
   let p = mine?.get(k);
@@ -285,7 +288,7 @@ export const readSlotsInUse = () => readSlots.size;
 // read), nothing for a pair already kept, and only with a free slot (above).
 /** Start a background send-check read for this pair if a slot is free. True when one was started. */
 export function prewarmSendCheck(from, to, {waitUntil = null, owner = null, cache = globalThis.caches?.default, check = sendCheck} = {}) {
-  if (typeof waitUntil !== 'function' || !isAddr(from) || !isAddr(to) || blockedSendVerdict(from, to)) return false;
+  if (typeof waitUntil !== 'function' || !isAddr(from) || !isAddr(to) || blockedSendVerdict(from, to) || sendBypass()) return false;
   if (fresh(from.toLowerCase() + '-' + to.toLowerCase())) return false;
   const release = reserveReadSlot(sendPairKey(from, to));
   if (!release) return false;
