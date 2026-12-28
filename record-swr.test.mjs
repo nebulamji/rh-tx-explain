@@ -14,11 +14,11 @@ const kvOf = (entries = {}) => { const m = new Map(Object.entries(entries)), put
     put: async (k, v) => { puts.push(k); m.set(k, v); }}; };
 // The chain answers at once (owner, epoch 7, the Cat's wallet, empty logs); the site's title and the City Jobs receipts
 // hang when asked to (a cold read still running), else answer at once.
-function stub({hangTitle = false, hangJobs = false, epoch = '7', titleAt = () => new Date().toISOString()} = {}) {
+function stub({hangTitle = false, hangJobs = false, epoch = '7', titleAt = () => new Date().toISOString(), agent = null} = {}) {
   const real = globalThis.fetch, s = {jobs: 0, titles: 0, epoch};
   globalThis.fetch = async (u, o) => {
     const url = String(u?.url ?? u);
-    if (url.includes('/api/public/title')) { s.titles++; if (hangTitle) return new Promise(() => {}); return Response.json({cat: 1, observedAt: titleAt(), transfers: {agent: null}, unread: []}); }
+    if (url.includes('/api/public/title')) { s.titles++; if (hangTitle) return new Promise(() => {}); return Response.json({cat: 1, observedAt: titleAt(), transfers: {agent}, unread: []}); }
     if (url.includes('/api/jobs/receipts')) { s.jobs++; if (hangJobs) return new Promise(() => {}); return Response.json({receipts: [], audits: []}); }
     const b = String(o?.body || '');
     if (!b.startsWith('[') && !b.startsWith('{')) return new Response('{}', {status: 404});
@@ -48,6 +48,11 @@ test('the age label: as of <time ET>, <age> old; stale past RECORD_REFRESH_MIN; 
   assert.equal(lg.asOf, '2026-12-28T21:22:32.000Z'); assert.equal(lg.refreshing, true);
   assert.match(recordFreshness({observedAt: '2026-12-28T21:22:32Z', pending: ['income']}, t).note, /Still being read: income\.$/);
   assert.equal(recordFreshness({error: 'x'}), null);
+  // the reputation comes from the title, which can be older than the record: said when over 2 minutes older, never hidden
+  const rep = recordFreshness({observedAt: '2026-12-28T21:22:32Z', reputation: {asOf: '2026-12-28T21:17:32Z'}}, t);
+  assert.equal(rep.reputationAsOf, '2026-12-28T21:17:32.000Z'); assert.match(rep.note, /^As of 4:22 PM ET, 0 s old\. Its reputation is from the title as of 4:17 PM ET, 5 min old\.$/);
+  const near = recordFreshness({observedAt: '2026-12-28T21:22:32Z', reputation: {asOf: '2026-12-28T21:21:32Z'}}, t);
+  assert.equal(near.reputationAsOf, undefined); assert.equal(near.note, 'As of 4:22 PM ET, 0 s old.');
   assert.equal(recordFreshness({observedAt: '2026-12-28T21:22:32Z'}, t - 5000).ageSeconds, 0, 'never a negative age');
 });
 
@@ -122,6 +127,28 @@ test('the site title is kept from when the site read it, never from when it was 
   s = stub(); titleCacheReset();
   try { await siteTitleForTests(4408); titleCacheReset(); await siteTitleForTests(4408); assert.equal(s.titles, 1, 'a title read just now is kept'); }
   finally { s.restore(); }
+});
+
+test('a live record whose title the site served 5 min old says so: reputation.asOf and the freshness note', async () => {
+  const s = stub({titleAt: () => new Date(Date.now() - 5 * 60_000).toISOString(), agent: {erc8004Agent: 26026, reviews: {count: 1}}});
+  try {
+    const j = await (await read(4410, {USAGE: kvOf()})).json();
+    assert.equal(j.reputation.agent, 26026); assert.ok(Date.now() - Date.parse(j.reputation.asOf) >= 299_000, j.reputation.asOf);
+    assert.ok(j.freshness.ageSeconds <= 5, 'the record itself was just read'); assert.equal(j.freshness.reputationAsOf, j.reputation.asOf);
+    assert.match(j.freshness.note, /Its reputation is from the title as of \d{1,2}:\d\d (AM|PM) ET, 5 min old\./);
+  } finally { s.restore(); }
+});
+
+test('query noise neither skips the kept copy nor makes KV keys: the record key is the Cat number from the path', async () => {
+  const n = 4411, {kv} = stored(n, 1), s = stub({hangTitle: true, hangJobs: true});
+  try {
+    const before = [...kv.m.keys()].filter(k => k.startsWith('record:')).sort();
+    for (const q of ['?t=123&cat=9', '?budget=', '?budget=abc&x=1', '?cat=4412', '?fresh=1&n=2']) {
+      const r = await worker.fetch(new Request(`https://example.com/cat/${n}/record${q}`), {USAGE: kv}, {waitUntil: () => {}}), j = await r.json();
+      assert.equal(r.status, 200, q); assert.equal(j.cat, n, q); assert.equal(j.paidWork.rows, 3, `${q}: the kept copy`); assert.equal(j.lastGood.refreshing, false, q);
+    }
+    assert.deepEqual([...kv.m.keys()].filter(k => k.startsWith('record:')).sort(), before, 'no new record keys'); assert.equal(s.jobs, 0, 'no read started');
+  } finally { s.restore(); }
 });
 
 test('title bridge: the site\'s labelled stale complete answer (up to 10 min) is passed on with its label; unlabelled stays 2 min', async () => {

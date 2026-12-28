@@ -15,6 +15,7 @@ export async function titleReport(args,{fetcher=(...a)=>globalThis.fetch(...a),c
  // 12-28 (fast-title/fast-record): the site may answer with its last complete read, up to 10 minutes old, labelled
  // freshness {asOf = its observedAt, stale}. Such an answer is accepted within that window; an unlabelled one still only
  // within 2 minutes. Either way the read time passed on is the source's own, never this bridge's clock.
+ // Deploy order: this before the site's feat/fast-title (with today's site, nothing changes here).
  const labelled=!!data.freshness&&typeof data.freshness==='object'&&data.freshness.asOf===data.observedAt&&data.complete===true;
  if(data.cat!==args.id||data.chainId!==4663||data.collection?.toLowerCase()!=='0xb3d33af2ce8ce0792942b487e2213ac665dd83e2'||!Number.isFinite(at)||at>now+30000||now-at>(labelled?SITE_STALE_MAX_MS:120000)||!Array.isArray(data.liens)||!data.transfers||typeof data.transfers!=='object')throw Error('Invalid or stale title source');
  if(!cached&&cache){try{await cache.put(cacheKey,Response.json(data,{headers:{'cache-control':'public, max-age=30'}}));}catch{}}

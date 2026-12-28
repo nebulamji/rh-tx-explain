@@ -1750,8 +1750,11 @@ export function recordFreshness(body, now = Date.now()) {
   const ageSeconds = Math.max(0, Math.round((now - t) / 1000)), stale = now - t > RECORD_REFRESH_MIN * 60000;
   const age = ageSeconds < 60 ? `${ageSeconds} s old` : ageSeconds < 7200 ? `${Math.round(ageSeconds / 60)} min old` : `${Math.round(ageSeconds / 3600)} h old`;
   const unread = Array.isArray(body?.pending) && body.pending.length ? ` Still being read: ${body.pending.join(', ')}.` : '';
+  // the reputation comes from the Cat's title, which can be older than the record's own read: said when over 2 minutes older
+  const rt = Date.parse(body?.reputation?.asOf), repOld = Number.isFinite(rt) && t - rt > RECORD_REFRESH_MIN * 60000;
+  const rep = repOld ? ` Its reputation is from the title as of ${etClock(rt)}, ${Math.round((now - rt) / 60000)} min old.` : '';
   return {asOf: new Date(t).toISOString(), asOfEt: etClock(t), ageSeconds, stale, ...(body?.lastGood ? {refreshing: !!body.lastGood.refreshing} : {}),
-    note: `As of ${etClock(t)}, ${age}.${unread}`};
+    ...(repOld ? {reputationAsOf: new Date(rt).toISOString()} : {}), note: `As of ${etClock(t)}, ${age}.${unread}${rep}`};
 }
 // The whole record, income included when it came late, kept at the edge (10 min, budgeted reads) and as the last whole copy.
 // Stored only when the owner and epoch read before the sources (beforeP, Codex #246) match a read after they finish, and
@@ -1867,7 +1870,10 @@ async function recordParts(n, env) {
   const rest = Promise.all([timed('rows', timed('book', catRows(n)).then(rs => timed('dates', datedRows(rs)))), timed('income', incomeWithin(incomeReal)), timed('tokenPaid', tokenPaidOf()), timed('jobs', jobsP), timed('compute', computeOf()), timed('walletActions', actionsOf()), timed('rheilon', rheilonOf()), timed('works', worksOf()), timed('dues', duesOf()), timed('music', musicOf()), timed('zolva', zolvaOf()), timed('approvals', approvalsOf()), timed('mintJobs', mintOf())]);
   const build = ([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues, music, zolva, openApprovals, mintJobs], title) => {
     const incomeSeen = cityJobs == null && income && !income.error ? {...income, customerZeroChecked: false, flags: [...(income.flags || []), 'The City Jobs receipts did not answer: USDG from jobs Jazz.Bot posted itself could not be told apart from outside pay in this read.']} : income;
-    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues, mintJobs}), music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
+    const rec = catRecord({cat: n, wallet, rows, income: incomeSeen, title, tokenPaid, inKind: IN_KIND[n] || [], cityJobs: cityJobs?.receipts ?? null, jobAudits: cityJobs?.audits, compute, walletActions, rheilon, works, dues, mintJobs});
+    // the reputation is as old as the title it came from, which the site may serve up to 10 minutes old (fast-record)
+    if (rec.reputation && Number.isFinite(Date.parse(title?.observedAt))) rec.reputation = {...rec.reputation, asOf: new Date(Date.parse(title.observedAt)).toISOString()};
+    return {bookRead: {from: rows?.from ?? null, upTo: rows?.upTo ?? null, datesFetched: rows?.datesFetched ?? null}, ...rec, music, ...(music === null ? {musicUnavailable: 'The music record is temporarily unavailable.'} : {}), ...(zolva ? {zolva} : {}), ...(openApprovals ? {openApprovals} : {}), readMs: {...readMs}};
   };
   const finish = (r, title) => {
     const value = build(r, title), income = r[1], cityJobs = r[3], bookPartial = Array.isArray(r[0]?.partial) && r[0].partial.length ? r[0].partial : null;
