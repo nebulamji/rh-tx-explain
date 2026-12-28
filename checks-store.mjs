@@ -6,12 +6,14 @@
 // to the store, never a node; njc-transfer-store api.mjs).
 //
 // With CHECKS_STORE = "on" a check reads, for one wallet and one chain head H:
-// - the store for [from, H - STORE_TAIL]: one njc_transfers call per side ("from" = sent, "to" = received; a self-transfer is
-//   in both, as in the two chain topic searches). Every block there must be covered: any unread block (a gap, a hole, a store
-//   that lags more than the tail) refuses the read, and so does an unreachable, busy (a 429 after one short retry) or odd store.
-// - the chain for the tail [H - STORE_TAIL + 1, H] only: two topic searches of at most 2,000 blocks in one batch (small at the
-//   relay: isBulk is a batch over 5 calls or a span over 2,000). The tail re-reads the store's newest blocks, so a reorg near
-//   the store tip never reaches an answer: the store is never asked for a block of the tail.
+// - one probe (limit 1) for the store tip; the tail is [min(tip, H) - STORE_OVERLAP + 1, H], and a store more than STORE_TAIL
+//   (2,000) blocks behind refuses.
+// - the store below the tail: one njc_transfers call per side ("from" = sent, "to" = received; a self-transfer is in both, as
+//   in the two chain topic searches). Every block there must be covered: any unread block (a gap, a hole) refuses the read,
+//   and so does an unreachable, busy (a 429 after one short retry) or odd store.
+// - the chain for the tail only: topic searches of at most TAIL_CHUNK (100) blocks, at most 3 calls a request, through the
+//   relay alone and patiently (relayRead). The tail re-reads the store's newest 64 blocks, so a reorg near the store tip never
+//   reaches an answer: the store is never asked for a block of the tail.
 // A refused read throws before any verdict: a paid check answers 503 and settles nothing (worker.mjs paid()), a free read is
 // given back, and the unpaid 402 is not offered at all while coverage is missing (storePreflight). Off (the default), nothing
 // here runs and every check reads the chain as before.
@@ -21,10 +23,16 @@
 import {keyed} from './read-proxy.mjs';
 
 export const STORE_ROUTES = Object.freeze(['poison-check', 'send-check', 'full-check']);
-export const STORE_TAIL = 2000;        // blocks read on the chain at the head (the relay's small-read bound)
+export const STORE_TAIL = 2000;        // the most blocks read on the chain at the head: a store further behind refuses
+export const STORE_OVERLAP = 64;       // the tail starts this many blocks below the store tip (the follower's own overlap)
+// The tail and every other chain read in store mode go in pieces the relay's fallback can serve when the official node is
+// throttled (12-28 live: the official node answered 429 to 140-190 calls a minute under the site's load, and a 2,000-block
+// tail search, which only it serves, was refused for 20 s): drpc's free plan takes log searches of at most 100 blocks and
+// batches of at most 3 calls; publicnode refuses every log search ("archive").
+export const TAIL_CHUNK = 100, SMALL_BATCH = 3, SMALL_PARALLEL = 2;
 export const STORE_LIMIT = 50_000;     // rows per njc_transfers call (the store's maximum); more is over_limit, never cut
 export const STORE_MAX_CALLS = 8;      // store calls per side and range: an over_limit range splits in halves up to this
-export const STORE_ATTEMPT_MS = 4000, STORE_429_WAIT_MS = 1500, SMALL_BATCH = 5, SMALL_PARALLEL = 4;
+export const STORE_ATTEMPT_MS = 4000, STORE_429_WAIT_MS = 1500, RELAY_WAIT_MAX_MS = 2000;
 export const PREFLIGHT_TTL_MS = 15_000;
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const H20 = /^0x[0-9a-f]{40}$/, H32 = /^0x[0-9a-f]{64}$/;
@@ -47,7 +55,7 @@ const WHY = {
   unread: 'the transfer store has not read every block of this window yet',
   busy_wallet: 'this wallet has too many transfers for one read',
   timeout: 'the read ran out of time',
-  tail: 'the newest blocks could not be read from the chain',
+  chain: 'the chain read did not get through in time',
 };
 export function storeRefusal(kind) {
   return Object.assign(new Error(`This wallet's history could not be read right now (${WHY[kind] || kind}); nothing was charged. Ask again later.`), {storeRefusal: kind});
@@ -122,8 +130,47 @@ export async function storeRange(address, from, to, side, opts = {}) {
   return out.map(logOf).sort(chainOrder);
 }
 
+// The chain reads of store mode, through the relay only (keyed()[0]), patiently: a 429, a fallback node's refusal the relay
+// passes on (drpc's range limit, publicnode's "archive"), a per-call error or a dropped answer is asked again after its
+// Retry-After (300 ms doubling to 2 s), until `until`; then the read refuses ('chain'). It never rests the relay
+// (keyedFailed) and never turns to the free nodes directly, which refuse Cloudflare: one busy minute must not bench the relay
+// for the isolate. A Retry-After over 5 s (a daily cap) refuses at once. Only an execution revert is a call's answer (null).
+export async function relayRead(calls, until = 0, {url = keyed()[0], fetcher = fetch, stats = null} = {}) {
+  if (!calls.length) return [];
+  if (!url) throw storeRefusal('unconfigured');
+  const body = JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), end = until || Date.now() + 10_000;
+  for (let wait = 300; ; wait = Math.min(RELAY_WAIT_MAX_MS, wait * 2)) {
+    const left = end - Date.now();
+    if (left <= 150) throw storeRefusal('chain');
+    if (stats) stats.chain = (stats.chain || 0) + 1;
+    let r = null;
+    try { r = await fetcher(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body, signal: AbortSignal.timeout(Math.min(6000, left))}); } catch {}
+    if (r) {
+      const ra = 1000 * (Number(r.headers.get('retry-after')) || 0);
+      if (ra > 5000) { await r.body?.cancel?.().catch(() => {}); throw storeRefusal('chain'); }
+      const j = await r.json().catch(() => null), out = answers(j, calls.length);
+      if (r.status === 200 && out) return out;
+      wait = Math.max(wait, Math.min(Math.max(ra, r.status === 429 ? 1000 : 0), RELAY_WAIT_MAX_MS));   // a 429 waits at least 1 s
+    }
+    await new Promise(res => setTimeout(res, Math.max(0, Math.min(wait, end - Date.now() - 150))));
+  }
+}
+function answers(j, n) {
+  if (!Array.isArray(j) || j.length !== n) return null;
+  const out = new Array(n), seen = new Set();
+  for (const x of j) {
+    if (!Number.isInteger(x?.id) || x.id < 0 || x.id >= n || seen.has(x.id)) return null;
+    seen.add(x.id);
+    if (x.error) { if (x.error.code === 3 || /revert/i.test(String(x.error.message || ''))) out[x.id] = null; else return null; }
+    else out[x.id] = x.result;
+  }
+  return out;
+}
+export const smallRelay = (calls, until) => readSmall(relayRead, calls, until);
+
 // Small chain batches (at most SMALL_BATCH calls each, SMALL_PARALLEL at a time) for the reads that stay on the chain in store
-// mode (symbols, senders, a balance): small reads at the relay, never bulk. Same calls, same answers, in the same order.
+// mode (the head, block times, symbols, senders, a balance): small reads at the relay, never bulk. Same calls, same answers,
+// in the same order.
 export async function readSmall(rpc, calls, until = 0) {
   const parts = []; for (let i = 0; i < calls.length; i += SMALL_BATCH) parts.push(calls.slice(i, i + SMALL_BATCH));
   const out = new Array(parts.length);
@@ -133,34 +180,45 @@ export async function readSmall(rpc, calls, until = 0) {
   return out.flat();
 }
 
-// A check's history source: one wallet, one head. sent(from) / received(from): every Transfer log of that side in [from, head],
-// in chain order, as eth_getLogs logs (store below the tail, chain in the tail). Each (side, from) is read once per source.
-export function storeSource({address, head, until = 0, rpc, url, fetcher, stats = {}}) {
+// A check's history source: one wallet, one head H. sent(from) / received(from): every Transfer log of that side in
+// [from, H], in chain order, as eth_getLogs logs. One probe (limit 1) reads the store tip first: the tail is
+// [min(tip, H) - STORE_OVERLAP + 1, H] (usually a few hundred blocks), read on the chain in TAIL_CHUNK pieces; the store answers
+// below it, every block covered. A store more than STORE_TAIL behind refuses. Each (side, from) is read once per source.
+// read(calls, until): the chain reader (relayRead in small batches; tests may pass another).
+export function storeSource({address, head, until = 0, url, fetcher, read = (calls, u) => readSmall((c, v) => relayRead(c, v, {url, fetcher}), calls, u), stats = {}}) {
   if (!H20.test(String(address).toLowerCase())) throw new Error('address (0x…) is required.');
   const me = String(address).toLowerCase(), H = Number(head);
-  if (!int(H)) throw storeRefusal('tail');
-  const tailFrom = Math.max(0, H - STORE_TAIL + 1), opts = {url, until, fetcher, stats};
-  let tail = null;
-  const tailLogs = () => tail ??= (async () => {
-    const range = {fromBlock: hex(tailFrom), toBlock: hex(H)};
+  if (!int(H)) throw storeRefusal('chain');
+  const opts = {url, until, fetcher, stats}, floor = Math.max(0, H - STORE_TAIL + 1);
+  let start = null, tail = null;
+  const tailFrom = () => start ??= storeCall({address: me, fromBlock: floor, toBlock: H, side: 'from', limit: 1}, opts).then(r => {
+    if (!int(r.store_tip) || r.store_tip < floor - 1) throw storeRefusal('unread');
+    return Math.max(floor, Math.min(r.store_tip, H) - STORE_OVERLAP + 1);
+  });
+  const tailLogs = () => tail ??= tailFrom().then(async t0 => {
     stats.tail = (stats.tail || 0) + 1;
+    const calls = [];
+    for (let f = t0; f <= H; f += TAIL_CHUNK) {
+      const range = {fromBlock: hex(f), toBlock: hex(Math.min(H, f + TAIL_CHUNK - 1))};
+      calls.push(['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]);
+    }
     let got;
-    try { got = await rpc([['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]], until); }
-    catch { throw storeRefusal('tail'); }
-    if (!Array.isArray(got) || got.length !== 2 || !got.every(Array.isArray)) throw storeRefusal('tail');
-    return got.map(logs => logs.filter(l => { const b = blockOf(l); return b >= tailFrom && b <= H; }).sort(chainOrder));
-  })();
+    try { got = await read(calls, until); } catch (e) { throw e?.storeRefusal ? e : storeRefusal('chain'); }
+    if (!Array.isArray(got) || got.length !== calls.length || !got.every(Array.isArray)) throw storeRefusal('chain');
+    const pick = k => got.filter((_, i) => i % 2 === k).flat().filter(l => { const b = blockOf(l); return b >= t0 && b <= H; }).sort(chainOrder);
+    return [pick(0), pick(1)];
+  });
   const memo = new Map();
   const side = (s, from) => {
     from = Math.max(0, Number(from));
     const k = s + ':' + from;
-    if (!memo.has(k)) memo.set(k, (async () => {
-      const [stored, t] = await Promise.all([from <= tailFrom - 1 ? storeRange(me, from, tailFrom - 1, s, opts) : [], tailLogs()]);
+    if (!memo.has(k)) memo.set(k, tailFrom().then(async t0 => {
+      const [stored, t] = await Promise.all([from <= t0 - 1 ? storeRange(me, from, t0 - 1, s, opts) : [], tailLogs()]);
       return [...stored, ...t[s === 'from' ? 0 : 1].filter(l => blockOf(l) >= from)];
-    })());
+    }));
     return memo.get(k);
   };
-  return {me, head: H, tailFrom, stats, sent: from => side('from', from), received: from => side('to', from)};
+  return {me, head: H, stats, tailFrom, sent: from => side('from', from), received: from => side('to', from)};
 }
 
 // The logs of one call's range (and token), in the order given (chain order).

@@ -6,7 +6,7 @@
 import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
-import {checksStoreOn, storeSource, inRange, readSmall} from './checks-store.mjs';
+import {checksStoreOn, storeSource, inRange, smallRelay} from './checks-store.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 // Whale room 12-06: from Cloudflare both free nodes refused, so a send check stayed PENDING for good (its background read
@@ -99,7 +99,7 @@ export async function payeeStart(latest, days = PAYEE_DAYS, until = 0, read = rp
 }
 async function readPayees(me, days, until = 0, src = null) {
   const [head] = src ? [hex(src.head)] : await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
-  const start = await payeeStart(latest, days, until);
+  const start = await payeeStart(latest, days, until, src ? smallRelay : rpc);
   if (src) return payeesFromStore(src, me, days, start, latest);
   // Wide windows first (laptop 21:55Z, send_check took 153 s): the read proxy answers address-filtered queries over ≤9M
   // blocks in well under a second, so 14 days is one or two queries. If a wide query fails (a very busy wallet), the
@@ -167,8 +167,10 @@ const READ_BUSY_MS = 20000, HISTORY_PART = 4;
 async function read(address, {src = null} = {}) {
   if (!isAddr(address)) throw new Error('address (0x…) is required.');
   const me = address.toLowerCase(), until = Date.now() + READ_BUSY_MS;
-  const [head] = src ? [hex(src.head)] : await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
-  if (!src && checksStoreOn()) src = storeSource({address: me, head: latest, until, rpc});
+  // store mode: every read left on the chain goes through the relay alone, patiently, in batches of at most 3 calls
+  const store = !!src || checksStoreOn(), chain = store ? smallRelay : rpc;
+  const [head] = src ? [hex(src.head)] : await chain([['eth_blockNumber', []]], until); const latest = BigInt(head);
+  if (!src && store) src = storeSource({address: me, head: latest, until});
   const windows = [], ranges = [];
   for (let w = 0, to = latest; w < WINDOWS; w++) {
     const from = to > WINDOW ? to - WINDOW + 1n : 0n, range = {fromBlock: hex(from), toBlock: hex(to)};
@@ -181,8 +183,6 @@ async function read(address, {src = null} = {}) {
       .then(([sent, got]) => ranges.flatMap(([f, t]) => [inRange(sent, f, t), inRange(got, f, t)]))
     : (() => { const parts = []; for (let i = 0; i < windows.length; i += HISTORY_PART) parts.push(rpc(windows.slice(i, i + HISTORY_PART), until)); return Promise.all(parts).then(x => x.flat()); })();
   const [found, known] = await Promise.all([history, knownPayees(me, PAYEE_DAYS, until, src)]);
-  // store mode: the reads left on the chain go in small batches (at most 5 calls: never a bulk read at the relay)
-  const chain = src ? (calls, u) => readSmall(rpc, calls, u) : rpc;
   const logs = found.flatMap(x => x || []).filter(l => l.topics.length === 3);
   const tokens = [...new Set(logs.map(l => l.address.toLowerCase()))];
   const syms = await chain(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]), until);

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {setKeyed, keyedResting} from './read-proxy.mjs';
-import {setChecksStoreEnv, storeCall, storeSource, logOf, preflightReset, STORE_TAIL, isStoreRefusal} from './checks-store.mjs';
+import {setChecksStoreEnv, storeCall, storeSource, logOf, preflightReset, STORE_TAIL, STORE_OVERLAP, TAIL_CHUNK, isStoreRefusal} from './checks-store.mjs';
 import {poisonCheck, sendCheck, readChain} from './poison.mjs';
 import worker, {fullCheck} from './worker.mjs';
 import {RELEASE_ALL} from './check-hold.mjs';
@@ -104,6 +104,10 @@ function install(t, w) {
     const body = JSON.parse(init.body);
     if (!Array.isArray(body) && body.method === 'njc_transfers') return storeAnswer(body.params[0]);
     const list = Array.isArray(body) ? body : [body];
+    if (list.some(x => x.method === 'eth_getLogs')) {
+      if (st.logs429) return Response.json({jsonrpc: '2.0', id: null, error: {code: -32005, message: 'rate limited (retry shortly)'}}, {status: 429, headers: {'retry-after': '1'}});
+      const f = st.chainFaults?.shift(); if (f) return Response.json(f.json, {status: f.status, headers: f.headers || {}});
+    }
     c.maxBatch = Math.max(c.maxBatch, list.length);
     if (list.length > 5 || list.some(x => x.method === 'eth_getLogs' && Number(BigInt(x.params[0].toBlock)) - Number(BigInt(x.params[0].fromBlock)) > 2000)) c.bulk++;
     const out = list.map(x => ({jsonrpc: '2.0', id: x.id, result: one(x)}));
@@ -171,10 +175,10 @@ test('parity: poison-check, store + tail vs chain, on a wallet with planted pois
   assert.ok(r.chain.realCounterparties.includes(w.PAYEE2.toLowerCase()), 'a payee paid in the tail only');
   assert.equal(r.chain.transfers, 12 + 5 + 3 + 1 + 1 + 2, 'every history row (spread, near the tail, the ties, $JAZZ, the fake), the self-transfer twice');
   t.diagnostic(`poison-check calls: chain ${JSON.stringify(r.chainCalls)} | store ${JSON.stringify(r.storeCalls)}`);
-  assert.equal(r.storeCalls.bulk, 0, 'no bulk read at the relay: every batch ≤ 5 calls, every log search ≤ 2,000 blocks');
-  assert.ok(r.storeCalls.maxSpan <= STORE_TAIL && r.storeCalls.maxBatch <= 5);
-  assert.equal(r.storeCalls.getLogs, 2, 'the tail only: sent and received');
-  assert.equal(r.storeCalls.store, 3, 'history sent, history received, payees sent');
+  assert.equal(r.storeCalls.bulk, 0, 'no bulk read at the relay');
+  assert.ok(r.storeCalls.maxSpan <= TAIL_CHUNK && r.storeCalls.maxBatch <= 3, 'pieces the relay\'s fallback (drpc free plan) can serve');
+  assert.equal(r.storeCalls.getLogs, 8, 'the tail only (store tip - 63 to the head: 364 blocks), sent and received, in 100-block pieces');
+  assert.equal(r.storeCalls.store, 4, 'the tip probe, history sent, history received, payees sent');
   assert.ok(r.chainCalls.bulk >= 5, 'the chain path is bulk at the relay');
 });
 
@@ -208,7 +212,7 @@ test('parity: full-check of a wallet (poison, 30-day income, 14-day ledger) from
   assert.ok(r.chain.reads.incomeRead.payers.some(p => p.usdg === 50), 'the fixture reaches the income window');
   assert.ok(r.chain.reads.usdgLedger14d.transfers > 0);
   t.diagnostic(`full-check calls: chain ${JSON.stringify(r.chainCalls)} | store ${JSON.stringify(r.storeCalls)}`);
-  assert.equal(r.storeCalls.store, 7, 'poison 3, ledger 2, income 2');
+  assert.equal(r.storeCalls.store, 8, 'the tip probe, then poison 3, ledger 2, income 2');
 });
 
 test('tail with new transfers: rows above the store tip come from the chain (the store is never asked for the tail)', async t => {
@@ -217,9 +221,9 @@ test('tail with new transfers: rows above the store tip come from the chain (the
   assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain); assert.equal(r.store.verdict, 'KNOWN');
 });
 
-test('reorg overlap: a store row in the tail that the chain no longer has never reaches an answer', async t => {
+test('reorg overlap: a store row in its newest 64 blocks that the chain no longer has never reaches an answer', async t => {
   const w = world(), ghost = rnd();
-  w.store = {stale: [xfer(USDG, w.me, ghost, 9_999n, H - 1000, {li: 40})], covered: [[H - 30_000_000, TIP]]};
+  w.store = {stale: [xfer(USDG, w.me, ghost, 9_999n, TIP - 10, {li: 40})], covered: [[H - 30_000_000, TIP]]};
   for (const run of [() => poisonCheck(w.me), () => sendCheck(w.me, ghost)]) {
     const r = await bothWays(t, w, run);
     assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain);
@@ -229,7 +233,7 @@ test('reorg overlap: a store row in the tail that the chain no longer has never 
 });
 
 test('over_limit splits the range in halves and still matches; a wallet too busy for the call cap refuses', async t => {
-  const w = world({store: {maxRows: 6}});
+  const w = world({store: {maxRows: 10}});
   const r = await bothWays(t, w, () => poisonCheck(w.me));
   assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain);
   assert.ok(r.storeCalls.store > 3, 'split calls');
@@ -289,9 +293,31 @@ test('the source never asks the store for a block of the tail', async t => {
   install(t, w);
   const real = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (u, init) => { const b = JSON.parse(init.body); if (b.method === 'njc_transfers') seen.push(b.params[0]); return real(u, init); });
-  const src = storeSource({address: w.me, head: H, rpc: readChain});
+  const src = storeSource({address: w.me, head: H});
   await Promise.all([src.sent(H - 300_000), src.received(H - 300_000)]);
-  assert.equal(seen.length, 2); for (const q of seen) assert.equal(q.toBlock, TAIL_FROM - 1);
+  assert.equal(seen.length, 3);
+  assert.deepEqual({...seen[0], address: null}, {address: null, fromBlock: H - STORE_TAIL + 1, toBlock: H, side: 'from', limit: 1}, 'the tip probe: coverage only');
+  for (const q of seen.slice(1)) assert.equal(q.toBlock, TIP - STORE_OVERLAP, 'the store answers up to the tail; the tail starts 64 blocks below its tip');
+});
+// the relay passing on a fallback node's refusal, as it does when the official node is throttled (12-28 live)
+const DRPC = {jsonrpc: '2.0', id: 1, error: {code: 35, message: 'ranges over 100 blocks are not supported on free plan'}};
+const ARCHIVE = {jsonrpc: '2.0', error: {code: -32602, message: 'Archive requests require a personal token.'}, id: 1};
+test('the tail and the small reads wait out a busy relay (429, a fallback\'s refusal) and answer; the relay is never rested', async t => {
+  const w = world(), {st} = install(t, w);
+  st.chainFaults = [{status: 429, json: {jsonrpc: '2.0', id: null, error: {code: -32005, message: 'rate limited (retry shortly)'}}, headers: {'retry-after': '1'}},
+    {status: 400, json: DRPC}, {status: 403, json: ARCHIVE}, {status: 200, json: [{jsonrpc: '2.0', id: 0, error: {code: -32005, message: 'limit'}}]}];
+  storeMode(true);
+  let r; try { r = await poisonCheck(w.me); } finally { storeMode(false); }
+  assert.equal(st.chainFaults.length, 0, 'every fault was met');
+  assert.equal(keyedResting(RELAY), false);
+  storeMode(false); assert.deepEqual(r, await poisonCheck(w.me));
+});
+test('a relay that never lets the tail through refuses at the read\'s deadline (never a guess), and is not rested', async t => {
+  const w = world(), {st} = install(t, w);
+  st.logs429 = true;
+  const src = storeSource({address: w.me, head: H, until: Date.now() + 1500});
+  await assert.rejects(src.sent(H - 300_000), e => e.storeRefusal === 'chain');
+  assert.equal(keyedResting(RELAY), false);
 });
 test('known residual (store side): a Transfer whose address topics carry dirty top bytes', {todo: 'njc-transfer-store lib/logs.mjs rowOf keeps the low 20 bytes of a topic, so the store lists a log the chain\'s exact topic search never returns; rowOf should leave such a block unread (a hole)'}, async t => {
   const dirty = me => [xfer(USDG, me, rnd(), 5n, H - 70_000, {topics: [TRANSFER, '0x' + 'ff'.repeat(12) + me.slice(2), pad(rnd())]})];
@@ -358,6 +384,38 @@ test('paid path, flag on: unread → no offer (503 temporarily unavailable), and
   assert.equal(rows(sqlite, 'njc_settle_queue'), 0, 'no settlement queued');
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM x402_claims WHERE tx IS NOT NULL").get()?.n ?? 0, 0);
   assert.ok(c.store > 0);
+});
+
+test('paid path, flag on: the store fails between a covered offer and the signed read (send, full): 503, nothing queued, never PENDING', async t => {
+  for (const [path, price, n] of [['send-check', '900000', 911], ['full-check', '2700000', 912]]) {
+    const w = world(), {st} = install(t, w), {sqlite, QDB} = db(), env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+    preflightReset();
+    const url = path === 'send-check' ? `/x402/send-check?from=${w.me}&to=${w.PAYEE1}` : `/x402/full-check?address=${w.me}`;
+    const offer = await get(url, env);
+    assert.equal(offer.status, 402, path);
+    const rh = JSON.parse(atob(offer.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
+    assert.equal(rh.amount, price);
+    st.mode = 'down';
+    const p = proof(n, price); p.accepted = rh;
+    const paid = await get(url, env, {'payment-signature': btoa(JSON.stringify(p))}), j = await paid.json();
+    assert.equal(paid.status, 503, path + ' ' + JSON.stringify(j).slice(0, 300)); assert.equal(j.paid, false);
+    assert.doesNotMatch(JSON.stringify(j), /PENDING/);
+    assert.equal(rows(sqlite, 'njc_settle_queue'), 0, path + ': no settlement queued');
+  }
+});
+
+test('Raeto, flag on: unread → 503 temporarily unavailable before any Raeto payment call', async t => {
+  const w = world({store: {covered: [[H - 4_000_000, TIP]]}}); install(t, w); const {QDB} = db();
+  preflightReset();
+  const raeto = []; const inner = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (u, init) => { if (String(u?.url || u).includes('raeto')) raeto.push(String(u)); return inner(u, init); });
+  const env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on', RAETO_KEY: 'test-key-not-real'};
+  for (const name of ['poison_check', 'full_check']) {
+    const r = await worker.fetch(new Request(O + '/raeto/' + name, {method: 'POST', headers: {'content-type': 'application/json', 'x-raeto-receipt': 'r'}, body: JSON.stringify({address: w.me})}), env, ctx);
+    const j = await r.json();
+    assert.equal(r.status, 503, name); assert.equal(j.available, false); assert.equal(j.why, 'unread');
+  }
+  assert.deepEqual(raeto, [], 'no Raeto verify or capture call');
 });
 
 test('MCP, flag on: unread → the tool answers temporarily unavailable with no challenge', async t => {

@@ -190,7 +190,7 @@ import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey, payeeStart} from './poison.mjs';
-import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
+import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, smallRelay, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
@@ -499,7 +499,7 @@ export async function ledger(address, days = 7, {src = null} = {}) {
   for (const [f, t] of ranges) { calls.push(['eth_getLogs', [{address: USDG, fromBlock: hx(f), toBlock: hx(t), topics: [T.transfer, pad(a)]}]]); calls.push(['eth_getLogs', [{address: USDG, fromBlock: hx(f), toBlock: hx(t), topics: [T.transfer, null, pad(a)]}]]); }
   const balanceCall = ['eth_call', [{to: USDG, data: '0x70a08231' + pad(a).slice(2)}, 'latest']];
   const res = src ? await (async () => {
-    const [sent, got, [bal]] = await Promise.all([src.sent(Number(start)), src.received(Number(start)), rpcBatch([balanceCall], OFFICIAL)]);
+    const [sent, got, [bal]] = await Promise.all([src.sent(Number(start)), src.received(Number(start)), smallRelay([balanceCall], Date.now() + 15000)]);
     return [...ranges.flatMap(([f, t]) => [inRange(sent, f, t, USDG), inRange(got, f, t, USDG)]), bal];
   })() : await rpcBatch([...calls, balanceCall], OFFICIAL);
   if (res.slice(0, -1).some(x => x == null)) throw new Error('Could not read the full window right now; nothing was charged. Try again.');
@@ -1914,8 +1914,8 @@ function checksPreflight(route, q) {
   const subject = route === 'send-check' ? q.get('from') : q.get('address');
   if (!validHistoryAddress(subject)) return null;
   return storePreflight(route === 'full-check' ? 'full' : 'history', async until => {
-    const [h] = await readChain([['eth_blockNumber', []]], until), head = BigInt(h);
-    return {address: subject, head, from: route === 'full-check' ? incomeFrom(head, 30) : await payeeStart(head, 14, until)};
+    const [h] = await smallRelay([['eth_blockNumber', []]], until), head = BigInt(h);
+    return {address: subject, head, from: route === 'full-check' ? incomeFrom(head, 30) : await payeeStart(head, 14, until, smallRelay)};
   }).catch(() => 'unavailable');
 }
 function historyInputError(route, q) {
@@ -2920,7 +2920,7 @@ export async function fullCheck(address) {   // exported for tests and timing pr
   // CHECKS_STORE=on (checks-store.mjs): one head and one chain tail for every wallet leg; their USDG and transfer rows come
   // from the store. A leg the store can't cover fails (complete: false, so a paid call answers 503 and settles nothing); the
   // income leg's Morpho loans and a token's money trail are still read on chain.
-  const src = checksStoreOn() ? await rpcBatch([['eth_blockNumber', []]], OFFICIAL).then(([h]) => storeSource({address, head: BigInt(h), until: Date.now() + 20000, rpc: readChain})) : null;
+  const src = checksStoreOn() ? await smallRelay([['eth_blockNumber', []]], Date.now() + 8000).then(([h]) => storeSource({address, head: BigInt(h), until: Date.now() + 20000})) : null;
   const incomeOpts = src ? {latest: src.head, usdgRequired: true, usdg: (w, {from}) => incomeUsdgFromStore(src, w, from)} : undefined;
   const [poison, income, usdg, trail] = await Promise.allSettled([poisonCheck(address, {src}), incomeRead(address, 30, incomeOpts), ledger(address, 14, {src}), tokenTest.then(t => t ? moneyTrail(address) : null)]);
   const isToken = await tokenTest;
@@ -2955,6 +2955,8 @@ const RAETO_TOOLS = {
 async function raetoTool(req, env, name, origin) {
   const t=RAETO_TOOLS[name];if(!t)return json({error:'no such tool'},404);
   if(toolHeld(name))return heldResponse(routeOfTool(name),{signed:!!(req.headers.get('x-payment')||req.headers.get('payment-signature'))}); // check-hold.mjs: no Raeto price, no capture
+  // checks-store.mjs: a store-backed check whose window isn't all in the store yet takes no Raeto payment (as over HTTP)
+  const storeRoute=routeOfTool(name);if(storeRoute&&checksStoreOn()){const a=await req.clone().json().catch(()=>null),kind=a&&typeof a==='object'?await checksPreflight(storeRoute,new URLSearchParams({address:String(a.address??'')})):null;if(kind)return storeUnavailableResponse(storeRoute,kind);}
   return raetoGateway(req,{key:env.RAETO_KEY,payTo:RAETO_PAYTO,price:t.price,resource:'/raeto/'+name,run:t.run,validate:a=>{const shape=SERVICE_INPUTS[name],keys=Object.keys(shape);if(Object.keys(a).some(k=>!keys.includes(k))||typeof a[keys[0]]!=='string'||a[keys[0]].length<1||a[keys[0]].length>100)throw Error('Invalid input');if(a.days!==undefined&&(!Number.isSafeInteger(a.days)||a.days<1||a.days>30))throw Error('Invalid days');if(a.chain!==undefined&&!['rh','base'].includes(a.chain))throw Error('Invalid chain');}});
 }
 const SERVICE_INPUTS={
@@ -4596,7 +4598,9 @@ async function routeRequest(req, env, ctx) {
       // (sendMemo in this isolate, the Cache API in this colo). Capped in poison.mjs prewarmSendCheck; never on a request that
       // pays, presents a holder key or redeems a transfer (those run the read themselves).
       // A held send check (check-hold.mjs) starts no read at all: paid() answers it before any offer.
-      if (!isHeld('send-check') && !['x-payment', 'payment-signature', 'x-jazz-holder', 'x-payment-tx', 'x-pay-token'].some(h => req.headers.get(h)))
+      // checks-store.mjs: from the store a cold read takes a few small calls, so store mode starts no prewarm (an unpaid caller
+      // would spend store and chain calls even when the offer then answers 503 for a missing window).
+      if (!isHeld('send-check') && !checksStoreOn() && !['x-payment', 'payment-signature', 'x-jazz-holder', 'x-payment-tx', 'x-pay-token'].some(h => req.headers.get(h)))
         prewarmSendCheck(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx), owner: ctx});
       return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}),sendReq);
     }
@@ -5408,7 +5412,7 @@ async function routeRequest(req, env, ctx) {
       if (!run) return ok({content: [{type: 'text', text: 'No paid route for this tool.'}], isError: true});
       // The free-for-holders check reads chain state through the read proxy, which can stall under load (laptop 21:55Z).
       // send_check starts its own read alongside, and a holder check still running after 8 s answers PENDING (never charged).
-      if (pt.route === 'send-check' && !deploymentCheck(q) && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))
+      if (pt.route === 'send-check' && !checksStoreOn() && !deploymentCheck(q) && /^0x[0-9a-fA-F]{40}$/.test(q.get('from') || '') && /^0x[0-9a-fA-F]{40}$/.test(q.get('to') || ''))   // store mode: no background read (checks-store.mjs)
         ctx?.waitUntil?.(sendCheckFast(q.get('from'), q.get('to'), {budgetMs: 25000, waitUntil: ctx.waitUntil.bind(ctx), owner: ctx}).catch(() => {}));
       // tg-4d deep review §10.4: the guard perk, then the holder key on this MCP request (x-jazz-holder), then pay, as over
       // HTTP; a late check gives its read back, and a failed or incomplete free read is given back (free-read.mjs).
