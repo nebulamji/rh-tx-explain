@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import worker from './worker.mjs';
-import {bullDealPlan, bullRef, checkDealArgs, encodeCreateAgreement, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
+import {bullDealPlan, bullRef, checkDealArgs, encodeCreateAgreement, feeFacts, BULL_DEAL_TOOL, BULL_REF_DEFAULT, BURN_LINE, JAZZ_FEE_FLOW} from './bull-deal.mjs';
 
 const PAYER = '0x1479be07e26976fd712db34f7bc1b8ac523f806e', PAYEE = '0x505ab3fc875aae304da9468349ffcc8e066c6a30', ARBITER = '0x2222222222222222222222222222222222222222';
 const AGREEMENTS = '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed', V4 = '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6', USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
@@ -30,8 +30,26 @@ test('a two-party payer_release deal goes to Bull\'s agreements with our ref (qu
   assert.deepEqual(b.calls[0].body.conditions, [{type: 'attest', by: PAYER}]); assert.equal(b.calls[0].body.expiryHours, 72);
   assert.equal(r.kind, 'payer_release'); assert.equal(r.ref, BULL_REF_DEFAULT); assert.equal(r.steps.length, 2);
   assert.equal(r.agreementContract, AGREEMENTS.toLowerCase()); assert.equal(r.custody, false); assert.equal(r.execution, false);
-  assert.equal(r.burn.line, BURN_LINE); assert.ok(r.burn.how.includes(JAZZ_FEE_FLOW)); assert.ok(r.burn.how.includes(BULL_REF_DEFAULT));
+  // this fixture's quote carries a fee (an 11-26 quote): the words say so, from the quote, and claim no burn
+  assert.deepEqual({line: r.burn.line, how: r.burn.how, feePaidIn: r.feePaidIn}, feeFacts(FEE, BULL_REF_DEFAULT));
+  assert.doesNotMatch(r.burn.line + r.burn.how, /burns? \$JAZZ|partner share/);
   assert.ok(r.guard.sendCheck.endsWith(`from=${PAYER}&to=${PAYEE}`));
+});
+
+test('12-27: Timotheia\'s live quotes carry no fee: the answer says no fee and nothing burned, never a $JAZZ burn', async () => {
+  // live 12-27 (agreement #202 and a bull_deal read): feeUsd 0 and createAgreement value 0
+  const zero = async (url, init) => { const body = JSON.parse(init.body);
+    const s = steps(body); s[1].transaction.value = '0';
+    s[1].transaction.data = s[1].transaction.data.replace(w(FEE), w(0));
+    return new Response(JSON.stringify({chain: 'Robinhood Chain', chainId: 4663, agreement: AGREEMENTS, feeUsd: 0, expiresAt: 1, quoteExpiresAt: 1, termsHash: hash(body.terms), steps: s}), {headers: {'content-type': 'application/json'}}); };
+  const r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2', terms: 'Quick read'}, {fetch: zero});
+  assert.equal(r.feeUsd, 0);
+  assert.equal(r.burn.line, 'No Timotheia fee on this deal: the payer pays network gas only. Nothing from it is burned.');
+  assert.ok(r.burn.how.includes(BULL_REF_DEFAULT)); assert.match(r.feePaidIn, /^nothing: no Timotheia fee/);
+  assert.match(r.record, /^A Cat's \/cat\/\{N\}\/record shows Timotheia \(formerly Bull\) escrow/);
+  assert.ok(BURN_LINE.includes('0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed') && BURN_LINE.includes(JAZZ_FEE_FLOW) === false);
+  assert.match(BULL_DEAL_TOOL.title, /^Settle any deal on Timotheia \(formerly Bull\) through Jazz\.Bot/);
+  assert.ok(BULL_DEAL_TOOL.description.includes(BURN_LINE));
 });
 
 test('deal types (TM 11-27): quick deals default to optimistic, large ones to payer_release, bad combinations refused', async () => {
