@@ -47,16 +47,19 @@ function matches(f, l) {
   for (const [i, t] of (f.topics || []).entries()) { if (t == null) continue; if (![].concat(t).map(x => x.toLowerCase()).includes(String(l.topics[i] || '').toLowerCase())) return false; }
   return true;
 }
-// the store's own row rule (njc-transfer-store 877b9e0 lib/logs.mjs rowOf, plus the from_topic / to_topic contract): 3 topics,
-// 32 bytes of data; an address topic with anything in its top 12 bytes is that side's null, its raw topic in *_topic (the log
-// stays a row for its clean side); both sides dirty: no row. Any other Transfer log of 3 topics (not 32 bytes of data) makes
-// its block a hole.
+// the store's own row rule (njc-transfer-store 8e3867f): a Transfer of 3 topics and 32 bytes of data is a row with its amount;
+// one of 2 or 3 topics with any other data (a malformed Transfer) is a row with amount null, its raw data (first 1 KB) and
+// data_len; an address topic with anything in its top 12 bytes is that side's null with its raw topic in *_topic; a missing
+// topic is null with no *_topic; no clean address, or 4 topics (ERC-721): no row. Holes come only from the fixture (unfinished
+// reads).
 const CLEAN = /^0x0{24}[0-9a-f]{40}$/, side = t => (CLEAN.test(t) ? '0x' + t.slice(26) : null);
-const rowOf = l => ({block: bn(l), block_hash: l.blockHash, tx: l.transactionHash, tx_index: Number(BigInt(l.transactionIndex)), log_index: Number(BigInt(l.logIndex)),
-  token: l.address.toLowerCase(), from: side(l.topics[1]), to: side(l.topics[2]), amount: BigInt(l.data).toString(),
-  ...(side(l.topics[1]) === null ? {from_topic: l.topics[1]} : {}), ...(side(l.topics[2]) === null ? {to_topic: l.topics[2]} : {})});
-const erc20 = l => l.topics.length === 3 && /^0x[0-9a-f]{64}$/.test(l.data) && (CLEAN.test(l.topics[1]) || CLEAN.test(l.topics[2]));
-const odd = l => l.topics[0] === TRANSFER && l.topics.length === 3 && !/^0x[0-9a-f]{64}$/.test(l.data);
+const good = l => l.topics.length === 3 && /^0x[0-9a-f]{64}$/.test(l.data);
+const rowOf = l => { const [, t1, t2] = l.topics, m = !good(l);
+  return {block: bn(l), block_hash: l.blockHash, tx: l.transactionHash, tx_index: Number(BigInt(l.transactionIndex)), log_index: Number(BigInt(l.logIndex)),
+    token: l.address.toLowerCase(), from: side(t1), to: t2 === undefined ? null : side(t2), amount: m ? null : BigInt(l.data).toString(),
+    ...(m ? {data: l.data.slice(0, 2 + 2048), data_len: (l.data.length - 2) / 2} : {}),
+    ...(side(t1) === null ? {from_topic: t1} : {}), ...(t2 !== undefined && side(t2) === null ? {to_topic: t2} : {})}; };
+const storable = l => l.topics[0] === TRANSFER && (l.topics.length === 3 || l.topics.length === 2) && (CLEAN.test(l.topics[1]) || (l.topics.length === 3 && CLEAN.test(l.topics[2])));
 const minus = (cov, holes) => cov.flatMap(([a, b]) => sub(a, b, holes.filter(h => h >= a && h <= b).map(h => [h, h])));
 
 const counts = {};
@@ -93,10 +96,10 @@ function install(t, w) {
     if (st.mode === '429' || (st.mode === '429once' && !st.used429++)) return Response.json({jsonrpc: '2.0', id: 1, error: {code: -32005, message: 'rate limited'}}, {status: 429, headers: {'retry-after': '1'}});
     if (st.mode === 'throw') throw new TypeError('fetch failed');
     const me = q.address.toLowerCase(), from = q.fromBlock, to = q.toBlock, side = q.side || 'both', limit = q.limit ?? 20_000;
-    // holes: the blocks of any odd Transfer log on the chain, plus any the fixture names
-    const holeList = [...new Set([...chainLogs.filter(odd).map(bn), ...(st.holes || [])])].sort((a, b) => a - b), cov = minus(st.covered, holeList);
+    // holes: the blocks the fixture names (unfinished reads)
+    const holeList = [...new Set(st.holes || [])].sort((a, b) => a - b), cov = minus(st.covered, holeList);
     const covered = inter(from, to, cov), unread = sub(from, to, cov);
-    const rows = [...chainLogs.filter(erc20), ...st.stale].map(rowOf).filter(r => r.block >= from && r.block <= to && covered.some(([a, b]) => r.block >= a && r.block <= b)
+    const rows = [...chainLogs.filter(storable), ...st.stale].map(rowOf).filter(r => r.block >= from && r.block <= to && covered.some(([a, b]) => r.block >= a && r.block <= b)
       && (side === 'from' ? r.from === me : side === 'to' ? r.to === me : r.from === me || r.to === me)).sort((a, b) => a.block - b.block || a.log_index - b.log_index);
     const over = rows.length > Math.min(limit, st.maxRows);
     const holes = holeList.filter(b => b >= from && b <= to && st.covered.some(([a, z]) => b >= a && b <= z)).slice(0, 100).map(block => ({block, reason: 'odd'}));
@@ -376,7 +379,7 @@ test('a dirty side without its raw topic (a store from before from_topic / to_to
 
 // Review P2: a malformed Transfer log from any contract makes its block a store-wide hole. Up to HOLE_MAX hole blocks in a side's
 // range are read on chain for this wallet (exact topic search, one block a call) and merged; more refuses.
-test('holes: up to 20 hole blocks are read on chain for this wallet and every answer matches; an odd log in one is seen as on the chain path', async t => {
+test('holes: up to 20 hole blocks are read on chain for this wallet and every answer matches (a malformed log nearby too)', async t => {
   const PAYEE5 = rnd(), oddLog = me => { const l = xfer(USDG, rnd(), me, 1n, H - 120_000, {li: 80}); l.data = '0x' + '00'.repeat(63) + '07' + '00'.repeat(1); return l; };
   const w = world({logs: me => [xfer(USDG, me, PAYEE5, 3_000_000n, H - 6_000_000, {li: 81}), oddLog(me)], store: {holes: [H - 6_000_000, H - 7_000_001, H - 150_000]}});
   for (const run of [() => poisonCheck(w.me), () => sendCheck(w.me, PAYEE5), () => fullCheck(w.me)]) {
@@ -402,6 +405,51 @@ test('holes: each (side, block) is read on chain once per check, shared by all i
 test('holes: more than 20 in a range, or an unread block that is not a listed hole, refuses', async t => {
   await refuses(t, world({store: {holes: Array.from({length: 21}, (_, i) => H - 100_000 - i * 7)}}), 'unread');
   await refuses(t, world({store: {mangle: r => { if (r.unread.length) r.holes = []; }, holes: [H - 100_000]}}), 'unread');
+});
+
+// Store 8e3867f: a malformed Transfer (odd data length or topic count) is a row with amount null and its raw data; the check must
+// treat it exactly as the chain path treats that log, and never turn a null amount into a number.
+const malformedLogs = (me, {big = false} = {}) => {
+  const SPAM = '0x' + '5a'.repeat(20), log = (token, topics, data, b, li) => { const l = xfer(token, rnd(), rnd(), 0n, b, {li}); l.topics = topics; l.data = data; return l; };
+  return [
+    log(SPAM, [TRANSFER, pad(rnd()), pad(me)], '0x' + '00'.repeat(31) + '09' + 'ab', H - 60_000, 90),           // 33 bytes, received
+    log(SPAM, [TRANSFER, pad(me), pad(rnd())], '0x', H - 61_000, 91),                                            // no data, sent
+    log(SPAM, [TRANSFER, pad(me)], '0x' + '00'.repeat(31) + '05', H - 62_000, 92),                               // 2 topics (no to)
+    log(SPAM, [TRANSFER, pad(me), dirty(rnd())], '0x' + '11'.repeat(40), H - 63_000, 93),                        // 40 bytes, dirty to
+    log(USDG, [TRANSFER, pad(rnd()), pad(me)], '0x' + '00'.repeat(32) + '01', H - 64_000, 94),                  // a 33-byte "USDG" in
+    log(SPAM, [TRANSFER, pad(rnd()), pad(me)], '0x' + '00'.repeat(31) + '03' + 'cd', H - 40, 95),               // in the chain tail
+    log(SPAM, [TRANSFER, pad(me)], '0x' + 'ee'.repeat(1500), H - 65_000, 96),                                   // 2 topics, data cut: never read
+    ...(big ? [log(SPAM, [TRANSFER, pad(rnd()), pad(me)], '0x' + 'ee'.repeat(1500), H - 66_000, 97)] : []),     // 3 topics, data cut
+  ];
+};
+test('malformed transfers: the same chain logs give the same poison, send and full answers on both paths; a null amount is never a number', async t => {
+  const w = world({logs: me => malformedLogs(me)});
+  const fresh = rnd();
+  for (const run of [() => poisonCheck(w.me), () => sendCheck(w.me, w.PAYEE1), () => sendCheck(w.me, fresh), () => fullCheck(w.me)]) {
+    const r = await bothWays(t, w, run);
+    assert.equal(r.error, null, r.error?.message);
+    const strip = x => { const y = structuredClone(x); delete y.checkedAt; if (y.reads) delete y.reads.incomeRead.read; return y; };
+    assert.deepEqual(strip(r.store), strip(r.chain));
+  }
+  // the store really answered them as malformed rows, and logOf rebuilt the chain's log from the raw data, not from a number
+  const row = rowOf(malformedLogs(w.me)[1]);
+  assert.equal(row.amount, null); assert.equal(row.data, '0x');
+  assert.deepEqual(logOf(row).data, '0x'); assert.equal(logOf(rowOf(malformedLogs(w.me)[2])).topics.length, 2);
+});
+test('malformed transfers: a 3-topic one whose data the store cut (data_len > 1 KB) refuses unpaid; odd fields refuse', async t => {
+  await refuses(t, world({logs: me => malformedLogs(me, {big: true})}), 'truncated');
+  await refuses(t, world({logs: me => malformedLogs(me), store: {mangle: r => { for (const x of r.rows) if (x.amount === null) delete x.data; }}}), 'malformed');
+  await refuses(t, world({logs: me => malformedLogs(me), store: {mangle: r => { for (const x of r.rows) if (x.amount === null) x.data_len += 1; }}}), 'malformed');
+  // a missing topic is only possible for a malformed row's `to`
+  await refuses(t, world({store: {mangle: r => { for (const x of r.rows) if (x.to !== r.address) { x.to = null; delete x.to_topic; } }}}), 'malformed');
+});
+test('legacy_ranges in the window: the store path refuses unpaid (and the unpaid offer is not made)', async t => {
+  const legacy = r => { r.legacy_ranges = [[H - 5_000_000, H - 4_999_000]]; };
+  await refuses(t, world({store: {mangle: legacy}}), 'legacy');
+  const w = world({store: {mangle: legacy}}); install(t, w); const {QDB} = db();
+  preflightReset();
+  const r = await get(`/x402/poison-check?address=${w.me}`, {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'}), j = await r.json();
+  assert.equal(r.status, 503); assert.equal(j.why, 'legacy'); assert.equal(r.headers.get('payment-required'), null);
 });
 test('reorg overlap stays 64 blocks when the store lags near the 2,000-block limit', async t => {
   const tip = H - 1990, w = world({store: {tip, covered: [[H - 30_000_000, tip]]}}), seen = [];

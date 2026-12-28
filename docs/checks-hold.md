@@ -53,10 +53,13 @@ The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three chec
 - **Windows the store must cover** (below the tail; a store more than 2,000 blocks behind refuses):
   - poison check and send check: the 14-day payee window (about 9.6M blocks at 8 blocks/s);
   - full check: the 30-day income window, a fixed 24.6M blocks (about 36 days at 8 blocks/s).
-- **Holes and dirty topics.**
-  - Up to 20 hole blocks in a range are read on chain for the wallet, then merged in. A hole is a block the store holds unread because of a malformed Transfer log.
+- **Holes, dirty topics, malformed transfers, legacy blocks** (store 8e3867f):
+  - Holes come only from unfinished reads. Up to 20 hole blocks per check are read on chain for the wallet, each block once, then merged in.
   - A Transfer with a dirty address topic comes back with its raw topic (`from_topic` / `to_topic`). It is decoded exactly as the chain path decodes it.
   - A dirty side without that topic refuses.
+  - A malformed Transfer (odd data length or topic count) comes back as `amount: null` with its raw `data`. It is rebuilt as the chain's own log and treated exactly as the chain path treats it; its amount is never computed.
+  - If its data was cut (`data_len` over 1 KB) and it has 3 topics (so the chain path reads its data), the read refuses.
+  - Any `legacy_ranges` in the window (blocks from store releases before 890b695) refuses the read and the unpaid offer, and is logged.
 - **Refusals.** Any other unread block, a store that is down, busy (a 429 after one retry), unreachable or odd, or a store more than the tail behind:
   - the read fails before any verdict, so a signed call answers 503 and settles nothing;
   - the unpaid 402 and the MCP challenge are not offered: a 503 "temporarily unavailable" with `why`.
