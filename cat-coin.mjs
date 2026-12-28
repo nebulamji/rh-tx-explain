@@ -17,7 +17,7 @@ import {keccak_256} from '@noble/hashes/sha3.js';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 import {sel} from './montra.mjs';
 import {launchData, PONS_FACTORY, PAIRS} from './pons.mjs';
-import {listed} from './blocklist.mjs';
+import {listed, listName} from './blocklist.mjs';
 import {copycatRefusal} from './ticker-guard.mjs';
 
 export const BURN_BPS = 2_000;   // CatFeeSplitter.BURN_BPS, fixed in its code (the deploy read-back checks it)
@@ -117,7 +117,7 @@ export async function catCoinLaunch(args = {}, {rpc, walletOf, holderOf, control
   const pct = shares?.coinStakersPct;
   if (!Number.isInteger(pct) || pct < 0 || pct > 100) return refuse(`Set JazzCat #${cat}'s shares first: its stakers' share is fixed when its coin launches.`, 'shares-not-set');
   const stakersBps = stakersBpsOf(pct);
-  { const l = listed(holder); if (l) return refuse(`The Cat's holder ${holder} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
+  { const l = listed(holder); if (l) return refuse(`The Cat's holder ${holder} is on ${listName(l)} (${l.kind}).`, 'blocklisted'); }
 
   // The City's contracts, the Cat's wallet and the launch factory, read live in one batch.
   const F = s => sel(s);

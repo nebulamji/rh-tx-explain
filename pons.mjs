@@ -6,7 +6,7 @@ import {gated, withKeyed, keyed, keyedFailed, keyedOk, scrub, KEYED_LIMITS} from
 import {keccak_256} from '@noble/hashes/sha3.js';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 import {encode, sel} from './montra.mjs';
-import {listed} from './blocklist.mjs';
+import {listed, listName} from './blocklist.mjs';
 import {copycatRefusal} from './ticker-guard.mjs';
 
 export const PONS_FACTORY = '0x7eD598BcEf8bd9Edd8C97A195C6d13f40801EC7e';
@@ -62,7 +62,7 @@ export async function ponsLaunch(args = {}, {fetcher = fetch} = {}) {
   if (!pair) return refuse(`pair is ${Object.keys(PAIRS).join(', ')}.`);
   const feeTo = args.creatorFeeRecipient == null ? deployer : String(args.creatorFeeRecipient);
   if (!isAddr(feeTo) || /^0x0{40}$/.test(feeTo)) return refuse('creatorFeeRecipient is a 0x address (it alone can claim the creator fees).');
-  { const l = listed(feeTo); if (l) return refuse(`${feeTo} is on Jazz.Bot's poisoner blocklist (${l.kind}). Pick another creatorFeeRecipient.`, 'blocklisted'); }
+  { const l = listed(feeTo); if (l) return refuse(`${feeTo} is on ${listName(l)} (${l.kind}). Pick another creatorFeeRecipient.`, 'blocklisted'); }
   const taxBps = Number(args.creatorTaxBps ?? 0);
   if (!(Number.isInteger(taxBps) && taxBps >= 0 && taxBps <= 1000)) return refuse('creatorTaxBps is 0 to 1000 (an extra tax on every trade, paid to the creator fee recipient).');
   const socials = ['twitter', 'telegram', 'discord', 'website', 'farcaster'].map(k => clean(args[k], 256));

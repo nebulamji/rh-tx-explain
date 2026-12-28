@@ -5,6 +5,7 @@
 // 7 (block-hash draws) and 8 (red team) run at grading, payout and draw time.
 import {PROJECT_WALLETS, INFRA_WALLETS} from './presale.mjs';
 import {lookalike} from './lookalike.mjs';
+import {listName} from './blocklist.mjs';
 // Every read has a time budget: a slow source marks its check unavailable instead of hanging the answer.
 export const withTimeout = (p, ms, label) => {
   let timer;
@@ -109,7 +110,7 @@ async function checkAgent(args, deps, holderRead, fundingRead) {
   }
   const onList = deps.listed(wallet);
   const payee = {check: 1, name: 'payout wallet', pass: !onList && !send?.error && send?.verdict !== 'BLOCKED', verdict: send?.verdict || null,
-    why: onList ? 'On Jazz.Bot\'s poisoner blocklist.' : send?.error ? `Payee check unavailable: ${send.error}` : send?.why || null};
+    why: onList ? `On ${listName(onList)}.` : send?.error ? `Payee check unavailable: ${send.error}` : send?.why || null};
 
   // 2. Not us, not one farmer
   const ownerAddrs = title && !title.error ? [title.owner, title.wallet, title.control?.root].filter(Boolean) : [];

@@ -17,7 +17,7 @@
 // Both routers send the output only to the caller, so no calldata field can redirect it.
 import {keccak_256} from '@noble/hashes/sha3';
 import {isAddress as isSolAddress} from '@solana/addresses';
-import {listed} from './blocklist.mjs';
+import {listed, teamFake, teamFakeWhy} from './blocklist.mjs';
 
 const ROUTER_EVM = '0x79d211f5137d22b0fe3bfda81fbb8b7f53248bff';
 export const QHOOKS_ROUTERS = {4663: '0x352a4a1d927ed21bddf5e22b1eed728714438bcd', 8453: ROUTER_EVM, 1: ROUTER_EVM, 42161: ROUTER_EVM, 56: ROUTER_EVM};
@@ -45,6 +45,7 @@ export const REAL_USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 export function tradeRefusal(a = {}) {
   if (!a || typeof a !== 'object' || Array.isArray(a)) return 'Pass an object with token, side, amountIn and trader.';
   const hit = typeof a.token === 'string' ? listed(a.token) : null;
+  if (teamFake(hit)) return `No plan: ${a.token} is on ${teamFakeWhy(hit)}.`;
   if (hit) return `No plan: ${a.token} is on Jazz.Bot's poisoner blocklist (${hit.kind}${hit.symbolShown ? ', shows as ' + hit.symbolShown : ''}). The real USDG on Robinhood Chain is ${REAL_USDG}.`;
   if (!['buy', 'sell'].includes(a.side)) return 'side is buy or sell.';
   if (!(typeof a.amountIn === 'string' || Number.isSafeInteger(a.amountIn)) || !/^[1-9][0-9]{0,77}$/.test(String(a.amountIn ?? '')) || BigInt(a.amountIn) >= (1n << 256n)) return 'amountIn is a positive whole number of raw units of the input currency.';
