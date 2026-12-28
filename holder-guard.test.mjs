@@ -96,7 +96,7 @@ test('send check: KNOWN for a real payee, BLOCKED for its look-alike or a plante
 
 test('the worker serves a Cat holder\'s check free and still charges everyone else', async () => {
   holdings = {[CATS + ':' + ME]: 1}; tokenOf = {};
-  const env = {QDB:quotaDb(), JAZZ_TOKEN:JAZZ}, at = Math.floor(Date.now()/1000);
+  const env = {HOLD_POISON_CHECK:'off', HOLD_SEND_CHECK:'off', QDB:quotaDb(), JAZZ_TOKEN:JAZZ}, at = Math.floor(Date.now()/1000); // released (check-hold.mjs)
   for (const path of ['send-check?from=' + ME + '&to=' + LOOK, 'poison-check?address=' + ME]) {
     const url = 'https://fixture.example/x402/' + path;
     for (const key of [null, 'invalid', PAYEE + '.' + at + '.0xab']) {

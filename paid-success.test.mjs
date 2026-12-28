@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import worker from './worker.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
 const CITY='0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906',A='0x'+'1'.repeat(40),TX='0x'+'2'.repeat(64);
 let failHistory=false,lag=0,verified=0,settled=0,reads=0,verify=true,ownerChanged=false,changeDuringWork=false;
 globalThis.fetch=async(input,init)=>{
@@ -25,7 +26,8 @@ globalThis.fetch=async(input,init)=>{
  }));
 };
 // Each request carries its own payment: one payment buys one answer (x402-claim.mjs).
-let n=0;const ENV={CITY_WALLET:CITY,QDB:d1(new DatabaseSync(':memory:'))};
+// The paid path of a released check (check-hold.mjs: held by default since P0 12-27; check-hold.test.mjs covers the hold).
+let n=0;const ENV={...RELEASE_ALL,CITY_WALLET:CITY,QDB:d1(new DatabaseSync(':memory:'))};
 const request=(network,address=A)=>new Request('https://fixture.example/x402/poison-check?address='+address,
  {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:network==='solana'?'fixture-no-signature-'+(n++):{signature:'0x'+'ab'.repeat(65),authorization:{from:A,validBefore:'9999999999',nonce:'0x'+(n++).toString(16).padStart(64,'e')}}})).toString('base64')}});
 for(const network of ['robinhood','eip155:8453','solana'])test('successful '+network+' paid handler returns its receipt after one synthetic settlement',async()=>{

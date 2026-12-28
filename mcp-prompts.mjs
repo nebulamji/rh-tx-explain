@@ -41,7 +41,8 @@ export const PROMPTS = [
     arguments: [wallet(true), {name: 'to', description: 'Who you are about to pay (0x…)', required: true}],
     text: a => `I'm about to pay ${a.to} from ${a.wallet}. Call send_check with {"from": "${a.wallet}", "to": "${a.to}"} ` +
       `(if it says pending, ask again in a few seconds) and poison_check on ${a.to}. Tell me plainly whether it's safe, what you found, ` +
-      `and the full address I should pay. Always write addresses in full.`},
+      `and the full address I should pay. If a check says it is temporarily unavailable, tell me so plainly: nothing was checked, ` +
+      `so I compare every character of the address myself. Never guess a verdict. Always write addresses in full.`},
   {name: 'get-jazz', title: 'Get $JAZZ', description: '$JAZZ is Jazz.Bot\'s working currency: what holding it unlocks, and a plan to buy it with your own wallet.',
     arguments: [wallet(false), {name: 'eth', description: 'ETH to spend, e.g. 0.01 (optional)', required: false},
       {name: 'from', description: 'Where you pay from: robinhood (default), base or solana (optional)', required: false},

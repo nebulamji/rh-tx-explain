@@ -114,7 +114,7 @@ test('real worker: an unreadable balance still answers (have null), and other re
 test('Codex 11-28: a wallet that passes verify but is short at settle (the balance moved during the read) gets the shortfall too', async () => {
   const {DatabaseSync} = await import('node:sqlite'); const {d1} = await import('./test-d1.mjs');
   reason = 'insufficient_funds'; balanceFails = false; settleShort = true; settled = verified = 0;
-  const env = {CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))};
+  const env = {HOLD_POISON_CHECK: 'off', CITY_WALLET: CITY, QDB: d1(new DatabaseSync(':memory:'))}; // a released poison check (check-hold.mjs)
   const r = await worker.fetch(new Request('https://fixture.example/x402/poison-check?address=' + A, {headers: {'x-payment': pay('robinhood')}}), env, {});
   settleShort = false;
   assert.equal(r.status, 402); const j = await r.json();

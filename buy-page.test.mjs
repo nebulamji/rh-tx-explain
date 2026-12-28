@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import worker from './worker.mjs';
 import {incompleteRead, incompleteText} from './paid-complete.mjs';
 
-const page = async q => { const r = await worker.fetch(new Request('https://w.example/buy' + q), {}, {waitUntil: () => {}}); return {r, html: await r.text()}; };
+const page = async (q, env = {}) => { const r = await worker.fetch(new Request('https://w.example/buy' + q), env, {waitUntil: () => {}}); return {r, html: await r.text()}; };
 const scriptOf = html => html.slice(html.indexOf('<script'), html.lastIndexOf('</script>'));
 
 test('a script-breaking read, token or extra parameter never leaves its string, and the page carries a nonce CSP', async () => {
@@ -23,8 +23,16 @@ test('a script-breaking read, token or extra parameter never leaves its string, 
 });
 
 test('a known route and its own inputs are kept', async () => {
-  const {html} = await page('?read=send-check&from=0x' + 'ab'.repeat(20) + '&to=0x' + 'cd'.repeat(20));
+  const {html} = await page('?read=send-check&from=0x' + 'ab'.repeat(20) + '&to=0x' + 'cd'.repeat(20), {HOLD_SEND_CHECK: 'off'});
   assert.match(html, /sel\.value="send-check";/); assert.match(html, /"from":"0x(ab){20}"/); assert.match(html, /"to":"0x(cd){20}"/);
+});
+
+test('P0 12-27: a held check is not on the buy page; asking for it opens the default read', async () => {
+  const {html} = await page('?read=send-check&from=0x' + 'ab'.repeat(20) + '&to=0x' + 'cd'.repeat(20));
+  const s = scriptOf(html);
+  assert.match(s, /sel\.value="money-trail";/);
+  for (const route of ['send-check', 'poison-check', 'full-check']) assert.ok(!s.includes(`"route":"${route}"`), route);
+  assert.ok(s.includes('"route":"halt-check"'));
 });
 
 test('incompleteRead: failed or pending parts are incomplete; a whole read is not', () => {

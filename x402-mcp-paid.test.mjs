@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {d1} from './test-d1.mjs';
 import {key, addressOf, signAuth} from './mint-fixture.mjs';
 import {QUEUE_SQL} from './settle-queue.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
 const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', A = addressOf(key(526)), TX = '0x' + '2'.repeat(64);
 let verify = true, settled = 0, ownerChanged = false, flipAfterCalls = 0, ethCalls = 0, failAfterCalls = 0, changeDuringWork = false;
 globalThis.fetch = async (input, init) => {
@@ -33,7 +34,7 @@ sqlite.function('count_settle', () => ++settled);
 sqlite.exec(QUEUE_SQL);
 sqlite.exec(`CREATE TRIGGER box AFTER INSERT ON njc_settle_queue BEGIN
   SELECT count_settle(); UPDATE njc_settle_queue SET status='settled', tx='${TX}' WHERE id=NEW.id; END`);
-const ENV = {CITY_WALLET: CITY, QDB: d1(sqlite)};
+const ENV = {...RELEASE_ALL, CITY_WALLET: CITY, QDB: d1(sqlite)}; // a released check's MCP paid path (held by default since P0 12-27)
 let n = 0;
 function payment(network) {
   if (network === 'eip155:4663') {

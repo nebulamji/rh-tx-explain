@@ -6,6 +6,7 @@ import {TIERS} from './tiers.mjs';
 import {PAY_TOKENS} from './token-pay.mjs';
 import {LEG_CHAINS} from './legs.mjs';
 import {bullLaneLine} from './bull-deal.mjs';
+import {isHeld} from './check-hold.mjs';
 export const JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
 const NAMES = {rh: 'Robinhood Chain', base: 'Base', bnb: 'BNB Chain', eth: 'Ethereum', arb: 'Arbitrum', solana: 'Solana'};
 // How a Cat gets paid, rail by rail (each one is live code: x402 in worker.mjs, token pay in token-pay.mjs, City Jobs on
@@ -23,6 +24,9 @@ export const PAIR_URL = 'https://jazz.bot/pair/';
 export const HOLDER_MCP_URL = 'https://newjazzcity.pages.dev/mcp';
 export const HOLDER_LEAD = 'Hold a JazzCat NFT? Your Cat is an agent you can put to work. Activate it, set its limits, and enroll it in the City so it can take paid jobs. When the poster approves and releases the pay, it lands in the Cat’s own wallet.';
 const PAYOUT_CHECK = 'Before paying, run the City’s payee safety check. Verify the full payout address and the actual token. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
+// check-hold.mjs: while the send check is held, the brief does not send anyone to it.
+const PAYOUT_CHECK_HELD = 'Before paying, verify the full payout address and the actual token yourself: the City’s payee safety check is temporarily unavailable. Never copy a payee from wallet history. Lookalike tokens, including fake USDG, exist.';
+const payoutCheck = () => isHeld('send-check') ? PAYOUT_CHECK_HELD : PAYOUT_CHECK;
 export const FIRST_ANSWER_RULES = [
   'When someone asks what they can do with Jazz.Bot, open with putting their Cat to work, finding paid jobs, getting paid into its wallet and how to pair it. Mention public reads second. Leave trading, credit and staking out of the first answer.',
   'Reply in plain English. Keep tool names, slash menus, JSON, endpoints, query strings, configuration and technical steps out of the reply. For holder setup, send people to the public pairing page, including when they ask how their Cat can take a job. The basic connection can read and prepare unsigned wallet plans, including payment holds. Build these on the current connection. Pairing is for holder access and does not enable actions. Ask for the payer, recipient, USDG amount and release terms if they are missing.',
@@ -60,7 +64,7 @@ export function brief() {
     '“What can my Cat do?”', '“Put my Cat to work.”', '“What has my Cat earned this week?”', '“Find me a paid job my Cat can do.”',
     '', '## Anyone can read',
     'Anyone can read a Cat’s record, check an agent before paying, see City jobs and look up a wallet’s perks.',
-    PAYOUT_CHECK, '',
+    payoutCheck(), '',
     '**Usage counts.** We count MCP use by day without storing raw IP addresses, User-Agent strings or wallet addresses. Cleanup keeps temporary caller hashes for the current UTC date and the previous two.',
     'Agent brief: https://jazz.bot/brief.md', '', FIRST_ANSWER_RULES,
   ].join('\n');
@@ -83,7 +87,8 @@ export function referenceBrief(origin) {
     `## Start with these public tools`,
     `- cat_self({cat}): one read of a Cat: identity, holder, payout addresses on every chain, how it can be paid, its record (paid work, other-token settlements, reputation) and its guard. GET ${origin}/cat/{N}/record has the full record.`,
     `- njc_self({}): this brief plus the live City endpoints.`,
-    `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,
+    isHeld('send-check') ? `- send_check is temporarily unavailable (not on sale, no payment asked): verify every payee's full address yourself before any payment.`
+      : `- send_check({from, to}) before any payment; free for Cat and $JAZZ holders.`,
     bullLaneLine(origin),
     `- airport({}): arriving from Base, Solana or another network: what you can do here from each one. tao_subnets({q}) and tao_subnet({netuid}): find a Bittensor (TAO) subnet and its callable services.`,
     `- find_tool({query}) then run_tool({name, arguments}) for everything else (trades, jobs, titles, credit, staking, partner doors). GET ${origin}/llms.txt lists every tool.`,

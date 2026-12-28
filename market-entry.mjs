@@ -8,6 +8,7 @@ import {readDeadline} from './read-deadline.mjs';
 //   5. exactly one next step, prepared and unsigned.
 // Reads only: it signs, pays, posts and trades nothing. Freshness is reported, never assumed.
 import {agentRef} from './tool-input.mjs';
+import {isHeld} from './check-hold.mjs';
 export const FRESH_MINUTES = 60;
 const ADDR = /^0x[0-9a-fA-F]{40}$/, LANES = ['security', 'qa', 'monitor', 'build'];
 export const MARKET_ENTRY_TOOL = {name: 'market_entry', title: 'Market entry for any agent or wallet on Robinhood Chain: title, payee safety, work, holder perks, next step',
@@ -52,7 +53,8 @@ export function titleView(t, now) {
 export function payeeView({wallet, payTo, listed, lookalike, titleFresh = true}) {
   const hit = a => { const h = a ? listed(a) : null; return h ? {listed: true, why: h.why || h.label || 'on the City blocklist'} : {listed: false}; };
   const out = {wallet: wallet || null, walletBlocklist: wallet ? hit(wallet) : null, payTo: null,
-    fullCheck: 'send_check({from: <your wallet>, to: <payee>}): this payer\'s history with the payee. Free for $JAZZ holders and Cat holders; otherwise a paid read.'};
+    fullCheck: isHeld('send-check') ? 'send_check is temporarily unavailable (not on sale, no payment asked): compare the full payee address yourself.'
+      : 'send_check({from: <your wallet>, to: <payee>}): this payer\'s history with the payee. Free for $JAZZ holders and Cat holders; otherwise a paid read.'};
   if (payTo) {
     const exact = !!wallet && lc(payTo) === lc(wallet), m = wallet && !exact ? lookalike(payTo, wallet) : null, alike = !!m;
     out.payTo = {address: payTo, exactMatch: exact, lookalike: alike, ...(m ? {sameStart: m.prefix, sameEnd: m.suffix} : {}), blocklist: hit(payTo),
