@@ -61,7 +61,7 @@ const minus = (cov, holes) => cov.flatMap(([a, b]) => sub(a, b, holes.filter(h =
 
 const counts = {};
 function install(t, w) {
-  const c = {http: 0, calls: 0, store: 0, bulk: 0, maxSpan: 0, maxBatch: 0, methods: {}};
+  const c = {http: 0, calls: 0, store: 0, bulk: 0, maxSpan: 0, maxBatch: 0, oneBlock: 0, methods: {}};
   Object.assign(counts, {now: c});
   const st = {covered: [[H - 30_000_000, TIP]], tip: TIP, mode: 'ok', stale: [], maxRows: Infinity, used429: 0, ...(w.store || {})};
   const chainLogs = [...w.logs].sort(order);
@@ -72,7 +72,7 @@ function install(t, w) {
       if (params[0] === 'latest') return {number: hex(H), hash: word(H), timestamp: hex(Math.floor(Date.now() / 1000))};   // the seller read's freshness check
       const b = Number(BigInt(params[0])); return {number: hex(b), hash: word(b), timestamp: hex(Math.floor(b / 8))};   // 8 blocks a second
     }
-    if (method === 'eth_getLogs') { const f = params[0], span = Number(BigInt(f.toBlock)) - Number(BigInt(f.fromBlock)) + 1; c.maxSpan = Math.max(c.maxSpan, span); return chainLogs.filter(l => matches(f, l)); }
+    if (method === 'eth_getLogs') { const f = params[0], span = Number(BigInt(f.toBlock)) - Number(BigInt(f.fromBlock)) + 1; c.maxSpan = Math.max(c.maxSpan, span); if (span === 1) c.oneBlock++; return chainLogs.filter(l => matches(f, l)); }
     if (method === 'eth_getTransactionByHash') return {hash: params[0], from: (w.senders?.[params[0]] ?? w.me).toLowerCase()};
     if (method === 'eth_chainId') return '0x1237';
     if (method === 'eth_getCode') return '0x';
@@ -158,7 +158,7 @@ async function bothWays(t, w, run) {
   let store, error = null;
   try { store = await run(); } catch (e) { error = e; } finally { storeMode(false); }
   return {chain, store, error, st, c, chainCalls, storeCalls: {http: c.http - mid.http, calls: c.calls - mid.calls, store: c.store - mid.store, bulk: c.bulk - mid.bulk, maxSpan: c.maxSpan, maxBatch: c.maxBatch,
-    getLogs: (c.methods.eth_getLogs || 0) - (mid.methods.eth_getLogs || 0)}};
+    getLogs: (c.methods.eth_getLogs || 0) - (mid.methods.eth_getLogs || 0), oneBlock: c.oneBlock - mid.oneBlock}};
 }
 
 // ---- the store client ----------------------------------------------------------------------------------------------
@@ -387,6 +387,17 @@ test('holes: up to 20 hole blocks are read on chain for this wallet and every an
   }
   install(t, w); storeMode(true);
   try { assert.equal((await sendCheck(w.me, PAYEE5)).verdict, 'KNOWN', 'the payment in a hole block came from the chain'); } finally { storeMode(false); }
+});
+test('holes: each (side, block) is read on chain once per check, shared by all its ranges and legs', async t => {
+  // 4 hole blocks: 2 in the history window (in every range), 2 only in the payee window and wider (sent side's wider ranges, and
+  // the full check's received ledger and income ranges)
+  const holes = [H - 6_000_000, H - 7_000_001, H - 150_000, H - 120_000];
+  for (const [run, want] of [[me => poisonCheck(me), 2 + 4], [me => fullCheck(me), 4 + 4]]) {
+    const w = world({store: {holes}});
+    const r = await bothWays(t, w, () => run(w.me));
+    assert.equal(r.error, null, r.error?.message);
+    assert.equal(r.storeCalls.oneBlock, want, `one read per (side, block): ${r.storeCalls.oneBlock} (per range it was ${want === 6 ? 8 : 24})`);
+  }
 });
 test('holes: more than 20 in a range, or an unread block that is not a listed hole, refuses', async t => {
   await refuses(t, world({store: {holes: Array.from({length: 21}, (_, i) => H - 100_000 - i * 7)}}), 'unread');

@@ -161,7 +161,9 @@ export async function storeRange(address, from, to, side, opts = {}) {
     out.push(...r.rows);
   }
   const logs = out.map(logOf);
-  if (holes.size) logs.push(...await holeLogs(String(address).toLowerCase(), [...holes].sort((x, y) => x - y), side, opts));
+  // opts.holeRead (storeSource): each (side, block) read once per check and shared by all its ranges, at most HOLE_MAX blocks
+  const blocks = [...holes].sort((x, y) => x - y);
+  if (blocks.length) logs.push(...await (opts.holeRead ? opts.holeRead(side, blocks) : holeLogs(String(address).toLowerCase(), blocks, side, opts)));
   return logs.sort(chainOrder);
 }
 
@@ -224,7 +226,22 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
   if (!H20.test(String(address).toLowerCase())) throw new Error('address (0x…) is required.');
   const me = String(address).toLowerCase(), H = Number(head);
   if (!int(H)) throw storeRefusal('chain');
-  const opts = {url, until, fetcher, stats, read}, floor = Math.max(0, H - STORE_TAIL + 1);
+  // Hole blocks, once per check (re-review fc48056 P2: 20 holes were 60 one-block reads in a poison check, 120 in a full check;
+  // 12 took 17.7 s on the live relay): one read per (side, block), the missing ones of a range in one batched read, shared by
+  // every range and leg of this source; more than HOLE_MAX distinct blocks in the whole check refuses.
+  const holeCache = new Map(), holeSeen = new Set();
+  const holeRead = (s, blocks) => {
+    for (const b of blocks) holeSeen.add(b);
+    if (holeSeen.size > HOLE_MAX) return Promise.reject(storeRefusal('unread'));
+    const missing = blocks.filter(b => !holeCache.has(s + ':' + b));
+    if (missing.length) {
+      stats.holeReads = (stats.holeReads || 0) + missing.length;
+      const got = holeLogs(me, missing, s, opts);
+      for (const b of missing) holeCache.set(s + ':' + b, got.then(logs => logs.filter(l => blockOf(l) === b)));
+    }
+    return Promise.all(blocks.map(b => holeCache.get(s + ':' + b))).then(x => x.flat());
+  };
+  const opts = {url, until, fetcher, stats, read, holeRead}, floor = Math.max(0, H - STORE_TAIL + 1);
   let start = null, tail = null;
   const tailFrom = () => start ??= storeCall({address: me, fromBlock: floor, toBlock: H, side: 'from', limit: 1}, opts).then(r => {
     if (!int(r.store_tip) || r.store_tip < floor - 1) throw storeRefusal('unread');
