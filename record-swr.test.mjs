@@ -55,7 +55,7 @@ test('plain route: a whole record 5 min old, same hands, answers under 3 s, labe
   const n = 4401, {at, kv} = stored(n, 5), s = stub({hangTitle: true, hangJobs: true});
   try {
     const t0 = Date.now(), r = await read(n, {USAGE: kv}), ms = Date.now() - t0, j = await r.json();
-    assert.equal(r.status, 200); assert.ok(ms < 3000, `answered in ${ms} ms`);
+    assert.equal(r.status, 200); assert.ok(ms < 3000, `answered in ${ms} ms`); console.log(`stale record (5 min old) answered in ${ms} ms while its refresh hangs`);
     assert.equal(j.paidWork.rows, 3, 'the kept whole record'); assert.equal(j.lastGood.observedAt, at); assert.equal(j.lastGood.refreshing, true);
     assert.match(j.lastGood.note, /5 min old\. The Cat has not changed hands since .* A new read is running/);
     assert.equal(j.freshness.asOf, at); assert.equal(j.freshness.stale, true); assert.equal(j.freshness.refreshing, true);
