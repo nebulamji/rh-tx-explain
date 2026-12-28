@@ -7,7 +7,7 @@
 // https://newjazzcity.pages.dev/bull/.
 import {keccak_256} from '@noble/hashes/sha3';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
-import {listed} from './blocklist.mjs';
+import {listed, listName} from './blocklist.mjs';
 import {checksum} from './vendor/jazzcat/keccak.js';
 import {isHeld} from './check-hold.mjs';
 
@@ -146,7 +146,7 @@ export function checkDealArgs(a = {}) {
   }
   for (const [role, w] of [['payer', payer], ['payee', payee], ['arbiter', arbiter]]) {
     const hit = w && listed(w);
-    if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on Jazz.Bot's poisoner blocklist (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
+    if (hit) throw Object.assign(new Error(`BLOCKED: the ${role} ${low(w)} is on ${listName(hit)} (${hit.kind}${hit.lookalikeOf ? `, copies ${hit.lookalikeOf}` : ''}). Do not deal with it.`), {blocked: true});
   }
   const payerChain = a.payerChain == null || a.payerChain === '' ? 'robinhood' : String(a.payerChain).trim().toLowerCase();
   if (!PAYER_CHAINS.includes(payerChain)) throw new Error(`payerChain is where the payer's money is now: ${PAYER_CHAINS.join(', ')} (Solana payers: not yet). The deal itself always settles on Robinhood Chain.`);

@@ -25,7 +25,7 @@ import {keccak_256} from '@noble/hashes/sha3.js';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 import {sel, encode} from './montra.mjs';
 import {copycatRefusal, tickerKeys, RESERVED} from './ticker-guard.mjs';
-import {listed} from './blocklist.mjs';
+import {listed, listName} from './blocklist.mjs';
 import {fakeToken} from './fake-tokens.mjs';
 import {scrubUntrusted} from './checkup.mjs';
 import {PARTNER_TOKENS} from './partner-tokens.mjs';
@@ -380,7 +380,7 @@ async function catSigner(cat, {rpc, walletOf, deadline = Infinity}, block) {
     if (!dn) return {error: `JazzCat #${cat}'s holder ${holder} delegates its wallet to ${delegate}, which Jazz.Bot doesn't recognize as a smart-account contract. Nothing to sign.`, code: 'holder-delegate-unknown'};
     delegated = {delegate, name: dn};
   }
-  { const l = listed(holder); if (l) return {error: `The Cat's holder ${holder} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, code: 'blocklisted'}; }
+  { const l = listed(holder); if (l) return {error: `The Cat's holder ${holder} is on ${listName(l)} (${l.kind}).`, code: 'blocklisted'}; }
   let wcode, wownerR;
   try { [wcode, wownerR] = await rpc([['eth_getCode', [wallet, block]], call(wallet, sel(SIG.owner), block)]); } catch { return {error: 'Robinhood Chain did not answer.', code: 'unavailable'}; }
   if (typeof wcode !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(wcode)) return {error: 'Robinhood Chain did not answer for the Cat\'s wallet.', code: 'unavailable'};
@@ -483,7 +483,7 @@ export async function floorQuote(args = {}, deps = {}) {
   if (!Number.isInteger(slip) || slip < 0 || slip > MAX_SLIPPAGE_BPS) return refuse(S, `slippageBps is 0 to ${MAX_SLIPPAGE_BPS}.`);
   if (!isAddr(args.trader) || zero(args.trader)) return refuse(S, 'trader is the full 0x address that signs.');
   const trader = low(args.trader);
-  { const l = listed(trader); if (l) return refuse(S, `${trader} is on Jazz.Bot's poisoner blocklist (${l.kind}).`, 'blocklisted'); }
+  { const l = listed(trader); if (l) return refuse(S, `${trader} is on ${listName(l)} (${l.kind}).`, 'blocklisted'); }
   if ((args.launch != null) === (args.token != null)) return refuse(S, 'Name exactly one: the launch (its id) or its token (a full 0x address).');
   if (args.token != null && !isAddr(args.token)) return refuse(S, 'token is a full 0x address.');
   const h = await head(rpc, deps.pins);

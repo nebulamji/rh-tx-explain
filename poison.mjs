@@ -5,7 +5,7 @@
 // The official RPC refuses Cloudflare's servers, so the deployed worker reads it through the read-only proxy (same as worker.mjs OFFICIAL).
 import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
-import {listed} from './blocklist.mjs';
+import {listed, teamFake, teamFakeWhy} from './blocklist.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 // Whale room 12-06: from Cloudflare both free nodes refused, so a send check stayed PENDING for good (its background read
@@ -166,16 +166,20 @@ async function read(address) {
   seen.delete(me);
   const lookalikes = [];
   for (const s of seen) for (const r of real) { const m = lookalike(s, r); if (m) lookalikes.push({real: r, fake: s, sameEnds: ends(r), sameFirst: m.prefix, sameLast: m.suffix, realMiddle: r.slice(6, 14), fakeMiddle: s.slice(6, 14)}); }
-  // on New Jazz City's public blocklist: a counterparty or a token seen poisoning the City's wallets
+  // on Jazz.Bot's public blocklist: a counterparty or a token seen poisoning the City's wallets, or a fake token its own
+  // team confirmed is not theirs (teamFake: never counted as poisoning, flagged on its own line)
   const blocklisted = [...new Set([...seen, ...tokens])].map(listed).filter(Boolean);
+  const teamFakes = blocklisted.filter(teamFake), watched = blocklisted.length - teamFakes.length;
   const flags = [];
-  if (blocklisted.length) flags.push(`${blocklisted.length} address(es) from Jazz.Bot's poisoner blocklist in this history`);
+  if (watched) flags.push(`${watched} address(es) from Jazz.Bot's poisoner blocklist in this history`);
+  if (teamFakes.length) flags.push(`${teamFakes.length} fake token(s) from Jazz.Bot's blocklist in this history (see each one's note): never send, swap or approve them`);
   if (lookalikes.length) flags.push(`${lookalikes.length} lookalike address(es) in this history: pay only the full address`);
   if (poisoned.length) flags.push(`${poisoned.length} poisoned transfer(s): fake tokens or entries this wallet never sent`);
   const result = {chainId: 4663, address: me, window: {blocks: Number(WINDOW) * WINDOWS, toBlock: Number(latest)}, transfers: rows.length,
     realCounterparties: [...real], payeeWindow: {days: known.days, fromBlock: known.fromBlock, toBlock: known.toBlock, complete: known.complete, counts: 'nonzero USDG and $JAZZ sent by this wallet'},
     lookalikes, poisoned: poisoned.slice(0, 25), blocklisted, flags,
-    verdict: lookalikes.length || poisoned.length || blocklisted.length ? 'poisoned: check every payee against the full address' : 'no poisoning seen in this window',
+    verdict: lookalikes.length || poisoned.length || watched ? 'poisoned: check every payee against the full address'
+      : teamFakes.length ? 'fake token in this history: never send, swap or approve it, and check every payee against the full address' : 'no poisoning seen in this window',
     by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Robinhood Chain'};
   return {me, result, known, seen, poisoned};
 }
@@ -194,7 +198,8 @@ export async function sendCheck(from, to) {
   const full = a => ({address: a, ...(known.payees.get(a) ? {lastPaid: known.payees.get(a)} : {})});
   const onList = listed(dest);
   let verdict, why;
-  if (onList) { verdict = 'BLOCKED'; why = `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`; }
+  if (teamFake(onList)) { verdict = 'BLOCKED'; why = `On ${teamFakeWhy(onList)}. Do not send.`; }
+  else if (onList) { verdict = 'BLOCKED'; why = `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`; }
   else if (dest === me) { verdict = 'REVIEW'; why = 'This is the paying wallet itself.'; }
   else if (alikeKnown.length && !paid) { verdict = 'BLOCKED'; why = `Looks like ${alikeKnown[0]}, an address this wallet has paid, but it is a different address. Do not send.`; }
   else if (planted && !paid) { verdict = 'BLOCKED'; why = 'This address shows up in this wallet\'s history only through fake tokens or transfers this wallet never sent. Do not send.'; }
@@ -233,7 +238,7 @@ async function keep(k, v, cache) {
 }
 export function blockedSendVerdict(from, to) {
   const onList = listed(to.toLowerCase());
-  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
+  if (onList) return {chainId: 4663, from: from.toLowerCase(), to: to.toLowerCase(), verdict: 'BLOCKED', why: teamFake(onList) ? `On ${teamFakeWhy(onList)}. Do not send.` : `On Jazz.Bot's poisoner blocklist (${onList.kind}${onList.lookalikeOf ? `, copies ${onList.lookalikeOf}` : ''}, seen ${onList.firstSeen}). Do not send.`, looksLike: [], note: 'Answered from the blocklist; the history read was skipped.'};
   return null;
 }
 export async function sendCheckFast(from, to, {budgetMs = 9000, waitUntil = null, cache = globalThis.caches?.default, owner = null, check = sendCheck} = {}) {
