@@ -29,8 +29,8 @@ const fail = (m, status = 400) => Object.assign(new Error(m), {status});
 export const BULL_RELEASE_TOOL = {name: 'bull_release', title: 'Get paid out of a Timotheia (formerly Bull) agreement: the release step (or the attest it waits on, or the refund)',
   description: 'Free, plans only. For a Timotheia (formerly Bull) agreement on Robinhood Chain (a City Job paid in USDG, or any Timotheia deal): reads it on chain and from Timotheia, and returns the next step. Ready: release(id), a transaction ANY wallet can send; the pay goes to the payee the agreement names (a JazzCat\'s own wallet when a Cat did the job). Waiting on an attest: the attest step for the payer or arbiter, wrapped in the Cat wallet\'s execute() when the attester is a JazzCat (pass cat). Expired and still held: the refund step (the payer gets the money back). Every transaction is built by Jazz.Bot on Timotheia\'s pinned agreements contract and the release is simulated on chain first. Timotheia often releases deals itself; this covers the ones it hasn\'t. $JAZZ City Jobs are in qHooks escrow: use qHooks\' agreement_release.',
   inputSchema: {type: 'object', required: ['id'], additionalProperties: false, properties: {
-    id: {type: ['string', 'integer'], description: 'the Bull agreement id on Robinhood Chain (a City Job shows it as its agreement)'},
-    contract: {type: 'string', description: 'optional: the Bull agreements contract the deal is on (a City Job shows it). Ids start again on each of Bull\'s contracts; without it the id must be on exactly one.'},
+    id: {type: ['string', 'integer'], description: 'the Timotheia agreement id on Robinhood Chain (a City Job shows it as its agreement)'},
+    contract: {type: 'string', description: 'optional: the Timotheia agreements contract the deal is on (a City Job shows it). Ids start again on each of Timotheia\'s contracts; without it the id must be on exactly one.'},
     cat: {type: 'integer', minimum: 1, maximum: 5678, description: 'optional: the JazzCat that is the attester (its holder sends the attest through the Cat\'s wallet)'}}},
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true}};
 
@@ -67,11 +67,11 @@ export async function bullRelease(args = {}, {fetch: f = globalThis.fetch, rpc, 
     expiresAt: bull?.expiresAt ? new Date(Number(bull.expiresAt) * 1000).toISOString() : null, page: bull?.page || `https://www.bull.family/agreement/${id}`,
     conditions: Array.isArray(bull?.conditions) ? bull.conditions.map(c => ({index: c.index, type: c.type, met: !!c.met, by: ADDR.test(low(c.target)) ? low(c.target) : null})) : null,
     custody: false, execution: false,
-    note: 'Bull often releases a deal itself; this step is for the ones it hasn\'t. Every transaction here is built by Jazz.Bot on Bull\'s agreements contract; send it from your own wallet.'};
-  if (st === 2) return {...base, next: 'done', line: `Bull agreement #${id} is already released: the payee has the pay.`,
-    ...(contract === BULL_RH_AGREEMENTS[0] ? {owedNote: `Bull's v5 contract sends the pay on release; if that send failed it holds it for the payee as owed (an Owed event on ${contract}), and the payee claims it there.`} : {})};
-  if (st === 3) return {...base, next: 'done', line: `Bull agreement #${id} was refunded to the payer.`};
-  if (st !== 1) return {...base, next: 'unknown', line: `Bull agreement #${id} has status ${st}; nothing to send.`};
+    note: 'Timotheia (formerly Bull) often releases a deal itself; this step is for the ones it hasn\'t. Every transaction here is built by Jazz.Bot on Timotheia\'s agreements contract; send it from your own wallet.'};
+  if (st === 2) return {...base, next: 'done', line: `Timotheia agreement #${id} is already released: the payee has the pay.`,
+    ...(contract === BULL_RH_AGREEMENTS[0] ? {owedNote: `Timotheia's v5 contract sends the pay on release; if that send failed it holds it for the payee as owed (an Owed event on ${contract}), and the payee claims it there.`} : {})};
+  if (st === 3) return {...base, next: 'done', line: `Timotheia agreement #${id} was refunded to the payer.`};
+  if (st !== 1) return {...base, next: 'unknown', line: `Timotheia agreement #${id} has status ${st}; nothing to send.`};
   // Held. Ready to release? Simulate it on chain: a revert means a condition is still open.
   const rel = releaseTx(id, contract), expired = bull?.expiresAt ? now / 1000 > Number(bull.expiresAt) : false;
   const [sim] = await rpc([['eth_call', [{to: rel.to, data: rel.data}, 'latest']]]);
