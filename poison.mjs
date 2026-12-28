@@ -6,6 +6,7 @@
 import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed} from './blocklist.mjs';
+import {checksStoreOn, storeSource, inRange, readSmall} from './checks-store.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 // Whale room 12-06: from Cloudflare both free nodes refused, so a send check stayed PENDING for good (its background read
@@ -77,20 +78,29 @@ const ends = a => a.slice(2, 6) + '…' + a.slice(-4);
 // Every address this wallet really paid in USDG or $JAZZ over the last `days`, with the latest payment to each. Kept 5
 // minutes per wallet: a holder checking several payees in a row costs one history read (~6 proxy batches), not six.
 const PAYEE_TTL = 300000, payeeCache = new Map();
-export async function knownPayees(address, days = PAYEE_DAYS, until = 0) {
-  const me = address.toLowerCase(), key = me + ':' + days, hit = payeeCache.get(key);
+// src (checks-store.mjs): the check's store source; its answers are kept apart from the chain path's.
+export async function knownPayees(address, days = PAYEE_DAYS, until = 0, src = null) {
+  const me = address.toLowerCase(), key = me + ':' + days + (src ? ':store' : ''), hit = payeeCache.get(key);
   if (hit && Date.now() - hit.at < PAYEE_TTL) return hit.value;
-  const value = await readPayees(me, days, until);
+  const value = await readPayees(me, days, until, src);
   if (payeeCache.size > 500) payeeCache.clear();
   payeeCache.set(key, {at: Date.now(), value});
   return value;
 }
-async function readPayees(me, days, until = 0) {
-  const [head] = await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
-  const [now, then] = await rpc([['eth_getBlockByNumber', [head, false]], ['eth_getBlockByNumber', [hex(latest > PAYEE_STEP ? latest - PAYEE_STEP : 0n), false]]], until);
+// The payee window's first block: `days` back from `latest` at the rate the chain shows over its last PAYEE_STEP blocks.
+// storePreflight (worker.mjs) asks for the same block before an unpaid offer.
+export async function payeeStart(latest, days = PAYEE_DAYS, until = 0, read = rpc) {
+  latest = BigInt(latest);
+  const [now, then] = await read([['eth_getBlockByNumber', [hex(latest), false]], ['eth_getBlockByNumber', [hex(latest > PAYEE_STEP ? latest - PAYEE_STEP : 0n), false]]], until);
   const secs = now && then ? Number(BigInt(now.timestamp) - BigInt(then.timestamp)) : 0;
   const perSec = secs > 0 ? Number(PAYEE_STEP) / secs : 10; // Robinhood Chain runs about 9-10 blocks a second
-  const span = BigInt(Math.ceil(days * 86400 * perSec)), start = latest > span ? latest - span : 0n;
+  const span = BigInt(Math.ceil(days * 86400 * perSec));
+  return latest > span ? latest - span : 0n;
+}
+async function readPayees(me, days, until = 0, src = null) {
+  const [head] = src ? [hex(src.head)] : await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
+  const start = await payeeStart(latest, days, until);
+  if (src) return payeesFromStore(src, me, days, start, latest);
   // Wide windows first (laptop 21:55Z, send_check took 153 s): the read proxy answers address-filtered queries over ≤9M
   // blocks in well under a second, so 14 days is one or two queries. If a wide query fails (a very busy wallet), the
   // 100K-block stepping below runs as before.
@@ -125,26 +135,57 @@ function payeesFrom(out, me, days, start, latest, cut, complete) {
   }
   return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete};
 }
+// The same payee window from the store (checks-store.mjs): the wallet's sent rows, regrouped into the chain path's calls so
+// payeesFrom sees what it saw there. Under 9,000 rows, the wide windows (9M blocks newest first, USDG before $JAZZ in each);
+// at 9,000 or more, the 100k-block steps with the PAYEE_MAX cut after a batch. PAYEE_BUDGET's time cut never applies: a store
+// read takes a few calls, not minutes.
+async function payeesFromStore(src, me, days, start, latest) {
+  const logs = (await src.sent(Number(start))).filter(l => PAYEE_TOKENS.includes(String(l.address).toLowerCase()));
+  if (logs.length < 9000) {
+    const wide = [];
+    for (let to = latest; ; to -= WIDE_STEP) { const from = to - WIDE_STEP + 1n > start ? to - WIDE_STEP + 1n : start;
+      for (const t of PAYEE_TOKENS) wide.push(inRange(logs, from, to, t)); if (from === start) break; }
+    return payeesFrom(wide, me, days, start, latest, null, true);
+  }
+  const steps = [];
+  for (let to = latest; ; to -= PAYEE_STEP) { const from = to - PAYEE_STEP + 1n > start ? to - PAYEE_STEP + 1n : start; steps.push([from, to]); if (from === start) break; }
+  const out = []; let rows = 0, cut = null;
+  for (let i = 0; i < steps.length; i += BATCH) {
+    const part = steps.slice(i, i + BATCH).map(([f, t]) => inRange(logs, f, t)); out.push(...part); rows += part.reduce((n, x) => n + x.length, 0);
+    if (i + BATCH < steps.length && rows > PAYEE_MAX) { cut = steps[i + BATCH - 1][0]; break; }
+  }
+  return payeesFrom(out, me, days, start, latest, cut, !cut);
+}
 // One deadline for a whole read's busy-relay waits (send_check answers PENDING at 9 s and its read finishes in the
 // background, which a Worker keeps for about 30 s more). The history windows go in parts of HISTORY_PART calls, side by
 // side: the official node allows 30k blocks per log search without an address filter, so there are 16 of them, and the
 // relay admits a bulk batch of n only while its official budget holds n + 12 of 30 calls (16 at once: almost never).
 const READ_BUSY_MS = 20000, HISTORY_PART = 4;
-async function read(address) {
+// CHECKS_STORE=on (checks-store.mjs): the history windows and the payee window come from the transfer store plus the chain's
+// last STORE_TAIL blocks, regrouped into the same calls; a read the store can't cover throws before any verdict (nothing is
+// charged). `src`: a store source a caller already holds (fullCheck: one head and one tail for all its legs).
+async function read(address, {src = null} = {}) {
   if (!isAddr(address)) throw new Error('address (0x…) is required.');
   const me = address.toLowerCase(), until = Date.now() + READ_BUSY_MS;
-  const [head] = await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
-  const windows = [];
+  const [head] = src ? [hex(src.head)] : await rpc([['eth_blockNumber', []]], until); const latest = BigInt(head);
+  if (!src && checksStoreOn()) src = storeSource({address: me, head: latest, until, rpc});
+  const windows = [], ranges = [];
   for (let w = 0, to = latest; w < WINDOWS; w++) {
     const from = to > WINDOW ? to - WINDOW + 1n : 0n, range = {fromBlock: hex(from), toBlock: hex(to)};
     windows.push(['eth_getLogs', [{...range, topics: [TRANSFER, pad(me)]}]], ['eth_getLogs', [{...range, topics: [TRANSFER, null, pad(me)]}]]);
+    ranges.push([from, to]);
     if (from === 0n) break; to = from - 1n;
   }
-  const parts = []; for (let i = 0; i < windows.length; i += HISTORY_PART) parts.push(rpc(windows.slice(i, i + HISTORY_PART), until));
-  const [found, known] = await Promise.all([Promise.all(parts).then(x => x.flat()), knownPayees(me, PAYEE_DAYS, until)]);
+  const history = src
+    ? Promise.all([src.sent(Number(ranges[ranges.length - 1][0])), src.received(Number(ranges[ranges.length - 1][0]))])
+      .then(([sent, got]) => ranges.flatMap(([f, t]) => [inRange(sent, f, t), inRange(got, f, t)]))
+    : (() => { const parts = []; for (let i = 0; i < windows.length; i += HISTORY_PART) parts.push(rpc(windows.slice(i, i + HISTORY_PART), until)); return Promise.all(parts).then(x => x.flat()); })();
+  const [found, known] = await Promise.all([history, knownPayees(me, PAYEE_DAYS, until, src)]);
+  // store mode: the reads left on the chain go in small batches (at most 5 calls: never a bulk read at the relay)
+  const chain = src ? (calls, u) => readSmall(rpc, calls, u) : rpc;
   const logs = found.flatMap(x => x || []).filter(l => l.topics.length === 3);
   const tokens = [...new Set(logs.map(l => l.address.toLowerCase()))];
-  const syms = await rpc(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]), until);
+  const syms = await chain(tokens.map(t => ['eth_call', [{to: t, data: '0x95d89b41'}, 'latest']]), until);
   const sym = Object.fromEntries(tokens.map((t, i) => [t, str(syms[i])]));
   const fakeToken = t => !REAL[t] && LOOKS.includes(plain(sym[t])) && plain(sym[t]) !== sym[t] ? 'name only looks like ' + plain(sym[t]) + ' (hidden characters)'
     : !REAL[t] && Object.values(REAL).includes(plain(sym[t])) ? 'calls itself ' + plain(sym[t]) + ' but is not its contract' : null;
@@ -154,7 +195,7 @@ async function read(address) {
   // spoofed rows: fake-named tokens, plus "sent by this wallet" rows whose transaction this wallet did not send
   const susp = rows.filter(r => fakeToken(r.token) || r.from === me && !REAL[r.token]);
   const txs = [...new Set(susp.filter(r => r.from === me).map(r => r.tx))];
-  const senders = Object.fromEntries((await rpc(txs.map(t => ['eth_getTransactionByHash', [t]]), until)).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
+  const senders = Object.fromEntries((await chain(txs.map(t => ['eth_getTransactionByHash', [t]]), until)).map((t, i) => [txs[i], t?.from?.toLowerCase()]));
   // Review FIX 12-18 (01dda44): a lookup that comes back empty (a lagging node) is not "this wallet sent it". Unread, the row
   // dropped out of `poisoned` and a paid check answered "no poisoning" or UNKNOWN and settled. The read is incomplete instead:
   // a paid check answers 503 and charges nothing, and send_check keeps nothing (keep() runs only on a whole answer).
@@ -179,7 +220,7 @@ async function read(address) {
     by: 'JazzCat #1 (agent #26026), Jazz.Bot: read from Robinhood Chain'};
   return {me, result, known, seen, poisoned};
 }
-export async function poisonCheck(address) { return (await read(address)).result; }
+export async function poisonCheck(address, {src = null} = {}) { return (await read(address, {src})).result; }
 // Send check: before this wallet pays `to`, is `to` an address it has really paid, a look-alike of one, or new?
 // KNOWN is history, never a promise; UNKNOWN means never seen here, not unsafe. Native ETH sends leave no log, so a
 // payee paid only in ETH shows as UNKNOWN.

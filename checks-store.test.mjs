@@ -1,0 +1,379 @@
+// P0 reliability §1, the worker half (checks-store.mjs): with CHECKS_STORE=on, poison-check, send-check and full-check read a
+// wallet's transfers from the box's transfer store (njc_transfers on the relay) plus the chain's last STORE_TAIL blocks, and
+// refuse the read (nothing charged) when any other block is unread or the store can't answer. Off (the default) they read
+// the chain as before. Parity: on every fixture the store path can finish, its answer equals the chain path's.
+// Synthetic chain, store and settlement only: no real signature, customer, funds or network call.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {setKeyed, keyedResting} from './read-proxy.mjs';
+import {setChecksStoreEnv, storeCall, storeSource, logOf, preflightReset, STORE_TAIL, isStoreRefusal} from './checks-store.mjs';
+import {poisonCheck, sendCheck, readChain} from './poison.mjs';
+import worker, {fullCheck} from './worker.mjs';
+import {RELEASE_ALL} from './check-hold.mjs';
+import {d1} from './test-d1.mjs';
+import {key, addressOf, signAuth} from './mint-fixture.mjs';
+import {QUEUE_SQL} from './settle-queue.mjs';
+
+const RELAY = 'https://relay.test/t0ken-for-tests-only';
+setKeyed({RPC_KEYED: RELAY});
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', JAZZ = '0x1f243c6638a6becd787f326b240227687a3835bc';
+const CITY = '0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906', HOUSE = 'ff122dfec6029510aa36996ec6f5a67c84d75bdb';
+const H = 148_000_000, TIP = H - 300, TAIL_FROM = H - STORE_TAIL + 1;
+const hex = n => '0x' + BigInt(n).toString(16);
+const word = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
+const pad = a => '0x' + a.slice(2).toLowerCase().padStart(64, '0');
+const rnd = () => '0x' + randomBytes(20).toString('hex');
+const rnd32 = () => '0x' + randomBytes(32).toString('hex');
+const abiString = s => { const b = Buffer.from(s, 'utf8'); return '0x' + word(32).slice(2) + word(b.length).slice(2) + b.toString('hex').padEnd(Math.ceil(b.length / 32) * 64, '0'); };
+
+// ---- the synthetic chain + store -------------------------------------------------------------------------------------
+const liAt = new Map();
+function xfer(token, from, to, amount, block, {li, tx = rnd32(), topics} = {}) {
+  const i = li ?? (liAt.get(block) ?? 0); liAt.set(block, Math.max(i + 1, liAt.get(block) ?? 0));
+  return {address: token, topics: topics || [TRANSFER, pad(from), pad(to)], data: word(amount), blockNumber: hex(block), blockHash: word(block),
+    transactionHash: tx, transactionIndex: '0x0', logIndex: hex(i), removed: false};
+}
+const nft = (token, from, to, id, block) => ({...xfer(token, from, to, 0, block), topics: [TRANSFER, pad(from), pad(to), word(id)], data: '0x'});
+const bn = l => Number(BigInt(l.blockNumber));
+const order = (a, b) => bn(a) - bn(b) || Number(BigInt(a.logIndex) - BigInt(b.logIndex));
+const sub = (from, to, cov) => { const out = []; let at = from; for (const [a, b] of [...cov].sort((x, y) => x[0] - y[0])) { if (b < at || a > to) continue; if (a > at) out.push([at, a - 1]); at = Math.max(at, b + 1); if (at > to) break; } if (at <= to) out.push([at, to]); return out; };
+const inter = (from, to, cov) => cov.filter(([a, b]) => b >= from && a <= to).map(([a, b]) => [Math.max(a, from), Math.min(b, to)]);
+function matches(f, l) {
+  const b = bn(l); if (b < Number(BigInt(f.fromBlock)) || b > Number(BigInt(f.toBlock))) return false;
+  if (f.address && ![].concat(f.address).map(x => x.toLowerCase()).includes(l.address.toLowerCase())) return false;
+  for (const [i, t] of (f.topics || []).entries()) { if (t == null) continue; if (![].concat(t).map(x => x.toLowerCase()).includes(String(l.topics[i] || '').toLowerCase())) return false; }
+  return true;
+}
+// the store's own row rule (njc-transfer-store lib/logs.mjs rowOf): 3 topics, 32 bytes of data, the low 20 bytes of each topic
+const rowOf = l => ({block: bn(l), block_hash: l.blockHash, tx: l.transactionHash, tx_index: Number(BigInt(l.transactionIndex)), log_index: Number(BigInt(l.logIndex)),
+  token: l.address.toLowerCase(), from: '0x' + l.topics[1].slice(26), to: '0x' + l.topics[2].slice(26), amount: BigInt(l.data).toString()});
+const erc20 = l => l.topics.length === 3 && /^0x[0-9a-f]{64}$/.test(l.data);
+
+const counts = {};
+function install(t, w) {
+  const c = {http: 0, calls: 0, store: 0, bulk: 0, maxSpan: 0, maxBatch: 0, methods: {}};
+  Object.assign(counts, {now: c});
+  const st = {covered: [[H - 30_000_000, TIP]], tip: TIP, mode: 'ok', stale: [], maxRows: Infinity, used429: 0, ...(w.store || {})};
+  const chainLogs = [...w.logs].sort(order);
+  const one = ({method, params}) => {
+    c.calls++; c.methods[method] = (c.methods[method] || 0) + 1;
+    if (method === 'eth_blockNumber') return hex(H);
+    if (method === 'eth_getBlockByNumber') {
+      if (params[0] === 'latest') return {number: hex(H), hash: word(H), timestamp: hex(Math.floor(Date.now() / 1000))};   // the seller read's freshness check
+      const b = Number(BigInt(params[0])); return {number: hex(b), hash: word(b), timestamp: hex(Math.floor(b / 8))};   // 8 blocks a second
+    }
+    if (method === 'eth_getLogs') { const f = params[0], span = Number(BigInt(f.toBlock)) - Number(BigInt(f.fromBlock)) + 1; c.maxSpan = Math.max(c.maxSpan, span); return chainLogs.filter(l => matches(f, l)); }
+    if (method === 'eth_getTransactionByHash') return {hash: params[0], from: (w.senders?.[params[0]] ?? w.me).toLowerCase()};
+    if (method === 'eth_chainId') return '0x1237';
+    if (method === 'eth_getCode') return '0x';
+    if (method === 'eth_call') {
+      const to = String(params[0].to).toLowerCase(), s = params[0].data.slice(0, 10);
+      if (s === '0x95d89b41') return w.syms?.[to] ? abiString(w.syms[to]) : '0x';
+      if (s === '0x70a08231') return word(5_000_000);
+      if (s === '0x18160ddd' || s === '0x8da5cb5b') return '0x';
+      if (s === '0xe94a0102') return word(0);
+      return '0x' + '0'.repeat(24) + HOUSE;
+    }
+    return '0x1';
+  };
+  const storeAnswer = q => {
+    c.store++;
+    if (st.mode === 'down') return Response.json({jsonrpc: '2.0', id: 1, error: {code: -32603, message: 'transfer store unavailable'}}, {status: 503});
+    if (st.mode === 'nomethod') return Response.json({jsonrpc: '2.0', id: 1, error: {code: -32601, message: 'method not allowed'}});
+    if (st.mode === '429' || (st.mode === '429once' && !st.used429++)) return Response.json({jsonrpc: '2.0', id: 1, error: {code: -32005, message: 'rate limited'}}, {status: 429, headers: {'retry-after': '1'}});
+    if (st.mode === 'throw') throw new TypeError('fetch failed');
+    const me = q.address.toLowerCase(), from = q.fromBlock, to = q.toBlock, side = q.side || 'both', limit = q.limit ?? 20_000;
+    const covered = inter(from, to, st.covered), unread = sub(from, to, st.covered);
+    const rows = [...chainLogs.filter(erc20), ...st.stale].map(rowOf).filter(r => r.block >= from && r.block <= to && covered.some(([a, b]) => r.block >= a && r.block <= b)
+      && (side === 'from' ? r.from === me : side === 'to' ? r.to === me : r.from === me || r.to === me)).sort((a, b) => a.block - b.block || a.log_index - b.log_index);
+    const over = rows.length > Math.min(limit, st.maxRows);
+    const result = {status: over ? 'over_limit' : unread.length ? 'unread' : 'ok', address: me, from_block: from, to_block: to, store_tip: st.tip, covered, unread, holes: [],
+      count: over ? null : rows.length, rows: over ? [] : rows};
+    if (st.mangle) st.mangle(result);
+    return Response.json({jsonrpc: '2.0', id: 1, result});
+  };
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const u = String(input?.url || input);
+    if (u.endsWith('/verify')) return Response.json({isValid: true});
+    if (u.endsWith('/settle')) return Response.json({success: true, transaction: word(44)});
+    if (u !== RELAY) return new Response('refused', {status: 503});
+    c.http++;
+    const body = JSON.parse(init.body);
+    if (!Array.isArray(body) && body.method === 'njc_transfers') return storeAnswer(body.params[0]);
+    const list = Array.isArray(body) ? body : [body];
+    c.maxBatch = Math.max(c.maxBatch, list.length);
+    if (list.length > 5 || list.some(x => x.method === 'eth_getLogs' && Number(BigInt(x.params[0].toBlock)) - Number(BigInt(x.params[0].fromBlock)) > 2000)) c.bulk++;
+    const out = list.map(x => ({jsonrpc: '2.0', id: x.id, result: one(x)}));
+    return Response.json(Array.isArray(body) ? out : out[0]);
+  });
+  return {c, st};
+}
+
+// One wallet's world: real and planted counterparties at every depth the checks read (history, payees, ledger, income, tail).
+function world(extra = {}) {
+  const me = rnd(), PAYEE1 = '0xabc1' + randomBytes(16).toString('hex') + 'def9', LOOK1 = '0xabc1' + randomBytes(16).toString('hex') + 'def9';
+  const PAYEE2 = rnd(), PAYEE3 = rnd(), PAYEE4 = rnd(), FAKE = rnd(), OTHER = rnd(), NFT = rnd(), ATTACKER = rnd(), TAILS = rnd();
+  const spoof = rnd32(), T1 = rnd32(), T2 = rnd32(), T3 = rnd32(), B3 = H - 40_000;
+  const logs = [
+    xfer(USDG, me, PAYEE1, 1_000_000n, H - 5_000_000),                       // paid in USDG, outside the history window
+    xfer(JAZZ, me, PAYEE2, 5n * 10n ** 18n, H - 100),                         // paid in $JAZZ in the tail (the store lags 300)
+    xfer(USDG, me, PAYEE3, 2_000_000n, B3, {li: 3, tx: T1}), xfer(JAZZ, me, PAYEE3, 9n, B3, {li: 1, tx: T2}), xfer(USDG, me, PAYEE3, 3n, B3, {li: 5, tx: T3}),   // ties
+    xfer(FAKE, me, LOOK1, 0n, H - 10_000, {tx: spoof}),                       // a fake "USDG" planting a lookalike of PAYEE1
+    xfer(USDG, me, me, 7n, H - 150_000),                                      // a self-transfer: both searches return it
+    nft(NFT, me, rnd(), 1, H - 50), nft(NFT, me, rnd(), 2, H - 60_000),       // ERC-721: four topics, never a row
+    xfer(USDG, TAILS, me, 11n, H - 20), xfer(OTHER, rnd(), me, 1n, H - 1500), xfer(OTHER, rnd(), me, 2n, H - 2500),
+    xfer(USDG, rnd(), me, 13n, H - 2000), xfer(USDG, rnd(), me, 17n, TAIL_FROM),   // both sides of the tail's first block
+    xfer(USDG, me, PAYEE4, 4_000_000n, H - 12_000_000),                       // income only (past the ledger's 11.37M)
+    xfer(USDG, rnd(), me, 50_000_000n, H - 20_000_000),                       // income only
+    xfer(USDG, rnd(), me, 21n, H - 1_000_000), xfer(JAZZ, rnd(), me, 23n, H - 8_000_000),
+    ...Array.from({length: 12}, (_, i) => xfer(i % 2 ? USDG : OTHER, rnd(), me, 100n + BigInt(i), H - 3_000 - i * 19_000)),   // every history window
+    ...(extra.logs?.(me) || []),
+  ];
+  return {me, logs, PAYEE1, LOOK1, PAYEE2, PAYEE3, PAYEE4, senders: {[spoof]: ATTACKER, ...(extra.senders || {})},
+    syms: {[USDG]: 'USDG', [JAZZ]: 'JAZZ', [FAKE]: 'USDG​', [OTHER]: 'WETH', [NFT]: 'CATS'}, store: extra.store};
+}
+const storeMode = on => setChecksStoreEnv(on ? {CHECKS_STORE: 'on'} : {});
+async function bothWays(t, w, run) {
+  const {c, st} = install(t, w);
+  storeMode(false); const before = {...c, methods: {...c.methods}};
+  const chain = await run(); const chainCalls = {http: c.http - before.http, calls: c.calls - before.calls, store: c.store - before.store, bulk: c.bulk - before.bulk};
+  storeMode(true); const mid = {...c, methods: {...c.methods}}; c.maxSpan = 0; c.maxBatch = 0;
+  let store, error = null;
+  try { store = await run(); } catch (e) { error = e; } finally { storeMode(false); }
+  return {chain, store, error, st, c, chainCalls, storeCalls: {http: c.http - mid.http, calls: c.calls - mid.calls, store: c.store - mid.store, bulk: c.bulk - mid.bulk, maxSpan: c.maxSpan, maxBatch: c.maxBatch,
+    getLogs: (c.methods.eth_getLogs || 0) - (mid.methods.eth_getLogs || 0)}};
+}
+
+// ---- the store client ----------------------------------------------------------------------------------------------
+test('a store row converts to the exact log the chain returns for it', () => {
+  const me = rnd(), l = xfer(USDG, me, rnd(), 123456789n, H - 7);
+  assert.deepEqual(logOf(rowOf(l)), l);
+});
+
+test('flag off (the default): every check reads the chain as before; no store call is made', async t => {
+  const w = world(), {c} = install(t, w);
+  storeMode(false);
+  const r = await poisonCheck(w.me);
+  assert.equal(c.store, 0);
+  assert.equal(c.methods.eth_getLogs, 16 + 4, 'the 16 history windows and the 4 wide payee windows (2 ranges x 2 tokens)');
+  assert.ok(r.poisoned.length && r.lookalikes.length);
+});
+
+test('parity: poison-check, store + tail vs chain, on a wallet with planted poison, ties, a self-transfer and NFTs', async t => {
+  const w = world(), r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.equal(r.error, null, r.error?.message);
+  assert.deepEqual(r.store, r.chain);
+  // the fixture exercises what it should
+  assert.ok(r.chain.poisoned.some(p => p.to === w.LOOK1.toLowerCase()) && r.chain.lookalikes.some(x => x.fake === w.LOOK1.toLowerCase()));
+  assert.ok(r.chain.realCounterparties.includes(w.PAYEE2.toLowerCase()), 'a payee paid in the tail only');
+  assert.equal(r.chain.transfers, 12 + 5 + 3 + 1 + 1 + 2, 'every history row (spread, near the tail, the ties, $JAZZ, the fake), the self-transfer twice');
+  t.diagnostic(`poison-check calls: chain ${JSON.stringify(r.chainCalls)} | store ${JSON.stringify(r.storeCalls)}`);
+  assert.equal(r.storeCalls.bulk, 0, 'no bulk read at the relay: every batch ≤ 5 calls, every log search ≤ 2,000 blocks');
+  assert.ok(r.storeCalls.maxSpan <= STORE_TAIL && r.storeCalls.maxBatch <= 5);
+  assert.equal(r.storeCalls.getLogs, 2, 'the tail only: sent and received');
+  assert.equal(r.storeCalls.store, 3, 'history sent, history received, payees sent');
+  assert.ok(r.chainCalls.bulk >= 5, 'the chain path is bulk at the relay');
+});
+
+test('parity: send-check verdicts KNOWN (store), KNOWN (tail), BLOCKED (lookalike), REVIEW/UNKNOWN, the tie\'s token and tx', async t => {
+  const w = world();
+  for (const to of [w.PAYEE1, w.PAYEE2, w.PAYEE3, w.LOOK1, w.PAYEE4, rnd()]) {
+    const r = await bothWays(t, w, () => sendCheck(w.me, to));
+    assert.equal(r.error, null, r.error?.message);
+    assert.deepEqual(r.store, r.chain, to);
+  }
+  const {c} = install(t, w); storeMode(true);
+  try {
+    assert.equal((await sendCheck(w.me, w.PAYEE1)).verdict, 'KNOWN');
+    assert.equal((await sendCheck(w.me, w.PAYEE2)).verdict, 'KNOWN');
+    assert.equal((await sendCheck(w.me, w.LOOK1)).verdict, 'BLOCKED');
+    const tie = await sendCheck(w.me, w.PAYEE3);
+    assert.equal(tie.verdict, 'KNOWN'); assert.match(tie.why, /in USDG/, 'the wide path reads USDG before $JAZZ in a window');
+    assert.equal((await sendCheck(w.me, w.PAYEE4)).verdict, 'UNKNOWN', 'paid 12M blocks ago: outside the 14-day payee window');
+    assert.ok(c.store > 0);
+  } finally { storeMode(false); }
+});
+
+test('parity: full-check of a wallet (poison, 30-day income, 14-day ledger) from one head and one tail', async t => {
+  const w = world(), r = await bothWays(t, w, () => fullCheck(w.me));
+  assert.equal(r.error, null, r.error?.message);
+  const strip = x => { const y = structuredClone(x); delete y.checkedAt; delete y.reads.incomeRead.read; return y; };
+  assert.equal(r.chain.complete, true, JSON.stringify(r.chain.failedReads));
+  assert.equal(r.store.complete, true, JSON.stringify(r.store.failedReads));
+  assert.deepEqual(strip(r.store), strip(r.chain));
+  assert.deepEqual(r.store.reads.incomeRead.read, {from: 'store', asOfBlock: H, ageMs: 0}, 'the one intended difference: where the income rows came from');
+  assert.ok(r.chain.reads.incomeRead.payers.some(p => p.usdg === 50), 'the fixture reaches the income window');
+  assert.ok(r.chain.reads.usdgLedger14d.transfers > 0);
+  t.diagnostic(`full-check calls: chain ${JSON.stringify(r.chainCalls)} | store ${JSON.stringify(r.storeCalls)}`);
+  assert.equal(r.storeCalls.store, 7, 'poison 3, ledger 2, income 2');
+});
+
+test('tail with new transfers: rows above the store tip come from the chain (the store is never asked for the tail)', async t => {
+  const w = world({store: {tip: H - 1900, covered: [[H - 30_000_000, H - 1900]]}});
+  const r = await bothWays(t, w, () => sendCheck(w.me, w.PAYEE2));
+  assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain); assert.equal(r.store.verdict, 'KNOWN');
+});
+
+test('reorg overlap: a store row in the tail that the chain no longer has never reaches an answer', async t => {
+  const w = world(), ghost = rnd();
+  w.store = {stale: [xfer(USDG, w.me, ghost, 9_999n, H - 1000, {li: 40})], covered: [[H - 30_000_000, TIP]]};
+  for (const run of [() => poisonCheck(w.me), () => sendCheck(w.me, ghost)]) {
+    const r = await bothWays(t, w, run);
+    assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain);
+  }
+  install(t, w); storeMode(true);
+  try { assert.equal((await sendCheck(w.me, ghost)).verdict, 'UNKNOWN'); } finally { storeMode(false); }
+});
+
+test('over_limit splits the range in halves and still matches; a wallet too busy for the call cap refuses', async t => {
+  const w = world({store: {maxRows: 6}});
+  const r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain);
+  assert.ok(r.storeCalls.store > 3, 'split calls');
+  const busy = world({store: {maxRows: 0}}), b = await bothWays(t, busy, () => poisonCheck(busy.me));
+  assert.equal(b.error?.storeRefusal, 'busy_wallet');
+});
+
+test('the payee window\'s stepping branch (9,000+ rows, the PAYEE_MAX cut) matches the chain path', async t => {
+  const many = me => Array.from({length: 9_100}, (_, i) => xfer(i % 3 ? USDG : JAZZ, me, rnd(), 1n + BigInt(i), H - 3_000 - i * 1_000));
+  const w = world({logs: many}), r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.equal(r.error, null, r.error?.message);
+  assert.equal(r.chain.payeeWindow.complete, false, 'cut by PAYEE_MAX'); assert.ok(r.chain.payeeWindow.fromBlock > H - 9_676_800);
+  assert.deepEqual(r.store, r.chain);
+});
+
+// ---- refusals: nothing read, nothing charged --------------------------------------------------------------------------
+const refuses = async (t, w, kind) => {
+  const r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.ok(r.chain.verdict, 'the chain path answers');
+  assert.ok(isStoreRefusal(r.error), String(r.error?.message)); assert.equal(r.error.storeRefusal, kind);
+  assert.match(r.error.message, /nothing was charged/);
+  return r;
+};
+test('unread: a gap below the tail (the backfill not there yet) refuses', async t => {
+  await refuses(t, world({store: {covered: [[H - 4_000_000, TIP]]}}), 'unread');
+  await refuses(t, world({store: {covered: [[H - 30_000_000, H - 5_100_000], [H - 4_900_000, TIP]]}}), 'unread');
+});
+test('unread: a store that lags more than the tail refuses', async t => {
+  await refuses(t, world({store: {tip: H - 2500, covered: [[H - 30_000_000, H - 2500]]}}), 'unread');
+});
+test('store down (503), no store method (-32601), unreachable, busy (429 twice), malformed: each refuses', async t => {
+  await refuses(t, world({store: {mode: 'down'}}), 'unavailable');
+  await refuses(t, world({store: {mode: 'nomethod'}}), 'unavailable');
+  await refuses(t, world({store: {mode: 'throw'}}), 'unreachable');
+  await refuses(t, world({store: {mode: '429'}}), 'busy');
+  await refuses(t, world({store: {mangle: r => { if (r.rows[0]) r.rows[0].block = r.to_block + 1; }}}), 'malformed');
+  await refuses(t, world({store: {mangle: r => { r.from_block += 1; }}}), 'malformed');
+  await refuses(t, world({store: {mangle: r => { if (r.rows[0]) [r.rows[0].from, r.rows[0].to] = [r.rows[0].to, r.rows[0].from]; }}}), 'malformed');
+});
+test('429 once: waited out (its retry-after) and the answer matches', async t => {
+  const w = world({store: {mode: '429once'}}), r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain);
+});
+test('a store failure never rests the relay for the chain readers', async t => {
+  const w = world({store: {mode: 'down'}}); install(t, w); storeMode(true);
+  try { await assert.rejects(poisonCheck(w.me), e => e.storeRefusal === 'unavailable'); } finally { storeMode(false); }
+  assert.equal(keyedResting(RELAY), false);
+  assert.deepEqual(await readChain([['eth_blockNumber', []]]), [hex(H)]);
+});
+test('no relay configured: refuses (never a guess)', async t => {
+  setKeyed({RPC_KEYED: ''});
+  try { await assert.rejects(storeCall({address: rnd(), fromBlock: 1, toBlock: 2, side: 'from'}), e => e.storeRefusal === 'unconfigured'); }
+  finally { setKeyed({RPC_KEYED: RELAY}); }
+});
+test('the source never asks the store for a block of the tail', async t => {
+  const w = world(), seen = [];
+  install(t, w);
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (u, init) => { const b = JSON.parse(init.body); if (b.method === 'njc_transfers') seen.push(b.params[0]); return real(u, init); });
+  const src = storeSource({address: w.me, head: H, rpc: readChain});
+  await Promise.all([src.sent(H - 300_000), src.received(H - 300_000)]);
+  assert.equal(seen.length, 2); for (const q of seen) assert.equal(q.toBlock, TAIL_FROM - 1);
+});
+test('known residual (store side): a Transfer whose address topics carry dirty top bytes', {todo: 'njc-transfer-store lib/logs.mjs rowOf keeps the low 20 bytes of a topic, so the store lists a log the chain\'s exact topic search never returns; rowOf should leave such a block unread (a hole)'}, async t => {
+  const dirty = me => [xfer(USDG, me, rnd(), 5n, H - 70_000, {topics: [TRANSFER, '0x' + 'ff'.repeat(12) + me.slice(2), pad(rnd())]})];
+  const w = world({logs: dirty}), r = await bothWays(t, w, () => poisonCheck(w.me));
+  assert.deepEqual(r.store, r.chain);
+});
+
+// ---- the paid path: flag off unchanged, holds still first, the unpaid offer gated on coverage, a refused read never charged
+const account = key(733), payer = addressOf(account);
+function proof(n, amount = '900000') {
+  const accepted = {network: 'eip155:4663', scheme: 'exact', amount, payTo: CITY, asset: USDG};
+  const authorization = {from: payer, to: CITY, value: amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 240), nonce: word(n)};
+  return {x402Version: 2, accepted, payload: {authorization, signature: signAuth(account, authorization)}};
+}
+const db = () => { const sqlite = new DatabaseSync(':memory:'); sqlite.exec(QUEUE_SQL); return {sqlite, QDB: d1(sqlite)}; };
+const rows = (sqlite, table) => sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table) ? sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n : 0;
+const O = 'https://store.example', ctx = {waitUntil() {}};
+const get = (path, env, headers = {}) => worker.fetch(new Request(O + path, {headers}), env, ctx);
+
+test('paid path, flag off: the unpaid 402 is unchanged and makes no store call; held checks stay held whatever the flag', async t => {
+  const w = world(), {c} = install(t, w), {QDB} = db();
+  preflightReset();
+  const offer = await get(`/x402/poison-check?address=${w.me}`, {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY});
+  assert.equal(offer.status, 402, await offer.clone().text().then(x => x.slice(0, 300))); assert.equal(c.store, 0);
+  for (const env of [{CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY}, {CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'}]) {
+    for (const path of [`/x402/poison-check?address=${w.me}`, `/x402/send-check?from=${w.me}&to=${w.PAYEE1}`, `/x402/full-check?address=${w.me}`]) {
+      const r = await get(path, env); assert.equal(r.status, 503); assert.equal((await r.json()).held, true, path);
+    }
+  }
+  assert.equal(c.store, 0, 'a held check reads nothing, flag on or off');
+});
+
+test('paid path, flag on: covered → 402, then the signed read answers from the store and queues one settlement', async t => {
+  const w = world(), {c} = install(t, w), {sqlite, QDB} = db(), env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  preflightReset();
+  const path = `/x402/poison-check?address=${w.me}`;
+  const offer = await get(path, env);
+  assert.equal(offer.status, 402, await offer.clone().text().then(x => x.slice(0, 200)));
+  assert.ok(c.store >= 1, 'the preflight probed coverage');
+  const rh = JSON.parse(atob(offer.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
+  const p = proof(901); p.accepted = rh;
+  const paid = await get(path, env, {'payment-signature': btoa(JSON.stringify(p))}), j = await paid.json();
+  assert.equal(paid.status, 200, JSON.stringify(j).slice(0, 300));
+  storeMode(false); const chainAnswer = await poisonCheck(w.me);
+  const {payment, ...answer} = j; assert.deepEqual(answer, chainAnswer);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM njc_settle_queue WHERE status='queued'").get().n, 1);
+});
+
+test('paid path, flag on: unread → no offer (503 temporarily unavailable), and a signed call is refused unpaid: no claim, no settlement', async t => {
+  const w = world({store: {covered: [[H - 4_000_000, TIP]]}}), {c} = install(t, w), {sqlite, QDB} = db(), env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  preflightReset();
+  for (const path of [`/x402/poison-check?address=${w.me}`, `/x402/send-check?from=${w.me}&to=${w.PAYEE1}`, `/x402/full-check?address=${w.me}`]) {
+    preflightReset();
+    const r = await get(path, env), j = await r.json();
+    assert.equal(r.status, 503, path); assert.equal(r.headers.get('payment-required'), null, 'no offer to sign');
+    assert.equal(j.available, false); assert.equal(j.paid, false); assert.equal(j.why, 'unread'); assert.match(j.reason, /nothing is charged/);
+  }
+  // halt-check is not store-backed: still offered
+  assert.equal((await get('/x402/halt-check?symbol=AAPL', env)).status, 402);
+  // the signed path (a signature made before the store fell behind): refused before any claim or settlement
+  const p = proof(902);
+  const paid = await get(`/x402/poison-check?address=${w.me}`, env, {'payment-signature': btoa(JSON.stringify(p))}), j = await paid.json();
+  assert.equal(paid.status, 503, JSON.stringify(j).slice(0, 300)); assert.equal(j.paid, false); assert.match(j.note, /Nothing was charged/);
+  assert.equal(rows(sqlite, 'njc_settle_queue'), 0, 'no settlement queued');
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM x402_claims WHERE tx IS NOT NULL").get()?.n ?? 0, 0);
+  assert.ok(c.store > 0);
+});
+
+test('MCP, flag on: unread → the tool answers temporarily unavailable with no challenge', async t => {
+  const w = world({store: {covered: [[H - 4_000_000, TIP]]}}); install(t, w); const {QDB} = db();
+  preflightReset();
+  const env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  const m = await worker.fetch(new Request(O + '/mcp', {method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'poison_check', arguments: {address: w.me}}})}), env, ctx).then(r => r.json());
+  assert.equal(m.result.isError, true); assert.equal(m.result.structuredContent.available, false); assert.equal(m.result.structuredContent.why, 'unread');
+  assert.equal(m.result.structuredContent.accepts, undefined); assert.equal(m.result._meta?.['x402/payment-required'], undefined);
+});
+test('MCP, flag on: covered → the usual challenge', async t => {
+  const w = world(); install(t, w); const {QDB} = db();
+  preflightReset();
+  const env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  const m = await worker.fetch(new Request(O + '/mcp', {method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'send_check', arguments: {from: w.me, to: w.PAYEE1}}})}), env, ctx).then(r => r.json());
+  assert.ok(Array.isArray(m.result.structuredContent.accepts) && m.result.structuredContent.accepts.length, JSON.stringify(m.result).slice(0, 300));
+});

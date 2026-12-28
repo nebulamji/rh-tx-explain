@@ -46,6 +46,21 @@ A token transfer sent against a quote issued before the hold can't be redeemed o
 - The laptop hands each direct row from an outside payer to KB as a possible refund: payer, token, amount, tx, time ET.
 - Base ($RCPT) isn't scanned by this script; check the City wallet on Base for the same window.
 
+## The store switch (`CHECKS_STORE`, `checks-store.mjs`)
+
+The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three checks read a wallet's transfers from the box's transfer store (`njc_transfers` on the relay entry of `RPC_KEYED`) and only the last 2,000 blocks from the chain. Unset (the default) they read the chain as before.
+
+- **Windows the store must cover** (below the 2,000-block tail):
+  - poison check and send check: the 14-day payee window (about 9.6M blocks at 8 blocks/s);
+  - full check: the 30-day income window, a fixed 24.6M blocks (about 36 days at 8 blocks/s).
+- **Refusals.** Any unread block, a store that is down, busy (a 429 after one retry), unreachable or odd, or a store more than the tail behind:
+  - the read fails before any verdict, so a signed call answers 503 and settles nothing;
+  - the unpaid 402 and the MCP challenge are not offered: a 503 "temporarily unavailable" with `why`.
+- **Still on chain:**
+  - poison and send: token symbols and transaction senders, in batches of 5 or fewer (small reads at the relay);
+  - full: the USDG balance, the income senders (batches of 40), the Morpho loan logs (9M-block windows: bulk at the relay) and a token's money trail (its whole history).
+- The switch never releases a hold: a held check answers held, flag on or off.
+
 ## Re-enable checklist (per check)
 
 The ticket's rule: a held check comes back only after **20 of 20 cold signed runs in each of 3 separate clock hours**.

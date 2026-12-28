@@ -13,6 +13,8 @@ const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', TRANSFER = '0xddf252a
 const KNOWN = {'0x281210097f0de7a8fb6f87310af0f089c9c8de21': 'loan', '0x8366a39cc670b4001a1121b8f6a443a643e40951': 'swap',
   '0xbdbae060cbab0e9cfe802a7513dd5ecb36cda6c3': 'swap', '0xe8852602f84e04e284286d8db01a41edd0ccefb0': 'swap', '0x8876789976decbfcbbbe364623c63652db8c0904': 'swap'};
 const BLOCKS_PER_DAY = 820000n;
+// The read's first block (the window the code below reads): the store preflight asks for exactly this window.
+export const incomeFrom = (latest, days = 30) => { latest = BigInt(latest); const n = BLOCKS_PER_DAY * BigInt(days); return latest > n ? latest - n : 0n; };
 const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = w => '0x' + w.slice(-40).toLowerCase();
 // HEY R-1 (11-27): the rpcBatch / poison.mjs rule. Only an execution revert is a call's answer (null). Any other per-call
 // error, a reply that is not the whole batch, or a missing id fails the attempt; after the retries the read fails and
@@ -97,7 +99,10 @@ export function usdgSnapshotUsable(snap, {from, latest}) {
   return !!snap && snap.listed === true && snap.complete === true && Number.isFinite(Number(snap.ageMs)) && Number(snap.ageMs) <= USDG_SNAPSHOT_MAX_AGE_MS
     && Array.isArray(snap.rows) && BigInt(snap.fromBlock) <= from && BigInt(snap.asOfBlock) >= from && BigInt(snap.asOfBlock) <= latest;
 }
-export async function incomeRead(target, days = 30, {relatedTx = null, outsideFrom = null, usdg = null} = {}) {
+// latest: a head the caller already read (fullCheck in store mode: one head for every leg). usdgRequired (store mode): the
+// usdg snapshot must be usable, or the read fails (nothing charged) instead of falling back to the chain's USDG windows.
+// usdg(wallet, {from, latest}) gets the read's window too (the index snapshot ignores it).
+export async function incomeRead(target, days = 30, {relatedTx = null, outsideFrom = null, usdg = null, latest: givenHead = null, usdgRequired = false} = {}) {
   days = Math.min(60, Math.max(1, Math.floor(Number(days)) || 30)); // HEY I-6: days=1.5 was a BigInt error
   let agentId = null, wallet = null, own = new Set();
   if (/^\d+$/.test(String(target || ''))) {
@@ -127,9 +132,9 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
   // silently counted as outside pay; a wallet with no owner() (an EOA, a revert) simply has no holder.
   { let cur = wallet; for (let i = 0; i < 3; i++) { let r; try { [r] = await rpc([['eth_call', [{to: cur, data: '0x8da5cb5b'}, 'latest']]]); } catch { throw new Error('The wallet\'s holder could not be read right now; nothing was charged.'); }
       if (typeof r !== 'string' || r.length < 66) break; const h = addr(r); if (/^0x0{40}$/.test(h) || own.has(h) || holders.has(h)) break; holders.add(h); cur = h; } }
-  const [head] = await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
+  const [head] = givenHead != null ? ['0x' + BigInt(givenHead).toString(16)] : await rpc([['eth_blockNumber', []]]); if (!head) throw new Error('Robinhood Chain RPC gave no block number; nothing was charged.'); const latest = BigInt(head), from = latest > BLOCKS_PER_DAY * BigInt(days) ? latest - BLOCKS_PER_DAY * BigInt(days) : 0n;
   const logs = [], sent = [], mBorrow = [], mRepay = [], partial = new Set(), starter = new Map();
-  let snap = null; if (usdg) { try { snap = await usdg(wallet); } catch { snap = null; } }
+  let snap = null; if (usdg) { try { snap = await usdg(wallet, {from, latest}); } catch (e) { if (usdgRequired) throw e; snap = null; } }
   let useSnap = false;
   // a snapshot (or a row of it) that doesn't convert sends the whole read to the chain path, never a failed read (reviews
   // b2310fc P3, e2a5607 P3-a: the usable check and the log index are inside the same fallback)
@@ -147,6 +152,7 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
       logs.push(...inL); sent.push(...outL); for (const [k, v] of st) starter.set(k, v);
     } catch { useSnap = false; logs.length = 0; sent.length = 0; starter.clear(); }
   }
+  if (usdgRequired && !useSnap) throw new Error('Income history could not be read right now; nothing was charged.');
   const tail = useSnap ? BigInt(snap.asOfBlock) + 1n : null;
   for (let s = from; s <= latest; s += 9000000n) {
     const e = s + 8999999n < latest ? s + 8999999n : latest;
@@ -206,7 +212,7 @@ export async function incomeRead(target, days = 30, {relatedTx = null, outsideFr
     flags.push(loans.summary);
   }
   if (partial.size) flags.push(`partial read: ${[...partial].join(', ')} could not be read for part of the window`);
-  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, read: useSnap ? {from: 'index', asOfBlock: Number(snap.asOfBlock), ageMs: Number(snap.ageMs)} : {from: 'chain'}, ...(partial.size ? {partial: [...partial]} : {}),
+  return {chainId: 4663, agentId, wallet, days, window: {fromBlock: Number(from), toBlock: Number(latest)}, read: useSnap ? {from: snap.source === 'store' ? 'store' : 'index', asOfBlock: Number(snap.asOfBlock), ageMs: Number(snap.ageMs)} : {from: 'chain'}, ...(partial.size ? {partial: [...partial]} : {}),
     income: {outsideUsdg: sum('outside'), outsidePayers: n('outside'), ...(outsideFrom?.has ? {outsideFromUsdg: Math.round(rows.filter(r => r.kind === 'outside' && outsideFrom.has(String(r.payer).toLowerCase())).reduce((s, r) => s + r.usdg, 0) * 1e4) / 1e4} : {})}, notIncome: {ownUsdg: sum('own'), withdrawalUsdg: sum('withdrawal'), loanUsdg: sum('loan'), swapUsdg: sum('swap'), relatedPartyUsdg: sum('related')},
     payers: rows.slice(0, 40), loans, flags, verdict: `${sum('outside')} USDG from ${n('outside')} outside payers in ${days} days`,
     note: 'Outside payers can still be related to the agent off chain; a funder trace reads where their USDG came from.',
