@@ -54,11 +54,12 @@ The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three chec
   - poison check and send check: the 14-day payee window (about 9.6M blocks at 8 blocks/s);
   - full check: the 30-day income window, a fixed 24.6M blocks (about 36 days at 8 blocks/s).
 - **Holes, dirty topics, malformed transfers, legacy blocks** (store 8e3867f):
-  - Holes come only from unfinished reads. Up to 20 hole blocks per check are read on chain for the wallet, each block once, then merged in.
+  - Holes come only from unfinished reads. Up to `CHECKS_STORE_HOLE_MAX` (default 3, at most 20) hole blocks per check are read on chain for the wallet, each block once, then merged in. Past the cap the read refuses unpaid, and so does the unpaid offer.
+  - Every chain read of a store-mode check shares one budget, `CHECKS_STORE_READ_MS` (default 7 s). Live on the relay, about 2–3 single-block reads fit a paid deadline.
   - A Transfer with a dirty address topic comes back with its raw topic (`from_topic` / `to_topic`). It is decoded exactly as the chain path decodes it.
   - A dirty side without that topic refuses.
   - A malformed Transfer (odd data length or topic count) comes back as `amount: null` with its raw `data`. It is rebuilt as the chain's own log and treated exactly as the chain path treats it; its amount is never computed.
-  - If its data was cut (`data_len` over 1 KB) and it has 3 topics (so the chain path reads its data), the read refuses.
+  - If its data was cut (`data_len` over 1 KB) and it has 3 topics (so the chain path reads its data), its block is read on chain like a hole and counts toward the cap. A cut 2-topic one is never read.
   - Any `legacy_ranges` in the window (blocks from store releases before 890b695) refuses the read and the unpaid offer, and is logged.
 - **Refusals.** Any other unread block, a store that is down, busy (a 429 after one retry), unreachable or odd, or a store more than the tail behind:
   - the read fails before any verdict, so a signed call answers 503 and settles nothing;

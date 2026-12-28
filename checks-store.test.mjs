@@ -152,7 +152,8 @@ function world(extra = {}) {
   return {me, logs, PAYEE1, LOOK1, PAYEE2, PAYEE3, PAYEE4, senders: {[spoof]: ATTACKER, ...(extra.senders || {})},
     syms: {[USDG]: 'USDG', [JAZZ]: 'JAZZ', [FAKE]: 'USDG​', [OTHER]: 'WETH', [NFT]: 'CATS'}, store: extra.store};
 }
-const storeMode = on => setChecksStoreEnv(on ? {CHECKS_STORE: 'on'} : {});
+const STORE_ENV = {};   // extra store-mode vars a test sets (and removes) for bothWays
+const storeMode = on => setChecksStoreEnv(on ? {CHECKS_STORE: 'on', ...STORE_ENV} : {});
 async function bothWays(t, w, run) {
   const {c, st} = install(t, w);
   storeMode(false); const before = {...c, methods: {...c.methods}};
@@ -392,19 +393,33 @@ test('holes: up to 20 hole blocks are read on chain for this wallet and every an
   try { assert.equal((await sendCheck(w.me, PAYEE5)).verdict, 'KNOWN', 'the payment in a hole block came from the chain'); } finally { storeMode(false); }
 });
 test('holes: each (side, block) is read on chain once per check, shared by all its ranges and legs', async t => {
-  // 4 hole blocks: 2 in the history window (in every range), 2 only in the payee window and wider (sent side's wider ranges, and
-  // the full check's received ledger and income ranges)
-  const holes = [H - 6_000_000, H - 7_000_001, H - 150_000, H - 120_000];
-  for (const [run, want] of [[me => poisonCheck(me), 2 + 4], [me => fullCheck(me), 4 + 4]]) {
+  // 3 hole blocks (the default cap): 2 in the history window (in every range), 1 only in the payee window and wider (the sent
+  // side's wider ranges, and the full check's received ledger and income ranges)
+  const holes = [H - 6_000_000, H - 150_000, H - 120_000];
+  for (const [run, want, perRange] of [[me => poisonCheck(me), 2 + 3, 7], [me => fullCheck(me), 3 + 3, 19]]) {
     const w = world({store: {holes}});
     const r = await bothWays(t, w, () => run(w.me));
     assert.equal(r.error, null, r.error?.message);
-    assert.equal(r.storeCalls.oneBlock, want, `one read per (side, block): ${r.storeCalls.oneBlock} (per range it was ${want === 6 ? 8 : 24})`);
+    assert.equal(r.storeCalls.oneBlock, want, `one read per (side, block): ${r.storeCalls.oneBlock} (per range it was ${perRange})`);
   }
 });
-test('holes: more than 20 in a range, or an unread block that is not a listed hole, refuses', async t => {
+test('holes: more than the cap (CHECKS_STORE_HOLE_MAX, default 3) refuses unpaid, before any offer; the cap is configurable', async t => {
+  const four = [H - 6_000_000, H - 150_000, H - 120_000, H - 100_000];
+  await refuses(t, world({store: {holes: four}}), 'unread');
   await refuses(t, world({store: {holes: Array.from({length: 21}, (_, i) => H - 100_000 - i * 7)}}), 'unread');
   await refuses(t, world({store: {mangle: r => { if (r.unread.length) r.holes = []; }, holes: [H - 100_000]}}), 'unread');
+  // the unpaid offer: refused before any payment is asked
+  const w = world({store: {holes: four}}); install(t, w); const {QDB} = db();
+  preflightReset();
+  const env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  const off = await get(`/x402/send-check?from=${w.me}&to=${w.PAYEE1}`, env), j = await off.json();
+  assert.equal(off.status, 503); assert.equal(j.why, 'unread'); assert.equal(off.headers.get('payment-required'), null);
+  preflightReset();
+  assert.equal((await get(`/x402/send-check?from=${w.me}&to=${w.PAYEE1}`, {...env, CHECKS_STORE_HOLE_MAX: '4'})).status, 402, 'a cap of 4 offers it');
+  // and the read itself, with the cap raised
+  STORE_ENV.CHECKS_STORE_HOLE_MAX = '4';
+  try { const r = await bothWays(t, w, () => poisonCheck(w.me)); assert.equal(r.error, null, r.error?.message); assert.deepEqual(r.store, r.chain); }
+  finally { delete STORE_ENV.CHECKS_STORE_HOLE_MAX; }
 });
 
 // Store 8e3867f: a malformed Transfer (odd data length or topic count) is a row with amount null and its raw data; the check must
@@ -436,8 +451,20 @@ test('malformed transfers: the same chain logs give the same poison, send and fu
   assert.equal(row.amount, null); assert.equal(row.data, '0x');
   assert.deepEqual(logOf(row).data, '0x'); assert.equal(logOf(rowOf(malformedLogs(w.me)[2])).topics.length, 2);
 });
-test('malformed transfers: a 3-topic one whose data the store cut (data_len > 1 KB) refuses unpaid; odd fields refuse', async t => {
-  await refuses(t, world({logs: me => malformedLogs(me, {big: true})}), 'truncated');
+test('malformed transfers: a 3-topic one whose data the store cut (data_len > 1 KB) is read on chain in one block read and matches', async t => {
+  for (const [run, n] of [[me => poisonCheck(me), 1], [me => fullCheck(me), 1]]) {
+    const w = world({logs: me => malformedLogs(me, {big: true})});
+    const r = await bothWays(t, w, () => run(w.me));
+    assert.equal(r.error, null, r.error?.message);
+    const strip = x => { const y = structuredClone(x); delete y.checkedAt; if (y.reads) delete y.reads.incomeRead.read; return y; };
+    assert.deepEqual(strip(r.store), strip(r.chain));
+    assert.equal(r.storeCalls.oneBlock, n, 'that block, received side, once');
+    if (r.chain.verdict) assert.match(r.chain.verdict, /poisoned|no poisoning/);
+  }
+  // it counts toward the cap: with 3 holes as well, the read refuses unpaid
+  await refuses(t, world({logs: me => malformedLogs(me, {big: true}), store: {holes: [H - 6_000_000, H - 150_000, H - 120_000]}}), 'unread');
+});
+test('malformed transfers: odd fields refuse', async t => {
   await refuses(t, world({logs: me => malformedLogs(me), store: {mangle: r => { for (const x of r.rows) if (x.amount === null) delete x.data; }}}), 'malformed');
   await refuses(t, world({logs: me => malformedLogs(me), store: {mangle: r => { for (const x of r.rows) if (x.amount === null) x.data_len += 1; }}}), 'malformed');
   // a missing topic is only possible for a malformed row's `to`

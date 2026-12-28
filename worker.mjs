@@ -190,7 +190,7 @@ import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey, payeeStart} from './poison.mjs';
-import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, smallRelay, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
+import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, smallRelay, storeReadUntil, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed, listName, teamFake, teamFakeWhy} from './blocklist.mjs';
@@ -500,7 +500,7 @@ export async function ledger(address, days = 7, {src = null} = {}) {
   for (const [f, t] of ranges) { calls.push(['eth_getLogs', [{address: USDG, fromBlock: hx(f), toBlock: hx(t), topics: [T.transfer, pad(a)]}]]); calls.push(['eth_getLogs', [{address: USDG, fromBlock: hx(f), toBlock: hx(t), topics: [T.transfer, null, pad(a)]}]]); }
   const balanceCall = ['eth_call', [{to: USDG, data: '0x70a08231' + pad(a).slice(2)}, 'latest']];
   const res = src ? await (async () => {
-    const [sent, got, [bal]] = await Promise.all([src.sent(Number(start)), src.received(Number(start)), smallRelay([balanceCall], Date.now() + 15000)]);
+    const [sent, got, [bal]] = await Promise.all([src.sent(Number(start)), src.received(Number(start)), smallRelay([balanceCall], src.until)]);
     return [...ranges.flatMap(([f, t]) => [inRange(sent, f, t, USDG), inRange(got, f, t, USDG)]), bal];
   })() : await rpcBatch([...calls, balanceCall], OFFICIAL);
   if (res.slice(0, -1).some(x => x == null)) throw new Error('Could not read the full window right now; nothing was charged. Try again.');
@@ -2921,7 +2921,8 @@ export async function fullCheck(address) {   // exported for tests and timing pr
   // CHECKS_STORE=on (checks-store.mjs): one head and one chain tail for every wallet leg; their USDG and transfer rows come
   // from the store. A leg the store can't cover fails (complete: false, so a paid call answers 503 and settles nothing); the
   // income leg's Morpho loans and a token's money trail are still read on chain.
-  const src = checksStoreOn() ? await smallRelay([['eth_blockNumber', []]], Date.now() + 8000).then(([h]) => storeSource({address, head: BigInt(h), until: Date.now() + 20000})) : null;
+  const until = checksStoreOn() ? storeReadUntil() : 0;   // one budget for every leg's chain reads (checks-store.mjs)
+  const src = checksStoreOn() ? await smallRelay([['eth_blockNumber', []]], until).then(([h]) => storeSource({address, head: BigInt(h), until})) : null;
   const incomeOpts = src ? {latest: src.head, usdgRequired: true, usdg: (w, {from}) => incomeUsdgFromStore(src, w, from)} : undefined;
   const [poison, income, usdg, trail] = await Promise.allSettled([poisonCheck(address, {src}), incomeRead(address, 30, incomeOpts), ledger(address, 14, {src}), tokenTest.then(t => t ? moneyTrail(address) : null)]);
   const isToken = await tokenTest;

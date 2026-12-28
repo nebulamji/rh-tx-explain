@@ -6,7 +6,7 @@
 import {proxyFetch, withKeyed, keyed, keyedResting, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
 import {lookalike, skeleton} from './lookalike.mjs';
 import {listed, teamFake, teamFakeWhy} from './blocklist.mjs';
-import {checksStoreOn, storeSource, inRange, smallRelay} from './checks-store.mjs';
+import {checksStoreOn, storeSource, inRange, smallRelay, storeReadUntil} from './checks-store.mjs';
 const RPC = globalThis.NJC_LOCAL ? 'https://rpc.mainnet.chain.robinhood.com' : 'https://robinhood-rpc.publicnode.com';
 // The proxy answers 429 'upstream busy' under load (22:00Z+): retries alternate with the official node.
 // Whale room 12-06: from Cloudflare both free nodes refused, so a send check stayed PENDING for good (its background read
@@ -166,7 +166,8 @@ const READ_BUSY_MS = 20000, HISTORY_PART = 4;
 // charged). `src`: a store source a caller already holds (fullCheck: one head and one tail for all its legs).
 async function read(address, {src = null} = {}) {
   if (!isAddr(address)) throw new Error('address (0x…) is required.');
-  const me = address.toLowerCase(), until = Date.now() + READ_BUSY_MS;
+  // store mode: one budget for the whole check (checks-store.mjs storeReadUntil: CHECKS_STORE_READ_MS, 7 s), a caller's source keeps its own
+  const me = address.toLowerCase(), until = src ? src.until : checksStoreOn() ? storeReadUntil() : Date.now() + READ_BUSY_MS;
   // store mode: every read left on the chain goes through the relay alone, patiently, in batches of at most 3 calls
   const store = !!src || checksStoreOn(), chain = store ? smallRelay : rpc;
   const [head] = src ? [hex(src.head)] : await chain([['eth_blockNumber', []]], until); const latest = BigInt(head);

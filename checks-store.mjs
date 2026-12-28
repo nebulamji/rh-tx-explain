@@ -9,7 +9,7 @@
 // - one probe (limit 1) for the store tip; the tail is [min(tip, H) - STORE_OVERLAP + 1, H], and a store more than STORE_TAIL
 //   (2,000) blocks behind refuses.
 // - the store below the tail: one njc_transfers call per side ("from" = sent, "to" = received; a self-transfer is in both, as
-//   in the two chain topic searches). Every block there must be covered, except up to HOLE_MAX listed holes, which are read on
+//   in the two chain topic searches). Every block there must be covered, except up to holeMax() listed holes, which are read on
 //   chain for this wallet; any other unread block refuses the read, and so does an unreachable, busy (a 429 after one short
 //   retry) or odd store. A dirty address topic comes back raw (from_topic / to_topic), decoded as the chain path decodes it.
 // - the chain for the tail only: topic searches of at most TAIL_CHUNK (100) blocks, at most 3 calls a request, through the
@@ -43,7 +43,21 @@ const int = v => Number.isSafeInteger(v) && v >= 0;
 
 // The switch, set per request (worker.mjs setGlobals), like check-hold.mjs.
 let ON = false;
-export function setChecksStoreEnv(env) { ON = env?.CHECKS_STORE === 'on'; }
+// The hole cap and the read budget (re-review 1733a11 P3: on the live relay 6 one-block reads drew 20 429s and refused after
+// 20 s, while a 2-call tail took 1.2 s; about 2-3 one-block reads fit the paid deadline). CHECKS_STORE_HOLE_MAX (0-20, default
+// 3) caps the blocks read on chain per check (holes and cut malformed rows); beyond it the read refuses unpaid.
+// CHECKS_STORE_READ_MS (2-20 s, default 7 s): one budget for every chain read of a store-mode check (head, block times, tail,
+// hole blocks, symbols, senders), so none outlives the paid deadline.
+export const HOLE_MAX_DEFAULT = 3, READ_MS_DEFAULT = 7000;
+let HOLE_CAP = HOLE_MAX_DEFAULT, READ_MS = READ_MS_DEFAULT;
+const envInt = (v, lo, hi, d) => { const n = Number(v); return v !== undefined && v !== '' && Number.isInteger(n) && n >= lo && n <= hi ? n : d; };
+export function setChecksStoreEnv(env) {
+  ON = env?.CHECKS_STORE === 'on';
+  HOLE_CAP = envInt(env?.CHECKS_STORE_HOLE_MAX, 0, 20, HOLE_MAX_DEFAULT);
+  READ_MS = envInt(env?.CHECKS_STORE_READ_MS, 2000, 20000, READ_MS_DEFAULT);
+}
+export const holeMax = () => HOLE_CAP;
+export const storeReadUntil = () => Date.now() + READ_MS;
 export const checksStoreOn = () => ON;
 
 // A refusal: the read did not happen, so nothing may be charged. `storeRefusal` names why (tests, logs); the text is for people.
@@ -57,7 +71,6 @@ const WHY = {
   busy_wallet: 'this wallet has too many transfers for one read',
   timeout: 'the read ran out of time',
   chain: 'the chain read did not get through in time',
-  truncated: 'a malformed transfer in this history is too long to read from the transfer store',
   legacy: 'the transfer store still holds blocks of this window from an older release',
 };
 export function storeRefusal(kind) {
@@ -116,8 +129,6 @@ function checkAnswer(r, q) {
     const ok = q.side === 'from' ? x.from === me && other(x.to, x.to_topic, malformed, true) : q.side === 'to' ? x.to === me && other(x.from, x.from_topic, malformed, false)
       : (x.from === me && other(x.to, x.to_topic, malformed, true)) || (x.to === me && other(x.from, x.from_topic, malformed, false));
     if (!ok) bad();
-    // the chain path reads a 3-topic Transfer's whole data (poison.mjs amount(), ledger, income): a cut one can't be rebuilt
-    if (malformed && x.data_len > DATA_MAX && !(x.to === null && x.to_topic === undefined)) throw storeRefusal('truncated');
   }
   if (r.holes !== undefined && (!Array.isArray(r.holes) || r.holes.some(h => !int(h?.block) || h.block < q.fromBlock || h.block > q.toBlock))) bad();
   if (r.legacy_ranges !== undefined && (!Array.isArray(r.legacy_ranges) || !r.legacy_ranges.every(p => Array.isArray(p) && p.length === 2 && int(p[0]) && int(p[1]) && p[0] <= p[1]))) bad();
@@ -142,13 +153,12 @@ export function logOf(x) {
     blockNumber: hex(x.block), blockHash: x.block_hash, transactionHash: x.tx, transactionIndex: hex(x.tx_index), logIndex: hex(x.log_index), removed: false};
 }
 // Holes: blocks the store holds unread (since 8e3867f only from unfinished reads, store-wide; a malformed Transfer is a row).
-// Up to HOLE_MAX of them in a check are read on chain for this wallet (the same exact topic search as the tail, one block a
+// Up to holeMax() of them in a check are read on chain for this wallet (the same exact topic search as the tail, one block a
 // call, once per check) and merged like the tail; more, or any unread block that isn't a listed hole, refuses.
-export const HOLE_MAX = 20;
 function holeBlocks(r) {
   const listed = new Set((r.holes || []).map(h => h.block)), out = [];
   for (const [a, b] of r.unread) {
-    if (b - a + 1 > HOLE_MAX) throw storeRefusal('unread');
+    if (b - a + 1 > holeMax()) throw storeRefusal('unread');
     for (let k = a; k <= b; k++) { if (!listed.has(k)) throw storeRefusal('unread'); out.push(k); }
   }
   return out;
@@ -164,8 +174,12 @@ async function holeLogs(me, blocks, side, {read, until} = {}) {
 const blockOf = l => Number(BigInt(l.blockNumber));
 const chainOrder = (a, b) => blockOf(a) - blockOf(b) || Number(BigInt(a.logIndex) - BigInt(b.logIndex));
 
-// One side's rows over [from, to]: an over_limit range splits in halves (bounded); up to HOLE_MAX hole blocks are read on chain
-// (opts.read); any other unread block refuses.
+// A malformed 3-topic Transfer whose data the store cut (data_len over 1 KB): the chain path reads its whole data (poison.mjs
+// amount(), ledger, income), so its block is read on chain like a hole (re-review 1733a11 P2: refusing it let one cheap long
+// log make a targeted wallet's checks refuse for weeks). A cut 2-topic one is never read and stays a row.
+const cut = x => x.amount === null && x.data_len > DATA_MAX && !(x.to === null && x.to_topic === undefined);
+// One side's rows over [from, to]: an over_limit range splits in halves (bounded); hole blocks and blocks with a cut malformed
+// row are read on chain (opts.holeRead, else opts.read), at most holeMax() of them; any other unread block refuses.
 export async function storeRange(address, from, to, side, opts = {}) {
   const out = [], todo = [[from, to]], holes = new Set();
   let calls = 0;
@@ -175,15 +189,17 @@ export async function storeRange(address, from, to, side, opts = {}) {
     const r = await storeCall({address, fromBlock: a, toBlock: b, side, limit: STORE_LIMIT}, opts);
     noLegacy(r);
     for (const k of holeBlocks(r)) holes.add(k);
-    if (holes.size > HOLE_MAX) throw storeRefusal('unread');
+    for (const x of r.rows) if (cut(x)) holes.add(x.block);
+    if (holes.size > holeMax()) throw storeRefusal('unread');
     if (r.status === 'over_limit') {
       if (b - a < 1000) throw storeRefusal('busy_wallet');
       const m = a + Math.floor((b - a) / 2); todo.unshift([a, m], [m + 1, b]); continue;
     }
     out.push(...r.rows);
   }
-  const logs = out.map(logOf);
-  // opts.holeRead (storeSource): each (side, block) read once per check and shared by all its ranges, at most HOLE_MAX blocks
+  // a block read on chain is the chain's logs only: none of the store's rows for it
+  const logs = out.filter(x => !holes.has(x.block)).map(logOf);
+  // opts.holeRead (storeSource): each (side, block) read once per check and shared by all its ranges, at most holeMax() blocks
   const blocks = [...holes].sort((x, y) => x - y);
   if (blocks.length) logs.push(...await (opts.holeRead ? opts.holeRead(side, blocks) : holeLogs(String(address).toLowerCase(), blocks, side, opts)));
   return logs.sort(chainOrder);
@@ -250,11 +266,12 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
   if (!int(H)) throw storeRefusal('chain');
   // Hole blocks, once per check (re-review fc48056 P2: 20 holes were 60 one-block reads in a poison check, 120 in a full check;
   // 12 took 17.7 s on the live relay): one read per (side, block), the missing ones of a range in one batched read, shared by
-  // every range and leg of this source; more than HOLE_MAX distinct blocks in the whole check refuses.
+  // every range and leg of this source, all inside the source's one budget (until); more than holeMax() distinct blocks in the
+  // whole check refuses.
   const holeCache = new Map(), holeSeen = new Set();
   const holeRead = (s, blocks) => {
     for (const b of blocks) holeSeen.add(b);
-    if (holeSeen.size > HOLE_MAX) return Promise.reject(storeRefusal('unread'));
+    if (holeSeen.size > holeMax()) return Promise.reject(storeRefusal('unread'));
     const missing = blocks.filter(b => !holeCache.has(s + ':' + b));
     if (missing.length) {
       stats.holeReads = (stats.holeReads || 0) + missing.length;
@@ -292,7 +309,7 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
     }));
     return memo.get(k);
   };
-  return {me, head: H, stats, tailFrom, sent: from => side('from', from), received: from => side('to', from)};
+  return {me, head: H, until, stats, tailFrom, sent: from => side('from', from), received: from => side('to', from)};
 }
 
 // The logs of one call's range (and token), in the order given (chain order).
@@ -315,7 +332,7 @@ export async function storePreflight(key, window, {url, fetcher, now = Date.now(
     if (Number(from) <= to) {
       const r = await storeCall({address: String(address).toLowerCase(), fromBlock: Number(from), toBlock: to, side: 'from', limit: 1}, {url, fetcher, until});
       noLegacy(r);
-      if (holeBlocks(r).length > HOLE_MAX) kind = 'unread';   // throws 'unread' for any unread block that isn't a listed hole
+      if (holeBlocks(r).length > holeMax()) kind = 'unread';   // throws 'unread' for any unread block that isn't a listed hole
     }
   } catch (e) { kind = e?.storeRefusal || 'unavailable'; }
   if (PRE.size > 50) PRE.clear();
