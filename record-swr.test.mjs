@@ -178,6 +178,66 @@ test('"No JazzCat" only when ownerOf reverts; a failed or empty owner read is a 
   } finally { globalThis.fetch = real; }
 });
 
+test('review of 85a9eac: a revert without the no-such-token reason, and any failed read, is a 503 on /cat/N/record, /cat/N and /agents/cat/N', async () => {
+  const real = globalThis.fetch;
+  const chain = mode => { globalThis.fetch = async (u, o) => {
+    const url = String(u?.url ?? u), b = String(o?.body || '');
+    if (url.includes('/api/public/title') || !(b.startsWith('[') || b.startsWith('{'))) return new Response('{}', {status: 404});
+    const j = JSON.parse(b), one = c => { const d = c.params?.[0]?.data || '';
+      if (d.startsWith('0x6352211e')) return mode === 'nonexistent' ? {jsonrpc: '2.0', id: c.id, error: {code: 3, message: 'execution reverted', data: '0xdf2d9b42'}}
+        : mode === 'bare-revert' ? {jsonrpc: '2.0', id: c.id, error: {code: 3, message: 'execution reverted'}} : {jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'rate limited'}};
+      return {jsonrpc: '2.0', id: c.id, result: w('c4'.repeat(20))}; };
+    return Response.json(Array.isArray(j) ? j.map(one) : one(j)); }; };
+  try {
+    let n = 4420;
+    for (const path of ['/record', '', '']) {
+      const agents = n === 4422, at = c => agents ? `https://example.com/agents/cat/${c}` : `https://example.com/cat/${c}${path}`;
+      chain('nonexistent'); let r = await worker.fetch(new Request(at(n)), {USAGE: kvOf()}, {waitUntil: () => {}});
+      assert.equal(r.status, 404, `${at(n)}: the chain's own no-such-token answer`); assert.match((await r.json()).error, /^No (JazzCat #|such JazzCat)/);
+      for (const mode of ['bare-revert', 'busy']) {
+        n += 100; chain(mode); r = await worker.fetch(new Request(at(n)), {USAGE: kvOf()}, {waitUntil: () => {}});
+        const body = await r.text();
+        assert.equal(r.status, 503, `${at(n)} ${mode}`); assert.equal(r.headers.get('retry-after'), '60', `${at(n)} ${mode}`); assert.doesNotMatch(body, /No JazzCat|not minted|No such JazzCat/, `${at(n)} ${mode}`);
+      }
+      n = n - 200 + 1;
+    }
+    chain('bare-revert'); const {nonexistentToken} = await import('./worker.mjs');
+    assert.equal(await nonexistentToken(4431), null, 'a bare revert is not proof'); chain('nonexistent'); assert.equal(await nonexistentToken(4431), true);
+  } finally { globalThis.fetch = real; }
+});
+
+test('review of 85a9eac: a record answer over 2 min old shows its open approvals as not current; cat_self carries the age', async () => {
+  const s = stub({hangTitle: true, hangJobs: true});
+  try {
+    const approvals = {open: 2, setBeforeThisHolder: 1, approvals: [{token: 'USDG', spender: '0x' + '5e'.repeat(20)}]};
+    const at = new Date(Date.now() - 5 * 60_000).toISOString(), n = 4440;
+    const kv = kvOf({['record:lastgood:v1:' + n]: {owner: OWNER, epoch: '7', at, value: {schema: 'njc-cat-record/v1', cat: n, observedAt: at, paidWork: {rows: 3, usdgReported: 0},
+      anchors: {rows: 0}, inKind: [], tokenPaid: {rows: 0}, chain: {usdg: 0}, compute: {calls: 0}, openApprovals: approvals}}});
+    const j = await (await read(n, {USAGE: kv})).json();
+    assert.equal(j.openApprovals.current, false); assert.equal(j.openApprovals.open, undefined, 'no count that reads as live'); assert.deepEqual(j.openApprovals.lastRead, approvals);
+    assert.match(j.openApprovals.note, new RegExp(`^Not current: read as of .* ET, 5 min old\\. Read /cat/${n}/approvals for a live check`));
+    const young = new Date(Date.now() - 30_000).toISOString(), m = 4441;
+    const kv2 = kvOf({['record:lastgood:v1:' + m]: {owner: OWNER, epoch: '7', at: young, value: {schema: 'njc-cat-record/v1', cat: m, observedAt: young, paidWork: {rows: 3}, openApprovals: approvals}}});
+    assert.deepEqual((await (await read(m, {USAGE: kv2})).json()).openApprovals, approvals, 'under 2 minutes: as read');
+    // cat_self (/cat/N/self): its record says how old it is (the Workers edge cache, empty, as on workers.dev)
+    const hadCaches = 'caches' in globalThis; if (!hadCaches) globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+    let selfRes, self;
+    try { selfRes = await worker.fetch(new Request(`https://example.com/cat/${n}/self`), {USAGE: kv}, {waitUntil: () => {}}); self = await selfRes.json(); }
+    finally { if (!hadCaches) delete globalThis.caches; }
+    assert.ok(self.record?.freshness, selfRes.status + ' ' + JSON.stringify(self).slice(0, 600)); assert.equal(self.record.freshness.asOf, at); assert.equal(self.record.freshness.stale, true);
+  } finally { s.restore(); }
+});
+
+test('the worker\'s title readers ask the site with stale=ok (they keep and show its read time)', async () => {
+  const seen = [], real = globalThis.fetch;
+  globalThis.fetch = async u => { seen.push(String(u?.url ?? u)); return Response.json({cat: 1, observedAt: new Date().toISOString(), transfers: {agent: null}, unread: []}); };
+  try {
+    sharedKvForTests(kvOf()); titleCacheReset(); await siteTitleForTests(4450);
+    await titleReport({id: 7}, {cache: null}).catch(() => {});
+    assert.ok(seen.some(x => /\/api\/public\/title\?cat=4450&stale=ok$/.test(x)), seen.join()); assert.ok(seen.some(x => /\/api\/public\/title\?cat=7&stale=ok$/.test(x)), seen.join());
+  } finally { globalThis.fetch = real; }
+});
+
 test('title bridge: the site\'s labelled stale complete answer (up to 10 min) is passed on with its label; unlabelled stays 2 min', async () => {
   const now = 1_800_000_000_000, base = {cat: 1, chainId: 4663, collection: '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', liens: [], transfers: {agent: null}, clear: true, complete: true};
   const mk = (ageMs, labelled, extra = {}) => { const o = new Date(now - ageMs).toISOString();

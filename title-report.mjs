@@ -5,7 +5,8 @@ export const TITLE_TOOL={name:'title_report',title:'Read what transfers with a J
 export async function titleReport(args,{fetcher=(...a)=>globalThis.fetch(...a),clock=()=>Date.now(),cache=globalThis.caches?.default}={}){
  if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>k!=='id')||!Number.isSafeInteger(args.id)||args.id<1||args.id>5678)throw Object.assign(Error('Exact Cat id from 1 to 5678 required'),{status:400});
  try{
- const source=SOURCE+'?cat='+args.id,cacheKey='https://njc-tx-explain.departmentofjazz.workers.dev/title?cat='+args.id;
+ // stale=ok: this bridge reads the site's freshness label (below), so the site may give it its labelled kept answer
+ const source=SOURCE+'?cat='+args.id+'&stale=ok',cacheKey='https://njc-tx-explain.departmentofjazz.workers.dev/title?cat='+args.id;
  let r;try{r=await cache?.match(cacheKey);}catch{}const cached=!!r;
  if(!r)r=await fetcher(source,{redirect:'manual',signal:AbortSignal.timeout(25000),headers:{accept:'application/json'}});
  if(!r.ok||r.redirected||!r.headers.get('content-type')?.includes('application/json'))throw Error('Title source unavailable');

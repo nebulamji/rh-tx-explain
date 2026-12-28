@@ -866,15 +866,43 @@ const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', SOL_PAYTO = 'Bi
 async function catHolderEOA(n) {
   return currentCatHolderEOA(n,calls=>rpcBatch(calls,OFFICIAL));
 }
+// Whether the Genesis contract itself says token n does not exist: ownerOf reverts with ERC721A's
+// OwnerQueryForNonexistentToken() (0xdf2d9b42, read live 12-28 for an unminted id) or OpenZeppelin's ERC721NonexistentToken
+// (0x7e273289). true only on that exact error, false when a node returns an owner, null when no node answered either way.
+const NONEXISTENT_TOKEN = /^0x(df2d9b42|7e273289)/i;
+export async function nonexistentToken(n, nodes = RPCS) {
+  const data = '0x6352211e' + BigInt(n).toString(16).padStart(64, '0');
+  for (const u of nodes) {
+    try {
+      const b = await fetch(u, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'},
+        body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{to: GENESIS, data}, 'latest']}), signal: AbortSignal.timeout(5000)}).then(r => r.json());
+      if (typeof b?.result === 'string' && b.result.length >= 66 && BigInt(b.result) !== 0n) return false;
+      if (NONEXISTENT_TOKEN.test(String(b?.error?.data?.data ?? b?.error?.data ?? ''))) return true;
+    } catch {}
+  }
+  return null;
+}
+// A Cat read that failed is a 503 to retry, never "not minted": 404 only for the chain's own no-such-token answer, or a
+// number that can't be a Cat (12-28, P0 §5).
+export const isMissingCat = e => e?.status === 404 || /^(No (JazzCat #|such JazzCat)|cat must be a JazzCat token id)/.test(String(e?.message || ''));
+function catReadFailed(e) {
+  if (isMissingCat(e)) return json({error: e.message}, 404);
+  const r = json({error: 'Couldn\'t read this Cat just now. Try again in a minute.', retry: true}, 503);
+  r.headers.set('retry-after', '60'); r.headers.set('cache-control', 'no-store'); return r;
+}
 async function catWallet(n) {
   if (!/^[1-9]\d{0,5}$/.test(n || '')) throw new Error('cat must be a JazzCat token id');
   if (catWallets.has(n)) return catWallets.get(n);
   const id = BigInt(n).toString(16).padStart(64, '0'), w = a => a.toLowerCase().slice(2).padStart(64, '0');
   const [owner, acct] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']],
     ['eth_call', [{to: REG6551, data: '0x246a0021' + w(ACCOUNT_V3) + '0'.repeat(64) + CHAIN_ID.toString(16).padStart(64, '0') + w(GENESIS) + id}, 'latest']]]);
-  // "No JazzCat" only when ownerOf reverted (the chain's own no-such-token answer: rpcBatch gives a revert as null and
-  // throws on any failed read). An empty or missing answer is unread, never "not minted" (12-28, P0 §5: Cat #589).
-  if (owner === null) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');
+  // "No JazzCat" only on the chain's own no-such-token answer (rpcBatch gives any revert as null, without its reason, and
+  // throws on a failed read, so a revert is asked once more raw). An empty, missing or other answer is unread, never
+  // "not minted" (12-28, P0 §5: Cat #589).
+  if (owner === null) {
+    if (await nonexistentToken(n) === true) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');
+    throw new Error('RPC unavailable (the owner read reverted without the no-such-token answer); nothing was charged.');
+  }
   if (!owner || owner === '0x' || owner.length < 66 || !acct || acct.length < 66) throw new Error('RPC unavailable (the owner read came back empty); nothing was charged.');
   const wallet = '0x' + acct.slice(26); catWallets.set(n, wallet); return wallet;
 }
@@ -901,7 +929,8 @@ function siteTitle(n) {
   const p = (async () => {
     const kept = await sharedGet('title:' + k);
     if (kept?.data && Number.isFinite(kept.at) && Date.now() - kept.at < TITLE_FRESH_MS && Date.now() >= kept.at) { titleMem.set(k, kept); return kept.data; }
-    const data = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null);
+    // stale=ok: this reader keeps the site's read time (below), so it may get the site's labelled kept answer (fast-title)
+    const data = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}&stale=ok`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null);
     if (data && typeof data === 'object' && !data.error) {
       // kept from when the site READ it, not when it was fetched (12-28, fast-record): the site may answer with its last
       // complete read, up to 10 minutes old and labelled so; that answer is never kept here as if it were read just now
@@ -1711,7 +1740,10 @@ export const sameHands = (a, b) => !!(a?.owner && b?.owner && a.epoch != null &&
 async function ownerEpochOf(n) {
   const id = BigInt(n).toString(16).padStart(64, '0');
   const [o, e] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']], ['eth_call', [{to: GENESIS, data: '0x957b389a' + id}, 'latest']]], OFFICIAL);
-  if (o === null) throw Object.assign(Error('No such JazzCat on Robinhood Chain. Check the Cat number.'), {status: 404});
+  if (o === null) {   // a revert: "no such Cat" only on the chain's exact no-such-token answer
+    if (await nonexistentToken(n) === true) throw Object.assign(Error('No such JazzCat on Robinhood Chain. Check the Cat number.'), {status: 404});
+    throw new Error('RPC unavailable (the owner read reverted without the no-such-token answer); nothing was charged.');
+  }
   if (!o || o.length < 66 || BigInt(o) === 0n || !e || e.length < 66) throw new Error('no owner/epoch read');
   return {owner: '0x' + o.slice(26).toLowerCase(), epoch: BigInt(e).toString()};
 }
@@ -1731,7 +1763,7 @@ export async function recordOrLastGood(n, env, {ctx = null, budgetMs = 0} = {}) 
     }
     // 404 only when the chain said the Cat does not exist (ownerOf reverted); any other failure is a read to retry (503),
     // never "not minted" (12-28, P0 §5)
-    const missing = e?.status === 404 || /^No (JazzCat #|such JazzCat)/.test(String(e?.message || ''));
+    const missing = isMissingCat(e);
     return {body: missing ? {error: e.message} : {error: e?.message || 'The record could not be read just now.', retry: 'Try again in a minute.'}, status: missing ? 404 : 503};
   }
 }
@@ -1761,6 +1793,14 @@ export function recordFreshness(body, now = Date.now()) {
   const rep = repOld ? ` Its reputation is from the title as of ${etClock(rt)}, ${Math.round((now - rt) / 60000)} min old.` : '';
   return {asOf: new Date(t).toISOString(), asOfEt: etClock(t), ageSeconds, stale, ...(body?.lastGood ? {refreshing: !!body.lastGood.refreshing} : {}),
     ...(repOld ? {reputationAsOf: new Date(rt).toISOString()} : {}), note: `As of ${etClock(t)}, ${age}.${unread}${rep}`};
+}
+// A record's open approvals are what an earlier holder can still move, and they can change any block: in an answer older
+// than RECORD_REFRESH_MIN (a kept copy) they are not shown as current. The last read moves under lastRead, with its time,
+// so no reader takes its count for a live one (review of fast-record 85a9eac, P2).
+export function withCurrentApprovals(body, fr, n) {
+  if (!body?.openApprovals || !fr?.stale) return body;
+  return {...body, openApprovals: {current: false, asOf: fr.asOf, lastRead: body.openApprovals,
+    note: `Not current: read as of ${fr.asOfEt}, ${Math.round(fr.ageSeconds / 60)} min old. Read /cat/${Number(n)}/approvals for a live check before relying on it.`}};
 }
 // The whole record, income included when it came late, kept at the edge (10 min, budgeted reads) and as the last whole copy.
 // Stored only when the owner and epoch read before the sources (beforeP, Codex #246) match a read after they finish, and
@@ -2950,7 +2990,7 @@ async function catSelf(cat, env, origin, ctx = null, trackTitle = false) {
     payTo: legs.error ? {error: legs.error} : (legs.legs || []).map(l => ({network: l.network, payee: l.payee || null, account: l.account || null,
       ...(l.kind === 'raeto-account' ? {kind: l.kind, raetoAccount: l.raeto?.account ?? null, via: 'Raeto Pay only', refusal: l.refusal} : {})})),
     paidIn: RAILS(),
-    record: record.error ? {error: record.error} : {...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
+    record: record.error ? {error: record.error} : {freshness: recordFreshness(record), ...(record.lastGood ? {lastGood: record.lastGood} : {}), paidWork: {rows: record.paidWork.rows, usdgReported: record.paidWork.usdgReported}, anchors: record.anchors.rows,
       ownWalletUsdg30d: record.chain?.usdg ?? null, otherTokens: record.inKind.map(x => ({label: x.label, amount: x.amount, token: x.token, chainId: x.chainId, proof: x.tx || 'pending', countedInUsdg: false})),
       tokenPaidReads: record.tokenPaid.rows, ...(record.music?.length ? {music: record.music.slice(0,3)} : {}),
       ...(record.musicUnavailable ? {musicUnavailable: record.musicUnavailable} : {}),
@@ -3216,7 +3256,8 @@ function onboardingError(error, next, extra = {}) {
 const catTradeDeps = (referrer, compareQuotes = false, caller = null) => ({referrer, trade: x => qhooksTrade(x, referrer, {caller}), catWallet,
   ...(compareQuotes ? {compareQuotes: stoaComparison} : {}),
   ownerOf: async n => { const [o] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + BigInt(n).toString(16).padStart(64, '0')}, 'latest']]], OFFICIAL);
-    if (typeof o !== 'string' || o.length < 66) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.'); return '0x' + o.slice(26); },
+    if (o === null && await nonexistentToken(n) === true) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');   // only the chain's exact no-such-token answer
+    if (typeof o !== 'string' || o.length < 66) throw new Error('RPC unavailable (the owner read did not answer); nothing was charged.'); return '0x' + o.slice(26); },
   codeAt: async a => { const [c] = await rpcBatch([['eth_getCode', [a, 'latest']]], OFFICIAL); return c && c !== '0x' ? c : null; },
   balances: async (w, token) => { const calls = [['eth_getBalance', [w, 'latest']]];
     if (token) calls.push(['eth_call', [{to: token, data: '0x70a08231' + w.toLowerCase().slice(2).padStart(64, '0')}, 'latest']]);
@@ -4480,7 +4521,7 @@ async function routeRequest(req, env, ctx) {
         if (c[2] === '/bind' && (req.method === 'GET' || req.method === 'POST')) return json(await bindCall(c[1], req.method === 'GET' ? Object.fromEntries(url.searchParams) : (await req.json().catch(() => ({}))), env));
         return json({error: 'GET /cat/N/legs · GET or POST /cat/N/legs/bind · GET /cat/N/legs/register-tx?chain=&account='}, 405);
       } catch (e) { return json({error: e.message, custody: false, execution: false}, 400); } } }
-    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(cardOnSale(CAT1_CARD), await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, catAgentNow(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/agents\/cat\/(\d+)(?:\.json)?$/); if (c) { if (c[1] === '1') return json(withRegs(cardOnSale(CAT1_CARD), await cardRegistrations('1', env))); try { return json(withRegs(catCard(c[1], await catWallet(c[1]), url.origin, catAgentNow(c[1])), await cardRegistrations(c[1], env))); } catch (e) { return catReadFailed(e); } } }
     { const c = url.pathname.match(/^\/cat\/([1-9]\d{0,3})\/record\/actions$/); if (c && Number(c[1]) <= 5678) { count(env, ctx, 'cat-record-actions');
       // The record writer for any Cat (plan 11-27 P1-8): GET lists what the Cat's wallet did (checked on chain); POST {tx, place?}
       // writes one transaction to the record, only if its receipt proves the Cat's wallet acted or was paid by a known escrow.
@@ -4519,10 +4560,11 @@ async function routeRequest(req, env, ctx) {
         const body = late.length && !r.status ? {...r.body, pending: [...(r.body.pending || []), ...late]} : r.body;
         if (budgetMs && !r.status && body.partial) r.status = 202;   // the record itself is still being read: the body says what is missing
         if (r.status === 503) { const res = json(stableUnits(body), 503); res.headers.set('retry-after', '60'); res.headers.set('cache-control', 'no-store'); return res; }   // a read to retry, never kept
-        return json(r.status && r.status !== 202 ? stableUnits(body) : {freshness: recordFreshness(body), ...stableUnits(body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
+        const fr = recordFreshness(body), shown = withCurrentApprovals(body, fr, c[1]);
+        return json(r.status && r.status !== 202 ? stableUnits(body) : {freshness: fr, ...stableUnits(shown), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
       }
     }
-    { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }
+    { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return catReadFailed(e); } } }
     if (url.pathname === '/checkup' && (req.method === 'POST' || req.method === 'GET')) {
       count(env, ctx, 'checkup');
       const a = req.method === 'POST' ? await req.json().catch(() => ({})) : {url: url.searchParams.get('url'), text: url.searchParams.get('text'), mode: url.searchParams.get('mode')};
