@@ -4789,7 +4789,10 @@ async function routeRequest(req, env, ctx) {
         if (r.kind === 'llms') return ok({contents: [{uri, mimeType: 'text/plain', text: llmsTxt(url.origin)}]});
         if (r.kind === 'tools') return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify([...mcpTools(), FIND_TOOL, RUN_TOOL].map(t => ({name: t.name, title: t.title, description: t.description})))}]});
         // The same 8.5 s budget as cat_self: a cold read answers pending and finishes in the background (Codex #245).
-        return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify(stableUnits(await catRecordRead(String(r.cat), env, ctx, 8500)))}]});
+        // The same age rule as GET /cat/N/record (review of 923094b, P2): it can be a 10-minute edge copy or a day-old last
+        // good copy, so its age is computed now and its open approvals are not shown as current past 2 minutes.
+        const rec = await catRecordRead(String(r.cat), env, ctx, 8500), fr = recordFreshness(rec);
+        return ok({contents: [{uri, mimeType: 'application/json', text: JSON.stringify({...(fr ? {freshness: fr} : {}), ...stableUnits(withCurrentApprovals(rec, fr, r.cat))})}]});
       } catch { return json({jsonrpc: '2.0', id: m.id, error: {code: -32603, message: 'The read did not answer. Try again in a moment.'}}); }
     }
     // Cat Calls names (KB 11-26: never "callouts"); the old names still work.

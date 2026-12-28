@@ -228,6 +228,28 @@ test('review of 85a9eac: a record answer over 2 min old shows its open approvals
   } finally { s.restore(); }
 });
 
+test('review of 923094b: the MCP record resource states its age and shows old open approvals as not current', async () => {
+  const s = stub({hangTitle: true, hangJobs: true}), hadCaches = 'caches' in globalThis;
+  if (!hadCaches) globalThis.caches = {default: {match: async () => undefined, put: async () => {}}};
+  try {
+    const approvals = {open: 2, approvals: [{token: 'USDG', spender: '0x' + '5e'.repeat(20)}]};
+    const resource = async (n, minutesOld) => {
+      const at = new Date(Date.now() - minutesOld * 60_000).toISOString();
+      const kv = kvOf({['record:lastgood:v1:' + n]: {owner: OWNER, epoch: '7', at, value: {schema: 'njc-cat-record/v1', cat: n, observedAt: at, paidWork: {rows: 3}, openApprovals: approvals}}});
+      const r = await worker.fetch(new Request('https://example.com/mcp', {method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'resources/read', params: {uri: `njc://cat/${n}/record`}})}), {USAGE: kv}, {waitUntil: () => {}});
+      const j = await r.json(); return {at, rec: JSON.parse(j.result.contents[0].text)};
+    };
+    const old = await resource(4460, 5);
+    assert.equal(old.rec.paidWork.rows, 3, 'the last good copy answered'); assert.equal(old.rec.freshness.asOf, old.at); assert.equal(old.rec.freshness.stale, true);
+    assert.ok(old.rec.freshness.ageSeconds >= 299, 'age computed when served'); assert.match(old.rec.freshness.note, /5 min old/);
+    assert.equal(old.rec.openApprovals.current, false); assert.equal(old.rec.openApprovals.open, undefined); assert.deepEqual(old.rec.openApprovals.lastRead, approvals);
+    assert.match(old.rec.openApprovals.note, /^Not current: read as of .* ET, 5 min old\./);
+    const young = await resource(4461, 0.5);
+    assert.deepEqual(young.rec.openApprovals, approvals, 'under 2 minutes: as read'); assert.equal(young.rec.freshness.stale, false);
+  } finally { s.restore(); if (!hadCaches) delete globalThis.caches; }
+});
+
 test('the worker\'s title readers ask the site with stale=ok (they keep and show its read time)', async () => {
   const seen = [], real = globalThis.fetch;
   globalThis.fetch = async u => { seen.push(String(u?.url ?? u)); return Response.json({cat: 1, observedAt: new Date().toISOString(), transfers: {agent: null}, unread: []}); };
