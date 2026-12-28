@@ -47,10 +47,12 @@ function matches(f, l) {
   for (const [i, t] of (f.topics || []).entries()) { if (t == null) continue; if (![].concat(t).map(x => x.toLowerCase()).includes(String(l.topics[i] || '').toLowerCase())) return false; }
   return true;
 }
-// the store's own row rule (njc-transfer-store lib/logs.mjs rowOf): 3 topics, 32 bytes of data, the low 20 bytes of each topic
+// the store's own row rule (njc-transfer-store 877b9e0 lib/logs.mjs rowOf): 3 topics, 32 bytes of data; an address topic with
+// anything in its top 12 bytes is that side's null (the log stays a row for its clean side); both sides dirty: no row
+const CLEAN = /^0x0{24}[0-9a-f]{40}$/, side = t => (CLEAN.test(t) ? '0x' + t.slice(26) : null);
 const rowOf = l => ({block: bn(l), block_hash: l.blockHash, tx: l.transactionHash, tx_index: Number(BigInt(l.transactionIndex)), log_index: Number(BigInt(l.logIndex)),
-  token: l.address.toLowerCase(), from: '0x' + l.topics[1].slice(26), to: '0x' + l.topics[2].slice(26), amount: BigInt(l.data).toString()});
-const erc20 = l => l.topics.length === 3 && /^0x[0-9a-f]{64}$/.test(l.data);
+  token: l.address.toLowerCase(), from: side(l.topics[1]), to: side(l.topics[2]), amount: BigInt(l.data).toString()});
+const erc20 = l => l.topics.length === 3 && /^0x[0-9a-f]{64}$/.test(l.data) && (CLEAN.test(l.topics[1]) || CLEAN.test(l.topics[2]));
 
 const counts = {};
 function install(t, w) {
@@ -319,10 +321,44 @@ test('a relay that never lets the tail through refuses at the read\'s deadline (
   await assert.rejects(src.sent(H - 300_000), e => e.storeRefusal === 'chain');
   assert.equal(keyedResting(RELAY), false);
 });
-test('known residual (store side): a Transfer whose address topics carry dirty top bytes', {todo: 'njc-transfer-store lib/logs.mjs rowOf keeps the low 20 bytes of a topic, so the store lists a log the chain\'s exact topic search never returns; rowOf should leave such a block unread (a hole)'}, async t => {
-  const dirty = me => [xfer(USDG, me, rnd(), 5n, H - 70_000, {topics: [TRANSFER, '0x' + 'ff'.repeat(12) + me.slice(2), pad(rnd())]})];
-  const w = world({logs: dirty}), r = await bothWays(t, w, () => poisonCheck(w.me));
-  assert.deepEqual(r.store, r.chain);
+// Store 877b9e0 review P1: a Transfer with a dirty address topic (anything in its top 12 bytes) is kept for its clean side and
+// its dirty side is null. A spam log naming the wallet must not make every check refuse, and its dirty side names nobody: the
+// verdict is the chain read's where that side is an address that matches nothing (never a counterparty, lookalike or listing).
+const dirty = a => '0x' + 'ff'.repeat(12) + a.slice(2).toLowerCase();
+function dirtyWorlds() {
+  const base = world(), SPAM = rnd(), ATTACKER2 = rnd(), T2 = rnd32();
+  // each dirty side's low 20 bytes copy the ends of PAYEE1, a real payee: read raw, they would be lookalikes
+  const look = () => '0xabc1' + randomBytes(16).toString('hex') + 'def9';
+  const L = [look(), look(), look()], NOBODY = [rnd(), rnd(), rnd()];
+  const at = [[H - 70_000, 'to'], [H - 80_000, 'from'], [H - 50, 'to']];   // the last one in the chain tail
+  const make = (k, topic) => { const [b, mine] = at[k]; const l = xfer(SPAM, mine === 'from' ? base.me : NOBODY[k], mine === 'to' ? base.me : NOBODY[k], 1n + BigInt(k), b, {li: 60 + k, tx: k === 1 ? T2 : word(0xd17 + k)});
+    if (topic) l.topics = mine === 'to' ? [TRANSFER, topic, pad(base.me)] : [TRANSFER, pad(base.me), topic]; return l; };
+  const both = xfer(SPAM, rnd(), rnd(), 9n, H - 90_000, {li: 70}); both.topics = [TRANSFER, dirty(rnd()), dirty(base.me)];   // no clean side: no row
+  const chainSide = {...base, logs: [...base.logs, ...[0, 1, 2].map(k => make(k))], senders: {...base.senders, [T2]: ATTACKER2}, syms: {...base.syms, [SPAM.toLowerCase()]: 'SPAM'}};
+  const storeSide = {...chainSide, logs: [...base.logs, ...[0, 1, 2].map(k => make(k, dirty(L[k]))), both]};
+  const nobody = x => JSON.parse(NOBODY.reduce((s, a) => s.split('"' + a.toLowerCase() + '"').join('null'), JSON.stringify(x)));
+  return {chainSide, storeSide, nobody, L, me: base.me, PAYEE1: base.PAYEE1};
+}
+test('dirty address topics: a null other side matches nobody, and the verdict equals the chain read where that side names nobody', async t => {
+  const d = dirtyWorlds();
+  for (const [name, run] of [['poison', () => poisonCheck(d.me)], ['send PAYEE1', () => sendCheck(d.me, d.PAYEE1)], ['send a dirty side\'s low bytes', () => sendCheck(d.me, d.L[0])], ['send new', () => sendCheck(d.me, '0x' + '42'.repeat(20))]]) {
+    install(t, d.chainSide); storeMode(false); const chain = d.nobody(await run());
+    install(t, d.storeSide); storeMode(true);
+    let store; try { store = await run(); } finally { storeMode(false); }
+    assert.deepEqual(store, chain, name);
+  }
+  install(t, d.storeSide); storeMode(true);
+  try {
+    const p = await poisonCheck(d.me);
+    assert.ok(!p.lookalikes.some(x => d.L.includes(x.fake)), 'a dirty side is never a lookalike source');
+    assert.ok(p.poisoned.some(x => x.to === null && x.why.some(w => /transaction came from/.test(w))), 'the spam "sent by this wallet" lure still shows, naming nobody');
+    const f = await fullCheck(d.me);
+    assert.equal(f.complete, true, JSON.stringify(f.failedReads));
+  } finally { storeMode(false); }
+});
+test('a null on the wallet\'s own side refuses (malformed)', async t => {
+  const own = r => { const x = r.rows[0]; if (x) { if (x.from === r.address) x.from = null; else x.to = null; } };
+  await refuses(t, world({store: {mangle: own}}), 'malformed');
 });
 
 // ---- the paid path: flag off unchanged, holds still first, the unpaid offer gated on coverage, a refused read never charged

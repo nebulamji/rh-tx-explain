@@ -24,7 +24,9 @@ const PAYEE_DAYS = 14, PAYEE_STEP = 100000n; // the read proxy allows 100k block
 const BATCH = 20; // and refuses a JSON-RPC batch much past 20 calls
 const PAYEE_MAX = 5000, PAYEE_BUDGET = 15000, WIDE_STEP = 9000000n;
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
-const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
+// addr(null): a side the transfer store keeps as null (a dirty address topic, checks-store.mjs logOf) names nobody. Chain logs
+// always carry a topic string, so the chain path never sees null.
+const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = t => t === null ? null : '0x' + t.slice(26).toLowerCase(), hex = n => '0x' + n.toString(16);
 const amount = d => BigInt(d && d !== '0x' ? d : '0x0');
 export const isAddr = a => /^0x[0-9a-fA-F]{40}$/.test(a || '');
 // The City's relay (RPC_KEYED) answers 429 with a retry-after when its share of the official node is spent for now
@@ -130,7 +132,7 @@ function payeesFrom(out, me, days, start, latest, cut, complete) {
   for (const logs of out) for (const l of logs || []) {
     if (l.topics.length !== 3 || amount(l.data) === 0n) continue;
     const to = addr(l.topics[2]), block = Number(BigInt(l.blockNumber));
-    if (BURN.has(to) || to === me) continue;
+    if (to === null || BURN.has(to) || to === me) continue;   // null: nobody (never a payee)
     if (!payees.has(to) || payees.get(to).block < block) payees.set(to, {block, token: l.address.toLowerCase() === PAYEE_TOKENS[0] ? 'USDG' : '$JAZZ', tx: l.transactionHash});
   }
   return {payees, days, fromBlock: Number(cut ?? start), toBlock: Number(latest), complete};
@@ -204,7 +206,7 @@ async function read(address, {src = null} = {}) {
     .filter(r => r.why.length);
   // lookalikes: any counterparty seen that copies a real counterparty's ends
   const seen = new Set([...rows.map(r => r.from === me ? r.to : r.from), ...real]);
-  seen.delete(me);
+  seen.delete(me); seen.delete(null);   // null: nobody (never a counterparty, a lookalike or a listed address)
   const lookalikes = [];
   for (const s of seen) for (const r of real) { const m = lookalike(s, r); if (m) lookalikes.push({real: r, fake: s, sameEnds: ends(r), sameFirst: m.prefix, sameLast: m.suffix, realMiddle: r.slice(6, 14), fakeMiddle: s.slice(6, 14)}); }
   // on New Jazz City's public blocklist: a counterparty or a token seen poisoning the City's wallets

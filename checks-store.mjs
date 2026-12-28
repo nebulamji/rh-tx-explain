@@ -96,18 +96,34 @@ function checkAnswer(r, q) {
   if ((r.status === 'ok') !== (r.unread.length === 0) && r.status !== 'over_limit') bad();
   if (!Array.isArray(r.rows) || (r.status === 'over_limit' && r.rows.length)) bad();
   const me = q.address.toLowerCase();
+  // The store keeps a Transfer whose address topic has anything in its top 12 bytes for its clean side only, and stores the
+  // dirty side as null (njc-transfer-store 877b9e0 rowOf): null names nobody. It may stand only on the side that is not the
+  // wallet read here; the wallet's own side must be the wallet.
+  const other = v => v === null || H20.test(v);
   for (const x of r.rows) {
     if (!x || !int(x.block) || x.block < q.fromBlock || x.block > q.toBlock || !H32.test(x.block_hash) || !H32.test(x.tx) || !int(x.tx_index)
-      || !int(x.log_index) || !H20.test(x.token) || !H20.test(x.from) || !H20.test(x.to) || typeof x.amount !== 'string' || !/^\d{1,78}$/.test(x.amount)) bad();
-    if (q.side === 'from' ? x.from !== me : q.side === 'to' ? x.to !== me : x.from !== me && x.to !== me) bad();
+      || !int(x.log_index) || !H20.test(x.token) || typeof x.amount !== 'string' || !/^\d{1,78}$/.test(x.amount)) bad();
+    const ok = q.side === 'from' ? x.from === me && other(x.to) : q.side === 'to' ? x.to === me && other(x.from)
+      : (x.from === me && other(x.to)) || (x.to === me && other(x.from));
+    if (!ok) bad();
   }
   return r;
 }
 
-// A store row as the eth_getLogs log the chain returns for it.
+// A store row as the eth_getLogs log the chain returns for it. A null side (a dirty topic) stays null: an address topic that
+// matches nobody (poison.mjs never counts it as a counterparty, a lookalike or a listed address).
 export function logOf(x) {
-  return {address: x.token, topics: [TRANSFER, pad(x.from), pad(x.to)], data: '0x' + BigInt(x.amount).toString(16).padStart(64, '0'),
+  return {address: x.token, topics: [TRANSFER, x.from === null ? null : pad(x.from), x.to === null ? null : pad(x.to)], data: '0x' + BigInt(x.amount).toString(16).padStart(64, '0'),
     blockNumber: hex(x.block), blockHash: x.block_hash, transactionHash: x.tx, transactionIndex: hex(x.tx_index), logIndex: hex(x.log_index), removed: false};
+}
+// The chain's tail logs get the store's rule, so a dirty side reads the same above and below the store tip: null.
+const CLEAN = /^0x0{24}[0-9a-fA-F]{40}$/;
+export const cleanSides = l => (Array.isArray(l?.topics) && l.topics.length === 3 && !(CLEAN.test(l.topics[1]) && CLEAN.test(l.topics[2]))
+  ? {...l, topics: [l.topics[0], CLEAN.test(l.topics[1]) ? l.topics[1] : null, CLEAN.test(l.topics[2]) ? l.topics[2] : null]} : l);
+// The USDG legs (ledger, income): USDG's own contract never writes a dirty topic, so a null side there refuses the read.
+export function usdgClean(logs) {
+  if (logs.some(l => l.topics[1] === null || l.topics[2] === null)) throw storeRefusal('malformed');
+  return logs;
 }
 const blockOf = l => Number(BigInt(l.blockNumber));
 const chainOrder = (a, b) => blockOf(a) - blockOf(b) || Number(BigInt(a.logIndex) - BigInt(b.logIndex));
@@ -205,7 +221,7 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
     let got;
     try { got = await read(calls, until); } catch (e) { throw e?.storeRefusal ? e : storeRefusal('chain'); }
     if (!Array.isArray(got) || got.length !== calls.length || !got.every(Array.isArray)) throw storeRefusal('chain');
-    const pick = k => got.filter((_, i) => i % 2 === k).flat().filter(l => { const b = blockOf(l); return b >= t0 && b <= H; }).sort(chainOrder);
+    const pick = k => got.filter((_, i) => i % 2 === k).flat().filter(l => { const b = blockOf(l); return b >= t0 && b <= H; }).map(cleanSides).sort(chainOrder);
     return [pick(0), pick(1)];
   });
   const memo = new Map();
