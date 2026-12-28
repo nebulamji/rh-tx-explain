@@ -156,6 +156,25 @@ test('full-title cron caps count and paces RPC load while prioritizing a recentl
   assert.deepEqual(r, {attempted: FULL_TITLES_PER_RUN, refreshed: FULL_TITLES_PER_RUN});
 });
 
+// 12-28 (approval-scans-kill, cut d): the cron's fresh=1 reads (each one a full allowance scan on the site) go only to titles
+// stored over an hour ago, or still old because the last refresh came back with an unread part. A title stored under an hour
+// ago is never read again by the cron, even one a reader just asked for.
+test('full-title cron sends fresh=1 only for titles over an hour old or left old by an unread part', async t => {
+  const {db, put} = fullTitlesDb(t), calls = [];
+  put(1, NOW - 59 * 60_000); put(2, NOW - 61 * 60_000); put(3, NOW - 60_000); put(4, NOW - 3 * HOUR);
+  await noteTitleRead(db, 1, NOW); await noteTitleRead(db, 3, NOW);
+  await db.prepare('INSERT INTO title_meta VALUES (?,?)').bind('full_title_attempt:4', String(NOW - 31 * 60_000)).run();   // came back incomplete
+  const r = await refreshFullTitles({QDB: db}, {now: NOW, clock: () => NOW, pause: async () => {}, fetcher: async url => {
+    const query = new URL(url).searchParams, id = Number(query.get('id'));
+    calls.push(id);
+    assert.equal(query.get('fresh'), '1', 'the cron reads are fresh reads');
+    put(id, NOW);
+    return refreshResponse(url, NOW);
+  }});
+  assert.deepEqual(calls, [2, 4], 'never the titles stored under an hour ago (1, 3)');
+  assert.deepEqual(r, {attempted: 2, refreshed: 2});
+});
+
 test('a requested old title starts one fresh read, while fresh titles and overlapping requests do not', async t => {
   const {db, put} = fullTitlesDb(t);
   put(1, NOW - DAY - 1); put(2, NOW - DAY);
