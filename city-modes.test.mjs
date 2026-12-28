@@ -59,6 +59,19 @@ test('modes signed under an earlier control epoch are void, and a missing table 
   assert.deepEqual(db2.bids, [{job: 'j1', cat: 5}]); assert.deepEqual(r2.errors, []);
 });
 
+// P0 12-27 + review 12-28 P2 (check-hold.mjs): a job naming a held read is not taken (no bid), so no Cat is tied to work the
+// round won't deliver; other read jobs are taken as before, and with nothing held the same job is taken.
+test('held reads are never taken: no bid, the job stays open and is reported; other reads still are', async () => {
+  const jobs = [{id: 'p1', read: 'poison-check'}, {id: 'f1', read: 'full-check', hire_cat: 6}, {id: 'm1', read: 'money-trail'}];
+  const db = fakeDb({cats: [cat(5, E1), cat(6, E1)], modes: [], jobs});
+  const r = await cityRound(env(db), {...deps, held: new Set(['poison-check', 'send-check', 'full-check'])});
+  assert.deepEqual(db.bids.map(b => b.job), ['m1']);
+  assert.deepEqual(r.heldReads, [{job: 'p1', read: 'poison-check'}, {job: 'f1', read: 'full-check'}]);
+  const db2 = fakeDb({cats: [cat(5, E1), cat(6, E1)], modes: [], jobs});
+  await cityRound(env(db2), {...deps, held: new Set()});
+  assert.deepEqual(db2.bids.map(b => b.job).sort(), ['f1', 'm1', 'p1']);
+});
+
 test('when no live Cat may do a job, it is left open and reported', async () => {
   const db = fakeDb({cats: [cat(5, E1)], modes: [{cat: 5, epoch: E1, params: JSON.stringify({work: ['verify']})}], jobs: [{id: 'j1', read: 'money-trail'}]});
   const r = await cityRound(env(db), deps);

@@ -20,8 +20,14 @@ test('the bar: an hour passes only with 20 of 20 cold signed runs; release needs
   assert.equal(releaseVerdict([...hour('14'), ...hour('16')], 'send-check').release, false, 'two hours are not enough');
   assert.equal(releaseVerdict([...hour('14'), ...hour('16'), ...hour('19', 20, 1)], 'send-check').release, false, '19 of 20 fails the hour');
   assert.equal(releaseVerdict([...hour('14'), ...hour('16'), ...hour('19', 19)], 'send-check').release, false, '19 runs is not 20');
-  const warm = hour('20').map(r => ({...r, cold: false})), unsigned = hour('21').map(r => ({...r, signed: false}));
-  assert.equal(hourVerdicts([...warm, ...unsigned], 'send-check').length, 0, 'warm or unsigned runs never count');
+  const warm = hour('20').map(r => ({...r, cold: false}));
+  assert.equal(hourVerdicts(warm, 'send-check').length, 0, 'warm runs never count');
+  // review 12-28 P3: a run whose offer failed (nothing signed) is a failure in its hour, never skipped
+  const offerFailed = {at: '2026-12-29T19:30:00.000Z', check: 'send-check', cold: true, signed: false, ok: false, why: 'offer HTTP 503'};
+  const h19 = hourVerdicts([...hour('19'), offerFailed], 'send-check')[0];
+  assert.equal(h19.runs, 21); assert.equal(h19.pass, false, 'an offer failure fails the hour');
+  assert.equal(releaseVerdict([...hour('14'), ...hour('16'), ...hour('19'), offerFailed], 'send-check').release, false);
+  assert.equal(hourVerdicts(hour('21').map(r => ({...r, signed: false, ok: false})), 'send-check')[0].pass, false, 'twenty offer failures are twenty failures');
   assert.equal(releaseVerdict([...hour('14'), ...hour('16'), ...hour('19')], 'poison-check').release, false, 'runs count only for their own check');
   assert.equal(BAR.runsPerHour, 20); assert.equal(BAR.hours, 3);
 });

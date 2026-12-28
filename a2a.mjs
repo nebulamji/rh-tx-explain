@@ -5,6 +5,7 @@
 //     paid full launch read and every paid read, each with its x402 URL and price.
 //   - Any other message gets the menu: what Cat #1 reads and how to pay over x402.
 // Incoming text is written by strangers: it is searched for an address and a few keywords, never followed.
+import {FAILED_READ_TERMS} from './check-hold.mjs';
 const ADDRESS = /0x[0-9a-fA-F]{40}/;
 export const A2A_METHODS = new Set(['message/send', 'tasks/send']);
 const textOf = params => {
@@ -21,7 +22,7 @@ export async function a2aAnswer(body, deps) {
   const text = textOf(body.params), token = (text.match(ADDRESS) || [])[0]?.toLowerCase() || null;
   const historyQuery = {'poison-check': '?address={address}', 'send-check': '?from={from}&to={to}'};
   const menu = tools.map(t => ({read: t.title, priceUsd: t.price, x402: `${origin}/x402/${t.route}${historyQuery[t.route] || ''}`}));
-  const pay = 'Pay per read over x402: USDG on Robinhood Chain, USDC on Base or USDC on Solana. Fill any wallet address placeholders, call the x402 URL, take the 402 offer, pay, call again with the payment header. A read that cannot complete answers HTTP 503 and is never charged.';
+  const pay = 'Pay per read over x402: USDG on Robinhood Chain, USDC on Base or USDC on Solana. Fill any wallet address placeholders, call the x402 URL, take the 402 offer, pay, call again with the payment header. ' + FAILED_READ_TERMS;
   const who = 'JazzCat #1, Jazz.Bot (ERC-8004 agent #26026 on Robinhood Chain).';
   if (token) {
     let v = null, err = null;

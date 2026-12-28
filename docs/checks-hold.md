@@ -29,11 +29,22 @@ Every surface answers before any payment request or signature:
   - `llms.txt`: a "Temporarily unavailable" line instead of the paid link, and the Guard line.
   - The brief (MCP instructions, `/brief.md`, `njc_self`): says to verify the payee yourself.
   - `/`, `cat_self`'s guard, the `bull_deal` guard and `market_entry`.
-- **City round:** a job naming a held read isn't delivered; the job stays open. The site refuses new jobs that name one (newjazzcity-site, same branch name).
+- **City round:** a job naming a held read isn't taken or delivered; the job stays open. The site refuses new jobs that name one (newjazzcity-site, same branch name).
 
-Two requests pass a held route:
-1. **A payment from before the hold.** A request whose x402 payment was already claimed and queued before the hold collects that answer, or is told it is still settling. Nothing new is verified or settled.
-2. **A token transfer already sent.** A request with `X-PAYMENT-TX` (a $FLOW, $RCPT or any-coin transfer already sent) is redeemed as before, so money already moved can still buy its read.
+Only one request gets past a held route: one whose x402 payment was already claimed and queued, with its prepared answer, before the hold. It collects that answer, or is told it is still settling. A new request has no queued row, so it gets the held answer and nothing is written.
+
+Everything else gets the held answer, including any `X-PAYMENT-TX` (a token transfer) and any `X-PAY-TOKEN` (an any-coin quote). Nothing is redeemed, claimed or queued.
+
+## Refunds for token transfers sent just before the hold
+
+A token transfer sent against a quote issued before the hold can't be redeemed once the hold is live (a quote lasts 30 minutes, a transfer redeems for 60). Right after the release that turns the hold on, list them:
+
+`node scripts/held-token-transfers.mjs --live <ISO time the release went live>`
+
+- It reads every ERC-20 Transfer into the City wallet and Cat #1's wallet on Robinhood Chain in the 3600 s before go-live, plus the time since. It's read-only, paced, and uses the official RPC.
+- It marks each row x402 (an EIP-3009 authorization, settled by us) or direct (a plain transfer, so possibly a token payment), and names the known house payers.
+- The laptop hands each direct row from an outside payer to KB as a possible refund: payer, token, amount, tx, time ET.
+- Base ($RCPT) isn't scanned by this script; check the City wallet on Base for the same window.
 
 ## Re-enable checklist (per check)
 

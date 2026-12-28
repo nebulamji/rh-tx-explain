@@ -90,6 +90,35 @@ test('HTTP: each held check answers 503 before any offer, read, verify, claim or
   assert.equal(count(sqlite, 'x402_claims'), 0); assert.equal(count(sqlite, 'njc_settle_queue'), 0);
 });
 
+// Review 12-28 P1: any X-PAYMENT-TX header used to pass the hold (an unpaid GET got the full offer; a signed payment plus the
+// junk header was claimed and queued). Now no header passes: no 402, no quote, no claim, no queue row.
+test('review P1: X-PAYMENT-TX and X-PAY-TOKEN never pass a held check, alone or with a signed payment', async t => {
+  const seen = stub(t), {sqlite, QDB} = store(), env = {CITY_WALLET: CITY, QDB};
+  const tx = 'robinhood:0x' + 'ab'.repeat(32);
+  let n = 800;
+  for (const [route, q] of Object.entries(HELD)) {
+    for (const [what, headers] of [['junk x-payment-tx', {'x-payment-tx': 'x'}], ['a tx-shaped x-payment-tx and sig', {'x-payment-tx': tx, 'x-payment-sig': '0x' + 'cd'.repeat(65)}],
+      ['a signed v2 payment + junk x-payment-tx', {'payment-signature': btoa(JSON.stringify(proof(n++))), 'x-payment-tx': 'x'}],
+      ['a signed x-payment + junk x-payment-tx', {'x-payment': btoa(JSON.stringify(proof(n++))), 'x-payment-tx': 'x'}],
+      ['x-pay-token + junk x-payment-tx', {'x-pay-token': 'robinhood:0x1f243c6638a6becd787f326b240227687a3835bc', 'x-payment-tx': 'x'}],
+      ['x-pay-token + a quote', {'x-pay-token': 'robinhood:0x1f243c6638a6becd787f326b240227687a3835bc', 'x-payment-tx': tx, 'x-payment-quote': 'q', 'x-payment-sig': '0x' + 'cd'.repeat(65)}]]) {
+      const res = await worker.fetch(new Request(`${O}/x402/${route}?${q}`, {headers}), env, {waitUntil() {}});
+      assert.equal(res.status, 503, `${route} with ${what}`); assert.equal(res.headers.get('payment-required'), null, `${route} with ${what}: no offer`);
+      const j = await res.json(); assert.equal(j.held, true, `${route} with ${what}`); assert.equal(j.alternatives, undefined); assert.equal(j.accepts, undefined);
+    }
+  }
+  assert.deepEqual(seen, {rpc: 0, verify: 0, settle: 0, other: 0}, 'no chain read, verify, settle or price feed');
+  assert.equal(count(sqlite, 'x402_claims'), 0); assert.equal(count(sqlite, 'njc_settle_queue'), 0); assert.equal(count(sqlite, 'token_payments'), 0);
+  // over MCP the same: a payment in _meta never gets past the hold
+  const m = (await mcp(env, {method: 'tools/call', params: {name: 'poison_check', arguments: {address: payer}, _meta: {'x402/payment': proof(n++)}}})).result;
+  assert.equal(m.structuredContent.held, true); assert.equal(count(sqlite, 'njc_settle_queue'), 0);
+  // halt-check is not held: the same junk header doesn't stop its offer
+  const halt = await worker.fetch(new Request(O + '/x402/halt-check?symbol=AAPL', {headers: {'x-payment-tx': 'x'}}), env, {waitUntil() {}});
+  assert.notEqual((await halt.clone().json().catch(() => ({}))).held, true); assert.notEqual(halt.status, 503);
+  const haltOffer = await worker.fetch(new Request(O + '/x402/halt-check?symbol=AAPL'), env, {waitUntil() {}});
+  assert.equal(haltOffer.status, 402); assert.ok(haltOffer.headers.get('payment-required'));
+});
+
 test('halt-check stays on sale: its 402 still comes, and a signed City payment settles in the stubbed path', async t => {
   const seen = stub(t), {sqlite, QDB} = store(), env = {CITY_WALLET: CITY, QDB};
   // the box's settler, inside SQLite: it settles a queued row whose open claim has the exact terms
@@ -159,9 +188,16 @@ test('a payment claimed and queued before the hold still collects its answer onc
   // over MCP too
   const m = (await mcp({CITY_WALLET: CITY, QDB}, {method: 'tools/call', params: {name: 'poison_check', arguments: {address: payer}, _meta: {'x402/payment': p}}})).result;
   assert.notEqual(m.isError, true, JSON.stringify(m).slice(0, 300)); assert.equal(m.structuredContent.verdict, a.verdict);
-  // a different, unclaimed payment for the same held check is not used
-  const fresh = await worker.fetch(new Request(url, {headers: {'payment-signature': btoa(JSON.stringify(proof(701)))}}), {CITY_WALLET: CITY, QDB}, {waitUntil() {}});
-  assert.equal(fresh.status, 503); assert.equal(count(sqlite, 'njc_settle_queue'), 1);
+  // a new request can't reach that path (review 12-28): a fresh payment, with or without a token header, gets the held answer,
+  // and no claim or queue row is written for it; only the row queued before the hold answers
+  const claims = count(sqlite, 'x402_claims'), verifies = seen.verify;
+  for (const headers of [{'payment-signature': btoa(JSON.stringify(proof(701)))}, {'payment-signature': btoa(JSON.stringify(proof(702))), 'x-payment-tx': 'x'},
+    {'x-payment': btoa(JSON.stringify(proof(703)))}]) {
+    const fresh = await worker.fetch(new Request(url, {headers}), {CITY_WALLET: CITY, QDB}, {waitUntil() {}});
+    assert.equal(fresh.status, 503); assert.equal((await fresh.json()).held, true);
+  }
+  assert.equal(count(sqlite, 'njc_settle_queue'), 1); assert.equal(count(sqlite, 'x402_claims'), claims); assert.equal(seen.verify, verifies);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM njc_settle_queue WHERE nonce IN (?, ?, ?)").get(word(701), word(702), word(703)).n, 0);
 });
 
 test('discovery and docs: held checks leave every list of things for sale and are named as temporarily unavailable', async t => {

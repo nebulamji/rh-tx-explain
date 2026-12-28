@@ -4,6 +4,7 @@
 // ranker fills the rest. A tool a phrase names that this server does not list (cat_mode until it ships) is skipped.
 // Pure: no network, no state.
 import {FIRST_ANSWER_RULES, PAIR_URL} from './njc-brief.mjs';
+import {isHeld} from './check-hold.mjs';
 
 // The house line (KB): access, never a payout. A Cat is paid for work; holding pays nothing.
 export const NO_YIELD = 'Auto mode is not staking: a Cat is paid only for work it does. Holding a Cat or $JAZZ is access, never a payout.';
@@ -21,7 +22,9 @@ export const PHRASES = [
   // JazzCat(s) asks are not this one; a buy, sell, swap, send or transfer keeps its own tools.
   {id: 'jazz-contract', re: /\$?jazz\b(?!\s*cats?\b)[^.?!]{0,40}\b(?:contract|address|ca)\b|\b(?:contract|address|ca)\b[^.?!]{0,30}\$?jazz\b(?!\s*cats?\b)/i,
     unless: /\b(?:buy|sell|swap|send|transfer|bridge)\b|\bjazz\s*(?:fee|pool|vault|staking|stake|desk|bank)/i, tools: ['city_checkpoint', 'poison_check'],
-    note: `$JAZZ on Robinhood Chain is ${JAZZ_TOKEN}. city_checkpoint lists it with every City contract (and which are source-verified); poison_check checks any address before you send to it.`},
+    // check-hold.mjs (review 12-28 P3): while the poison check is held, the note doesn't send anyone to it
+    get note() { return `$JAZZ on Robinhood Chain is ${JAZZ_TOKEN}. city_checkpoint lists it with every City contract (and which are source-verified); ` +
+      (isHeld('poison-check') ? 'poison_check is temporarily unavailable, so compare every character of an address before you send to it.' : 'poison_check checks any address before you send to it.'); }},
   // Cat markets (12-06): buying AI or compute from a Cat, or a holder opening their Cat's market.
   {id: 'cat-market', re: /\b(?:ai|compute|gpu|inference|model)\s+(?:market|router)s?\b|\bbuy\s+(?:ai|compute|gpu\s+hours|inference|tokens|images?|video|voice)\s+from\b|\b(?:my|a|the|our)\s+(?:jazz)?cat'?s?\s+(?:market|router|fee)\b/i,
     tools: ['cat_market', 'compute_quote', 'compute_job'], note: 'Every JazzCat can be its own market for images, video, voice and GPU hours: quote shows the price (the maker\u2019s live price plus the holder\u2019s fee; $JAZZ holders pay less of the fee), set_fee opens a Cat\u2019s market, and list shows the live markets.'},

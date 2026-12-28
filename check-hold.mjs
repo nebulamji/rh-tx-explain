@@ -12,10 +12,14 @@
 // docs/checks-hold.md: 20 of 20 cold signed runs in each of 3 separate clock hours, on a preview Worker.
 //
 // What a held route still does: a request that carries a payment made before the hold (an x402 authorization already
-// claimed and queued) can collect that answer (worker.mjs heldGate); a token transfer already sent (X-PAYMENT-TX) is still
-// redeemed as before. Nothing new is offered, verified, claimed or settled.
+// claimed and queued with its prepared answer) can collect that answer (worker.mjs heldGate). Nothing else passes: no token
+// transfer (X-PAYMENT-TX) is redeemed and no coin is quoted (X-PAY-TOKEN); transfers sent in the hour before the hold went
+// live are listed for refunds by scripts/held-token-transfers.mjs. Nothing new is offered, verified, claimed or settled.
 export const HOLD_VARS = Object.freeze({'poison-check': 'HOLD_POISON_CHECK', 'send-check': 'HOLD_SEND_CHECK', 'full-check': 'HOLD_FULL_CHECK'});
 export const HOLD_RETRY_AFTER_S = 3600;
+// What a failed read costs, worded so it is true for every rail (review 12-28 P3): an x402 authorization is settled only after
+// a whole read; a set settles before it plays; a token payment is a transfer the buyer makes before the read.
+export const FAILED_READ_TERMS = 'A read paid with an x402 authorization that cannot complete answers HTTP 503, and that payment is never settled. Two exceptions: a set bought at /x402/set settles before it plays (a set that fails leaves a one-time replay credit), and a token payment (X-PAYMENT-TX) is a transfer you send before the read.';
 // Every check released: the preview Worker's vars for the re-enable runs (docs/checks-hold.md) and the paid-path tests.
 export const RELEASE_ALL = Object.freeze(Object.fromEntries(Object.values(HOLD_VARS).map(v => [v, 'off'])));
 const NAMES = Object.freeze({'poison-check': 'The poison check', 'send-check': 'The send check', 'full-check': 'The full check'});

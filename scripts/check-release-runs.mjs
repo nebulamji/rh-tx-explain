@@ -43,12 +43,14 @@ export function answerOk(check, status, body, args) {
   return {ok: true};
 }
 const hourOf = iso => iso.slice(0, 13) + ':00Z';
-// Per check and clock hour (UTC): the hour passes when it has at least 20 cold signed runs and every one of them passed.
+// Per check and clock hour (UTC): every cold run counts, including one whose offer failed before anything was signed (review
+// 12-28 P3: an offer that never comes is a failed run, never a skipped one). The hour passes when it has at least 20 runs, at
+// least 20 of them signed, and every one of them passed.
 export function hourVerdicts(rows, check) {
   const by = new Map();
-  for (const r of rows) if (r.check === check && r.cold && r.signed) { const h = hourOf(r.at); by.set(h, [...(by.get(h) || []), r]); }
-  return [...by].sort(([a], [b]) => a < b ? -1 : 1).map(([hour, rs]) => ({hour, runs: rs.length, passed: rs.filter(r => r.ok).length,
-    pass: rs.length >= BAR.runsPerHour && rs.every(r => r.ok)}));
+  for (const r of rows) if (r.check === check && r.cold) { const h = hourOf(r.at); by.set(h, [...(by.get(h) || []), r]); }
+  return [...by].sort(([a], [b]) => a < b ? -1 : 1).map(([hour, rs]) => ({hour, runs: rs.length, signed: rs.filter(r => r.signed).length, passed: rs.filter(r => r.ok).length,
+    pass: rs.filter(r => r.signed).length >= BAR.runsPerHour && rs.every(r => r.ok && r.signed)}));
 }
 // Release: 3 separate clock hours that each pass. A failed run in an hour fails that hour; it never counts toward the bar.
 export function releaseVerdict(rows, check) {
