@@ -151,6 +151,33 @@ test('query noise neither skips the kept copy nor makes KV keys: the record key 
   } finally { s.restore(); }
 });
 
+test('"No JazzCat" only when ownerOf reverts; a failed or empty owner read is a 503 to retry (Retry-After, never kept)', async () => {
+  const real = globalThis.fetch;
+  const chain = mode => { globalThis.fetch = async (u, o) => {
+    const url = String(u?.url ?? u), b = String(o?.body || '');
+    if (url.includes('/api/public/title')) return new Response(JSON.stringify({error: "Couldn't read the Cat's owner just now. Try again in a minute.", retry: true}), {status: 503, headers: {'retry-after': '60'}});
+    if (!b.startsWith('[') && !b.startsWith('{')) return new Response('{}', {status: 404});
+    const j = JSON.parse(b), one = c => { const d = c.params?.[0]?.data || '';
+      if (d.startsWith('0x6352211e')) return mode === 'revert' ? {jsonrpc: '2.0', id: c.id, error: {code: 3, message: 'execution reverted', data: '0xdf2d9b42'}}
+        : mode === 'empty' ? {jsonrpc: '2.0', id: c.id, result: '0x'} : {jsonrpc: '2.0', id: c.id, error: {code: -32005, message: 'rate limited'}};
+      return {jsonrpc: '2.0', id: c.id, result: w('c4'.repeat(20))}; };
+    return Response.json(Array.isArray(j) ? j.map(one) : one(j)); }; };
+  try {
+    chain('revert');
+    let r = await read(4413, {USAGE: kvOf()}), j = await r.json();
+    assert.equal(r.status, 404); assert.match(j.error, /^No (JazzCat #4413|such JazzCat)/);
+    for (const [n, mode] of [[4414, 'busy'], [4415, 'empty']]) {
+      chain(mode); const kv = kvOf();
+      r = await read(n, {USAGE: kv}); j = await r.json();
+      assert.equal(r.status, 503, mode); assert.equal(r.headers.get('retry-after'), '60', mode); assert.equal(r.headers.get('cache-control'), 'no-store', mode);
+      assert.doesNotMatch(JSON.stringify(j), /No JazzCat|not minted|No such JazzCat/, mode); assert.equal(j.retry, 'Try again in a minute.', mode);
+      assert.equal([...kv.m.keys()].filter(k => k.startsWith('record:')).length, 0, `${mode}: nothing kept`);
+    }
+    // the site's own 503 for an unread owner reaches the title bridge as "unavailable", never as "not minted"
+    await assert.rejects(titleReport({id: 589}, {cache: null}), e => e.status === 503 && !/minted/i.test(e.message));
+  } finally { globalThis.fetch = real; }
+});
+
 test('title bridge: the site\'s labelled stale complete answer (up to 10 min) is passed on with its label; unlabelled stays 2 min', async () => {
   const now = 1_800_000_000_000, base = {cat: 1, chainId: 4663, collection: '0xb3d33af2ce8ce0792942b487e2213ac665dd83e2', liens: [], transfers: {agent: null}, clear: true, complete: true};
   const mk = (ageMs, labelled, extra = {}) => { const o = new Date(now - ageMs).toISOString();

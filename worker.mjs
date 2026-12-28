@@ -872,7 +872,10 @@ async function catWallet(n) {
   const id = BigInt(n).toString(16).padStart(64, '0'), w = a => a.toLowerCase().slice(2).padStart(64, '0');
   const [owner, acct] = await rpcBatch([['eth_call', [{to: GENESIS, data: '0x6352211e' + id}, 'latest']],
     ['eth_call', [{to: REG6551, data: '0x246a0021' + w(ACCOUNT_V3) + '0'.repeat(64) + CHAIN_ID.toString(16).padStart(64, '0') + w(GENESIS) + id}, 'latest']]]);
-  if (!owner || owner === '0x' || !acct) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');
+  // "No JazzCat" only when ownerOf reverted (the chain's own no-such-token answer: rpcBatch gives a revert as null and
+  // throws on any failed read). An empty or missing answer is unread, never "not minted" (12-28, P0 §5: Cat #589).
+  if (owner === null) throw new Error('No JazzCat #' + n + ' on Robinhood Chain.');
+  if (!owner || owner === '0x' || owner.length < 66 || !acct || acct.length < 66) throw new Error('RPC unavailable (the owner read came back empty); nothing was charged.');
   const wallet = '0x' + acct.slice(26); catWallets.set(n, wallet); return wallet;
 }
 // Each Cat's one agent: the ERC-8004 identity bound to the Cat at activation (it follows whoever holds the Cat), listed with
@@ -1726,7 +1729,10 @@ export async function recordOrLastGood(n, env, {ctx = null, budgetMs = 0} = {}) 
       const lg = servableLastGood(st, f);
       if (lg) return {body: {...lg, liveRead: {error: String(e.message || e)}}};
     }
-    return {body: {error: e.message}, status: /RPC|timeout|aborted/i.test(String(e.message)) ? 503 : 404};
+    // 404 only when the chain said the Cat does not exist (ownerOf reverted); any other failure is a read to retry (503),
+    // never "not minted" (12-28, P0 §5)
+    const missing = e?.status === 404 || /^No (JazzCat #|such JazzCat)/.test(String(e?.message || ''));
+    return {body: missing ? {error: e.message} : {error: e?.message || 'The record could not be read just now.', retry: 'Try again in a minute.'}, status: missing ? 404 : 503};
   }
 }
 // P0 reliability §5 (12-28, fast-record): /cat/1/record and /cat/22/record took 15 s cold (the site's title, cut at 15 s)
@@ -4512,6 +4518,7 @@ async function routeRequest(req, env, ctx) {
         const {scoredReceiptShares = [], ...credits} = growth;
         const body = late.length && !r.status ? {...r.body, pending: [...(r.body.pending || []), ...late]} : r.body;
         if (budgetMs && !r.status && body.partial) r.status = 202;   // the record itself is still being read: the body says what is missing
+        if (r.status === 503) { const res = json(stableUnits(body), 503); res.headers.set('retry-after', '60'); res.headers.set('cache-control', 'no-store'); return res; }   // a read to retry, never kept
         return json(r.status && r.status !== 202 ? stableUnits(body) : {freshness: recordFreshness(body), ...stableUnits(body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
       }
     }
