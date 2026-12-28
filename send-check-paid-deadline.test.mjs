@@ -24,13 +24,14 @@ const freshPayee = () => '0x' + (payees++).toString(16).padStart(40, '0');   // 
 // fresh seller check's). logsPlan says what the n-th eth_getLogs batch does: a delay in ms, or 'hang' (never answers); batches
 // past the plan answer at once, or hang with rest: 'hang'. balance is every USDG balance read, in base units.
 function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0, balance = 10_000_000} = {}) {
-  const seen = {logs: 0, urls: [], logsAt: []};
+  const seen = {logs: 0, urls: [], logsAt: [], searches: [], searchesAt: n => seen.searches.findIndex(x => x.url >= n) === -1 ? seen.searches.length : seen.searches.findIndex(x => x.url >= n)};
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = String(input?.url || input); seen.urls.push(url);
     const hang = () => new Promise((_, no) => init.signal?.addEventListener('abort', () => no(init.signal.reason)));
     if (!init.body) return new Response('not found', {status: 404});
     const calls = JSON.parse(init.body), list = Array.isArray(calls) ? calls : [calls];
     if (list.some(c => c.method === 'eth_chainId') && ownerMs) await new Promise(r => setTimeout(r, ownerMs));
+    for (const c of list) if (c.method === 'eth_getLogs') { const f = c.params[0]; seen.searches.push({url: seen.urls.length - 1, address: f.address || null, span: Number(BigInt(f.toBlock) - BigInt(f.fromBlock))}); }
     if (list.some(c => c.method === 'eth_getLogs')) {
       const step = seen.logs < logsPlan.length ? logsPlan[seen.logs] : rest; seen.logs++; seen.logsAt.push(performance.now());
       if (step === 'hang') return hang();
@@ -60,7 +61,7 @@ function fakeChain(t, {ownerMs = 0, logsPlan = [], rest = 0, balance = 10_000_00
 function store() {
   const sqlite = new DatabaseSync(':memory:'), QDB = d1(sqlite);
   const has = name => sqlite.prepare('SELECT count(*) AS n FROM sqlite_master WHERE name=?').get(name).n > 0;
-  return {QDB,
+  return {QDB, sqlite,
     queued: nonce => has('njc_settle_queue') ? sqlite.prepare('SELECT status FROM njc_settle_queue WHERE nonce=?').all(nonce.toLowerCase()).map(r => r.status) : [],
     openClaims: () => has('x402_claims') ? sqlite.prepare('SELECT count(*) AS n FROM x402_claims WHERE tx IS NULL').get().n : 0};
 }
@@ -70,8 +71,8 @@ const context = () => { const waits = []; return {waits, waitUntil: p => { waits
 
 // The unpaid offer (with ctx, so a prewarm can run), then a signed v2 USDG authorization for it.
 // amount: sign a different amount than the offer's, and declare it in accepted (the caller's own terms).
-async function purchase(env, {to = freshPayee(), nonce = 'client', ctx = {}, signer = account, amount = null} = {}) {
-  const url = 'https://test.invalid/x402/send-check?from=' + wallet + '&to=' + to;
+async function purchase(env, {to = freshPayee(), nonce = 'client', ctx = {}, signer = account, amount = null, from = wallet} = {}) {
+  const url = 'https://test.invalid/x402/send-check?from=' + from + '&to=' + to;
   const challenge = await worker.fetch(new Request(url), env, ctx);
   assert.equal(challenge.status, 402);
   const offered = JSON.parse(atob(challenge.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
@@ -122,6 +123,38 @@ test('a 5.8 s cold history read with no prewarm completes and settles inside the
   assert.deepEqual(facilitatorCalls(seen), []);
 });
 
+test('a 12 s cold history read completes and settles inside the 25 s deadline (P0 12-28: was 503 at 8 s)', async t => {
+  const seen = fakeChain(t, {logsPlan: [12000, 0]});
+  const s = store(), env = {CITY_WALLET: city, QDB: s.QDB};
+  assert.equal(CHECK_DEADLINE_MS, 25000);
+  const buy = await purchase(env, {from: '0x' + '88'.repeat(20)}), got = await buy.send();
+  assert.equal(got.res.status, 200, JSON.stringify(got.body));
+  assert.equal(got.body.payment.settlement, 'pending');
+  assert.deepEqual(s.queued(buy.nonce), ['queued']);
+  assert.ok(got.ms > 12000 && got.ms < CHECK_DEADLINE_MS, `answered in ${Math.round(got.ms)} ms`);
+  assert.ok(seen.logs > 0);
+});
+
+for (const route of ['poison-check', 'full-check']) {
+  test(`the unpaid 402 of a ${route} keeps the wallet's history where any isolate reads it; the signed call reads only the blocks since`, async t => {
+    const seen = fakeChain(t), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context(), who = '0x' + (route === 'poison-check' ? '89' : '8a').repeat(20);
+    const url = 'https://test.invalid/x402/' + route + '?address=' + who;
+    const challenge = await worker.fetch(new Request(url), env, ctx);
+    assert.equal(challenge.status, 402);
+    await ctx.done();
+    assert.ok(seen.logs > 0, 'the 402 started the read');
+    assert.equal(s.sqlite.prepare('SELECT count(*) AS n FROM njc_history_reads WHERE wallet=?').get(who).n, 1, 'and kept it in D1');
+    const offered = JSON.parse(atob(challenge.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
+    const authorization = {from: payer, to: city, value: offered.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 240), nonce: offered.extra.authorizationNonce || word(++nonces)};
+    const before = seen.urls.length;
+    const res = await worker.fetch(new Request(url, {headers: {'payment-signature': btoa(JSON.stringify({x402Version: 2, accepted: offered, payload: {authorization, signature: signAuth(account, authorization)}}))}}), env, {});
+    const body = await res.json();
+    if (route === 'poison-check') assert.equal(res.status, 200, JSON.stringify(body));
+    const wide = seen.searches.slice(seen.searchesAt(before)).filter(f => f.span > 1000 && !f.address);
+    assert.deepEqual(wide, [], 'no window search of the wallet history in the signed call');
+  });
+}
+
 test('the unpaid 402 prewarms the pair: the signed call is answered from the kept read, with no history read of its own', async t => {
   const seen = fakeChain(t), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
   const buy = await purchase(env, {ctx});
@@ -137,13 +170,14 @@ test('the unpaid 402 prewarms the pair: the signed call is answered from the kep
 
 test('repeated 402s for one pair start one prewarm read', async t => {
   const seen = fakeChain(t, {rest: 300}), s = store(), env = {CITY_WALLET: city, QDB: s.QDB}, ctx = context();
-  const offerFor = to => worker.fetch(new Request('https://test.invalid/x402/send-check?from=' + wallet + '&to=' + to), env, ctx);
-  assert.equal((await offerFor(freshPayee())).status, 402);
+  // Each pair pays from its own wallet: a second pair from the same wallet would read only the blocks since the shared store's copy.
+  const offerFor = (to, from = wallet) => worker.fetch(new Request('https://test.invalid/x402/send-check?from=' + from + '&to=' + to), env, ctx);
+  assert.equal((await offerFor(freshPayee(), '0x' + '87'.repeat(20))).status, 402);
   await ctx.done();
-  const oneRead = seen.logs;   // the log batches of one whole send-check read
+  const oneRead = seen.logs;   // the log batches of one whole send-check read of a wallet read nowhere before
   assert.ok(oneRead > 0);
-  const to = freshPayee();
-  for (let i = 0; i < 3; i++) assert.equal((await offerFor(to)).status, 402);
+  const to = freshPayee(), other = '0x' + '86'.repeat(20);
+  for (let i = 0; i < 3; i++) assert.equal((await offerFor(to, other)).status, 402);
   await ctx.done();
   assert.equal(seen.logs, 2 * oneRead, 'three 402s for one pair started one read, not three');
   for (const bad of ['0x1234', wallet.slice(0, 41)]) {   // not a full address: no read

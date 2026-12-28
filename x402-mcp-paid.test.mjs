@@ -92,6 +92,8 @@ test('paymentRequiredFromHeader: decodes the base64 v2 header, null for anything
 
 test('Codex 11-28: the seller changed during the read (409) is a plain tool error, not a challenge naming the stale receiver', async () => {
   // paid()'s 409 carries a PAYMENT-REQUIRED header built from the terms before the change; it must not become an MCP challenge.
+  // a whole read (not the shared history store's copy, which this fixed head leaves with no blocks to read) does log searches
+  try { sqlite.exec('DELETE FROM njc_history_reads'); } catch {}
   verify = true; settled = 0; ownerChanged = false; ethCalls = 0; flipAfterCalls = 0; failAfterCalls = 0; changeDuringWork = true;
   const r = await call({'x402/payment': payment('eip155:4663')});
   changeDuringWork = false; const flipped = ownerChanged; ownerChanged = false;

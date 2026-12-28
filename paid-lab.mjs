@@ -8,6 +8,10 @@ export const labOn = (env, url) => env?.LAB_PAID === 'on' && url?.hostname === L
 let trace = null, isolate = null, wrapped = false, served = 0;
 export const labTrace = () => trace;
 export const labCold = () => !!trace?.cold;
+// x-lab-deadline-ms: a lab run's own paid-check deadline (1-30 s), to measure how long a read needs to complete.
+export const labDeadlineMs = () => trace?.deadline || 0;
+// x-lab-fresh: 1: a lab run that ignores the shared history store, to time a wallet's first read.
+export const labFresh = () => !!trace?.fresh;
 export const labMark = name => { if (trace) trace.phases.push([name, Date.now() - trace.t0]); };
 
 // Hostnames only: a keyed node's path holds its key, so no path is ever recorded.
@@ -30,7 +34,7 @@ export function labStart(req, url) {
   isolate ??= Math.random().toString(36).slice(2, 10);
   served++;
   trace = {isolate, served, colo: req.cf?.colo || null, ray: req.headers.get('cf-ray'), path: url.pathname, t0: Date.now(),
-    cold: req.headers.get('x-lab-cold') === '1', phases: [], calls: []};
+    cold: req.headers.get('x-lab-cold') === '1', fresh: req.headers.get('x-lab-fresh') === '1', deadline: Math.min(30000, Math.max(0, Number(req.headers.get('x-lab-deadline-ms')) || 0)) || 0, phases: [], calls: []};
   if (!wrapped) {
     wrapped = true;
     const real = globalThis.fetch;

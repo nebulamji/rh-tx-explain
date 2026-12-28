@@ -1,4 +1,4 @@
-import {proxyFetch, withKeyed, scrub, keyed, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
+import {proxyFetch, withKeyed, scrub, keyed, keyedFailed, keyedOk, KEYED_LIMITS, capRefusal} from './read-proxy.mjs';
 // Income read: who actually paid an agent. Every USDG into the agent's wallet over N days (max 60), sorted by payer and
 // labelled: its own wallets (ERC-8004 owner / agent wallet), its own withdrawals (transfers its wallet started), loans
 // (Priors pool), swap proceeds (DEX routers and pool managers), and outside payers. Outside payers are the income; the rest is not.
@@ -19,13 +19,22 @@ const pad = a => '0x' + a.toLowerCase().slice(2).padStart(64, '0'), addr = w => 
 // nothing is charged. It used to turn any per-call error into null, so a failed getAgentWallet read the owner's income
 // and a failed sender lookup counted the agent's own withdrawal as outside pay, both charged.
 export const reverted = e => e?.code === 3 || /revert/i.test(String(e?.message || ''));
+// P0 12-28 (lab measurement): the City relay answers 429 with a short retry-after when its official-node budget is spent for now.
+// That is a busy relay: before, the read moved on to nodes that refuse Cloudflare's log searches (publicnode, the official node),
+// and a paid full check ran out of tries. A busy relay is now asked again after its retry-after (at most 3 s, up to
+// RELAY_BUSY_TRIES times), and not rested.
+export const RELAY_BUSY_TRIES = 6;
 export async function rpc(calls) {
   if (!calls.length) return [];
-  let last = 'no answer', url = null;
+  let last = 'no answer', url = null, busy = 0;
   for (let i = 0; i < 9; i++) {
     try {
       const order = withKeyed([RPC_ALT, RPC]); url = order[i % order.length];
       const r = await proxyFetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'njc-tx-explain/1'}, body: JSON.stringify(calls.map(([method, params], id) => ({jsonrpc: '2.0', id, method, params}))), signal: AbortSignal.timeout(keyed().includes(url) ? KEYED_LIMITS.attemptMs : 6000)}, {calls: calls.length}); // a hung proxy call (~10.7 s under load) retries instead of waiting
+      if (r.status === 429 && keyed().includes(url) && busy < RELAY_BUSY_TRIES) {
+        const ra = 1000 * Number(r.headers.get('retry-after'));
+        if (!(ra > 5000) && !await capRefusal(r)) { busy++; await r.body?.cancel?.().catch(() => {}); await new Promise(res => setTimeout(res, Math.min(3000, Math.max(500, ra || 1000)))); i--; continue; }
+      }
       const j = await r.json().catch(() => null); if (!Array.isArray(j) || j.length !== calls.length) { keyedFailed(url); throw new Error('the node did not answer the whole batch'); }
       const bad = j.find(x => x?.error && !reverted(x.error)); if (bad) throw new Error(String(bad.error.message || 'call error').slice(0, 120));
       const out = new Array(calls.length); const got = new Set();

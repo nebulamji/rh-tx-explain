@@ -77,12 +77,20 @@ export const scrub = text => SECRETS.reduce((t, k) => t.replace(new RegExp(esc(k
 // A keyed node that fails (no answer in time, 429, 5xx, an answer that isn't JSON-RPC, e.g. a 401 for a bad key) rests in this
 // isolate, 30 s doubling to 5 min, and each keyed attempt is capped, so a provider outage never eats the read budget before the
 // free nodes get their turn (review 8fe2d90 P2-1). A good answer ends the rest.
-export const KEYED_LIMITS = {attemptMs: 3000, restMs: 30_000, maxRestMs: 300_000};
+// P0 12-28 (lab measurement, tg/drafts/build-tickets/P0-paid-checks-measurement-20261228.md): the rest was 30 s doubling to 5 min.
+// The City relay answers 429 or holds a read whenever its official-node budget is spent, which is often, and each of those rested
+// it for every reader in the isolate; the free nodes then refused Cloudflare (publicnode 403/429, the official node 429 on every
+// log search), so every paid history check in that isolate failed for minutes. A rest is now 3 s doubling to 30 s.
+export const KEYED_LIMITS = {attemptMs: 3000, restMs: 3_000, maxRestMs: 30_000, outageMs: 300_000};
+// A keyed node's 429 that names a cap (Alchemy's "Monthly capacity limit exceeded", the relay's "daily request cap reached") is an
+// outage, not a busy moment: never waited on as busy (P0 12-28 review of the lab runs).
+export const capRefusal = async r => { try { return /capacity|monthly|daily|cap reached/i.test((await r.clone().text()).slice(0, 2000)); } catch { return false; } };
 const REST = new Map();
 export const keyedResting = (u, now = Date.now()) => (REST.get(u)?.until ?? 0) > now;
-export function keyedFailed(u, now = Date.now()) {
+// for: a rest the node itself announced (a daily cap's retry-after), at most KEYED_LIMITS.outageMs, instead of the doubling one
+export function keyedFailed(u, now = Date.now(), forMs = 0) {
   if (!KEYED.includes(u)) return;
-  const r = REST.get(u), ms = Math.min(KEYED_LIMITS.maxRestMs, r ? r.ms * 2 : KEYED_LIMITS.restMs);
+  const r = REST.get(u), ms = forMs > 0 ? Math.min(KEYED_LIMITS.outageMs, forMs) : Math.min(KEYED_LIMITS.maxRestMs, r ? r.ms * 2 : KEYED_LIMITS.restMs);
   REST.set(u, {until: now + ms, ms});
 }
 export const keyedOk = u => { REST.delete(u); };

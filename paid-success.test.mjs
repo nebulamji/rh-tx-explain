@@ -25,7 +25,7 @@ globalThis.fetch=async(input,init)=>{
  }));
 };
 // Each request carries its own payment: one payment buys one answer (x402-claim.mjs).
-let n=0;const ENV={CITY_WALLET:CITY,QDB:d1(new DatabaseSync(':memory:'))};
+let n=0;const SQLITE=new DatabaseSync(':memory:'),ENV={CITY_WALLET:CITY,QDB:d1(SQLITE)};
 const request=(network,address=A)=>new Request('https://fixture.example/x402/poison-check?address='+address,
  {headers:{'x-payment':Buffer.from(JSON.stringify({x402Version:1,network,payload:network==='solana'?'fixture-no-signature-'+(n++):{signature:'0x'+'ab'.repeat(65),authorization:{from:A,validBefore:'9999999999',nonce:'0x'+(n++).toString(16).padStart(64,'e')}}})).toString('base64')}});
 for(const network of ['robinhood','eip155:8453','solana'])test('successful '+network+' paid handler returns its receipt after one synthetic settlement',async()=>{
@@ -50,6 +50,8 @@ test('a failed read is never settled and a rejected payment never runs work',asy
  assert.equal(refused.status,402);assert.equal(settled,0);assert.equal(reads,0);
 });
 test('a seller transfer during work prevents settlement to the old treasury route',async()=>{
+ // a whole read (not the shared history store's copy, which this fixed head leaves with no blocks to read) does log searches
+ try{SQLITE.exec('DELETE FROM njc_history_reads');}catch{}
  verified=settled=reads=0;verify=true;ownerChanged=false;changeDuringWork=true;
  const response=await worker.fetch(request('robinhood'),ENV,{});
  assert.equal(response.status,409);assert.equal(verified,1);assert.equal(settled,0);

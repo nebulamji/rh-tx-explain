@@ -1,0 +1,21 @@
+# Paid-path lab Worker (P0 12-28): NOT production. Separate name, its own empty D1, no crons, no KV, no Durable Objects.
+# The settlement is stubbed by paid-lab.mjs only on this Worker's hostname with LAB_PAID=on.
+name = "njc-tx-explain-lab"
+main = "../worker.mjs"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "QDB"
+database_name = "njc-paid-lab"
+database_id = "998fa8a4-0c6b-4c16-9142-fe1a17edcea5"
+
+[vars]
+LAB_PAID = "on"
+NJC_AGENT_ID = "26221"
+CITY_WALLET = "0x0C0B48Beba6c89CE591b0092B1F5EA83481D2906"
+JAZZ_TOKEN = "0x1f243c6638a6becd787f326b240227687a3835bc"
+FLYWHEEL_SPLITTER = "0x441124cFb969cD52a5b7eC704f5C0d197B3d1Ed7"
+LIQUIDITY_LOCK = "0x63F78d8609baB6B1D1584407684dD7Ac8554DDBB"
+MONTRA_BUILDER_CODE = "newjazzcity"

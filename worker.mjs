@@ -188,14 +188,15 @@ import {currentCatHolderEOA} from './seller-owner.mjs';
 import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
-import {labOn, labStart, labFinish, labMark, labCold, labFunded} from './paid-lab.mjs';
-import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey, setSendBypass} from './poison.mjs';
+import {labOn, labStart, labFinish, labMark, labCold, labFresh, labFunded, labDeadlineMs} from './paid-lab.mjs';
+import {d1HistoryStore} from './history-store.mjs';
+import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, prewarmHistory, reserveReadSlot, sendPairKey, setSendBypass, setHistoryStore, setStoreBypass} from './poison.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed} from './blocklist.mjs';
 import {copycatRefusal} from './ticker-guard.mjs';
 import {incomeRead} from './income.mjs';
-import {withKeyed, keyed, scrub, setKeyed as setKeyedEnv, keyedFailed, keyedOk, KEYED_LIMITS} from './read-proxy.mjs';
+import {withKeyed, keyed, scrub, setKeyed as setKeyedEnv, keyedFailed, keyedOk, KEYED_LIMITS, capRefusal} from './read-proxy.mjs';
 import {cityRound} from './city.mjs';
 import {creditFile} from './credit.mjs';
 import {checkup, scrubUntrusted} from './checkup.mjs';
@@ -282,7 +283,7 @@ async function rpcBatch(calls, list = RPCS) {
 }
 // tg-4d deep review §10 nit: one batch has an overall budget across every retry, so a hanging node fails a read in about
 // 20 s instead of 8 × 7 s. Each attempt's timeout is capped by the time left, and a retry starts only if there's time.
-export const RPC_BUDGET = {ms: 20000, attemptMs: 7000};
+export const RPC_BUDGET = {ms: 20000, attemptMs: 7000}, RELAY_BUSY_TRIES = 6;
 // The read proxy (njc-read-proxy) serves reads for the whole worker. When the official RPC refuses (429), every read fell
 // to it, and the retry loop alternated official and proxy up to 8 times: one cold read could hit a busy proxy about 4
 // times in 20 s (laptop 12-01 11:35 AM ET: one per-isolate budget, waits not refusals). Per isolate now:
@@ -303,7 +304,7 @@ export async function rpcBatchRaw(calls, base = RPCS) {
   const deadline = Date.now() + RPC_BUDGET.ms, left = () => deadline - Date.now();
   const retry = async (i, ms) => { if (i >= 7 || left() <= ms + 250) return false; await new Promise(res => setTimeout(res, ms)); return true; };
   const others = list.some(u => u !== READ_PROXY);
-  let proxyTried = false, lastFail = null;   // the last real failure: what the read says if it ends on a skipped proxy
+  let proxyTried = false, lastFail = null, relayBusy = 0;   // the last real failure: what the read says if it ends on a skipped proxy
   for (let i = 0; ; i++, pos += dropped ? 0 : 1) {
     dropped = false;
     const RPC = list[pos % list.length];
@@ -322,6 +323,12 @@ export async function rpcBatchRaw(calls, base = RPCS) {
     catch (e) { if (RPC === READ_PROXY) proxyBusy(); drop(RPC, true); lastFail = new Error('RPC unavailable (' + scrub(e?.message || 'network error') + '); nothing was charged.'); if (await retry(n(i), dropped ? 0 : 150 * (n(i) + 1))) continue; throw lastFail; }
     if (RPC === READ_PROXY && (r.status === 429 || r.status >= 500)) proxyBusy();   // "upstream busy": give it a rest
     else if (RPC === READ_PROXY) proxyOk();
+    // P0 12-28: a keyed relay's 429 with a short retry-after is busy, not down: wait it out (at most 3 s) and ask it again while the
+    // read's budget lasts, instead of dropping it for nodes that refuse Cloudflare's log searches.
+    if (isKeyed(RPC) && r.status === 429 && relayBusy < RELAY_BUSY_TRIES) {
+      const ra = 1000 * Number(r.headers.get('retry-after')), wait = Math.min(3000, Math.max(500, ra || 1000));
+      if (!(ra > 5000) && left() > wait + RPC_BUDGET.attemptMs && !await capRefusal(r)) { relayBusy++; await r.body?.cancel?.().catch(() => {}); await new Promise(res => setTimeout(res, wait)); i--; pos--; continue; }
+    }
     if (isKeyed(RPC) && (r.status === 429 || r.status >= 500)) drop(RPC, true);
     if (r.status === 429) { lastFail = new Error('RPC unavailable (HTTP 429); nothing was charged.'); if (await retry(n(i), isKeyed(RPC) ? 0 : 400 * (n(i) + 1))) continue; }
     const j = await r.json().catch(() => null); if (!Array.isArray(j)) { if (!dropped) drop(RPC, true); lastFail = new Error('RPC unavailable (HTTP ' + r.status + '); nothing was charged.'); if (await retry(n(i), dropped ? 0 : 150 * (n(i) + 1))) continue; throw lastFail; }
@@ -476,6 +483,7 @@ const PROP_DESK_CACHE = 'https://prop-desk.cache/v1'; let PROP_DESK_MEMO = null;
 let FLOOR_LISTED = false; const FLOOR_NAMES = new Set(FLOOR_TOOLS.map(t => t.name));   // group-lab 12-09: callable by name, listed only when FLOOR_TOOLS=listed
 let LAB_PAID_ON = false; // paid-lab.mjs, set per request: true only on the lab Worker's hostname with LAB_PAID=on
 setSendBypass(() => LAB_PAID_ON && labCold());
+setStoreBypass(() => LAB_PAID_ON && labFresh());
 let CITY_WALLET = null, CERT_KEY = null, QHOOKS_PERPS_ON = false, PROP_DESK_ON = false, DEEDS_ON = false, CAT_COIN_ON = false, COIN_PANE_ON = false; // DEEDS_ON: the real-estate auction tool is listed once CITY_DEEDS names the contract
 let DEEDS_MEMO = null; // GET /city/auction: {at, v}, 10 s per isolate // PROP_DESK_ON: the prop desk tool is listed only once the desk is on
 const HOUSE = new Set(['0xff122dfec6029510aa36996ec6f5a67c84d75bdb', '0x0c0b48beba6c89ce591b0092b1f5ea83481d2906']);
@@ -1880,10 +1888,13 @@ export const OFFER_TERMS_MS = 4500, OFFER_QUOTES_MS = 1000;
 // for its official-node budget; seller ownership alone is three sequential round trips, read before verify and again after
 // the read, so whole reads became 503s (5 of 5 full checks of an ordinary wallet on main). The read ends
 // CHECK_RECHECK_RESERVE_MS before the deadline, so the fresh seller check after it (Codex 11-28) still has its time. With the
-// bounded offer, offer plus paid answer stays near 13.5 s at worst, inside a 15 s gateway; a quiet relay answers both in 1-3 s.
-// MiraiFi 12-27: 6.5 s became 8 s. Without a prewarmed read (it can land in another isolate) a send check's cold read got about
-// 4.9 s, and the payer's pair measured up to 5.3 s.
-export const CHECK_DEADLINE_MS = 8000, CHECK_RECHECK_RESERVE_MS = 1500;
+// bounded offer, a quiet relay answers both in 1-3 s. MiraiFi 12-27: 6.5 s became 8 s.
+// P0 12-28 (tg/drafts/build-tickets/P0-paid-checks-must-finish.md): 8 s became 25 s. Measured in a lab Worker, 0 of 60 paid history
+// checks (poison, full, send, cold) finished in 8 s, and with 25 s some took 8-14 s. The "15 s gateway" was not a gateway: it
+// was Octio's condition in its 12-17 DM ("no answer within 15 s"; "reads must finish well under 15 s"), for its own buyers. No
+// limit of ours, Cloudflare's or the x402 protocol is 15 s; the 402's maxTimeoutSeconds is 300 (the signed authorization's
+// window). Reads stay fast through the shared history store (poison.mjs) and the 402's prewarm; 25 s is for a cold read.
+export const CHECK_DEADLINE_MS = 25000, CHECK_RECHECK_RESERVE_MS = 1500;
 const legacyBaseReceiver = async (cat, holder, city) => city ? CITY_WALLET :
   (await boundLeg(cat, 'base').catch(() => null)) || holder;
 // Octio relist (12-18): a read that does not complete answers 503 and is never charged, whichever nonce was signed. The
@@ -1965,6 +1976,13 @@ function cityCheckResponse(outcome) {
   if (outcome.receipt) headers['payment-response'] = headers['x-payment-response'] = b64(outcome.receipt);
   return new Response(JSON.stringify({...outcome.result, payment: outcome.payment}), {headers});
 }
+// P0 12-28: an unpaid 402 for a poison or full check starts that wallet's history read in the background (capped with the send
+// check's prewarm: poison.mjs reserveReadSlot), so the shared store has it by the time the buyer has signed. Never on a request
+// that pays, presents a holder key or redeems a transfer (those read themselves).
+const OFFER_ONLY = req => !['x-payment', 'payment-signature', 'x-jazz-holder', 'x-payment-tx', 'x-pay-token'].some(h => req.headers.get(h));
+function prewarmFromOffer(req, ctx, address) {
+  if (OFFER_ONLY(req)) prewarmHistory(address, {waitUntil: ctx?.waitUntil?.bind(ctx)});
+}
 async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = true, settleFirst = false, paidButFailed = null} = {}) {
   const route = url.pathname.replace('/x402/', '');
   // One read per request: a signed City check may start it early (below); every later use gets that same read.
@@ -1987,7 +2005,7 @@ async function paid(req, url, work, reqOf = ledgerReq, {perks = true, tokens = t
     cityCheck(url.pathname.slice('/x402/'.length), payload.accepted);
   // Leave time for the durable queue write. Bound only reads: a timed-out task
   // cannot later claim or enqueue a payment after the client receives an error.
-  const deadline = Date.now() + CHECK_DEADLINE_MS;
+  const deadline = Date.now() + (LAB_PAID_ON && labDeadlineMs() || CHECK_DEADLINE_MS);   // paid-lab.mjs: a lab run may set its own
   const checkRead = read => timedCheck ? readDeadline(Math.max(0, deadline - Date.now()), read) : read();
   const labPaid = LAB_PAID_ON;   // paid-lab.mjs: only on the lab Worker's own hostname with LAB_PAID=on
   const cityRpc = calls => checkRead(() => rpcBatch(calls, OFFICIAL)).then(r => labPaid ? labFunded(calls, r, payload?.payload?.authorization?.from) : r);
@@ -3774,6 +3792,7 @@ export function setGlobals(env) {
 // Every request goes through routeRequest; POST /mcp is wrapped by the privacy-preserving usage counts (telemetry.mjs).
 async function routeRequest(req, env, ctx) {
     setGlobals(env);
+    setHistoryStore(d1HistoryStore(env.QDB));   // poison.mjs: finished history reads, shared by every isolate (P0 12-28)
     if (new URL(req.url).pathname === '/internal/city/round') {
       return manualCityRound(req, env, () => runCityWork(env, refreshWork(env).catch(() => null)));
     }
@@ -4513,7 +4532,7 @@ async function routeRequest(req, env, ctx) {
     if (url.pathname === '/x402/sol-trail' && req.method === 'GET') return paid(req, url, () => solTrail(url.searchParams.get('mint')), solTrailReq);
     if (url.pathname === '/x402/transfer-read' && req.method === 'GET') return paid(req, url, () => transferRead(url.searchParams.get('contract')), transferReq);
     if (url.pathname === '/x402/income-read' && req.method === 'GET') return paid(req, url, () => incomeRead(url.searchParams.get('agent'), url.searchParams.get('days')), incomeReq);
-    if (url.pathname === '/x402/poison-check' && req.method === 'GET') return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq);
+    if (url.pathname === '/x402/poison-check' && req.method === 'GET') { prewarmFromOffer(req, ctx, url.searchParams.get('address')); return paid(req, url, () => poisonCheck(url.searchParams.get('address')), poisonReq); }
     if(url.pathname==='/x402/send-check' && req.method==='GET'){
       if(deploymentCheck(url.searchParams)){
         return paid(req, url, () => readDeployment(url.searchParams), sendReq);
@@ -4523,9 +4542,10 @@ async function routeRequest(req, env, ctx) {
       // pays, presents a holder key or redeems a transfer (those run the read themselves).
       if (!['x-payment', 'payment-signature', 'x-jazz-holder', 'x-payment-tx', 'x-pay-token'].some(h => req.headers.get(h)))
         prewarmSendCheck(url.searchParams.get('from'), url.searchParams.get('to'), {waitUntil: ctx?.waitUntil?.bind(ctx), owner: ctx});
-      return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx}),sendReq);
+      // the paid read's own budget is the check's deadline (P0 12-28: was send_check's 9 s, under 25 s it cut the read short)
+      return paid(req,url,()=>sendCheckFast(url.searchParams.get('from'),url.searchParams.get('to'),{waitUntil:ctx?.waitUntil?.bind(ctx),owner:ctx,budgetMs:LAB_PAID_ON&&labDeadlineMs()||CHECK_DEADLINE_MS}),sendReq);
     }
-    if (url.pathname === '/x402/full-check' && req.method === 'GET') return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq);
+    if (url.pathname === '/x402/full-check' && req.method === 'GET') { prewarmFromOffer(req, ctx, url.searchParams.get('address')); return paid(req, url, () => fullCheck(url.searchParams.get('address')), fullReq); }
     if (url.pathname === '/x402/tba-read' && req.method === 'GET') return paid(req, url, () => tbaRead(url.searchParams.get('account'), url.searchParams.get('chain')), tbaReq);
     if (url.pathname === '/desk/bank-of-me' && req.method === 'GET') { count(env, ctx, 'desk:bank-of-me'); try { return await bankOfMeDesk(); } catch (e) { return json({error: e.message}, 502); } }
     if (url.pathname === '/desk/submission-office' && req.method === 'GET') { count(env, ctx, 'desk:submission-office'); try { return await submissionOfficeDesk(); } catch (e) { return json({error: e.message}, 502); } }
