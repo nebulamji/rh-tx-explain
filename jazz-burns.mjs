@@ -210,8 +210,18 @@ export async function readBurns({rpc: rpcRaw, logRpc = rpcRaw, fetcher = globalT
         season: {wallet: SEASON_POOL, usdg: whole(BigInt(poolUsdg || '0x0'), 6), jazz: whole(BigInt(seasonJazz || '0x0')), jazzValueUsd: jazzUsd(seasonJazz)},
         how: 'What each pool wallet holds now, read from chain; a $JAZZ holding\'s value is at the $JAZZ/USDG pool\'s price this block, never a projection.'},
       bull: bull ? {ref: bullRef, deals: bull.deals ?? null, volumeUsd: bull.volumeUsd ?? null, feesUsd: bull.feesUsd ?? null, owedUsd: bull.owedUsd ?? null,
-        // 12-27: the old how ("the BULL lands … burns $JAZZ") was false: Timotheia's fee is 0% and JazzFeeFlow got 0 BULL.
-        how: 'Timotheia (formerly Bull) charges no fee on deals now (network gas only). Nothing from deals built with our ref has ever reached JazzFeeFlow or been burned (it received 0 BULL). deals, volumeUsd, feesUsd and owedUsd are Timotheia\'s own partner numbers for our ref, owed means not paid, and what JazzFeeFlow actually holds is feeFlow.basket.'} : null},
-    note: 'Burns, supply and fees read from Robinhood Chain at this block; Timotheia (formerly Bull) partner stats from its API (bull.family). Copy is a mechanism, never a promise: no price, no returns.'};
+        how: BULL_HOW} : null},
+    note: BURNS_NOTE};
+}
+
+// 12-27: the old how ("the BULL lands … burns $JAZZ") was false: Timotheia's fee is 0% and JazzFeeFlow got 0 BULL.
+// A stored copy (lastgood:burns) can be weeks old, so currentCopy() puts this text on every served copy as well.
+export const BULL_HOW = 'Timotheia (formerly Bull) charges no fee on deals now (network gas only), and no $JAZZ is burned from these deals. deals, volumeUsd, feesUsd and owedUsd are Timotheia\'s own partner numbers for our ref (owed means not paid); what JazzFeeFlow actually holds is feeFlow.basket.';
+export const BURNS_NOTE = 'Burns, supply and fees read from Robinhood Chain at this block; Timotheia (formerly Bull) partner stats from its API (bull.family). Copy is a mechanism, never a promise: no price, no returns.';
+// A served burns read, stored or fresh, always carries today's words; the numbers are left as read.
+export function currentCopy(r) {
+  if (!r || typeof r !== 'object') return r;
+  const fw = r.flywheel && typeof r.flywheel === 'object' ? r.flywheel : null;
+  return {...r, note: BURNS_NOTE, ...(fw ? {flywheel: {...fw, ...(fw.bull && typeof fw.bull === 'object' ? {bull: {...fw.bull, how: BULL_HOW}} : {})}} : {})};
 }
 

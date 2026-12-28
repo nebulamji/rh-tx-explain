@@ -19,17 +19,24 @@ export const BULL_REF_DEFAULT = JAZZ_FEE_FLOW;
 export const BULL_LANE = 'https://newjazzcity.pages.dev/bull/';
 export const TIMOTHEIA = 'Timotheia (formerly Bull)';
 export const TIMOTHEIA_AGREEMENT = '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed';
-// 12-27: the old line ("fees on deals … burn $JAZZ") was false. Claim only what is live: no Timotheia fee, nothing burned.
-export const BURN_LINE = `Deals settle on Timotheia's agreement contract ${TIMOTHEIA_AGREEMENT} with no Timotheia fee, and nothing from them is burned.`;
-// The fee words for one deal, from Timotheia's own signed quote (the createAgreement value, in wei).
-export function feeFacts(valueWei, ref) {
-  let v; try { v = BigInt(valueWei ?? 0); } catch { v = -1n; }
-  if (v === 0n) return {line: 'No Timotheia fee on this deal: the payer pays network gas only. Nothing from it is burned.',
-    how: `Timotheia's signed quote for this deal has no fee (the createAgreement value is 0), so there is nothing to share with Jazz.Bot's ref ${ref} and nothing to burn.`,
-    feePaidIn: 'nothing: no Timotheia fee on this deal (createAgreement value 0); the payer pays network gas only'};
-  return {line: 'Timotheia quotes a fee on this deal (feeUsd), paid in ETH by the payer on top of the amount.',
-    how: `Timotheia sets the fee in its signed quote (the createAgreement value${v > 0n ? `, ${v} wei` : ''}); Jazz.Bot refuses any quote above 0.05 ETH.`,
-    feePaidIn: 'ETH, by the payer, on top of the amount (createAgreement value)'};
+// 12-27: the old line ("fees on deals … burn $JAZZ") was false. Claim only what is live: no Timotheia fee, no $JAZZ burned.
+export const BURN_LINE = `Deals settle on Timotheia's agreement contract ${TIMOTHEIA_AGREEMENT} with no Timotheia fee, and no $JAZZ is burned from them.`;
+// The fee words for one deal, from the fee the signed transaction sends (the createAgreement value, in wei), checked
+// against Timotheia's quoted feeUsd. "No fee" only when both say 0; when they disagree or one is missing, the fee is
+// unconfirmed (fee: null), never "no fee".
+const usdOf = x => typeof x === 'number' && Number.isFinite(x) ? x : typeof x === 'string' && /^\d+(\.\d+)?$/.test(x.trim()) ? Number(x) : null;
+export function feeFacts(valueWei, feeUsd, ref) {
+  let v = null; try { if (valueWei != null && String(valueWei).trim() !== '') v = BigInt(valueWei); } catch {}
+  const usd = usdOf(feeUsd);
+  if (v === 0n && usd === 0) return {fee: false, line: 'No Timotheia fee on this deal: the payer pays network gas only, and no $JAZZ is burned from it.',
+    how: `Timotheia's signed quote for this deal has no fee (its transaction sends 0 ETH), so there is nothing to share with Jazz.Bot's ref ${ref}, and no $JAZZ is burned from it.`,
+    feePaidIn: 'nothing: no Timotheia fee on this deal; the payer pays network gas only'};
+  if (v != null && v > 0n && usd != null && usd > 0) return {fee: true, line: `Timotheia's quote adds a fee of about ${usd} USD, paid in ETH by the payer on top of the amount.`,
+    how: `Timotheia sets the fee in its signed quote, and the last step sends it as ${v} wei of ETH. Jazz.Bot refuses any quote above 0.05 ETH.`,
+    feePaidIn: 'ETH, by the payer, on top of the amount (sent with the last step)'};
+  return {fee: null, line: 'Jazz.Bot could not confirm Timotheia\'s fee on this deal: check the ETH sent with the last step before you sign.',
+    how: `Timotheia's quoted fee (${usd ?? 'missing'} USD) and the ETH the last step sends (${v ?? 'missing'} wei) don't match, so the fee is not confirmed.`,
+    feePaidIn: 'unconfirmed: check the ETH sent with the last step before you sign'};
 }
 export const LIMITS = {minUsdg: 1, maxUsdg: 10000, terms: 1000, minHours: 1, maxHours: 720, defaultHours: 72};
 // Deal types (TM, Bull's founder, 11-27: "Optimistic for quick jobs, Arbiter escrow for larger ones"); the same rule as the
@@ -205,7 +212,7 @@ export async function bullDealPlan(args, {fetch: f = globalThis.fetch, ref = BUL
     .then(r => r.json()).catch(() => null);
   checkBullSteps(deal, d);
   const bridge = d.payerChain === 'robinhood' ? null : await bridgePlan(d, {fetch: f});
-  const fee = feeFacts(deal.steps.at(-1).transaction.value, ref);
+  const fee = feeFacts(deal.steps.at(-1).transaction.value, deal.feeUsd, ref);
   return {schema: 'njc-bull-deal/v1', chain: 'Robinhood Chain', chainId: 4663, kind: d.kind, windowHours: d.window, payerChain: d.payerChain, ...(bridge ? {bridge} : {}),
     payer: low(d.payer), payee: low(d.payee), arbiter: d.arbiter ? low(d.arbiter) : null, asset: 'USDG', amount: d.amount, expiryHours: d.hours,
     terms: d.terms, termsHash: low(deal.termsHash), agreementContract: low(deal.agreement), feeUsd: deal.feeUsd ?? null, feePaidIn: fee.feePaidIn,

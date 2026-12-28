@@ -31,8 +31,10 @@ test('a two-party payer_release deal goes to Bull\'s agreements with our ref (qu
   assert.equal(r.kind, 'payer_release'); assert.equal(r.ref, BULL_REF_DEFAULT); assert.equal(r.steps.length, 2);
   assert.equal(r.agreementContract, AGREEMENTS.toLowerCase()); assert.equal(r.custody, false); assert.equal(r.execution, false);
   // this fixture's quote carries a fee (an 11-26 quote): the words say so, from the quote, and claim no burn
-  assert.deepEqual({line: r.burn.line, how: r.burn.how, feePaidIn: r.feePaidIn}, feeFacts(FEE, BULL_REF_DEFAULT));
-  assert.doesNotMatch(r.burn.line + r.burn.how, /burns? \$JAZZ|partner share/);
+  const words = feeFacts(FEE, 0.05, BULL_REF_DEFAULT);
+  assert.deepEqual({line: r.burn.line, how: r.burn.how, feePaidIn: r.feePaidIn}, {line: words.line, how: words.how, feePaidIn: words.feePaidIn});
+  assert.equal(r.burn.line, 'Timotheia\'s quote adds a fee of about 0.05 USD, paid in ETH by the payer on top of the amount.');
+  assert.doesNotMatch(r.burn.line + r.burn.how, /burns? \$JAZZ|partner share|feeUsd/);
   assert.ok(r.guard.sendCheck.endsWith(`from=${PAYER}&to=${PAYEE}`));
 });
 
@@ -44,8 +46,15 @@ test('12-27: Timotheia\'s live quotes carry no fee: the answer says no fee and n
     return new Response(JSON.stringify({chain: 'Robinhood Chain', chainId: 4663, agreement: AGREEMENTS, feeUsd: 0, expiresAt: 1, quoteExpiresAt: 1, termsHash: hash(body.terms), steps: s}), {headers: {'content-type': 'application/json'}}); };
   const r = await bullDealPlan({payer: PAYER, payee: PAYEE, amountUsdg: '2', terms: 'Quick read'}, {fetch: zero});
   assert.equal(r.feeUsd, 0);
-  assert.equal(r.burn.line, 'No Timotheia fee on this deal: the payer pays network gas only. Nothing from it is burned.');
+  assert.equal(r.burn.line, 'No Timotheia fee on this deal: the payer pays network gas only, and no $JAZZ is burned from it.');
   assert.ok(r.burn.how.includes(BULL_REF_DEFAULT)); assert.match(r.feePaidIn, /^nothing: no Timotheia fee/);
+  // review 12-28 P2b: the quote's fee and the transaction's must agree; otherwise the fee is unconfirmed, never "no fee"
+  for (const [value, usd] of [[undefined, 0.25], ['0', 0.25], ['', 0], ['5', 0], ['5', null], ['0', undefined], ['0', 'n/a']]) {
+    const f = feeFacts(value, usd, BULL_REF_DEFAULT);
+    assert.equal(f.fee, null, JSON.stringify([value, usd])); assert.match(f.line, /^Jazz\.Bot could not confirm Timotheia's fee/); assert.match(f.feePaidIn, /^unconfirmed/);
+  }
+  assert.equal(feeFacts('0', 0, BULL_REF_DEFAULT).fee, false); assert.equal(feeFacts(0n, '0', BULL_REF_DEFAULT).fee, false);
+  assert.equal(feeFacts('5', 0.25, BULL_REF_DEFAULT).fee, true);
   assert.match(r.record, /^A Cat's \/cat\/\{N\}\/record shows Timotheia \(formerly Bull\) escrow/);
   assert.ok(BURN_LINE.includes('0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed') && BURN_LINE.includes(JAZZ_FEE_FLOW) === false);
   assert.match(BULL_DEAL_TOOL.title, /^Settle any deal on Timotheia \(formerly Bull\) through Jazz\.Bot/);

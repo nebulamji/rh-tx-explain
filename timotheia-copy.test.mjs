@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import worker from './worker.mjs';
 import {bullLaneLine, BURN_LINE, encodeCreateAgreement} from './bull-deal.mjs';
+import * as burnsCopy from './jazz-burns.mjs';
+const {BULL_HOW = 'missing BULL_HOW', BURNS_NOTE = 'missing BURNS_NOTE'} = burnsCopy;   // a namespace read, so main still loads and fails on the asserts
 
 // Affirmative claims only: the new copy says "no Timotheia fee" and "nothing … is burned", which must still pass.
 export const CLAIMS = [
@@ -17,6 +19,10 @@ export const CLAIMS = [
   [/(bull|timotheia)[^.;]{0,80}\b(flat fee|minimum fee|about \$0\.25)/i, 'a Bull/Timotheia fee'],
   [/\bBULL lands\b/, 'BULL lands in buyback & burn'],
   [/bulldotfam/i, 'the dead @bulldotfam_ily handle'],
+  // review 12-28 P2a/P3: Timotheia's own burner did burn BULL until 12-10, so never claim nothing was "ever" burned; and
+  // a field name is not words for people
+  [/\b(has|have) ever\b[^.;]{0,60}\bburned\b/i, 'an "ever burned" overclaim'],
+  [/ \(feeUsd\)/, 'a field name shown to people'],
 ];
 export const claimsIn = text => CLAIMS.filter(([re]) => re.test(text)).map(([re, what]) => `${what}: ${String(text).match(re)[0].slice(0, 160)}`);
 
@@ -27,10 +33,37 @@ test('the claim patterns catch the old copy and pass the new', () => {
   for (const old of ['Fees on deals through Jazz.Bot burn $JAZZ.', 'Fees on deals through New Jazz City burn $JAZZ.',
     'Bull pays its partner share (half of Bull\'s fee, in BULL, Robinhood Chain only) straight to that ownerless buyback & burn contract.',
     'Our ref is JazzFeeFlow itself, so the BULL lands straight in buyback & burn, where it buys back and burns $JAZZ.',
-    'USDG jobs settle on Bull by default (a flat fee of about $0.25 in ETH)', 'handle: \'bulldotfam_ily\'']) assert.ok(claimsIn(old).length, old);
-  for (const now of [BURN_LINE, bullLaneLine('https://x.example'), 'No Timotheia fee on this deal: the payer pays network gas only. Nothing from it is burned.',
-    'buyback & burn (fees buy back and burn $JAZZ), the rewards pool, the fee splitter\'s legs, Timotheia (formerly Bull) partner stats (no Timotheia fee, nothing burned from those deals), the top 10.'])
+    'USDG jobs settle on Bull by default (a flat fee of about $0.25 in ETH)', 'handle: \'bulldotfam_ily\'',
+    'Timotheia (formerly Bull) charges no fee on deals now. Nothing from deals built with our ref has ever reached JazzFeeFlow or been burned',
+    'Timotheia quotes a fee on this deal (feeUsd), paid in ETH']) assert.ok(claimsIn(old).length, old);
+  for (const now of [BURN_LINE, bullLaneLine('https://x.example'), BULL_HOW, 'No Timotheia fee on this deal: the payer pays network gas only, and no $JAZZ is burned from it.',
+    'buyback & burn (fees buy back and burn $JAZZ), the rewards pool, the fee splitter\'s legs, Timotheia (formerly Bull) partner stats (no Timotheia fee now, and no $JAZZ is burned from those deals), the top 10.'])
     assert.deepEqual(claimsIn(now), [], now);
+});
+
+// review 12-28 P1: /jazz/flywheel and jazz_flywheel serve a stored copy (lastgood:burns, unversioned, last written 12-19);
+// a copy written with the old words must go out with today's.
+test('a stored burns copy with the old Bull words is served with the new words: /jazz/flywheel, /jazz/burns and jazz_flywheel', async () => {
+  const OLD = 'Bull pays partners half of its fee on deals built with our ref, in BULL. Our ref is JazzFeeFlow itself, so the BULL lands straight in buyback & burn, where it buys back and burns $JAZZ.';
+  const OLD_NOTE = 'Burns, supply and fees read from Robinhood Chain at this block; Bull partner stats from bull.family. Copy is a mechanism, never a promise: no price, no returns.';
+  const stored = {'lastgood:burns': {schema: 'njc-jazz-burns/v1', observedAt: new Date().toISOString(), block: 1, totalBurned: '1981518', rows: [], leaders: [],
+    season: {n: 1, end: '2027-01-01T00:00:00.000Z', burned: '0', pool: {usd: '0', accruedUsdg: '0', awaitingTransferUsdg: '0', how: 'held', wallet: '0x' + '1'.repeat(40)}},
+    supply: {total: '1', circulating: '1'},
+    flywheel: {feeFlow: {address: '0x338363c90595b8a35539c5f232108cb4090f0d8e', basket: {usdg: '0', bull: '0'}, how: 'Buyback & burn.'},
+      bull: {ref: '0x338363c90595b8a35539c5f232108cb4090f0d8e', deals: 2, volumeUsd: 2, feesUsd: 0.1, owedUsd: 0.06, how: OLD}}, note: OLD_NOTE}};
+  const env = {USAGE: {get: async key => stored[key] ?? null, put: async () => {}}}, ctx = {waitUntil() {}};
+  const fly = await (await worker.fetch(new Request('https://fixture.example/jazz/flywheel?format=json'), env, ctx)).json();
+  const burns = await (await worker.fetch(new Request('https://fixture.example/jazz/burns'), env, ctx)).json();
+  const mcp = (await (await worker.fetch(new Request('https://fixture.example/mcp', {method: 'POST', body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'jazz_flywheel', arguments: {}}})}), env, ctx)).json()).result;
+  assert.notEqual(mcp.isError, true, JSON.stringify(mcp));
+  for (const [where, r] of [['/jazz/flywheel', fly], ['/jazz/burns', burns], ['jazz_flywheel', mcp.structuredContent]]) {
+    assert.equal(r.flywheel.bull.how, BULL_HOW, where); assert.equal(r.note, BURNS_NOTE, where);
+    assert.equal(r.flywheel.bull.deals, 2, where + ': the numbers stay as read'); assert.equal(r.totalBurned, '1981518', where);
+    assert.deepEqual(claimsIn(JSON.stringify(r)), [], where);
+  }
+  assert.equal(stored['lastgood:burns'].flywheel.bull.how, OLD, 'the stored copy itself is not rewritten in place');
+  const page = await (await worker.fetch(new Request('https://fixture.example/jazz/flywheel', {headers: {accept: 'text/html'}}), env, ctx)).text();
+  assert.ok(!page.includes('BULL lands') && page.includes('Timotheia (formerly Bull) lane'), 'the HTML page too');
 });
 
 test('what ships says no Bull/Timotheia fee share and no burn: MCP tools, llms.txt, njc.md, brief.md and a bull_deal answer', async () => {
