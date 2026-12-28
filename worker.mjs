@@ -900,7 +900,9 @@ function siteTitle(n) {
     if (kept?.data && Number.isFinite(kept.at) && Date.now() - kept.at < TITLE_FRESH_MS && Date.now() >= kept.at) { titleMem.set(k, kept); return kept.data; }
     const data = await fetch(`https://newjazzcity.pages.dev/api/public/title?cat=${k}`, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15000)}).then(r => r.ok ? r.json() : null).catch(() => null);
     if (data && typeof data === 'object' && !data.error) {
-      const v = {at: Date.now(), data};
+      // kept from when the site READ it, not when it was fetched (12-28, fast-record): the site may answer with its last
+      // complete read, up to 10 minutes old and labelled so; that answer is never kept here as if it were read just now
+      const read = Date.parse(data.observedAt), v = {at: Number.isFinite(read) ? Math.min(read, Date.now()) : Date.now(), data};
       if (titleMem.size > 2000) titleMem.clear();
       titleMem.set(k, v); await sharedPut('title:' + k, v, 600);
     }
@@ -1675,7 +1677,8 @@ export const RECORD_TITLE_WAIT_MS = 3000;
 // A budgeted read that would answer "record pending" serves it instead, only while a live read shows the same owner and
 // epoch (never across a sale or a buyback) and it is at most a day old, labelled with when it was read. payTo is never
 // served from it: payout addresses are always read live.
-export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 30, LAST_GOOD_CHECK_MS = 1500;
+// LAST_GOOD_REWRITE_MIN was 30; 2 since the plain route answers from this copy for up to RECORD_SWR_MIN (fast-record 12-28)
+export const LAST_GOOD_MAX_MIN = 24 * 60, LAST_GOOD_REWRITE_MIN = 2, LAST_GOOD_CHECK_MS = 1500;
 const lastGoodKey = n => `record:lastgood:v1:${n}`;
 export function servableLastGood(stored, facts, now = Date.now()) {
   if (!stored?.value || !facts?.owner || facts.epoch == null) return null;
@@ -1689,8 +1692,14 @@ export function servableLastGood(stored, facts, now = Date.now()) {
 // sections (unread senders or log windows); the City Jobs receipts; the wallet's own actions with on-chain discovery read;
 // Rheilon without an error; and, where the City's database is bound, the compute, works and dues ledgers. Only a whole
 // record may become the last good copy.
+// The record reads only the title's agent part (its reputation). A title that names its unread sources (the site's
+// unread list, fast-title 12-28) counts only when the agent's owner, its binding and its credit file were all read; its
+// other unread parts (coins, allowances) are not the record's. A title without the list (an older site) counts as before.
+const TITLE_AGENT_PARTS = ['agentOwner', 'agentBinding', 'credit'];
+export const titleUsable = t => !!t && (!Array.isArray(t.unread) || !t.unread.some(k => TITLE_AGENT_PARTS.includes(k)));
 export function recordWhole([rows, income, tokenPaid, cityJobs, compute, walletActions, rheilon, works, dues], title, hasDb = true) {
   if (!title || !Array.isArray(rows) || !income || income.error || (Array.isArray(income.partial) && income.partial.length)) return false;
+  if (!titleUsable(title)) return false;
   if (!cityJobs || rheilon?.error || !Array.isArray(tokenPaid) || tokenPaid.failed) return false;
   if (hasDb && (compute == null || works == null || dues == null || walletActions == null || walletActions.discovery === 'unavailable')) return false;
   return true;
@@ -1720,32 +1729,96 @@ export async function recordOrLastGood(n, env, {ctx = null, budgetMs = 0} = {}) 
     return {body: {error: e.message}, status: /RPC|timeout|aborted/i.test(String(e.message)) ? 503 : 404};
   }
 }
+// P0 reliability §5 (12-28, fast-record): /cat/1/record and /cat/22/record took 15 s cold (the site's title, cut at 15 s)
+// and about 9 s with the title already kept (income and the wallet search each have an 8 s deadline). The plain route
+// now answers at once from the last whole record when it is at most RECORD_SWR_MIN old and the Cat is still in the same
+// hands (owner and ownership epoch read live, as for the last good copy), labelled with its age; once that copy is
+// RECORD_REFRESH_MIN old, one read per Cat in this isolate refreshes it in the background. Plain reads now keep a whole
+// record too, under the same before/after hands check, so the copy fills from the route itself and every isolate shares
+// it. A record that is not whole is never kept as the last whole record. Across isolates the refresh is not locked (KV
+// is not atomic): at most one per isolate per Cat.
+export const RECORD_SWR_MIN = 10, RECORD_REFRESH_MIN = 2, RECORD_REFRESH_HOLD_MS = RECORD_REFRESH_MIN * 60_000;
+const recordRefresh = new Map();   // n -> when this isolate's background refresh of that Cat's record started
+const wholeSeen = new Set();   // Cats whose last record read in this isolate was whole
+export const recordRefreshReset = () => { recordRefresh.clear(); wholeSeen.clear(); };   // tests
+// The age every record answer states (as of <time ET>, <age> old): from the last whole copy's read time when it answered,
+// else the record's own. stale: older than RECORD_REFRESH_MIN. null when the answer has no read time (an error).
+const etClock = ms => new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit'}).format(new Date(ms)) + ' ET';
+export function recordFreshness(body, now = Date.now()) {
+  const t = Date.parse(body?.lastGood?.observedAt || body?.observedAt);
+  if (!Number.isFinite(t)) return null;
+  const ageSeconds = Math.max(0, Math.round((now - t) / 1000)), stale = now - t > RECORD_REFRESH_MIN * 60000;
+  const age = ageSeconds < 60 ? `${ageSeconds} s old` : ageSeconds < 7200 ? `${Math.round(ageSeconds / 60)} min old` : `${Math.round(ageSeconds / 3600)} h old`;
+  const unread = Array.isArray(body?.pending) && body.pending.length ? ` Still being read: ${body.pending.join(', ')}.` : '';
+  return {asOf: new Date(t).toISOString(), asOfEt: etClock(t), ageSeconds, stale, ...(body?.lastGood ? {refreshing: !!body.lastGood.refreshing} : {}),
+    note: `As of ${etClock(t)}, ${age}.${unread}`};
+}
+// The whole record, income included when it came late, kept at the edge (10 min, budgeted reads) and as the last whole copy.
+// Stored only when the owner and epoch read before the sources (beforeP, Codex #246) match a read after they finish, and
+// rewritten once the kept copy is RECORD_REFRESH_MIN old. A degraded record (a source failed) is never kept (review f496cdd P3-1).
+async function keepWhole(n, parts, kv, beforeP, storedP) {
+  const v = await parts.then(x => x.late || x.full);
+  if (v.pending?.length || v.musicUnavailable || !v.whole) return;
+  try { await globalThis.caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}})); } catch {}
+  if (!kv || !beforeP) return;   // no hands read before the sources: never stored (and no read after, either)
+  const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
+  if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
+  const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
+  if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: after.owner, epoch: after.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
+}
+export const keepWholeForTests = (...a) => keepWhole(...a);
+// One background refresh per Cat in this isolate per RECORD_REFRESH_HOLD_MS, kept alive by waitUntil. The hold is not
+// lifted when the refresh ends: a whole refresh renews the kept copy (so none is needed), and one that was not whole is
+// not retried on every ask (each costs a full cold read). A refresh the platform cut off never settles, and its hold
+// lapses all the same. `before` is the owner and epoch the caller just read live, before any of the refresh's sources
+// (Codex #246), so the refresh needs no second one. True when a refresh is running or held.
+function refreshRecord(n, env, ctx, kv, stored, before) {
+  const at = recordRefresh.get(n);
+  if (at && Date.now() - at < RECORD_REFRESH_HOLD_MS) return true;
+  if (!ctx?.waitUntil) return false;   // nothing would keep it alive
+  recordRefresh.set(n, Date.now());
+  if (recordRefresh.size > 6000) recordRefresh.clear();
+  const parts = recordParts(n, env);
+  parts.then(x => x.full).catch(() => {});
+  ctx.waitUntil(keepWhole(n, parts, kv, Promise.resolve(before), Promise.resolve(stored)).catch(() => {}));
+  return true;
+}
 async function catRecordRead(n, env, ctx = null, budgetMs = 0) {
   const hit = recordCache.get(n); if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   if (budgetMs) { const c = await caches?.default?.match(recordKey(n)).catch(() => null); if (c) { const v = await c.json().catch(() => null); if (v) return v; } }
-  const kv = budgetMs && env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  const kv = env?.USAGE?.get && env?.USAGE?.put ? env.USAGE : null;
+  let storedP = null;
+  if (!budgetMs && kv) {   // the plain route: the last whole record, if young enough and the Cat is in the same hands
+    const st = await kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null), age = st ? (Date.now() - Date.parse(st.at)) / 60000 : NaN;
+    storedP = Promise.resolve(st);
+    if (age >= -1 && age <= RECORD_SWR_MIN) {
+      let facts = null;
+      const lg = await within(ownerEpochOf(n).then(f => servableLastGood(st, facts = f), () => null), LAST_GOOD_CHECK_MS, 'swr', []);
+      if (lg && lg !== PENDING) {
+        const refreshing = age >= RECORD_REFRESH_MIN && refreshRecord(n, env, ctx, kv, st, facts);
+        return {...lg, lastGood: {...lg.lastGood, refreshing, note: `The last whole read of this record, ${lg.lastGood.ageMinutes < 1 ? 'under a minute' : lg.lastGood.ageMinutes + ' min'} old. The Cat has not changed hands since (owner and ownership epoch read live just now). ${refreshing ? 'A new read is running: ask again in a minute.' : 'It is new enough that no new read was started.'}`}};
+      }
+    }
+  }
   // Owner and epoch BEFORE any source is read (Codex #246): this request is sent first, and the sources only start after
   // the wallet lookup's round trip. The record is stored only if a second read after it finishes matches this one.
-  const beforeP = kv ? ownerEpochOf(n).catch(() => null) : null;
+  // A plain read pays for those two reads only for a Cat whose last read in this isolate was whole (fast-record: today no
+  // live read is whole, and they would be 2 relay calls on every cold read for nothing). Background refreshes reuse the
+  // owner and epoch the stale answer was checked with, and budgeted reads always read them, as before.
+  const keepable = !!kv && (!!budgetMs || wholeSeen.has(n));
+  const beforeP = keepable ? ownerEpochOf(n).catch(() => null) : null;
   // Only budgeted reads that keep the work alive (waitUntil below) and store it are shared (cat_self, and REST with ?budget);
   // an unbudgeted REST read stays its own (Codex 8e3f10e).
   const {p: parts, joined} = budgetMs && ctx?.waitUntil ? joinInflight(recordInflight, n, () => recordParts(n, env), p => p.then(x => x.full))
     : {p: recordParts(n, env), joined: false};
   const full = parts.then(x => x.full);
-  if (!budgetMs) { ctx?.waitUntil?.(parts.then(x => x.late).catch(() => {})); return full; }   // a plain read answers bounded; a late income still completes the isolate's copy
-  const storedP = kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
+  storedP ??= kv ? kv.get(lastGoodKey(n), {type: 'json'}).catch(() => null) : Promise.resolve(null);
+  // a plain read answers bounded; a late income still completes the isolate's copy, and a whole record is kept (fast-record)
+  if (!budgetMs) { ctx?.waitUntil?.(keepWhole(n, parts, kv, beforeP, storedP).catch(() => {})); return full; }
   // (Codex #246, round 4: the fallback is validated against a fresh owner+epoch read taken when it is chosen, not the
   // read from before the budget, so a sale during the budget can never be answered with the seller's snapshot.)
   // A joined read is stored by the request that started it, whose owner+epoch read went out before its sources (Codex #246).
-  if (!joined) ctx?.waitUntil?.(parts.then(x => x.late || x.full).then(async v => {   // the whole record, income included when it came late
-    if (v.pending?.length || v.musicUnavailable || !v.whole) return;   // a degraded record (a source failed) is never cached (review f496cdd P3-1)
-    await caches?.default?.put(recordKey(n), new Response(JSON.stringify(v), {headers: {'cache-control': 'public, max-age=600'}}));
-    if (!kv) return;
-    const [st, before, after] = await Promise.all([storedP, beforeP, ownerEpochOf(n).catch(() => null)]);
-    if (!sameHands(before, after)) return; // a failed read, or the Cat changed hands while it was read: never stored
-    const fresh = st && sameHands(st, after) && Date.now() - Date.parse(st.at) < LAST_GOOD_REWRITE_MIN * 60000;
-    if (!fresh) await kv.put(lastGoodKey(n), JSON.stringify({owner: after.owner, epoch: after.epoch, at: v.observedAt, value: v}), {expirationTtl: 7 * 86400});
-  }).catch(() => {}));
+  if (!joined) ctx?.waitUntil?.(keepWhole(n, parts, kv, beforeP, storedP).catch(() => {}));
   full.catch(() => {}); // a failed full read is answered by budgetedRecord (or the caller's catch), never left unhandled
   const v = await budgetedRecord(parts, budgetMs);
   if (v?.partial && kv) {
@@ -1801,8 +1874,10 @@ async function recordParts(n, env) {
     if (income?.pending) value.pending = [...new Set([...(Array.isArray(value.pending) ? value.pending : []), 'income'])];   // still being read (RECORD_INCOME_MS)
     if (bookPartial) value.partial = [...(Array.isArray(value.partial) ? value.partial : []), ...bookPartial];   // incomplete: a paid read releases payment
     Object.defineProperty(value, 'whole', {value: !bookPartial && r[9] !== null && recordWhole(r, title, !!env?.QDB?.prepare), enumerable: false}); // never in the JSON
+    if (wholeSeen.size > 6000) wholeSeen.clear();
+    if (value.whole) wholeSeen.add(n); else wholeSeen.delete(n);   // the next plain read of a Cat that read whole can be kept (fast-record)
     if (recordCache.size > 200) recordCache.clear();
-    recordCache.set(n, {at: Date.now(), value, ttl: title && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial && !r[6]?.error && (!env?.QDB?.prepare || (r[5] && r[5].discovery !== 'unavailable')) ? 300000 : 60000}); // a read with a failed source is retried sooner (12-14: also a Rheilon read or wallet search past its deadline, or wallet actions unread)
+    recordCache.set(n, {at: Date.now(), value, ttl: titleUsable(title) && !income?.error && cityJobs && !value.musicUnavailable && !bookPartial && !r[6]?.error && (!env?.QDB?.prepare || (r[5] && r[5].discovery !== 'unavailable')) ? 300000 : 60000}); // a read with a failed source is retried sooner (12-14: also a Rheilon read or wallet search past its deadline, or wallet actions unread)
     return value;
   };
   const full = Promise.all([rest, titleP]).then(([r, title]) => finish(r, title));
@@ -4431,7 +4506,7 @@ async function routeRequest(req, env, ctx) {
         const {scoredReceiptShares = [], ...credits} = growth;
         const body = late.length && !r.status ? {...r.body, pending: [...(r.body.pending || []), ...late]} : r.body;
         if (budgetMs && !r.status && body.partial) r.status = 202;   // the record itself is still being read: the body says what is missing
-        return json(r.status && r.status !== 202 ? stableUnits(body) : {...stableUnits(body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
+        return json(r.status && r.status !== 202 ? stableUnits(body) : {freshness: recordFreshness(body), ...stableUnits(body), ...credits, ...(env.GROWTH_BOARD_ONLY !== '1' && env.GROWTH_LOOP === '1' && env.GROWTH_SHARE === '1' ? {receiptShares: [...receiptShares(r.body, Number(c[1])), ...scoredReceiptShares]} : {}), officialName: nameField(c[1], named), ...(paper ? {autoportfolio: paper} : {}), ...(pd ? {propDesk: pd} : {})}, r.status || 200);   // paper autoportfolio (autoportfolio-read.mjs)
       }
     }
     { const c = url.pathname.match(/^\/cat\/(\d+)$/); if (c && req.method === 'GET') { count(env, ctx, 'cat'); try { return await catPage(c[1], url); } catch (e) { return json({error: e.message}, 404); } } }

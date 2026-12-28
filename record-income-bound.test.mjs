@@ -18,7 +18,9 @@ test('the record reads income through the deadline, marks it pending, and a pend
   assert.match(src, /const incomeReal = czTx\.then\(relatedTx => incomeRead\(/, 'one income read: receipts, then the scan');
   assert.match(src, /timed\('income', incomeWithin\(incomeReal\)\)/, 'the answer waits for it only up to the deadline (receipts included)');
   assert.match(src, /const late = full\.then\(async v => \{ if \(!v\?\.pending\?\.includes\?\.\('income'\)\) return v;[\s\S]{0,200}r2\[1\] = real; return finish\(r2, title\);/, 'a late income finishes the record with it');
-  assert.match(src, /ctx\?\.waitUntil\?\.\(parts\.then\(x => x\.late \|\| x\.full\)/, 'the whole record (with the late income) is what gets cached and kept');
+  // fast-record 12-28: the keep step is keepWhole, shared by the budgeted read, the plain read and the background refresh
+  assert.match(src, /async function keepWhole\(n, parts, kv, beforeP, storedP\) \{\s*const v = await parts\.then\(x => x\.late \|\| x\.full\);/, 'the whole record (with the late income) is what gets cached and kept');
+  assert.equal((src.match(/ctx\?\.waitUntil\?\.\(keepWhole\(n, parts, kv, beforeP, storedP\)/g) || []).length, 2, 'the budgeted and the plain read both keep it');
   assert.match(src, /pending: \['reputation', \.\.\.\(rest\?\.\[1\]\?\.pending \? \['income'\] : \[\]\)\]/, 'a late title keeps income listed');
   assert.match(src, /if \(income\?\.pending\) value\.pending = \[\.\.\.new Set\(.*'income'\]\)\];/, 'pending: income on the record');
   assert.match(src, /if \(!title \|\| !Array\.isArray\(rows\) \|\| !income \|\| income\.error/, 'recordWhole: an income with an error (pending) is not whole');
