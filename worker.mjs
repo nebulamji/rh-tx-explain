@@ -190,7 +190,7 @@ import {baseTrail} from './base.mjs';
 import {solTrail} from './sol.mjs';
 import {tbaRead} from './tba.mjs';
 import {blockedSendVerdict, isAddr as validHistoryAddress, poisonCheck, sendCheck, readChain, sendCheckFast, prewarmSendCheck, reserveReadSlot, sendPairKey, payeeStart} from './poison.mjs';
-import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, usdgClean, smallRelay, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
+import {setChecksStoreEnv, checksStoreOn, storeSource, inRange, smallRelay, storePreflight, storeUnavailableResponse, storeUnavailableMcp, STORE_ROUTES} from './checks-store.mjs';
 import {guardPass, guardPerk, refundGuardRead, GUARD_CAPS} from './holder-guard.mjs';
 import {freeRead} from './free-read.mjs';
 import {BLOCKLIST, listed, listName, teamFake, teamFakeWhy} from './blocklist.mjs';
@@ -501,7 +501,7 @@ export async function ledger(address, days = 7, {src = null} = {}) {
   const balanceCall = ['eth_call', [{to: USDG, data: '0x70a08231' + pad(a).slice(2)}, 'latest']];
   const res = src ? await (async () => {
     const [sent, got, [bal]] = await Promise.all([src.sent(Number(start)), src.received(Number(start)), smallRelay([balanceCall], Date.now() + 15000)]);
-    return [...ranges.flatMap(([f, t]) => [usdgClean(inRange(sent, f, t, USDG)), usdgClean(inRange(got, f, t, USDG))]), bal];
+    return [...ranges.flatMap(([f, t]) => [inRange(sent, f, t, USDG), inRange(got, f, t, USDG)]), bal];
   })() : await rpcBatch([...calls, balanceCall], OFFICIAL);
   if (res.slice(0, -1).some(x => x == null)) throw new Error('Could not read the full window right now; nothing was charged. Try again.');
   const balance = BigInt(res.pop() || '0x0'), seen = new Set(), rows = [];
@@ -2912,7 +2912,7 @@ export async function incomeUsdgFromStore(src, wallet, from) {
   const usdg = n => { const raw = BigInt(n); return `${raw / 1000000n}.${(raw % 1000000n).toString().padStart(6, '0')}`; };
   const row = dir => l => ({block: Number(BigInt(l.blockNumber)), tx: l.transactionHash, logIndex: Number(BigInt(l.logIndex)), from: addr(l.topics[1]), to: addr(l.topics[2]), amount: usdg(l.data), dir});
   return {source: 'store', listed: true, complete: true, ageMs: 0, fromBlock: Number(from), asOfBlock: src.head,
-    rows: [...usdgClean(inRange(got, from, src.head, USDG)).map(row('in')), ...usdgClean(inRange(sent, from, src.head, USDG)).map(row('out'))]};
+    rows: [...inRange(got, from, src.head, USDG).map(row('in')), ...inRange(sent, from, src.head, USDG).map(row('out'))]};
 }
 export async function fullCheck(address) {   // exported for tests and timing proofs
   if (!/^0x[0-9a-fA-F]{40}$/.test(address || '')) throw new Error('address=0x… is required');

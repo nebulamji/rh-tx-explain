@@ -53,7 +53,11 @@ The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three chec
 - **Windows the store must cover** (below the tail; a store more than 2,000 blocks behind refuses):
   - poison check and send check: the 14-day payee window (about 9.6M blocks at 8 blocks/s);
   - full check: the 30-day income window, a fixed 24.6M blocks (about 36 days at 8 blocks/s).
-- **Refusals.** Any unread block, a store that is down, busy (a 429 after one retry), unreachable or odd, or a store more than the tail behind:
+- **Holes and dirty topics.**
+  - Up to 20 hole blocks in a range are read on chain for the wallet, then merged in. A hole is a block the store holds unread because of a malformed Transfer log.
+  - A Transfer with a dirty address topic comes back with its raw topic (`from_topic` / `to_topic`). It is decoded exactly as the chain path decodes it.
+  - A dirty side without that topic refuses.
+- **Refusals.** Any other unread block, a store that is down, busy (a 429 after one retry), unreachable or odd, or a store more than the tail behind:
   - the read fails before any verdict, so a signed call answers 503 and settles nothing;
   - the unpaid 402 and the MCP challenge are not offered: a 503 "temporarily unavailable" with `why`.
 - **Still on chain:**

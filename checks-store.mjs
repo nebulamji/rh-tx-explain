@@ -9,8 +9,9 @@
 // - one probe (limit 1) for the store tip; the tail is [min(tip, H) - STORE_OVERLAP + 1, H], and a store more than STORE_TAIL
 //   (2,000) blocks behind refuses.
 // - the store below the tail: one njc_transfers call per side ("from" = sent, "to" = received; a self-transfer is in both, as
-//   in the two chain topic searches). Every block there must be covered: any unread block (a gap, a hole) refuses the read,
-//   and so does an unreachable, busy (a 429 after one short retry) or odd store.
+//   in the two chain topic searches). Every block there must be covered, except up to HOLE_MAX listed holes, which are read on
+//   chain for this wallet; any other unread block refuses the read, and so does an unreachable, busy (a 429 after one short
+//   retry) or odd store. A dirty address topic comes back raw (from_topic / to_topic), decoded as the chain path decodes it.
 // - the chain for the tail only: topic searches of at most TAIL_CHUNK (100) blocks, at most 3 calls a request, through the
 //   relay alone and patiently (relayRead). The tail re-reads the store's newest 64 blocks, so a reorg near the store tip never
 //   reaches an answer: the store is never asked for a block of the tail.
@@ -96,54 +97,72 @@ function checkAnswer(r, q) {
   if ((r.status === 'ok') !== (r.unread.length === 0) && r.status !== 'over_limit') bad();
   if (!Array.isArray(r.rows) || (r.status === 'over_limit' && r.rows.length)) bad();
   const me = q.address.toLowerCase();
-  // The store keeps a Transfer whose address topic has anything in its top 12 bytes for its clean side only, and stores the
-  // dirty side as null (njc-transfer-store 877b9e0 rowOf): null names nobody. It may stand only on the side that is not the
-  // wallet read here; the wallet's own side must be the wallet.
-  const other = v => v === null || H20.test(v);
+  // A dirty address topic (anything in its top 12 bytes): the store keeps the Transfer for its clean side, stores the dirty side
+  // as null and gives its raw topic in from_topic / to_topic. A row reaches this wallet only through its clean side, which must be
+  // the wallet; the other side is an address, or null with its raw dirty topic. A null without its topic (a store from before
+  // that field) refuses the read: the check can't decode it as the chain path does.
+  const other = (v, t) => (v === null ? DIRTY.test(String(t)) : H20.test(v));
   for (const x of r.rows) {
     if (!x || !int(x.block) || x.block < q.fromBlock || x.block > q.toBlock || !H32.test(x.block_hash) || !H32.test(x.tx) || !int(x.tx_index)
       || !int(x.log_index) || !H20.test(x.token) || typeof x.amount !== 'string' || !/^\d{1,78}$/.test(x.amount)) bad();
-    const ok = q.side === 'from' ? x.from === me && other(x.to) : q.side === 'to' ? x.to === me && other(x.from)
-      : (x.from === me && other(x.to)) || (x.to === me && other(x.from));
+    const ok = q.side === 'from' ? x.from === me && other(x.to, x.to_topic) : q.side === 'to' ? x.to === me && other(x.from, x.from_topic)
+      : (x.from === me && other(x.to, x.to_topic)) || (x.to === me && other(x.from, x.from_topic));
     if (!ok) bad();
   }
+  if (r.holes !== undefined && (!Array.isArray(r.holes) || r.holes.some(h => !int(h?.block) || h.block < q.fromBlock || h.block > q.toBlock))) bad();
   return r;
 }
+const DIRTY = /^0x(?!0{24})[0-9a-f]{64}$/;
 
-// A store row as the eth_getLogs log the chain returns for it. A null side (a dirty topic) stays null: an address topic that
-// matches nobody (poison.mjs never counts it as a counterparty, a lookalike or a listed address).
+// A store row as the eth_getLogs log the chain returns for it. A dirty side gets its raw topic back, so poison.mjs decodes it
+// (its low 20 bytes) exactly as it decodes the chain's log: the same counterparty, lookalike and lure as the chain path.
 export function logOf(x) {
-  return {address: x.token, topics: [TRANSFER, x.from === null ? null : pad(x.from), x.to === null ? null : pad(x.to)], data: '0x' + BigInt(x.amount).toString(16).padStart(64, '0'),
+  return {address: x.token, topics: [TRANSFER, x.from === null ? x.from_topic : pad(x.from), x.to === null ? x.to_topic : pad(x.to)], data: '0x' + BigInt(x.amount).toString(16).padStart(64, '0'),
     blockNumber: hex(x.block), blockHash: x.block_hash, transactionHash: x.tx, transactionIndex: hex(x.tx_index), logIndex: hex(x.log_index), removed: false};
 }
-// The chain's tail logs get the store's rule, so a dirty side reads the same above and below the store tip: null.
-const CLEAN = /^0x0{24}[0-9a-fA-F]{40}$/;
-export const cleanSides = l => (Array.isArray(l?.topics) && l.topics.length === 3 && !(CLEAN.test(l.topics[1]) && CLEAN.test(l.topics[2]))
-  ? {...l, topics: [l.topics[0], CLEAN.test(l.topics[1]) ? l.topics[1] : null, CLEAN.test(l.topics[2]) ? l.topics[2] : null]} : l);
-// The USDG legs (ledger, income): USDG's own contract never writes a dirty topic, so a null side there refuses the read.
-export function usdgClean(logs) {
-  if (logs.some(l => l.topics[1] === null || l.topics[2] === null)) throw storeRefusal('malformed');
-  return logs;
+// Holes: blocks the store read but holds unread (a malformed Transfer log from any contract makes its block one, for every
+// wallet). Up to HOLE_MAX of them in one side's range are read on chain for this wallet (the same exact topic search as the
+// tail, one block a call) and merged like the tail; more, or any unread block that isn't a listed hole, refuses.
+export const HOLE_MAX = 20;
+function holeBlocks(r) {
+  const listed = new Set((r.holes || []).map(h => h.block)), out = [];
+  for (const [a, b] of r.unread) {
+    if (b - a + 1 > HOLE_MAX) throw storeRefusal('unread');
+    for (let k = a; k <= b; k++) { if (!listed.has(k)) throw storeRefusal('unread'); out.push(k); }
+  }
+  return out;
+}
+async function holeLogs(me, blocks, side, {read, until} = {}) {
+  if (!read) throw storeRefusal('unread');
+  const topics = side === 'from' ? [TRANSFER, pad(me)] : [TRANSFER, null, pad(me)];
+  let got;
+  try { got = await read(blocks.map(b => ['eth_getLogs', [{fromBlock: hex(b), toBlock: hex(b), topics}]]), until); } catch (e) { throw e?.storeRefusal ? e : storeRefusal('chain'); }
+  if (!Array.isArray(got) || got.length !== blocks.length || !got.every(Array.isArray)) throw storeRefusal('chain');
+  return got.flatMap((logs, i) => logs.filter(l => blockOf(l) === blocks[i]));
 }
 const blockOf = l => Number(BigInt(l.blockNumber));
 const chainOrder = (a, b) => blockOf(a) - blockOf(b) || Number(BigInt(a.logIndex) - BigInt(b.logIndex));
 
-// One side's rows over [from, to], all of it covered: an over_limit range splits in halves (bounded); anything unread refuses.
+// One side's rows over [from, to]: an over_limit range splits in halves (bounded); up to HOLE_MAX hole blocks are read on chain
+// (opts.read); any other unread block refuses.
 export async function storeRange(address, from, to, side, opts = {}) {
-  const out = [], todo = [[from, to]];
+  const out = [], todo = [[from, to]], holes = new Set();
   let calls = 0;
   while (todo.length) {
     const [a, b] = todo.shift();
     if (++calls > STORE_MAX_CALLS) throw storeRefusal('busy_wallet');
     const r = await storeCall({address, fromBlock: a, toBlock: b, side, limit: STORE_LIMIT}, opts);
-    if (r.unread.length || (Array.isArray(r.holes) && r.holes.length)) throw storeRefusal('unread');
+    for (const k of holeBlocks(r)) holes.add(k);
+    if (holes.size > HOLE_MAX) throw storeRefusal('unread');
     if (r.status === 'over_limit') {
       if (b - a < 1000) throw storeRefusal('busy_wallet');
       const m = a + Math.floor((b - a) / 2); todo.unshift([a, m], [m + 1, b]); continue;
     }
     out.push(...r.rows);
   }
-  return out.map(logOf).sort(chainOrder);
+  const logs = out.map(logOf);
+  if (holes.size) logs.push(...await holeLogs(String(address).toLowerCase(), [...holes].sort((x, y) => x - y), side, opts));
+  return logs.sort(chainOrder);
 }
 
 // The chain reads of store mode, through the relay only (keyed()[0]), patiently: a 429, a fallback node's refusal the relay
@@ -205,11 +224,11 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
   if (!H20.test(String(address).toLowerCase())) throw new Error('address (0x…) is required.');
   const me = String(address).toLowerCase(), H = Number(head);
   if (!int(H)) throw storeRefusal('chain');
-  const opts = {url, until, fetcher, stats}, floor = Math.max(0, H - STORE_TAIL + 1);
+  const opts = {url, until, fetcher, stats, read}, floor = Math.max(0, H - STORE_TAIL + 1);
   let start = null, tail = null;
   const tailFrom = () => start ??= storeCall({address: me, fromBlock: floor, toBlock: H, side: 'from', limit: 1}, opts).then(r => {
     if (!int(r.store_tip) || r.store_tip < floor - 1) throw storeRefusal('unread');
-    return Math.max(floor, Math.min(r.store_tip, H) - STORE_OVERLAP + 1);
+    return Math.max(0, Math.min(r.store_tip, H) - STORE_OVERLAP + 1);   // the full overlap, even when the store lags near the limit
   });
   const tailLogs = () => tail ??= tailFrom().then(async t0 => {
     stats.tail = (stats.tail || 0) + 1;
@@ -221,7 +240,7 @@ export function storeSource({address, head, until = 0, url, fetcher, read = (cal
     let got;
     try { got = await read(calls, until); } catch (e) { throw e?.storeRefusal ? e : storeRefusal('chain'); }
     if (!Array.isArray(got) || got.length !== calls.length || !got.every(Array.isArray)) throw storeRefusal('chain');
-    const pick = k => got.filter((_, i) => i % 2 === k).flat().filter(l => { const b = blockOf(l); return b >= t0 && b <= H; }).map(cleanSides).sort(chainOrder);
+    const pick = k => got.filter((_, i) => i % 2 === k).flat().filter(l => { const b = blockOf(l); return b >= t0 && b <= H; }).sort(chainOrder);
     return [pick(0), pick(1)];
   });
   const memo = new Map();
@@ -256,7 +275,7 @@ export async function storePreflight(key, window, {url, fetcher, now = Date.now(
     const until = now + 4000, {address, from, head} = await window(until), to = Math.max(0, Number(head) - STORE_TAIL);
     if (Number(from) <= to) {
       const r = await storeCall({address: String(address).toLowerCase(), fromBlock: Number(from), toBlock: to, side: 'from', limit: 1}, {url, fetcher, until});
-      if (r.unread.length || (Array.isArray(r.holes) && r.holes.length)) kind = 'unread';
+      if (holeBlocks(r).length > HOLE_MAX) kind = 'unread';   // throws 'unread' for any unread block that isn't a listed hole
     }
   } catch (e) { kind = e?.storeRefusal || 'unavailable'; }
   if (PRE.size > 50) PRE.clear();
