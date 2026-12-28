@@ -3845,7 +3845,7 @@ async function catGuard(req, env) {
 // used to see CITY_WALLET null, and the burns replay threw on it (11-27: the top-holders copy never refreshed on the cron).
 export function setGlobals(env) {
   setHoldEnv(env); // check-hold.mjs: poison, send and full checks held unless HOLD_<CHECK>=off
-  setChecksStoreEnv(env); // checks-store.mjs: their wallet history from the transfer store only when CHECKS_STORE=on
+  setChecksStoreEnv(env, {readDeadlineMs: CHECK_DEADLINE_MS - CHECK_RECHECK_RESERVE_MS}); // checks-store.mjs: their wallet history from the transfer store only when CHECKS_STORE=on; its reads stop before the paid read cut-off
   setKeyedEnv(env); FLOW_KV = env.USAGE || null; INDEX_ENV = env; PRIORS_KEY = env.PRIORS_KEY || null; PROP_DESK_ON = env.PROP_DESK === 'on'; QHOOKS_PERPS_ON = env.QHOOKS_PERPS === 'on'; FLOOR_LISTED = env.FLOOR_TOOLS === 'listed'; DEEDS_ON = !!deedsAddress(env); CAT_COIN_ON = [env.CAT_COIN_FACTORY, env.CAT_COIN_VAULTS].every(a => /^0x[0-9a-fA-F]{40}$/.test(a || '')); COIN_PANE_ON = env.CAT_COIN_PANE === 'on'; CITY_WALLET = /^0x[0-9a-fA-F]{40}$/.test(env.CITY_WALLET || '') ? env.CITY_WALLET : null; NJC_ID = Number(env.NJC_AGENT_ID) || null; JAZZ_TOKEN = /^0x[0-9a-fA-F]{40}$/.test(env.JAZZ_TOKEN || '') ? env.JAZZ_TOKEN : null; HOLDER_ENV = env; CERT_KEY = /^(0x)?[0-9a-fA-F]{64}$/.test(env.CERT_KEY || '') ? env.CERT_KEY : null;
 }
 

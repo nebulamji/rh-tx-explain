@@ -8,9 +8,9 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {setKeyed, keyedResting} from './read-proxy.mjs';
-import {setChecksStoreEnv, storeCall, storeSource, logOf, preflightReset, STORE_TAIL, STORE_OVERLAP, TAIL_CHUNK, isStoreRefusal} from './checks-store.mjs';
+import {setChecksStoreEnv, storeCall, storeSource, logOf, preflightReset, STORE_TAIL, STORE_OVERLAP, TAIL_CHUNK, isStoreRefusal, storeReadMs} from './checks-store.mjs';
 import {poisonCheck, sendCheck, readChain} from './poison.mjs';
-import worker, {fullCheck} from './worker.mjs';
+import worker, {fullCheck, CHECK_DEADLINE_MS, CHECK_RECHECK_RESERVE_MS} from './worker.mjs';
 import {RELEASE_ALL} from './check-hold.mjs';
 import {d1} from './test-d1.mjs';
 import {key, addressOf, signAuth} from './mint-fixture.mjs';
@@ -581,6 +581,29 @@ test('Raeto, flag on: unread → 503 temporarily unavailable before any Raeto pa
     assert.equal(r.status, 503, name); assert.equal(j.available, false); assert.equal(j.why, 'unread');
   }
   assert.deepEqual(raeto, [], 'no Raeto verify or capture call');
+});
+
+// Re-review 8dd0cfb P3: the store path's read budget comes from the paid deadline, so a read whose chain calls are held stops
+// and refuses on its own before the paid cut-off (it does not rely on that cut-off), and nothing is charged.
+test('paid path, flag on: reads held past the budget stop before the paid cut-off and answer 503 unpaid', async t => {
+  assert.equal(storeReadMs(), CHECK_DEADLINE_MS - CHECK_RECHECK_RESERVE_MS - 500, 'the budget is the paid read cut-off less 500 ms');
+  const w = world(), {st, c} = install(t, w), {sqlite, QDB} = db(), env = {...RELEASE_ALL, CITY_WALLET: CITY, QDB, RPC_KEYED: RELAY, CHECKS_STORE: 'on'};
+  preflightReset();
+  const url = `/x402/poison-check?address=${w.me}`, offer = await get(url, env);
+  assert.equal(offer.status, 402);
+  const rh = JSON.parse(atob(offer.headers.get('payment-required'))).accepts.find(a => a.network === 'eip155:4663');
+  st.logs429 = true;   // from here the relay holds every log search (429), so the tail never arrives
+  const times = [], inner = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (u, init) => { if (String(u?.url || u) === RELAY) times.push(Date.now()); return inner(u, init); });
+  const p = proof(921); p.accepted = rh;
+  const t0 = Date.now(), paid = await get(url, env, {'payment-signature': btoa(JSON.stringify(p))}), ms = Date.now() - t0, j = await paid.json();
+  assert.equal(paid.status, 503); assert.equal(j.paid, false);
+  assert.equal(j.error, 'Wallet history unavailable.', 'the store read refused on its own budget (not the paid timeout, "Read timed out")');
+  assert.ok(ms < CHECK_DEADLINE_MS - CHECK_RECHECK_RESERVE_MS, `answered in ${ms} ms, before the paid read cut-off`);
+  await new Promise(r => setTimeout(r, 1200));
+  assert.ok(times.every(x => x <= t0 + storeReadMs() + 400), 'no chain read after the budget');
+  assert.equal(rows(sqlite, 'njc_settle_queue'), 0, 'nothing queued or charged');
+  assert.ok(c.store > 0);
 });
 
 test('MCP, flag on: unread → the tool answers temporarily unavailable with no challenge', async t => {

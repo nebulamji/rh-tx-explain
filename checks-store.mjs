@@ -46,17 +46,22 @@ let ON = false;
 // The hole cap and the read budget (re-review 1733a11 P3: on the live relay 6 one-block reads drew 20 429s and refused after
 // 20 s, while a 2-call tail took 1.2 s; about 2-3 one-block reads fit the paid deadline). CHECKS_STORE_HOLE_MAX (0-20, default
 // 3) caps the blocks read on chain per check (holes and cut malformed rows); beyond it the read refuses unpaid.
-// CHECKS_STORE_READ_MS (2-20 s, default 7 s): one budget for every chain read of a store-mode check (head, block times, tail,
-// hole blocks, symbols, senders), so none outlives the paid deadline.
-export const HOLE_MAX_DEFAULT = 3, READ_MS_DEFAULT = 7000;
+// The read budget: one for every chain read of a store-mode check (head, block times, tail, hole blocks, symbols, senders),
+// derived from the paid deadline (re-review 8dd0cfb P3): the paid read's own cut-off (worker.mjs CHECK_DEADLINE_MS minus
+// CHECK_RECHECK_RESERVE_MS, 6.5 s) less READ_MARGIN_MS, so the store path's reads stop and refuse (unpaid) before that cut-off
+// instead of relying on it. worker.mjs passes its deadline in (setChecksStoreEnv's second argument); CHECKS_STORE_READ_MS may
+// only lower it (2 s at least).
+export const HOLE_MAX_DEFAULT = 3, READ_MARGIN_MS = 500, READ_MS_DEFAULT = 8000 - 1500 - READ_MARGIN_MS;
 let HOLE_CAP = HOLE_MAX_DEFAULT, READ_MS = READ_MS_DEFAULT;
 const envInt = (v, lo, hi, d) => { const n = Number(v); return v !== undefined && v !== '' && Number.isInteger(n) && n >= lo && n <= hi ? n : d; };
-export function setChecksStoreEnv(env) {
+export function setChecksStoreEnv(env, {readDeadlineMs = null} = {}) {
   ON = env?.CHECKS_STORE === 'on';
   HOLE_CAP = envInt(env?.CHECKS_STORE_HOLE_MAX, 0, 20, HOLE_MAX_DEFAULT);
-  READ_MS = envInt(env?.CHECKS_STORE_READ_MS, 2000, 20000, READ_MS_DEFAULT);
+  const derived = Number.isInteger(readDeadlineMs) && readDeadlineMs - READ_MARGIN_MS >= 2000 ? readDeadlineMs - READ_MARGIN_MS : READ_MS_DEFAULT;
+  READ_MS = envInt(env?.CHECKS_STORE_READ_MS, 2000, derived, derived);
 }
 export const holeMax = () => HOLE_CAP;
+export const storeReadMs = () => READ_MS;
 export const storeReadUntil = () => Date.now() + READ_MS;
 export const checksStoreOn = () => ON;
 

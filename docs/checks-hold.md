@@ -55,7 +55,9 @@ The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three chec
   - full check: the 30-day income window, a fixed 24.6M blocks (about 36 days at 8 blocks/s).
 - **Holes, dirty topics, malformed transfers, legacy blocks** (store 8e3867f):
   - Holes come only from unfinished reads. Up to `CHECKS_STORE_HOLE_MAX` (default 3, at most 20) hole blocks per check are read on chain for the wallet, each block once, then merged in. Past the cap the read refuses unpaid, and so does the unpaid offer.
-  - Every chain read of a store-mode check shares one budget, `CHECKS_STORE_READ_MS` (default 7 s). Live on the relay, about 2–3 single-block reads fit a paid deadline.
+  - Every chain read of a store-mode check shares one budget. It is derived from the paid deadline: the read cut-off (`CHECK_DEADLINE_MS` − `CHECK_RECHECK_RESERVE_MS`, 6.5 s) less 500 ms, so 6 s today.
+  - So the store path refuses unpaid on its own, before the paid path's timeout. `CHECKS_STORE_READ_MS` can only lower it, to 2 s at least.
+  - Live on the relay, about 2–3 single-block reads fit a paid deadline.
   - A Transfer with a dirty address topic comes back with its raw topic (`from_topic` / `to_topic`). It is decoded exactly as the chain path decodes it.
   - A dirty side without that topic refuses.
   - A malformed Transfer (odd data length or topic count) comes back as `amount: null` with its raw `data`. It is rebuilt as the chain's own log and treated exactly as the chain path treats it; its amount is never computed.
@@ -69,6 +71,10 @@ The fix for step 1 below. With `CHECKS_STORE = "on"` in `[vars]`, the three chec
   - with the flag on, the send check starts no 402 prewarm and no MCP background read; Raeto's poison and full checks take the same coverage probe before any Raeto payment call;
   - full: the USDG balance, the income senders (batches of 40), the Morpho loan logs (9M-block windows: bulk at the relay) and a token's money trail (its whole history).
 - The switch never releases a hold: a held check answers held, flag on or off.
+- **Known limit (fails safe; re-review 8dd0cfb, not built).**
+  - The unpaid coverage probe can't see cut malformed rows: they are per wallet, and the probe reads coverage only.
+  - So 4 or more cut 3-topic malformed logs naming one wallet, in 4 or more blocks, still make that wallet's signed checks refuse after the 402 was offered. That's past `CHECKS_STORE_HOLE_MAX`, default 3.
+  - The refusal is a 503 with nothing charged: the read fails before any verdict, and the payment is never settled.
 
 ## Re-enable checklist (per check)
 
