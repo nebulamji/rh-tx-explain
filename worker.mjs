@@ -384,7 +384,7 @@ export async function explainWarnings({tokens = [], parties = []}) {
   for (const t of tokens) { if (seen.has(t)) continue; seen.add(t);
     const hit = listed(t), m = await token(t).catch(() => null), sym = String(m?.symbol || '');
     if (teamFake(hit)) out.push(`WARNING: ${t} is on ${teamFakeWhy(hit)}. Never send, swap or approve it.`);
-    else if (hit) out.push(`WARNING: ${t} is a ${hit.kind || 'blocklisted'} token on Jazz.Bot's poisoner blocklist${hit.symbolShown ? ` (it shows as ${hit.symbolShown})` : ''}: not the real USDG ${USDG}.`);
+    else if (hit) out.push(`WARNING: ${t} is a ${hit.kind === 'fake-token' ? 'fake' : hit.kind || 'blocklisted'} token on Jazz.Bot's poisoner blocklist${hit.symbolShown ? ` (it shows as ${hit.symbolShown})` : ''}: not the real USDG ${USDG}.`);
     else if (LOOKS_LIKE_STABLE.test(sym) && t !== USDG) out.push(`WARNING: ${t} calls itself ${sym}, but it is not the real USDG on Robinhood Chain (${USDG}). Treat it as worthless.`); }
   for (const a of parties) { if (!a || seen.has(a)) continue; seen.add(a);
     const hit = listed(a); if (!hit) continue;

@@ -4,8 +4,9 @@
 //   transfer you can open on Blockscout). A look-alike names the public City address it copies, so the list never points
 //   at a private wallet.
 // - A chain read, for fake USDG: a token with USDG's name at any address other than Global Dollar's USDG (realUSDG below)
-//   is listed from a read of its own transfers, into a City wallet or not (the watcher's from 11-24; one sent to many
-//   wallets, 0xc0c7a25d967aab3156ad2f7a029ce8170f63a5d6, 2026-12-28). The real USDG is never listed.
+//   is listed from a read of its own transfers, into a City wallet or not (the watcher's from 11-24; one whose fake
+//   transfers named 1,398 wallets as the sender, 0xc0c7a25d967aab3156ad2f7a029ce8170f63a5d6, 2026-12-28). The real USDG
+//   is never listed.
 // - A project's own team: a fake token of theirs, listed because that team confirmed it is not theirs (its note says who
 //   and when; Nylum, 2026-12-28). Only that one contract is listed. Its symbol is not reserved: another token with the same
 //   symbol is never flagged for it, and the real one, when its team announces it, is not blocked.
@@ -25,7 +26,7 @@ export const BLOCKLIST = {
     {address: '0xa1e87f506118ad30d6a35102c6c1226a4830dd52', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Globall Dollars"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'},
     {address: '0xd0f19ce3fa482e26130127491a6815994f22c84c', kind: 'fake-token', symbolShown: 'USDG (not the USDG contract)', note: 'named "United States Global Dollar"; sent to JazzCat #1\'s own wallet', firstSeen: '2026-11-27'},
     {address: '0x25cda400e005d0c0b5ffb7f7427e8582a2c8100d', kind: 'fake-token', symbolShown: 'NYLUM (not from Nylum)', note: 'the Nylum team confirmed on 2026-12-28 that it is not theirs', firstSeen: '2026-12-28'},
-    {address: '0xc0c7a25d967aab3156ad2f7a029ce8170f63a5d6', kind: 'fake-token', symbolShown: 'USDG with hidden characters (fake, not Global Dollar)', note: 'a token calling itself USDG that is not Global Dollar\'s USDG (0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168); seen sent to many wallets on 2026-12-28', firstSeen: '2026-12-28'}],
+    {address: '0xc0c7a25d967aab3156ad2f7a029ce8170f63a5d6', kind: 'fake-token', symbolShown: 'USDG with hidden characters', note: 'a token whose name is USDG with hidden characters, not Global Dollar\'s USDG (0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168); its fake transfers appeared in the histories of 1,398 wallets on 2026-12-28, each shown as the sender', firstSeen: '2026-12-28'}],
   realUSDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168'};
 const BY = new Map(BLOCKLIST.entries.map(e => [e.address, e]));
 export const listed = a => BY.get(String(a || '').toLowerCase()) || null;

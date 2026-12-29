@@ -17,8 +17,8 @@ const FAKE = '0xc0c7a25d967aab3156ad2f7a029ce8170f63a5d6', MIXED = '0xC0c7A25D96
 const REAL = '0x5fc5360d0400a0fd4f2af552add042d716f1d168', REAL_CHECKSUM = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168';
 const HIDDEN = String.fromCharCode(0x206f);   // the invisible character the contract puts between U, S and DG
 const FAKE_SYMBOL = 'U' + HIDDEN + 'S' + HIDDEN + 'DG';
-const SHOWN = 'USDG with hidden characters (fake, not Global Dollar)';
-const NOTE = 'a token calling itself USDG that is not Global Dollar\'s USDG (0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168); seen sent to many wallets on 2026-12-28';
+const SHOWN = 'USDG with hidden characters';
+const NOTE = 'a token whose name is USDG with hidden characters, not Global Dollar\'s USDG (0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168); its fake transfers appeared in the histories of 1,398 wallets on 2026-12-28, each shown as the sender';
 const ME = '0x' + '1'.repeat(40), A = '0x' + 'a1'.repeat(20), LOOK = '0x' + 'a1'.repeat(2) + '9'.repeat(32) + 'a1'.repeat(2), ATTACKER = '0x' + 'e'.repeat(40), PAYER = '0x' + '4'.repeat(40);
 const EARLIER = [
   {address: '0x48309609749d73113a37fbd1da74805b84fe4e26', kind: 'look-alike', lookalikeOf: '0x4830bf3f2c0d554dbdcba6e60fa55bfdea1c4e26', realIs: 'the JazzCats contract owner', firstSeen: '2026-11-24'},
@@ -94,7 +94,11 @@ test('every reader flags its contract, in any case, as a fake USDG and names the
   await assert.rejects(anyCoin({chain: 'robinhood', address: FAKE}, 0.9, {listed, rpc: async () => { throw Error('no read before the blocklist'); }}), /^Error: That token is on Jazz\.Bot's poisoner blocklist\.$/);
   const warn = await explainWarnings({tokens: [FAKE]});
   assert.equal(warn.length, 1);
-  assert.equal(warn[0].toLowerCase(), `WARNING: ${FAKE} is a fake-token token on Jazz.Bot's poisoner blocklist (it shows as ${SHOWN}): not the real USDG ${REAL}.`.toLowerCase());
+  assert.equal(warn[0], `WARNING: ${FAKE} is a fake token on Jazz.Bot's poisoner blocklist (it shows as ${SHOWN}): not the real USDG ${REAL}.`);
+  assert.doesNotMatch(warn[0], /fake-token token|\(.*\(/, 'no stutter, no nested parentheses');
+  // the earlier fake USDG rows read the same way (review of be6b619)
+  for (const t of EARLIER.filter(e => e.kind === 'fake-token' && /^USDG/.test(e.symbolShown)).map(e => e.address))
+    assert.match((await explainWarnings({tokens: [t]}))[0], new RegExp(`^WARNING: ${t} is a fake token on Jazz\\.Bot's poisoner blocklist \\(it shows as USDG`));
 });
 
 test('Global Dollar\'s USDG is never flagged, in any case', async () => {
