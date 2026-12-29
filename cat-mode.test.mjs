@@ -2,7 +2,7 @@
 // one City link; bad input is refused; the MCP lists it and plain asks ("auto mode") find it first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {catMode, cleanChange, CAT_MODE_TOOL, V0, DEFAULT_LANES} from './cat-mode.mjs';
+import {catMode, cleanChange, CAT_MODE_TOOL, V0, DEFAULT_LANES, WORK_PAGE, etWhen, SITE} from './cat-mode.mjs';
 
 const HOLDER = '0xFf122DFEC6029510aA36996ec6f5A67c84d75bDB', EPOCH = '0x' + 'd7'.repeat(32), ORIGIN = 'https://fixture.example';
 // A stand-in City: the site's modes, cats and enroll, and the worker's sets, budget and autoplay texts. Records each GET.
@@ -182,7 +182,8 @@ test('all Cats mode uses one wallet signature and never loops through per-Cat en
   assert.match(plan.untilDisplay, / ET$/);
   assert.equal(plan.sign, undefined, 'only the Pages wallet interface builds the signing request');
   assert.match(plan.next, /sign once/i);
-  assert.deepEqual(urls, ['/api/city/activate?holder=' + HOLDER]);
+  // the plan, then the City's one enrollment list for the Cats' current end dates (12-29): never a per-Cat endpoint
+  assert.deepEqual(urls, ['/api/city/activate?holder=' + HOLDER, '/api/city/cats']);
   await assert.rejects(catMode({all: true, cat: 1, mode: 'auto'}, deps), /without an individual Cat/);
   const phrase = (await import('./find-phrases.mjs')).PHRASES.find(p => p.re.test('Put all my Cats to work'));
   assert.equal(phrase.id, 'all-cats-work');
@@ -236,4 +237,86 @@ test('whole-wallet discovery stays off until Pages serves the exact-list plan', 
     assert.equal(current.tools[0].name, 'cat_mode');
     assert.match(current.note, /one signature/);
   } finally { globalThis.fetch = real; }
+});
+
+// Renewal readback 12-29: holder Cats stop Fri, Jan 1, 4:59 PM ET. cat_mode linked newjazzcity.pages.dev/work/, which bounces
+// a holder to the app home (their sign-in is on jazz.bot), and never said when the Cats stop. The work link is
+// https://jazz.bot/work/; a known end date is said in plain words, ET, with "one free signature keeps all your Cats working
+// 30 more days". The consent text and what is signed are unchanged.
+const wholeWallet = ({ids = [1, 2, 3], rows = null, catsFail = false} = {}) => {
+  const issuedAt = new Date().toISOString(), until = new Date(Date.parse(issuedAt) + 30 * 86400e3).toISOString(), nonce = '0b1c2d3e-0000-4000-8000-000000000000';
+  const display = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true}).format(new Date(until)) + ' ET';
+  const message = ['New Jazz City activation', '', 'Site: https://newjazzcity.pages.dev', `Holder: ${HOLDER}`, 'Network: Robinhood Chain',
+    `Put these JazzCats to work: ${ids.map(id => '#' + id).join(', ')}.`, `The City can match them to jobs they can do and deliver that work until ${display}.`,
+    'This replaces existing City Jobs enrollments and their end dates. Any work limits you already set still apply. Use the City’s stop-all option to end this enrollment early. Pay lands in each Cat’s own wallet when released.',
+    'This signature cannot move funds, approve a token or spend from any wallet. There is no gas charge.', `Nonce: ${nonce}`].join('\n');
+  const plan = {holder: HOLDER, cats: ids.length, catIds: ids, planVersion: 2, message, issuedAt, until, signBefore: new Date(Date.parse(issuedAt) + 120_000).toISOString(), nonce};
+  const seen = [];
+  return {plan, seen, deps: {site: async p => { seen.push(p);
+    if (p.startsWith('/api/city/activate')) return plan;
+    if (p === '/api/city/cats') { if (catsFail) throw Error('timeout'); return {cats: rows ?? []}; }
+    throw Error('unexpected site ' + p); }}};
+};
+
+test('etWhen: a Cat\'s end date in plain words, New York time', () => {
+  assert.equal(etWhen(Date.parse('2027-01-01T21:59:00Z')), 'Fri, Jan 1, 4:59 PM ET');
+  assert.equal(etWhen(Date.parse('2027-01-03T04:12:00Z')), 'Sat, Jan 2, 11:12 PM ET', 'the ET day, not the UTC one');
+  assert.doesNotMatch(etWhen(Date.now()), /[^\x20-\x7E]/, 'plain spaces only');
+});
+
+test('every holder-facing work link is https://jazz.bot/work/; the consent text still names the site it always did', async () => {
+  assert.equal(WORK_PAGE, 'https://jazz.bot/work/');
+  assert.equal(SITE, 'https://newjazzcity.pages.dev', 'the consent text and API urls are unchanged');
+  const w = wholeWallet(), plan = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+  assert.equal(plan.link, WORK_PAGE); assert.ok(plan.next.includes(WORK_PAGE));
+  assert.equal(plan.signatures, 1); assert.equal(plan.sign, undefined, 'still nothing signed here');
+  const closed = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({cats: 0})});
+  const failed = await catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({error: 'busy'})});
+  assert.equal(closed.link, WORK_PAGE); assert.equal(failed.link, WORK_PAGE);
+  await assert.rejects(catMode({all: true, mode: 'auto', holder: HOLDER}, {site: async () => ({...w.plan, message: 'other'})}), e => e.message.includes(WORK_PAGE));
+  const read = await catMode({cat: 1}, city({enrolled: true, modes: {work: ['qa']}}).deps);
+  for (const r of [plan, closed, failed, read]) assert.doesNotMatch(JSON.stringify(r), /pages\.dev\/work/);
+});
+
+test('whole wallet: the Cats\' end date in plain words ET, and one free signature keeps them working 30 more days', async () => {
+  const soon = Date.now() + 3 * 86400e3, later = soon + 30 * 3600e3, renewed = Date.now() + 30 * 86400e3;
+  const row = (cat, until, holder = '0xFf12…5bDB', active = true) => ({cat, holder, active, until: new Date(until).toISOString()});
+  // every Cat stops at the same time (the readback: 12 of 13 Cats, Fri, Jan 1, 4:59 PM ET)
+  let w = wholeWallet({rows: [row(1, soon), row(2, soon), row(3, soon), row(9, soon - 3600e3)]});
+  let p = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+  assert.equal(p.workingUntilDisplay, etWhen(soon)); assert.equal(p.workingUntil, new Date(soon).toISOString());
+  assert.equal(p.renew, `One free signature keeps all 3 of your Cats working 30 more days, until ${etWhen(Date.parse(w.plan.until))}.`);
+  assert.equal(p.next, `Your Cats are working until ${etWhen(soon)}. ${p.renew} Open https://jazz.bot/work/, check the full wallet address, Cats and end date on the fresh plan, and sign once in your own wallet.`);
+  assert.ok(Math.abs(Date.parse(w.plan.until) - renewed) < 60e3);
+  // different end dates: the first to stop is named
+  w = wholeWallet({rows: [row(1, soon), row(2, later), row(3, later)]});
+  p = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+  assert.ok(p.next.startsWith(`Your Cats are working; the first stops ${etWhen(soon)}. One free signature keeps all 3 of your Cats working 30 more days`), p.next);
+  // some Cats aren't working, or a row is another holder's, inactive or already over: never counted as working
+  w = wholeWallet({rows: [row(1, soon), row(2, later, '0xb7E5…f60b'), row(3, later, '0xFf12…5bDB', false), row(4, soon)]});
+  p = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+  assert.ok(p.next.startsWith(`1 of your 3 Cats are working; the first stops ${etWhen(soon)}.`), p.next);
+  // one Cat
+  w = wholeWallet({ids: [5], rows: [row(5, soon)]});
+  p = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+  assert.equal(p.renew, `One free signature keeps your Cat working 30 more days, until ${etWhen(Date.parse(w.plan.until))}.`);
+  assert.ok(p.next.startsWith(`Your Cat is working until ${etWhen(soon)}. ${p.renew}`), p.next);
+  // the end dates can't be read, or none is working: no end-date sentence, the same plan and renewal
+  for (const opts of [{catsFail: true}, {rows: []}, {rows: [row(1, Date.now() - 1000)]}]) {
+    w = wholeWallet(opts); p = await catMode({all: true, mode: 'auto', holder: HOLDER}, w.deps);
+    assert.equal(p.workingUntil, undefined); assert.ok(p.next.startsWith('One free signature keeps all 3 of your Cats working 30 more days'), p.next);
+    assert.equal(p.signatures, 1); assert.equal(p.cats, 3);
+  }
+});
+
+test('one Cat: when it works City Jobs, its end date in plain words ET and the one-signature renewal', async () => {
+  const r = await catMode({cat: 1}, city({enrolled: true, modes: {work: ['qa']}}).deps);
+  const until = Date.parse(r.now.jobs.until);
+  assert.equal(r.now.jobs.untilDisplay, etWhen(until));
+  assert.deepEqual(r.renew, {say: `JazzCat #1 is working until ${etWhen(until)}. One free signature keeps all your Cats working 30 more days.`,
+    link: 'https://jazz.bot/work/', then: {tool: 'cat_mode', arguments: {all: true, holder: HOLDER, mode: 'auto'}}});
+  assert.equal((await catMode({cat: 1}, city().deps)).renew, undefined, 'not enrolled: no end date to say');
+  assert.equal((await catMode({cat: 1}, city({enrolled: true, modes: {work: []}}).deps)).renew, undefined, 'every lane off: not working');
+  assert.equal((await catMode({cat: 1}, city({oldHolder: true}).deps)).renew, undefined, 'an old holder\'s enrollment: not working');
+  assert.equal((await catMode({cat: 1}, city({catsFail: true}).deps)).renew, undefined, 'unread enrollments: no claim');
 });

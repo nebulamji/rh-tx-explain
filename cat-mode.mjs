@@ -12,7 +12,14 @@
 import {getLink} from './walls.mjs';
 import {AUTOPLAY_MAX} from './orbio-sets.mjs';
 
-export const SITE = 'https://newjazzcity.pages.dev';
+export const SITE = 'https://newjazzcity.pages.dev';   // named in the consent text and the API urls: unchanged
+// The holder's work page (renewal readback 12-29): newjazzcity.pages.dev/work/ bounced holders to the app home, because the
+// holder's sign-in lives on jazz.bot. Every holder-facing work link is this one.
+export const WORK_PAGE = 'https://jazz.bot/work/';
+// "Fri, Jan 1, 4:59 PM ET": a Cat's end date in plain words, New York time (never the consent text's own format).
+export const etWhen = ms => new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric',
+  hour: 'numeric', minute: '2-digit', hour12: true}).format(new Date(ms)).replace(/\s+/g, ' ') + ' ET';
+export const RENEW = 'One free signature keeps all your Cats working 30 more days.';
 export const LANES = ['reads', 'city_jobs', 'subcontracts', 'grading', 'verify', 'security', 'qa', 'monitor'];
 export const DEFAULT_LANES = ['reads', 'qa'];
 export const SET_NAMES = ['research', 'pulse', 'wallet', 'token', 'portrait'];
@@ -64,7 +71,7 @@ export function cleanChange(a = {}) {
 async function allCatsMode(args, deps) {
   if (args.mode !== 'auto' || Object.keys(args).some(key => !['all', 'mode', 'holder'].includes(key)))
     throw fail('Putting all Cats to work is one City Jobs plan. Use it without an individual Cat or any changes to lanes, schedules, budgets or duration.');
-  const link = SITE + '/work/', next = 'Open the City’s work page and choose to put all your Cats to work. Review and sign once in your own wallet.';
+  const link = WORK_PAGE, next = `Open the City’s work page (${WORK_PAGE}) and choose to put all your Cats to work. Review and sign once in your own wallet.`;
   const common = {allCats: true, signatures: 1, link, next, work: 'City Jobs your Cats can do. This activation spends nothing and keeps existing work limits. This replaces previous City Jobs enrollments and their end dates. Use the City’s stop-all option to end it early.'};
   if (args.holder == null) return {allCats: true,
     next: 'Which wallet holds your Cats? I’ll check the whole-wallet plan before asking you to sign.'};
@@ -82,7 +89,7 @@ async function allCatsMode(args, deps) {
       !(deadline > issued && deadline-issued <= 300000) ||
       !Array.isArray(ids) || ids.length !== plan.cats || new Set(ids).size !== plan.cats ||
       ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 5678))
-    throw fail('The City could not confirm the wallet’s Cats. Open the work page or try again.', 503);
+    throw fail(`The City could not confirm the wallet’s Cats. Open the work page (${WORK_PAGE}) or try again.`, 503);
   // The signing page rebuilds this same v2 consent message before it opens the wallet.
   const untilDisplay = new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', year:'numeric', month:'short',
     day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}).format(new Date(end)) + ' ET';
@@ -92,8 +99,19 @@ async function allCatsMode(args, deps) {
     'This replaces existing City Jobs enrollments and their end dates. Any work limits you already set still apply. Use the City’s stop-all option to end this enrollment early. Pay lands in each Cat’s own wallet when released.',
     'This signature cannot move funds, approve a token or spend from any wallet. There is no gas charge.',
     `Nonce: ${plan.nonce}`].join('\n');
-  if (plan.message !== expected) throw fail('The City returned unfamiliar consent text. Start a fresh plan on the work page.',503);
-  return {...common, cats: plan.cats, until: plan.until, untilDisplay, next: 'Open the City’s work page and check the full wallet address, Cats and end date on the fresh plan. Sign once in your own wallet.'};
+  if (plan.message !== expected) throw fail(`The City returned unfamiliar consent text. Start a fresh plan on the work page (${WORK_PAGE}).`,503);
+  // When the Cats' current end dates can be read (the City's enrollment list, matched to this plan's Cats and holder), the
+  // answer says when they stop now. A failed read only leaves that sentence out; the plan is the same either way.
+  const listed = await deps.site('/api/city/cats').catch(() => null);
+  const mine = Array.isArray(listed?.cats) ? listed.cats.filter(c => ids.includes(Number(c.cat)) && c.active &&
+    shortOf(c.holder) === shortOf(plan.holder) && Date.parse(c.until) > Date.now()) : [];
+  const ends = mine.map(c => Date.parse(c.until)), working = new Set(mine.map(c => Number(c.cat))).size;
+  const first = ends.length ? Math.min(...ends) : null;
+  const nowLine = first == null ? '' : working < plan.cats ? `${working} of your ${plan.cats} Cats are working; the first stops ${etWhen(first)}. `
+    : new Set(ends).size > 1 ? `Your Cats are working; the first stops ${etWhen(first)}. ` : `Your ${plan.cats === 1 ? 'Cat is' : 'Cats are'} working until ${etWhen(first)}. `;
+  const renew = `One free signature keeps ${plan.cats === 1 ? 'your Cat' : `all ${plan.cats} of your Cats`} working 30 more days, until ${etWhen(end)}.`;
+  return {...common, cats: plan.cats, until: plan.until, untilDisplay, ...(first != null ? {workingUntil: new Date(first).toISOString(), workingUntilDisplay: etWhen(first)} : {}), renew,
+    next: `${nowLine}${renew} Open ${WORK_PAGE}, check the full wallet address, Cats and end date on the fresh plan, and sign once in your own wallet.`};
 }
 
 // deps: {site(path) → JSON (newjazzcity.pages.dev), worker(path) → JSON (this worker's own routes), origin}. GET only.
@@ -120,11 +138,14 @@ export async function catMode(args = {}, deps) {
   const lanesOn = lanes == null || lanes.length > 0;
   const mode = jobsOn || schedules.length ? 'auto' : (!setsKnown || (!catsKnown && lanesOn)) ? 'unknown' : 'manual';
   const now = {mode, holder, epoch: modesNow.epoch,
-    jobs: catsKnown ? {enrolled, until: enrolled ? row.until : null, lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})}
+    jobs: catsKnown ? {enrolled, until: enrolled ? row.until : null, ...(enrolled ? {untilDisplay: etWhen(Date.parse(row.until))} : {}), lanes: jobsOn ? (lanes ?? 'every lane') : [], ...(row && !enrolled ? {note: 'An earlier enrollment does not hold for the current holder (or has ended).'} : {})}
       : {enrolled: null, lanes: lanesOn ? (lanes ?? 'every lane') : [], note: 'Could not read the City\'s enrollments just now.'},
     sets: setsKnown ? schedules : null, ...(setsKnown ? {} : {setsNote: 'Could not read the Cat\'s set schedules just now.'}), orbio: budget?.current ? {daily: budget.current.daily, monthly: budget.current.monthly, perCall: budget.current.perCall, left: budget.current.left} : null,
     spend: spend && !spend.error ? {day: spend.day, cap: spend.cap, spent: spend.spent, left: spend.left, rule: spend.rule} : null};
-  const out = {schema: 'njc-cat-mode/v1', cat, now, limits: LIMITS, execution: false, custody: false};
+  // The end date is known: say it, and that one free signature (the whole-wallet plan) keeps every Cat working 30 more days.
+  const renew = jobsOn ? {say: `JazzCat #${cat} is working until ${etWhen(Date.parse(row.until))}. ${RENEW}`, link: WORK_PAGE,
+    then: {tool: 'cat_mode', arguments: {all: true, holder, mode: 'auto'}}} : null;
+  const out = {schema: 'njc-cat-mode/v1', cat, now, ...(renew ? {renew} : {}), limits: LIMITS, execution: false, custody: false};
   if (!change) return {...out, readCoverage: {enrollments: catsKnown, schedules: setsKnown, budget: !!budget && !budget.error, spend: !!spend && !spend.error}, how: `Change it with cat_mode({cat: ${cat}, mode: "auto" | "manual"}): it returns the texts the holder (${holder}) signs, and one City link to sign them in their own wallet.`};
 
   const o = deps.origin || 'https://njc-tx-explain.departmentofjazz.workers.dev';
