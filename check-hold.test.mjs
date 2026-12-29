@@ -149,7 +149,7 @@ test('MCP: held tools say temporarily unavailable in the list; a call answers it
     assert.doesNotMatch(tool.description, /USDG over x402|0\.90|2\.70/, name + ' names no price');
   }
   assert.doesNotMatch(list.find(x => x.name === 'halt_check').description, /Temporarily unavailable/);
-  assert.match(list.find(x => x.name === 'halt_check').description, /0\.25 USDG over x402/);
+  assert.match(list.find(x => x.name === 'halt_check').description, /^Paid, 0\.25 USDG on Robinhood Chain, or 0\.25 USDC on Base or Solana, over x402:/);
   const everyday = (await mcp(env, {method: 'tools/list'})).result.tools;
   assert.match(everyday.find(x => x.name === 'send_check').description, /^Temporarily unavailable: .*free contract-evidence form/);
   let n = 600;

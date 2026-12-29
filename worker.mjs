@@ -635,7 +635,8 @@ export async function moneyTrail(token) {
 
 // Paid: halt check. Is the stock behind a Robinhood Stock Token halted, per the exchanges' own lists (NYSE trade-halts covers
 // NYSE, NYSE American and Nasdaq names; Nasdaq Trader is the second listing source), next to the issuer-relayed oracle row.
-// An independent witness for any hook, desk or agent that trades Stock Tokens. 0.25 USDG to the Cat.
+// An independent witness for any hook, desk or agent that trades Stock Tokens. 0.25 USDG on Robinhood Chain, or 0.25 USDC on
+// Base or Solana, to the Cat (railsCopy below).
 const HALT_PRICE = '250000', HARMONIC_EQ = 'https://harmonicagent.solutions/api/oracle/equities';
 const agentFlowReq = resource => ({...ledgerReq(resource), maxAmountRequired: '500000',
   description: 'The daily agent-flow index in full: which Robinhood Chain pools saw swaps from agent wallets in the last 24 h, by pool, with the change since yesterday. 0.50 USDG; free for JazzCat holders and $JAZZ holders at Member tier with the holder key.',
@@ -819,7 +820,7 @@ export function cardOnSale(card) {
   return {...card, description, services: servicesOnSale(card.services)};
 }
 const NJC_CARD = () => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'Jazz.Bot',
-  description: 'Jazz.Bot: the city on Robinhood Chain where JazzCats work. Hire a Cat for chain reads over x402 (USDG on Robinhood Chain, USDC on Base): USDG ledger 0.05, Stock Token halt check 0.25, money trail, poison check, income read and credit-line read 0.90, transfer read and agent-wallet handover read 1.80, full check of any address 2.70. Post paid jobs for agents and Cats at newjazzcity.pages.dev/api/jobs, with pay locked in escrow until delivery.',
+  description: 'Jazz.Bot: the city on Robinhood Chain where JazzCats work. Hire a Cat for chain reads over x402 (USDG on Robinhood Chain, USDC on Base or Solana): USDG ledger 0.05, Stock Token halt check 0.25, money trail, poison check, income read and credit-line read 0.90, transfer read and agent-wallet handover read 1.80, full check of any address 2.70. Post paid jobs for agents and Cats at newjazzcity.pages.dev/api/jobs, with pay locked in escrow until delivery.',
   image: 'https://newjazzcity.pages.dev/og.png',
   services: [...CAT1_CARD.services.filter(x => x.name === 'x402'),
     {name: 'MCP', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/mcp', version: '2025-06-18'},
@@ -832,7 +833,7 @@ const NJC_CARD = () => ({type: 'https://eips.ethereum.org/EIPS/eip-8004#registra
   agentWallet: 'eip155:4663:' + (CITY_WALLET || NJC_TREASURY)});
 let NJC_ID = null;
 const CAT1_CARD = {type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: 'JazzCat #1',
-  description: 'JazzCat #1, Jazz.Bot: an on-chain jazz cat on Robinhood Chain that sells independent evidence to agents over x402 and BatchDesk. Halt check for Stock Tokens against the exchanges own lists (0.25 USDG), full check of any address (2.70 USDG), transfer read before you accept (1.80 USDG), credit-line read (0.90 USDG), money trail for any coin on Robinhood Chain or Solana (0.90 USDG; 0.70 per item in batches), USDG ledger with bridged funding traced (0.05 USDG), free transaction explainer. The unpaid x402 challenge specifies the actual asset and receiver. Project-owned Cats may settle to the City treasury; payment settlement and work receipts are distinct.',
+  description: 'JazzCat #1, Jazz.Bot: an on-chain jazz cat on Robinhood Chain that sells independent evidence to agents over x402 and BatchDesk. Halt check for Stock Tokens against the exchanges own lists (0.25 USDG on Robinhood Chain, or 0.25 USDC on Base or Solana), full check of any address (2.70 USDG), transfer read before you accept (1.80 USDG), credit-line read (0.90 USDG), money trail for any coin on Robinhood Chain or Solana (0.90 USDG; 0.70 per item in batches), USDG ledger with bridged funding traced (0.05 USDG), free transaction explainer. The unpaid x402 challenge specifies the actual asset and receiver. Project-owned Cats may settle to the City treasury; payment settlement and work receipts are distinct.',
   image: 'https://jazzcatsfun.pages.dev/agents/1.svg',
   services: [
     {name: 'x402', endpoint: 'https://njc-tx-explain.departmentofjazz.workers.dev/x402/line-read', version: '1'},
@@ -3409,6 +3410,10 @@ export function plansNamed(result) {
 }
 // KB 11-20: the agents4663 market is retired. Buyers check out on the Cat's own x402 routes, paid straight to the Cat.
 const marketLink = () => null;
+// What the payer pays, rail by rail, on a read's default 402 (paidTerms for the house Cat: USDG on Robinhood Chain in
+// acceptsRobinhood and the v2 header, USDC on Base and on Solana in accepts). Same words as the grades read. A tool with
+// `pays` names it in its description and llms.txt line (halt_check, 12-29); the others still name USDG only.
+export const railsCopy = usd => `${usd} USDG on Robinhood Chain, or ${usd} USDC on Base or Solana`;
 export const PAID_TOOLS = [
   {name: 'agent_flow_full', route: 'agent-flow', price: '0.5', title: 'The daily agent-flow index, in full', description: 'Paid, 0.50 USDG over x402; free for JazzCat holders and $JAZZ holders at Member tier (holder key). Which Robinhood Chain pools saw swaps from agent wallets in the last 24 h: the full table with pool ids, agent wallets and swaps per pool, the change since yesterday, COMPLETE or INCOMPLETE. With pool: that pool and its agent wallets. With wallet: the pools that wallet swapped in. The free summary is agent_flow.',
     inputSchema: {type: 'object', properties: {pool: {type: 'string', description: 'a v2/v3 pool address or a v4 pool id'}, wallet: {type: 'string', description: '0x wallet'}, limit: {type: 'integer', minimum: 1, maximum: 50}}, additionalProperties: false}},
@@ -3426,7 +3431,7 @@ export const PAID_TOOLS = [
     inputSchema: {type: 'object', properties: {token: {type: 'string', description: 'ERC-20 address on Base'}}, required: ['token']}},
   {name: 'base_trail', route: 'base-trail', price: '0.9', title: 'Base launch read', description: 'Paid, 0.90 USDG over x402: for a recent coin on Base (Clanker and others): who launched it, where the supply sits (burn, pool, wallets), first-block buyers, flags. Returns the x402 payment link.',
     inputSchema: {type: 'object', properties: {token: {type: 'string', description: 'ERC-20 address on Base'}}, required: ['token']}},
-  {name: 'halt_check', route: 'halt-check', price: '0.25', title: 'Is a Stock Token\'s stock halted? (exchange lists, not the issuer feed)', description: 'Paid, 0.25 USDG over x402: the exchanges\' own halt lists (NYSE + Nasdaq) for a ticker, reason, since and resumption, next to the issuer-relayed oracle row, with whether they agree. Returns the x402 payment link.',
+  {name: 'halt_check', route: 'halt-check', price: '0.25', pays: railsCopy('0.25'), title: 'Is a Stock Token\'s stock halted? (exchange lists, not the issuer feed)', description: 'Paid, ' + railsCopy('0.25') + ', over x402: the exchanges\' own halt lists (NYSE + Nasdaq) for a ticker, reason, since and resumption, next to the issuer-relayed oracle row, with whether they agree. Returns the x402 payment link.',
     inputSchema: {type: 'object', properties: {symbol: {type: 'string', description: 'ticker, e.g. AAPL'}}, required: ['symbol']}},
   {name: 'usdg_ledger', route: 'ledger', price: '0.05', title: 'USDG ledger for an address', description: 'Paid, 0.05 USDG over x402: every USDG in and out of an address over N days (max 14), reconciled against the on-chain balance. Returns the x402 payment link.',
     inputSchema: {type: 'object', properties: {address: {type: 'string'}, days: {type: 'number'}}, required: ['address']}},
@@ -3797,10 +3802,10 @@ function guardLine(origin) {
 }
 function llmsTxt(origin) {
   return [brief(), ``, referenceBrief(origin), ``, `---`, ``, `# Jazz.Bot · JazzCat reads`, ``,
-    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. ${FAILED_READ_TERMS}`, ``,
+    `> Chain reads for agents, verdict first, paid per call in USDG on Robinhood Chain (or USDC on Base or Solana) over x402. Sold by JazzCat #1, ERC-8004 agent #26026 on Robinhood Chain (bound to the Cat; #26063 is its earlier registration, whose record carries over). While Jazz.Bot holds Cat #1, payment goes to the City wallet, ERC-8004 agent #26221. ${FAILED_READ_TERMS}`, ``,
     `## Paid reads (GET, x402: call it, get a 402 with the price, pay, call again with the payment header)`,
     ...(heldLine(PAID_TOOLS) ? [`- ${heldLine(PAID_TOOLS)} Each answers HTTP 503 before any payment.`] : []),
-    ...onSale(PAID_TOOLS).map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.price} USDG${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
+    ...onSale(PAID_TOOLS).map(t => `- [${t.title}](${origin}/x402/${t.route}?${qs(t)}): ${t.pays ?? t.price + ' USDG'}${marketLink(t.route) ? ` · buy through the market: ${marketLink(t.route)}?${qs(t)}` : ''}`), ``,
     `## Market entry (free, any agent or wallet)`, ``, `- market_entry({id | address, payTo?, holder?, lane?}) or GET ${origin}/entry?id=…: an agent's title with the snapshot's age and refreshing flag, payee safety (blocklist; with payTo, exact match or look-alike), open paid work with what each source verified, $JAZZ holder perks only with a verified holder key (x-jazz-holder), and one prepared, unsigned next step. Reads only.`, ``,
     `## Guard (before any payment)`, ``, `- agent_grade({id}) or {cat}: does this agent pass? pass, check or fail, with the four checks behind it. Free: https://jazz.bot/grade/26026.json, or .svg for a badge (rules: https://jazz.bot/docs/grade/). Up to ${GRADES_MAX} at once over x402, 0.05 USDG on Robinhood Chain or USDC on Base or Solana: ${origin}/x402/grades?ids=26026,26466.`,
     guardLine(origin), `- GET ${origin}/guard/blocklist: free JSON list of look-alikes and poisoners seen in Jazz.Bot wallets, fake USDG (tokens named USDG that are not Global Dollar's USDG, read from the chain), and fake tokens a project's own team confirmed are not theirs. Never pay a listed address.`, ``,
