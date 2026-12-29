@@ -118,6 +118,42 @@ test('the media quote: the payer pays the maker; the fee at the payer\'s tier go
   noHolderData(models, 'the catalog');
 });
 
+// 12-29: Texel's model list answered 522 and cat_market said "model for image is one of: .": it read as if no models
+// existed. A list that can't be read (522, timeout, unreadable, empty) is Texel being down: the estimate and the quote say
+// so (503, retryable) and never check a model against an empty list; the catalog says why its media is missing. A good
+// list still names its models for a wrong one, and a good request is unchanged.
+test('Texel\'s model list down: "Texel (the maker) can\'t be reached", never "one of: ."; a good list is unchanged', async t => {
+  const DOWN = 'Texel (the maker) can\'t be reached right now, so nothing was quoted. Try again shortly.';
+  const reads = {522: async () => new Response('error code: 522', {status: 522}), timeout: async () => { throw new DOMException('timed out', 'TimeoutError'); },
+    unreadable: async () => new Response('<html>', {status: 200}), empty: async () => Response.json({data: []})};
+  const isDown = how => e => e.message === DOWN && e.status === 503 && e.code === 'texel_unavailable' || assert.fail(`${how}: ${e.message}`);
+  for (const [how, read] of Object.entries(reads)) {
+    const w = world(t), base = w.deps.fetcher;
+    const deps = {...w.deps, fetcher: (url, init) => String(url) === 'https://texel.run/api/v1/models' ? read() : base(url, init)};
+    for (const kind of ['image', 'video', 'voice']) {
+      await assert.rejects(catQuote(1, {kind}, deps), isDown(`${how} estimate ${kind}`));
+      await assert.rejects(catQuote(1, {kind, model: 'no-such-model'}, deps), isDown(`${how} estimate, unknown model`));
+    }
+    await assert.rejects(mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address}, deps), isDown(how + ' quote'));
+    await assert.rejects(mediaQuote(1, {kind: 'image', prompt: 'a cat', payer: BUYER.address, model: 'no-such-model'}, deps), isDown(how + ' quote, unknown model'));
+    const listed = await catModels(1, deps);
+    assert.equal(listed.njc.media, 'Texel (the maker) can\'t be reached right now, so its image, video and voice models aren\'t listed. Try again shortly.', how);
+    assert.equal(listed.njc.mediaCode, 'texel_unavailable');
+    assert.equal(w.asked.length, 0, how + ': Texel was asked for nothing');
+  }
+  const g = world(t);
+  await assert.rejects(catQuote(1, {kind: 'image', model: 'no-such-model'}, g.deps), e => e.message === 'model for image is one of: seedream-4.' && e.status === 400);
+  await assert.rejects(quoteOf(g, {model: 'no-such-model'}), e => e.message === 'model for image is one of: seedream-4.' && e.status === 400);
+  const est = await catQuote(1, {kind: 'image'}, g.deps);
+  assert.equal(est.model, 'seedream-4'); assert.equal(est.price.cost, '0.018900', 'a good estimate is unchanged');
+  const q = await quoteOf(g);
+  assert.equal(q.price.cost, '0.018900', 'a good quote is unchanged');
+  assert.equal((await catModels(1, g.deps)).njc.media, undefined, 'a good list: no unavailable note');
+  const onlyVideo = world(t), b2 = onlyVideo.deps.fetcher;
+  const deps2 = {...onlyVideo.deps, fetcher: async (url, init) => String(url) === 'https://texel.run/api/v1/models' ? Response.json({data: [MODELS[2]]}) : b2(url, init)};
+  await assert.rejects(catQuote(1, {kind: 'voice'}, deps2), e => e.message === 'Texel lists no voice models right now, so nothing was quoted. Try again shortly.' && e.status === 503);
+});
+
 test('a paid media order: nothing reaches the maker before the fee verifies; the fee settles after the maker accepts; the status shows no holder data', async t => {
   const w = world(t);
   const q = await quoteOf(w);

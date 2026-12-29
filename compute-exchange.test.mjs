@@ -55,6 +55,19 @@ test('media: Texel listed price less 30%, and a live 402 wins when it disagrees'
   assert.equal(lines[1].priceMicro, 189_000n, '10 × 0.027 × 0.7');
 });
 
+// 12-29: Texel's model list answered 522. compute_quote's media leg says Texel can't be reached (retryable), never an
+// empty quote list that reads as "nothing for sale".
+test('media: Texel down (522, timeout, empty list) is unavailable, retryable; a list with none of the kind says so', async () => {
+  const DOWN = 'Texel (the maker) can\'t be reached right now, so nothing was quoted. Try again shortly.';
+  for (const [how, fetcher] of [['522', async () => json('error code: 522', 522)], ['timeout', async () => { throw new DOMException('timed out', 'TimeoutError'); }],
+    ['empty', async () => json({data: []})], ['bad json', async () => ({ok: true, status: 200, json: async () => { throw SyntaxError('bad'); }})]]) {
+    await assert.rejects(mediaQuotes({media: 'image'}, {fetcher}), e => e.message === DOWN && e.status === 503 && e.code === 'texel_unavailable', how);
+    await assert.rejects(computeQuote({kind: 'media', media: 'image'}, {fetcher}), e => e.message === DOWN, how + ' through compute_quote');
+  }
+  const onlyVideo = async () => json({data: [{id: 'wan', kind: 'video', model: 'WAN', unit: '5 s', priceUsd: 0.5, listed: true}]});
+  await assert.rejects(mediaQuotes({media: 'voice'}, {fetcher: onlyVideo}), e => e.message === 'Texel lists no voice models right now, so nothing was quoted. Try again shortly.' && e.status === 503);
+});
+
 test('inference: AntSeed sellers for the model, cheapest first, never bookable', async () => {
   const fetcher = async () => json({offerings: [
     {service: 'deepseek-v4.1-flash', sellerName: 'a', inputUsdPerMillion: 0.061, outputUsdPerMillion: 0.368},

@@ -9,7 +9,8 @@
 import {payeeOf} from './cat-intel.mjs';
 import {TIERS, tierOf as tierOfBalance} from './tiers.mjs';
 import {terms as texelTerms, authSigner, DOMAIN as USDG_DOMAIN, TYPES as AUTH_TYPES, OUTPUTS as TEXEL_OUTPUTS, MODELS as TEXEL_MODELS,
-  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce, exactAuthorizationPayment} from './texel.mjs';
+  CREDITS as TEXEL_CREDITS, DEFAULT_MODEL as TEXEL_DEFAULT, CAP_MAX as MEDIA_CAP_MAX, PLAN_S, RELAY_MARGIN_S, payTxByNonce, exactAuthorizationPayment,
+  TEXEL_DOWN, TEXEL_DOWN_CODE, texelNone} from './texel.mjs';
 import {lint as texelLint} from './vendor/jazzcat/proof.js';
 import {checksum} from './vendor/jazzcat/keccak.js';
 import {vault, redact} from './cat-privacy.mjs';
@@ -191,11 +192,13 @@ async function mediaModels(deps) {
   if (texelModels && deps.clock() - texelModels.at < 3600e3) return texelModels.list;
   const r = await deps.fetcher(TEXEL_MODELS, {signal: AbortSignal.timeout(15000)}).catch(() => null);
   const list = r?.ok ? (await r.json().catch(() => null))?.data : null;
-  if (!Array.isArray(list) || !list.length) throw fail('The media source did not list its models just now. Nothing was quoted; try again.', 503);
+  if (!Array.isArray(list) || !list.length) throw fail(TEXEL_DOWN, 503, {code: TEXEL_DOWN_CODE});
   texelModels = {at: deps.clock(), list}; return list;
 }
-export async function mediaCatalog(deps) {
-  const list = await mediaModels(deps).catch(() => []);
+// strict: a list that can't be read throws TEXEL_DOWN (a quote never checks a model against an empty list, 12-29); else it
+// is [] and the caller says why (catModels).
+export async function mediaCatalog(deps, {strict = false} = {}) {
+  const list = strict ? await mediaModels(deps) : await mediaModels(deps).catch(() => []);
   return list.filter(m => Object.values(MEDIA).includes(m.kind) && m.listed !== false && Number(m.priceUsd) > 0)
     .map(m => ({id: m.id, object: 'model', kind: Object.keys(MEDIA).find(k => MEDIA[k] === m.kind), unit: m.unit, listUsd: Number(m.priceUsd), owned_by: 'media-source'}));
 }
@@ -207,7 +210,9 @@ export async function mediaTerms(a, deps) {
   if (!payer) throw fail('payer is the 0x wallet that will pay (it signs the media payment itself).');
   if (deps.isKey && !(await deps.isKey(payer))) throw fail('The payer must be an ordinary wallet: the media payment is an EIP-3009 authorization, which only a key can sign.', 409);
   const list = await mediaModels(deps), model = String(a.model || MEDIA_DEFAULT[kind]), m = list.find(x => x.id === model);
-  if (!m || m.kind !== MEDIA[kind] || m.listed === false) throw fail(`model for ${kind} is one of: ${list.filter(x => x.kind === MEDIA[kind] && x.listed !== false).map(x => x.id).join(', ')}.`);
+  const ofKind = list.filter(x => x.kind === MEDIA[kind] && x.listed !== false).map(x => x.id);
+  if (!ofKind.length) throw fail(texelNone(kind), 503, {code: TEXEL_DOWN_CODE});
+  if (!m || m.kind !== MEDIA[kind] || m.listed === false) throw fail(`model for ${kind} is one of: ${ofKind.join(', ')}.`);
   const prompt = typeof a.prompt === 'string' ? a.prompt.trim().slice(0, 2000) : '';
   if (!prompt) throw fail(kind === 'voice' ? 'prompt is the words to say.' : 'prompt says what to make.');
   // The prompt is the only free text sent to the maker (Codex ce2015b: it is the field privacy mode redacts). The model
@@ -861,10 +866,12 @@ export async function textStatus(cat, orderId, deps) {
 export async function catModels(cat, deps) {
   cat = catOf(cat);
   const fee = await feeOf(cat, deps);
-  const media = fee ? await mediaCatalog(deps) : [];
+  let mediaDown = false;   // Texel's list unread: say so, never an empty list that reads as "no models" (12-29)
+  const media = fee ? await mediaCatalog(deps, {strict: true}).catch(() => { mediaDown = true; return []; }) : [];
   const text = fee ? await textList(cat, deps) : [];
   const kinds = kindsOf(fee, fee ? await seatedNow(cat, deps) : false, text.length > 0);
   return {object: 'list', data: [...text, ...media], njc: {schema: SCHEMA, cat, open: !!fee, ...(fee ? {feePct: fee.feeBps / 100, lanes: lanesOf(kinds, {cat, city: deps.cityPayTo})} : {}),
+    ...(mediaDown ? {media: 'Texel (the maker) can\'t be reached right now, so its image, video and voice models aren\'t listed. Try again shortly.', mediaCode: TEXEL_DOWN_CODE} : {}),
     payTo: payeeOf(cat), kinds, ...(kinds.includes('gpu') ? {gpu: `GPU hours: compute_quote, then compute_job with viaCat ${cat}.`} : {})}};
 }
 // What a market sells right now: images, video and voice once open; GPU hours only for a Cat seated on the Compute Desk
@@ -894,8 +901,10 @@ export async function catQuote(cat, a = {}, deps) {
   // Media: the listed price less the source's 30% x402 terms; the exact price comes with the signed quote (POST /cat/N/v1/media).
   const fee = await feeOf(cat, deps);
   if (!fee) throw fail(`JazzCat #${cat}'s market is closed: its holder hasn't set a fee.`, 404, {code: 'market_closed'});
-  const list = await mediaCatalog(deps), model = String(a.model || MEDIA_DEFAULT[kind]), m = list.find(x => x.id === model && x.kind === kind);
-  if (!m) throw fail(`model for ${kind} is one of: ${list.filter(x => x.kind === kind).map(x => x.id).join(', ')}.`);
+  const list = await mediaCatalog(deps, {strict: true}), model = String(a.model || MEDIA_DEFAULT[kind]), m = list.find(x => x.id === model && x.kind === kind);
+  const ofKind = list.filter(x => x.kind === kind).map(x => x.id);
+  if (!ofKind.length) throw fail(texelNone(kind), 503, {code: TEXEL_DOWN_CODE});
+  if (!m) throw fail(`model for ${kind} is one of: ${ofKind.join(', ')}.`);
   const cost = BigInt(Math.ceil(m.listUsd * 0.7 * 1e6)), tier = await tierFor(payer, deps), f = feeFor(cost, fee.feeBps, tier.level);
   return {schema: SCHEMA, cat, kind, model, estimate: true, price: {usdg: usdg(cost + f.feeMicro), cost: usdg(cost), fee: usdg(f.feeMicro), feePct: fee.feeBps / 100},
     tier: {name: tier.name, level: tier.level, keepsPctOfFee: TIER_KEEP_BPS[tier.level] / 100}, payTo: payeeOf(cat), split: SPLIT.direct,
