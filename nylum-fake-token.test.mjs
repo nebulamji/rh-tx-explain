@@ -55,14 +55,14 @@ globalThis.fetch = async (url, init) => Response.json(JSON.parse(init.body).map(
 
 test('the entry is the ticket\'s, the list is updated, and the poison watcher\'s ten entries are unchanged', () => {
   assert.deepEqual(BLOCKLIST.entries.slice(0, 10), OLD_ENTRIES);
-  assert.deepEqual(BLOCKLIST.entries.at(-1), {address: NYLUM, kind: 'fake-token', symbolShown: 'NYLUM (not from Nylum)', note: NOTE, firstSeen: '2026-12-28'});
-  assert.equal(BLOCKLIST.entries.length, 11); assert.equal(BLOCKLIST.updated, '2026-12-28'); assert.equal(BLOCKLIST.chainId, 4663);
-  for (const a of [NYLUM, MIXED, UPPER]) assert.equal(listed(a), BLOCKLIST.entries.at(-1), a);
+  assert.deepEqual(BLOCKLIST.entries[10], {address: NYLUM, kind: 'fake-token', symbolShown: 'NYLUM (not from Nylum)', note: NOTE, firstSeen: '2026-12-28'});
+  assert.ok(BLOCKLIST.updated >= '2026-12-28'); assert.equal(BLOCKLIST.chainId, 4663);   // later entries follow it (fake USDG 0xc0c7…, 12-29)
+  for (const a of [NYLUM, MIXED, UPPER]) assert.equal(listed(a), BLOCKLIST.entries[10], a);
   assert.deepEqual(BLOCKLIST.entries.filter(teamFake).map(e => e.address), [NYLUM], 'only this one is a team-confirmed fake');
   for (const e of OLD_ENTRIES) assert.equal(listName(listed(e.address)), 'Jazz.Bot\'s poisoner blocklist', e.address);
   assert.match(BLOCKLIST.by, /team whose name it copies confirmed it is not theirs/);
   assert.doesNotMatch(BLOCKLIST.by, /every entry/i, 'no longer says every entry is a watcher transfer');
-  assert.doesNotMatch(BLOCKLIST.by + JSON.stringify(BLOCKLIST.entries.at(-1)), /NJC|New Jazz City/);
+  assert.doesNotMatch(BLOCKLIST.by + JSON.stringify(BLOCKLIST.entries[10]), /NJC|New Jazz City/);
 });
 
 test('the public list serves the new entry with the new by line; llms.txt says what the list holds', async () => {
@@ -72,7 +72,7 @@ test('the public list serves the new entry with the new by line; llms.txt says w
   assert.equal(list.entries.filter(e => e.address === NYLUM).length, 1);
   assert.equal(list.by, BLOCKLIST.by);
   const llms = await (await worker.fetch(new Request('https://fixture.example/llms.txt'), {}, {})).text();
-  assert.match(llms, /guard\/blocklist: free JSON list of look-alikes and fake tokens seen poisoning Jazz\.Bot wallets, and fake tokens a project's own team confirmed are not theirs\./);
+  assert.match(llms, /guard\/blocklist: free JSON list of [^\n]*, and fake tokens a project's own team confirmed are not theirs\./);
 });
 
 test('every token reader flags its one contract, in any case, as a team-confirmed fake', async () => {

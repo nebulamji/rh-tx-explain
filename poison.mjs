@@ -208,7 +208,7 @@ async function read(address, {src = null} = {}) {
   seen.delete(me);
   const lookalikes = [];
   for (const s of seen) for (const r of real) { const m = lookalike(s, r); if (m) lookalikes.push({real: r, fake: s, sameEnds: ends(r), sameFirst: m.prefix, sameLast: m.suffix, realMiddle: r.slice(6, 14), fakeMiddle: s.slice(6, 14)}); }
-  // on Jazz.Bot's public blocklist: a counterparty or a token seen poisoning the City's wallets, or a fake token its own
+  // on Jazz.Bot's public blocklist: a counterparty seen poisoning the City's wallets, a fake USDG read from the chain, or a fake token its own
   // team confirmed is not theirs (teamFake: never counted as poisoning, flagged on its own line)
   const blocklisted = [...new Set([...seen, ...tokens])].map(listed).filter(Boolean);
   const teamFakes = blocklisted.filter(teamFake), watched = blocklisted.length - teamFakes.length;
