@@ -12,6 +12,7 @@
 //   - AntSeed: model tokens on its open market (Base, USDC), shown to compare only: the City can't book it yet.
 // Reads only: nothing here pays, signs, books or holds anything.
 import {gpuSupply, deskCharges, CREDIT_USDG} from './compute-gpu.mjs';
+import {TEXEL_DOWN, TEXEL_DOWN_CODE, texelNone} from './texel.mjs';
 
 export const FEE_BPS = 200n, JAZZ_FEE_BPS = 100n, MIN_FEE_MICRO = 10_000n, JAZZ_MIN_FEE_MICRO = 5_000n;
 // $JAZZ staked in the $JAZZ StakeKit vault lowers the exchange fee (KB 12-05: "the more $JAZZ dependent it is the better").
@@ -169,9 +170,12 @@ export async function mediaQuotes(a, {fetcher = fetch} = {}) {
   if (count < 1 || count > 1000) throw fail('count is 1 to 1000');
   const r = await fetcher(TEXEL_MODELS, {signal: timed(12000)}).catch(() => null);
   const models = r?.ok ? ((await r.json().catch(() => ({}))).data || []) : [];
+  // An unread or empty list is Texel being down, not "no media for sale" (12-29): say so, retryable.
+  if (!Array.isArray(models) || !models.length) throw Object.assign(Error(TEXEL_DOWN), {code: TEXEL_DOWN_CODE, status: 503});
   const lines = models.filter(m => m.kind === kind && m.listed !== false && Number(m.priceUsd) > 0)
     .map(m => ({venue: 'Texel', provider: m.model, model: m.id, what: `${count} × ${m.unit} (${m.model})`,
       priceMicro: BigInt(Math.ceil(Number(m.priceUsd) * 0.7 * 1e6)) * BigInt(count), listMicro: BigInt(Math.round(Number(m.priceUsd) * 1e6)) * BigInt(count), bookable: true, exact: false}));
+  if (!lines.length) throw Object.assign(Error(texelNone(kind)), {code: TEXEL_DOWN_CODE, status: 503});
   lines.sort((x, y) => (x.priceMicro < y.priceMicro ? -1 : 1));
   // One live 402 for the cheapest model checks the "listed less 30%" rule; when it disagrees, its price is the one used.
   if (lines[0] && kind === 'image') {

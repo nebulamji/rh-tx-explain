@@ -10,6 +10,7 @@
 import {FILLS_SQL} from './compute-job.mjs';
 import {FAMILIES, akashGpus} from './compute-exchange.mjs';
 import {gpuSupply} from './compute-gpu.mjs';
+import {TEXEL_DOWN, TEXEL_DOWN_CODE} from './texel.mjs';
 
 export const FILLS_MIN = 5;
 const TEXEL_MODELS = 'https://texel.run/api/v1/models';
@@ -43,6 +44,8 @@ export async function gpuIndex({fetcher = fetch, gpuOpen = false} = {}) {
 export async function mediaIndex({fetcher = fetch} = {}) {
   const r = await fetcher(TEXEL_MODELS, {signal: timed(12000)}).catch(() => null);
   const models = r?.ok ? ((await r.json().catch(() => ({}))).data || []) : [];
+  // An unread or empty list is Texel being down (12-29): computeIndex says the media prices are missing, never "no media".
+  if (!Array.isArray(models) || !models.length) throw Object.assign(Error(TEXEL_DOWN), {code: TEXEL_DOWN_CODE, status: 503});
   const out = {};
   // Texel prices models in different units (1 image, 1 megapixel, 5 seconds…): one index per kind and unit, never mixed.
   for (const kind of ['image', 'video', 'voice']) {
@@ -78,7 +81,8 @@ export async function fillsByKind(db, now = Date.now()) {
 }
 
 export async function computeIndex({fetcher = fetch, db, now = Date.now(), gpuOpen = false} = {}) {
-  const [gpu, media, tokens, fills] = await Promise.all([gpuIndex({fetcher, gpuOpen}).catch(() => ({})), mediaIndex({fetcher}).catch(() => ({})),
+  let mediaDown = false;
+  const [gpu, media, tokens, fills] = await Promise.all([gpuIndex({fetcher, gpuOpen}).catch(() => ({})), mediaIndex({fetcher}).catch(() => { mediaDown = true; return {}; }),
     tokenIndex({fetcher}).catch(() => ({})), fillsByKind(db, now).catch(() => ({}))]);
   const gpuFills = fills.gpu_hours || {};
   return {schema: 'njc-compute-index/v1', name: 'JAZZ Index', at: new Date(now).toISOString(),
@@ -87,6 +91,7 @@ export async function computeIndex({fetcher = fetch, db, now = Date.now(), gpuOp
       return [k, f.length >= FILLS_MIN ? {...v, listIndex: v.index, index: median(f), source: 'fills (what buyers paid through the exchange, 24h)', fills24h: f.length}
         : {...v, source: 'list (the Desk\'s GPU supplier, plus Akash)', fills24h: f.length}]; })),
     media: Object.fromEntries(Object.entries(media).map(([k, v]) => [k, {...v, source: 'list (Texel x402)', fills24h: 0}])),
+    ...(mediaDown ? {mediaUnavailable: 'Texel (the maker) can\'t be reached right now, so this index has no image, clip or voice prices. Try again shortly.', mediaCode: TEXEL_DOWN_CODE} : {}),
     tokens: Object.fromEntries(Object.entries(tokens).map(([k, v]) => [k, {...v, source: 'list (AntSeed open market, to compare)'}]))};
 }
 

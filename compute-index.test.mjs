@@ -49,4 +49,22 @@ test('the index is LIST until 5 settled fills in 24h, then what buyers paid', as
   assert.equal(x.gpuHour.H100.source, 'list (the Desk\'s GPU supplier, plus Akash)'); assert.equal(x.gpuHour.H100.index, 2.45);
   assert.equal(x.media['image (1 image)'].index, 0.007, 'Texel at its x402 price, one index per unit');
   assert.equal(x.tokens.deepseek.sellers, 1, 'the free seller is not a price');
+  assert.equal(x.mediaUnavailable, undefined, 'a good list: no unavailable note');
+});
+
+// 12-29: Texel's model list answered 522. The index says its media prices are missing because Texel can't be reached,
+// never an empty media section that reads as "no media"; the other legs still answer.
+test('Texel down (522, timeout, empty list): the media prices are named missing, the rest of the index stands', async () => {
+  const other = url => String(url).includes('akash') ? json({models: []}) : String(url).endsWith('/gpus') ? json({open: [], data: []}) : json({offerings: [{service: 'deepseek-x', peerId: 'p1', inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4}]});
+  const down = {
+    522: async url => String(url).includes('texel') ? {ok: false, status: 522, json: async () => { throw SyntaxError('error code: 522'); }} : other(url),
+    timeout: async url => { if (String(url).includes('texel')) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); return other(url); },
+    empty: async url => String(url).includes('texel') ? json({data: []}) : other(url)};
+  for (const [how, fetcher] of Object.entries(down)) {
+    const x = await computeIndex({fetcher, db: d1(), now: 1_800_000_000_000});
+    assert.deepEqual(x.media, {}, how);
+    assert.equal(x.mediaUnavailable, 'Texel (the maker) can\'t be reached right now, so this index has no image, clip or voice prices. Try again shortly.', how);
+    assert.equal(x.mediaCode, 'texel_unavailable', how);
+    assert.equal(x.tokens.deepseek.sellers, 1, how + ': the other legs still answer');
+  }
 });

@@ -120,12 +120,19 @@ async function set(db, id, from, fields) {
 const newId = () => 'tx_' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
 
 // ---- models (Texel's public list, kept an hour per isolate) ------------------------------------------------------------
+// When the list can't be read (an error status such as Cloudflare's 522, a timeout, unreadable JSON or an empty list), Texel
+// is down for now: every reader of the list says so and never checks a model against an empty list (12-29: cat_market
+// answered "model for image is one of: ." during a 522). Used by cat_texel, cat_market, compute_quote and compute_index.
+export const TEXEL_DOWN = 'Texel (the maker) can\'t be reached right now, so nothing was quoted. Try again shortly.';
+export const TEXEL_DOWN_CODE = 'texel_unavailable';
+// A list that was read but names no model of a kind: also nothing to check a model against.
+export const texelNone = kind => `Texel lists no ${kind} models right now, so nothing was quoted. Try again shortly.`;
 let modelsCache = null;
 async function models(deps) {
   if (modelsCache && deps.clock() - modelsCache.at < 3600e3) return modelsCache.list;
   const r = await deps.fetcher(MODELS, {signal: AbortSignal.timeout(15000)}).catch(() => null);
   const list = r?.ok ? (await r.json().catch(() => null))?.data : null;
-  if (!Array.isArray(list) || !list.length) throw fail('Texel did not list its models just now; nothing was quoted. Try again in a minute.', 503);
+  if (!Array.isArray(list) || !list.length) throw fail(TEXEL_DOWN, 503, {code: TEXEL_DOWN_CODE});
   modelsCache = {at: deps.clock(), list}; return list;
 }
 export const _resetModels = () => { modelsCache = null; };
@@ -163,7 +170,9 @@ export async function quote(cat, a, deps, {runtime = false} = {}) {
   const facts = await deps.facts(cat), holder = lower(facts.owner);
   if (!(await deps.isKey(holder))) throw fail(`JazzCat #${cat}'s holder (${holder}) is a contract wallet. Texel takes payment as an EIP-3009 authorization, which only an ordinary wallet's key can sign, so this Cat can't pay Texel from its holder's wallet. Nothing was quoted.`, 409);
   const list = await models(deps), model = String(a.model || DEFAULT_MODEL[kind]), m = list.find(x => x.id === model);
-  if (!m || m.kind !== KINDS[kind] || m.listed === false) throw fail(`model for a ${kind} is one of: ${list.filter(x => x.kind === KINDS[kind] && x.listed !== false).map(x => x.id).join(', ')}.`);
+  const ofKind = list.filter(x => x.kind === KINDS[kind] && x.listed !== false).map(x => x.id);
+  if (!ofKind.length) throw fail(texelNone(kind), 503, {code: TEXEL_DOWN_CODE});
+  if (!m || m.kind !== KINDS[kind] || m.listed === false) throw fail(`model for a ${kind} is one of: ${ofKind.join(', ')}.`);
   let prompt = typeof a.prompt === 'string' ? a.prompt.trim() : '', brief = null;
   if (a.brief) {
     if (!prompt) throw fail('brief: send prompt with the idea in plain words; the Cat writes the final prompt from it.');

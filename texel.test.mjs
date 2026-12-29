@@ -116,6 +116,30 @@ test('quote refusals: over the cap, cap above 2 USDG, a contract-wallet holder, 
   assert.equal(Number(w.sqlite.prepare("SELECT COUNT(*) n FROM njc_texel_works").get().n), 0, 'a refused quote stores nothing');
 });
 
+// 12-29: Texel's model list answered 522 and cat_market said "model for image is one of: .". cat_texel checks a model only
+// against a list it read: a 522, a timeout or an empty list says Texel can't be reached (503, retryable), and nothing is
+// quoted or stored; a good list still names its models for a wrong one; a good request is unchanged.
+test('Texel\'s model list down (522, timeout, empty): "can\'t be reached", never an empty "one of"; a good list is unchanged', async () => {
+  const DOWN = 'Texel (the maker) can\'t be reached right now, so nothing was quoted. Try again shortly.';
+  const models = {522: async () => new Response('error code: 522', {status: 522}), timeout: async () => { throw new DOMException('timed out', 'TimeoutError'); },
+    empty: async () => Response.json({data: []})};
+  for (const [how, read] of Object.entries(models)) {
+    const w = world(), base = w.deps.fetcher;
+    w.deps.fetcher = (url, init) => String(url).endsWith('/models') ? read() : base(url, init);
+    for (const a of [{kind: 'image', prompt: 'x'}, {kind: 'image', prompt: 'x', model: 'no-such-model'}, {kind: 'voice', prompt: 'hi'}])
+      await assert.rejects(texelCall('1', a, w.deps), e => e.message === DOWN && e.status === 503 && e.code === 'texel_unavailable', `${how} ${a.kind} ${a.model || ''}`);
+    const stored = w.sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'njc_texel_works'").get() ? Number(w.sqlite.prepare('SELECT COUNT(*) n FROM njc_texel_works').get().n) : 0;
+    assert.equal(stored, 0, how + ': nothing stored'); assert.equal(w.relayed.length, 0, how + ': nothing paid');
+  }
+  const g = world();
+  await assert.rejects(texelCall('1', {kind: 'image', prompt: 'x', model: 'no-such-model'}, g.deps), e => e.message === 'model for a image is one of: seedream-4.' && e.status === 400);
+  const q = await texelCall('1', {kind: 'image', prompt: 'a cat'}, g.deps);
+  assert.equal(q.status, 'quoted'); assert.equal(q.price.usdg, '0.018900', 'a good request is quoted as before');
+  const only3d = world(), base3d = only3d.deps.fetcher;
+  only3d.deps.fetcher = async (url, init) => String(url).endsWith('/models') ? Response.json({data: [{id: 'trellis', kind: '3d', priceUsd: 0.03, unit: '1 asset'}]}) : base3d(url, init);
+  await assert.rejects(texelCall('1', {kind: 'image', prompt: 'x'}, only3d.deps), e => e.message === 'Texel lists no image models right now, so nothing was quoted. Try again shortly.' && e.status === 503);
+});
+
 test('pay: the holder\'s signature is relayed once, the piece is fingerprinted, the payment checked on chain, and it is on the record', async () => {
   const w = world();
   const q = await texelCall('1', {kind: 'image', prompt: 'a cat with a gold sax'}, w.deps);
